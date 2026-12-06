@@ -284,6 +284,29 @@ def _probe_audio_duration_ms(audio_path: Path | str) -> int:
 
 
 @observe(name="tts_synthesize", as_type="span")
+def _rate(value: float) -> int:
+    """倍率 → Seed-TTS 的 rate 参数（0 为正常，100 为 2 倍，-50 为 0.5 倍）。"""
+    return max(-50, min(100, round((value - 1.0) * 100)))
+
+
+def build_audio_params(speed: float = 1.0, volume: float = 1.0) -> dict:
+    """此前 speed/volume 形参被接收但从未下发，导致所有口播都是默认语速。"""
+    params: dict = {"format": "mp3", "sample_rate": 24000}
+    if abs(speed - 1.0) > 1e-6:
+        params["speech_rate"] = _rate(speed)
+    if abs(volume - 1.0) > 1e-6:
+        params["loudness_rate"] = _rate(volume)
+    return params
+
+
+def build_additions(emotion: str = "") -> str:
+    """emotion 作为语气指令（Seed-TTS 2.0 context_texts）下发，空则不传。"""
+    emotion = (emotion or "").strip()
+    if not emotion:
+        return ""
+    return json.dumps({"context_texts": [emotion]}, ensure_ascii=False)
+
+
 async def synthesize(
     text: str,
     output_path: Path | str,
@@ -332,12 +355,12 @@ async def synthesize(
         "req_params": {
             "model": "seed-tts-2.0-standard",
             "speaker": voice_type,
-            "audio_params": {
-                "format": "mp3",
-                "sample_rate": 24000,
-            },
+            "audio_params": build_audio_params(speed=speed, volume=volume),
         },
     }
+    additions = build_additions(emotion)
+    if additions:
+        start_session_payload["req_params"]["additions"] = additions
 
     task_req_params: dict = {"text": text}
     if with_timestamps:

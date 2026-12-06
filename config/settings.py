@@ -74,6 +74,18 @@ class Settings(BaseSettings):
     uberllm_video_resolution: str = "720p"
     uberllm_video_audio: bool = False
 
+    # ── 带货视频 product_video ──
+    product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜
+    product_image_cost: float = 0.20            # 单张 AI 场景图估算成本（元），按实际账单校准
+    product_tts_cost_per_char: float = 0.0005   # TTS 每字估算成本（元）
+    product_llm_cost_per_call: float = 0.02     # 每次 LLM 调用估算成本（元）
+    product_max_clip_retries: int = 1           # 单镜头一致性不过关时的重生成次数
+    product_consistency_threshold: float = 7.0  # 商品一致性评分阈值（0~10）
+    product_ai_motion_for_hero: bool = True     # hero/detail 镜头是否也用 AI 图生视频（否则本地运镜）
+    product_voice: str = "chen_xing"            # 带货口播音色预设（见 layers/L4_audio/voiceover.py）
+    product_voice_speed: float = 1.15
+    product_voice_style: str = "用热情、真诚、语速偏快的带货主播语气，像在给朋友推荐好东西"
+
     # ── 飞书 Feishu ──
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
