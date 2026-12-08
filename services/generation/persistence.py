@@ -1,12 +1,13 @@
 """Non-blocking database persistence for Storyboard, Clip, GenerationSession, and ClipReviewEvent.
 
-Every method catches exceptions, logs a warning, and returns a safe fallback
-so database outages or schema edge cases never block video generation.
+Every method catches exceptions (including DB timeouts), logs a warning, and returns
+a safe fallback so database outages or latency spikes never block video generation.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, Awaitable, TypeVar
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,6 +19,9 @@ from layers.L2_creative.prompt_director.anchors import StoryAnchors
 
 log = logging.getLogger(__name__)
 
+DEFAULT_PERSISTENCE_DB_TIMEOUT_SEC = 3.0
+_T = TypeVar("_T")
+
 
 class GenerationPersistence:
     """Guarded DB persistence helper used by GenerationOrchestrator."""
@@ -25,11 +29,27 @@ class GenerationPersistence:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        *,
+        db_timeout_sec: float = DEFAULT_PERSISTENCE_DB_TIMEOUT_SEC,
     ) -> None:
         self._explicit_factory = session_factory
+        self._db_timeout_sec = float(db_timeout_sec)
 
     def _factory(self) -> async_sessionmaker[AsyncSession]:
         return self._explicit_factory or db_connection.get_session_factory()
+
+    async def _run_bounded(
+        self,
+        coro: Awaitable[_T],
+        *,
+        op_name: str,
+        default: _T,
+    ) -> _T:
+        try:
+            return await asyncio.wait_for(coro, timeout=self._db_timeout_sec)
+        except Exception as exc:
+            log.warning("[persistence] %s failed/timed out (non-blocking): %s", op_name, exc)
+            return default
 
     # ── GenerationSession & ClipReviewEvent ──────────────────────────────────
 
@@ -40,28 +60,29 @@ class GenerationPersistence:
         skill_id: str | None = None,
         theme: str = "",
     ) -> str | None:
-        try:
-            return await gs_mod.create_session(
+        return await self._run_bounded(
+            gs_mod.create_session(
                 chat_id=conversation_id,
                 skill_id=skill_id,
                 theme=theme,
                 session_factory=self._explicit_factory,
-            )
-        except Exception as exc:
-            log.warning("[persistence] create_generation_session failed (non-blocking): %s", exc)
-            return None
+            ),
+            op_name="create_generation_session",
+            default=None,
+        )
 
     async def lock_character(self, session_id: str | None, character_key: str) -> None:
         if not session_id or not character_key:
             return
-        try:
-            await gs_mod.lock_character(
+        await self._run_bounded(
+            gs_mod.lock_character(
                 session_id,
                 character_key,
                 session_factory=self._explicit_factory,
-            )
-        except Exception as exc:
-            log.warning("[persistence] lock_character failed (non-blocking): %s", exc)
+            ),
+            op_name="lock_character",
+            default=None,
+        )
 
     async def lock_storyboard(
         self,
@@ -72,27 +93,29 @@ class GenerationPersistence:
     ) -> None:
         if not session_id:
             return
-        try:
-            await gs_mod.lock_storyboard(
+        await self._run_bounded(
+            gs_mod.lock_storyboard(
                 session_id,
                 storyboard_id=storyboard_id[:16],
                 plan_id=plan_id[:8] if isinstance(plan_id, str) and plan_id else None,
                 session_factory=self._explicit_factory,
-            )
-        except Exception as exc:
-            log.warning("[persistence] lock_storyboard failed (non-blocking): %s", exc)
+            ),
+            op_name="lock_storyboard",
+            default=None,
+        )
 
     async def update_generation_session(self, session_id: str | None, **fields: Any) -> None:
         if not session_id:
             return
-        try:
-            await gs_mod.update_session(
+        await self._run_bounded(
+            gs_mod.update_session(
                 session_id,
                 session_factory=self._explicit_factory,
                 **fields,
-            )
-        except Exception as exc:
-            log.warning("[persistence] update_generation_session failed (non-blocking): %s", exc)
+            ),
+            op_name="update_generation_session",
+            default=None,
+        )
 
     async def emit_review_event(
         self,
@@ -107,8 +130,8 @@ class GenerationPersistence:
     ) -> None:
         if not session_id:
             return
-        try:
-            await gs_mod.emit_event(
+        await self._run_bounded(
+            gs_mod.emit_event(
                 session_id,
                 stage=stage,
                 decision=decision,
@@ -117,9 +140,10 @@ class GenerationPersistence:
                 hints=hints,
                 event_metadata=event_metadata,
                 session_factory=self._explicit_factory,
-            )
-        except Exception as exc:
-            log.warning("[persistence] emit_review_event failed (non-blocking): %s", exc)
+            ),
+            op_name="emit_review_event",
+            default=None,
+        )
 
     # ── Storyboard & Clip ────────────────────────────────────────────────────
 
@@ -137,7 +161,8 @@ class GenerationPersistence:
         metadata: dict[str, Any] | None = None,
     ) -> tuple[str | None, dict[int, str]]:
         """Persist a Storyboard and its initial pending Clip rows."""
-        try:
+
+        async def _op() -> tuple[str | None, dict[int, str]]:
             async with self._factory()() as db_sess:
                 valid_plan_id: str | None = None
                 if isinstance(plan_id, str) and 0 < len(plan_id) <= 8:
@@ -196,9 +221,8 @@ class GenerationPersistence:
                     conversation_id,
                 )
                 return storyboard.id, clip_id_map
-        except Exception as exc:
-            log.warning("[persistence] create_storyboard failed (non-blocking): %s", exc)
-            return None, {}
+
+        return await self._run_bounded(_op(), op_name="create_storyboard", default=(None, {}))
 
     async def upsert_clip_generated(
         self,
@@ -223,7 +247,8 @@ class GenerationPersistence:
         """Create or update a Clip row after clip video generation completes."""
         if not storyboard_id:
             return clip_id
-        try:
+
+        async def _op() -> str | None:
             async with self._factory()() as db_sess:
                 clip_row = None
                 if clip_id:
@@ -264,14 +289,12 @@ class GenerationPersistence:
                 persisted_id = clip_row.id
                 await db_sess.commit()
                 return persisted_id
-        except Exception as exc:
-            log.warning(
-                "[persistence] upsert_clip_generated failed sb=%s clip=%s (non-blocking): %s",
-                storyboard_id,
-                clip_no,
-                exc,
-            )
-            return clip_id
+
+        return await self._run_bounded(
+            _op(),
+            op_name=f"upsert_clip_generated(sb={storyboard_id}, clip={clip_no})",
+            default=clip_id,
+        )
 
     async def update_clip_state(
         self,
@@ -289,7 +312,8 @@ class GenerationPersistence:
         """Update Clip fields during human review (lock / dirty / cancel / tail frame)."""
         if not storyboard_id:
             return
-        try:
+
+        async def _op() -> None:
             async with self._factory()() as db_sess:
                 clip_row = None
                 if clip_id:
@@ -319,13 +343,12 @@ class GenerationPersistence:
                     clip_row.kling_prompt = kling_prompt
 
                 await db_sess.commit()
-        except Exception as exc:
-            log.warning(
-                "[persistence] update_clip_state failed sb=%s clip=%s (non-blocking): %s",
-                storyboard_id,
-                clip_no,
-                exc,
-            )
+
+        await self._run_bounded(
+            _op(),
+            op_name=f"update_clip_state(sb={storyboard_id}, clip={clip_no})",
+            default=None,
+        )
 
     async def update_storyboard_anchors(
         self,
@@ -334,7 +357,8 @@ class GenerationPersistence:
     ) -> None:
         if not storyboard_id_or_plan_id or not anchors or (not anchors.characters and not anchors.scenes):
             return
-        try:
+
+        async def _op() -> None:
             async with self._factory()() as db_sess:
                 result = await db_sess.execute(
                     select(Storyboard)
@@ -355,8 +379,8 @@ class GenerationPersistence:
                     return
                 storyboard.anchors = anchors.model_dump(mode="json")
                 await db_sess.commit()
-        except Exception as exc:
-            log.warning("[persistence] update_storyboard_anchors failed (non-blocking): %s", exc)
+
+        await self._run_bounded(_op(), op_name="update_storyboard_anchors", default=None)
 
     async def update_storyboard_status(
         self,
@@ -365,16 +389,17 @@ class GenerationPersistence:
     ) -> None:
         if not storyboard_id:
             return
-        try:
+
+        async def _op() -> None:
             async with self._factory()() as db_sess:
                 storyboard = await db_sess.get(Storyboard, storyboard_id)
                 if storyboard is None:
                     return
                 storyboard.status = status
                 await db_sess.commit()
-        except Exception as exc:
-            log.warning(
-                "[persistence] update_storyboard_status failed sb=%s (non-blocking): %s",
-                storyboard_id,
-                exc,
-            )
+
+        await self._run_bounded(
+            _op(),
+            op_name=f"update_storyboard_status(sb={storyboard_id})",
+            default=None,
+        )

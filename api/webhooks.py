@@ -186,13 +186,16 @@ async def webhook(request: Request, bg: BackgroundTasks):
     except Exception:
         return {"ok": True}
 
-    try:
-        from core.scheduler import runtime_set
+    async def _record_active_chat() -> None:
+        try:
+            from core.scheduler import runtime_set
 
-        await runtime_set("default_chat_id", cid)
-        await runtime_set("last_active_chat_id", cid)
-    except Exception:
-        pass
+            await runtime_set("default_chat_id", cid)
+            await runtime_set("last_active_chat_id", cid)
+        except Exception:
+            pass
+
+    bg.add_task(_record_active_chat)
 
     log.info("[Webhook] text=%s", text[:80])
 
@@ -201,15 +204,14 @@ async def webhook(request: Request, bg: BackgroundTasks):
     if conv_state.get("pending_final_score_session_id"):
         score = parse_score_reply(text)
         if score is not None:
-            await _get_orchestrator().submit_final_score(cid, score)
+            bg.add_task(_get_orchestrator().submit_final_score, cid, score)
             return {"ok": True}
 
     # ── 轻量指令 ──
     if await _handle_light_command(cid, text, bg):
         return {"ok": True}
 
-    # ── 逐段视觉审核回复 ──
-    conv_state = await _state_store.get(cid)
+    # ── 逐段视觉审核回复（复用上方已读取的 conv_state，避免重复查库）──
     if conv_state.get("pending_visual_clip_review"):
         if _sem.locked():
             bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候")
