@@ -1,0 +1,186 @@
+import axios from "axios";
+import client from "./client";
+import type {
+  CreateProjectPayload,
+  ReviewClipPayload,
+  ScoreResponse,
+  UpdateShotPayload,
+  WebOptionsResponse,
+  WebProjectDetail,
+  WebProjectSummary,
+  WebShot,
+} from "@/types/web";
+
+const TOKEN_STORAGE_KEY = "web_workbench_token";
+
+export function getWebToken(): string {
+  try {
+    const stored = typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+    if (stored && stored.trim()) return stored.trim();
+  } catch {
+    // Ignore storage access failures in non-browser/test environments.
+  }
+  return (import.meta.env.VITE_WEB_ACCESS_TOKEN || "").trim();
+}
+
+export function setWebToken(token: string): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const trimmed = token.trim();
+    if (trimmed) localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage access failures.
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getWebToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function backendOrigin(): string {
+  const base = (import.meta.env.VITE_BACKEND_BASE || "").trim();
+  return base.replace(/\/+$/, "");
+}
+
+export function buildAuthorizedAssetUrl(url: string): string {
+  if (!url) return "";
+  const full = url.startsWith("http") ? url : `${backendOrigin()}${url}`;
+  const token = getWebToken();
+  if (!token) return full;
+  const sep = full.includes("?") ? "&" : "?";
+  return `${full}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export function buildEventsStreamUrl(projectId: string, after?: number): string {
+  const params = new URLSearchParams();
+  if (after && after > 0) {
+    params.set("after", String(after));
+  }
+  const token = getWebToken();
+  if (token) {
+    params.set("token", token);
+  }
+  const qs = params.toString();
+  const base = `${backendOrigin()}/api/v1/web/projects/${encodeURIComponent(projectId)}/events`;
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function extractApiError(err: unknown, fallback = "请求失败，请稍后重试"): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { detail?: string; message?: string } | undefined;
+    if (data?.detail) return data.detail;
+    if (data?.message) return data.message;
+    if (err.response?.status === 401) return "未授权：请在右上角配置正确的访问令牌";
+    if (err.response?.status === 409) return "当前有其他任务正在运行，请稍后再试";
+    return err.message || fallback;
+  }
+  if (err instanceof Error) return err.message;
+  return fallback;
+}
+
+export async function fetchWebOptions(): Promise<WebOptionsResponse> {
+  const resp = await client.get<WebOptionsResponse>("/api/v1/web/options", {
+    headers: authHeaders(),
+  });
+  return resp.data;
+}
+
+export async function listProjects(limit = 50): Promise<WebProjectSummary[]> {
+  const resp = await client.get<{ items: WebProjectSummary[] }>("/api/v1/web/projects", {
+    params: { limit },
+    headers: authHeaders(),
+  });
+  return resp.data.items;
+}
+
+export async function createProject(payload: CreateProjectPayload): Promise<WebProjectDetail> {
+  const resp = await client.post<WebProjectDetail>("/api/v1/web/projects", payload, {
+    headers: authHeaders(),
+    timeout: 30_000,
+  });
+  return resp.data;
+}
+
+export async function fetchProject(projectId: string): Promise<WebProjectDetail> {
+  const resp = await client.get<WebProjectDetail>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}`,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function selectProjectPlan(projectId: string, choice: number): Promise<WebProjectDetail> {
+  const resp = await client.post<WebProjectDetail>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/plans/${choice}/select`,
+    {},
+    {
+      headers: authHeaders(),
+      timeout: 120_000,
+    },
+  );
+  return resp.data;
+}
+
+export async function updateProjectShot(
+  projectId: string,
+  index: number,
+  payload: UpdateShotPayload,
+): Promise<{ shot: WebShot; project: WebProjectDetail }> {
+  const resp = await client.patch<{ shot: WebShot; project: WebProjectDetail }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/shots/${index}`,
+    payload,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function startProjectGeneration(
+  projectId: string,
+): Promise<{ project_id: string; status: string }> {
+  const resp = await client.post<{ project_id: string; status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/generate`,
+    {},
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function reviewProjectClip(
+  projectId: string,
+  index: number,
+  payload: ReviewClipPayload,
+): Promise<{ project_id: string; index: number; action: string; status: string }> {
+  const resp = await client.post<{
+    project_id: string;
+    index: number;
+    action: string;
+    status: string;
+  }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/review`,
+    payload,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function resumeProject(
+  projectId: string,
+): Promise<{ project_id: string; status: string; resume_index: number }> {
+  const resp = await client.post<{ project_id: string; status: string; resume_index: number }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/resume`,
+    {},
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function scoreProject(projectId: string, score: number): Promise<ScoreResponse> {
+  const resp = await client.post<ScoreResponse>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/score`,
+    { score },
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
