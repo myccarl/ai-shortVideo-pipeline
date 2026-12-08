@@ -181,8 +181,8 @@ class TestChainsPhase4:
 
 class TestWebhooksPhase4:
     def test_default_style_is_hot_news(self):
-        from api.webhooks import _current_style
-        assert _current_style == "hot_news_commentary"
+        from services.generation.state import DEFAULT_STYLE
+        assert DEFAULT_STYLE == "hot_news_commentary"
 
     def test_vertical_cmd_map_exists(self):
         from api.webhooks import _VERTICAL_CMD_MAP

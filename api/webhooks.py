@@ -16,6 +16,11 @@ from core.guard import content_guard
 from core.parsers import parse_json_array, parse_json_object
 from integrations.feishu import download_file
 from services.generation.notifier import FeishuNotifier, Notifier
+from services.generation.state import (
+    DEFAULT_STYLE,
+    ConversationStateStore,
+    get_state_store,
+)
 from layers.L2_creative.style_engine import get_template, list_template_names, StyleTemplate
 from layers.L2_creative import chains
 from layers.L2_creative.creative_skills import (
@@ -75,10 +80,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhook", tags=["webhook"])
 _sem = asyncio.Semaphore(1)
 _notifier: Notifier = FeishuNotifier()
-
-# 会话级中间状态存储（per chat_id）
-# 保存创意链产出的脚本和评估结果，供「确认」时取用
-_session_store: dict[str, dict] = {}
+_state_store: ConversationStateStore = get_state_store()
 
 HELP_TEXT = """指令说明：
 
@@ -133,11 +135,6 @@ HELP_TEXT = """指令说明：
   计划 / 帮助
 """
 
-# 当前会话使用的风格模板名（后续迁移到数据库/内存）
-_current_style: str = "hot_news_commentary"
-_current_character: str = ""
-_current_skill: str = ""
-
 # 垂类指令→模板映射
 _VERTICAL_CMD_MAP: dict[str, str] = {
     "解说": "hot_news_commentary",
@@ -146,20 +143,6 @@ _VERTICAL_CMD_MAP: dict[str, str] = {
     "奇闻": "curiosity_facts",
     "观点": "social_insight",
 }
-
-
-def _get_style() -> StyleTemplate:
-    return get_template(_current_style)
-
-
-def _save_session(chat_id: str, **kwargs) -> None:
-    if chat_id not in _session_store:
-        _session_store[chat_id] = {}
-    _session_store[chat_id].update(kwargs)
-
-
-def _get_session(chat_id: str) -> dict | None:
-    return _session_store.get(chat_id)
 
 
 def _split_caption_text(text: str, max_chars: int = 15) -> list[str]:
@@ -313,7 +296,7 @@ async def _record_fail_guarded(
 ) -> None:
     """Best-effort P9 fail_records write; never blocks video generation."""
     try:
-        gs_id = session_id or (_get_session(cid) or {}).get("generation_session_id")
+        gs_id = session_id or (await _state_store.get(cid)).get("generation_session_id")
         await record_fail(
             session_id=gs_id,
             stage=stage,
@@ -396,8 +379,8 @@ async def _store_storyboard_anchors_guarded(plan_id: str | None, anchors: StoryA
 
 
 async def _send_final_score_prompt(cid: str, gs_id: str) -> None:
-    """Ask user for a 1-10 final score and keep the pending session id in memory."""
-    _save_session(cid, pending_final_score_session_id=gs_id)
+    """Ask user for a 1-10 final score and persist the pending session id."""
+    await _state_store.save(cid, pending_final_score_session_id=gs_id)
     await _notifier.send_text(
         cid,
         "视频已完成。请给本次效果打 1-10 分（10 最好）："
@@ -535,8 +518,8 @@ async def webhook(request: Request, bg: BackgroundTasks):
     log.info("[Webhook] text=%s", text[:80])
 
     # P9: final score replies have the highest priority after we prompt the user.
-    session = _get_session(cid) or {}
-    pending_score_sid = session.get("pending_final_score_session_id")
+    conv_state = await _state_store.get(cid)
+    pending_score_sid = conv_state.get("pending_final_score_session_id")
     if pending_score_sid:
         score = parse_score_reply(text)
         if score is not None:
@@ -546,8 +529,7 @@ async def webhook(request: Request, bg: BackgroundTasks):
             except Exception as e:
                 log.warning("[端到端] P9 record_final_score 失败: %s", e)
                 await _notifier.send_text(cid, f"评分记录失败：{e}")
-            session.pop("pending_final_score_session_id", None)
-            _save_session(cid, **session)
+            await _state_store.pop_keys(cid, "pending_final_score_session_id")
             return {"ok": True}
 
     # ── 轻量指令 ──
@@ -555,8 +537,8 @@ async def webhook(request: Request, bg: BackgroundTasks):
         return {"ok": True}
 
     # ── 确认（触发端到端视频生成）──
-    session = _get_session(cid)
-    if session and session.get("pending_visual_clip_review"):
+    conv_state = await _state_store.get(cid)
+    if conv_state.get("pending_visual_clip_review"):
         if _sem.locked():
             bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候")
             return {"ok": True}
@@ -611,40 +593,39 @@ async def webhook(request: Request, bg: BackgroundTasks):
 
 
 async def _handle_light_command(cid: str, text: str, bg: BackgroundTasks) -> bool:
-    global _current_style, _current_character, _current_skill
-
     if text in ("帮助", "help", "?", "？"):
         bg.add_task(_notifier.send_text, cid, HELP_TEXT)
         return True
 
     if text in ("Skill", "skill", "技能"):
-        session = _get_session(cid) or {}
-        active_skill = session.get("current_skill", _current_skill)
+        state = await _state_store.get(cid)
+        active_skill = state.skill_id
         bg.add_task(_notifier.send_text, cid, format_creative_skills_for_feishu(active_skill))
         return True
 
     if text.startswith(("Skill ", "skill ", "技能 ")):
+        state = await _state_store.get(cid)
         name = text.split(None, 1)[1].strip()
         skill = get_creative_skill(name)
         if not skill:
             bg.add_task(
                 _notifier.send_text,
                 cid,
-                f"Skill「{name}」不存在。\n\n{format_creative_skills_for_feishu(_current_skill)}",
+                f"Skill「{name}」不存在。\n\n{format_creative_skills_for_feishu(state.skill_id)}",
             )
             return True
 
-        _current_skill = skill.id
+        next_style = state.style_name
         try:
             get_template(skill.default_prompt_style)
-            _current_style = skill.default_prompt_style
+            next_style = skill.default_prompt_style
         except KeyError as exc:
             log.warning("[creative_skills] default style missing for %s: %s", skill.id, exc)
 
-        _save_session(
+        await _state_store.save(
             cid,
-            current_skill=skill.id,
-            style_name=_current_style,
+            skill_id=skill.id,
+            style_name=next_style,
             skill_intensity=skill.default_intensity,
             skill_shot_template_key=skill.shot_template_key,
             skill_prompt_director_config_key=skill.prompt_director_config_key,
@@ -662,11 +643,13 @@ async def _handle_light_command(cid: str, text: str, bg: BackgroundTasks) -> boo
         return True
 
     if text == "风格":
+        state = await _state_store.get(cid)
+        active_style = state.style_name
         names = list_template_names()
         msg = f"可用风格模板：\n" + "\n".join(
-            f"  {'> ' if n == _current_style else '  '}{n}" for n in names
+            f"  {'> ' if n == active_style else '  '}{n}" for n in names
         )
-        msg += f"\n\n当前：{_current_style}\n切换：发「风格 <模板名>」"
+        msg += f"\n\n当前：{active_style}\n切换：发「风格 <模板名>」"
         bg.add_task(_notifier.send_text, cid, msg)
         return True
 
@@ -674,7 +657,7 @@ async def _handle_light_command(cid: str, text: str, bg: BackgroundTasks) -> boo
         name = text.split(None, 1)[1].strip()
         try:
             get_template(name)
-            _current_style = name
+            await _state_store.save(cid, style_name=name)
             bg.add_task(_notifier.send_text, cid, f"风格已切换为：{name}")
         except KeyError as e:
             bg.add_task(_notifier.send_text, cid, str(e))
@@ -682,14 +665,16 @@ async def _handle_light_command(cid: str, text: str, bg: BackgroundTasks) -> boo
 
     # ── Phase 3.5: 角色 IP 指令 ──
     if text == "角色":
+        state = await _state_store.get(cid)
+        active_char = state.character_key
         chars = list_characters()
         if not chars:
             bg.add_task(_notifier.send_text, cid, "暂无可用角色，请检查 config/characters.yaml")
         else:
-            active = _current_character or "(自动选择)"
+            active = active_char or "(自动选择)"
             lines = [f"可用角色 IP（当前：{active}）：\n"]
             for c in chars:
-                marker = "> " if c.key == _current_character or c.display_name == _current_character else "  "
+                marker = "> " if c.key == active_char or c.display_name == active_char else "  "
                 ref_status = "有参考图" if c.best_ref_path() else "待生成参考图"
                 lines.append(f"  {marker}{c.display_name}（{c.key}）— {ref_status}")
                 lines.append(f"      {c.description[:40]}...")
@@ -701,7 +686,7 @@ async def _handle_light_command(cid: str, text: str, bg: BackgroundTasks) -> boo
         name = text.split(None, 1)[1].strip()
         char = get_character(name)
         if char:
-            _current_character = char.key
+            await _state_store.save(cid, character_key=char.key)
             ref_info = f"（参考图：{'已就绪' if char.best_ref_path() else '待生成'}）"
             bg.add_task(_notifier.send_text, cid, f"角色已切换为：{char.display_name} {ref_info}")
         else:
@@ -789,7 +774,7 @@ async def _handle_trending(cid: str, force_refresh: bool = False) -> None:
                 await session.commit()
             msg, topic_list = await format_trending_for_feishu(session)
             if topic_list:
-                _save_session(cid, trending_topics=topic_list)
+                await _state_store.save(cid, trending_topics=topic_list)
             await _notifier.send_text(cid, msg)
     except Exception as e:
         log.error("[trending] %s", e, exc_info=True)
@@ -806,7 +791,7 @@ async def _handle_recommend(cid: str) -> None:
         async with get_session_factory()() as session:
             recs = await analyze_and_recommend(session, limit=5)
             if recs:
-                _save_session(cid, recommendations=recs)
+                await _state_store.save(cid, recommendations=recs)
             msg = format_recommendations(recs)
             await _notifier.send_text(cid, msg)
     except Exception as e:
@@ -816,7 +801,8 @@ async def _handle_recommend(cid: str) -> None:
 
 async def _handle_topic_select(cid: str, choice: int) -> None:
     """User replied with a number after seeing trending or recommendations."""
-    session_data = _get_session(cid)
+    state = await _state_store.get(cid)
+    session_data = state.payload
     if not session_data:
         await _notifier.send_text(cid, "没有可选的列表，请先发「热搜」或「热门」。")
         return
@@ -852,7 +838,8 @@ async def _notify_video_ready(cid: str) -> None:
     """Push a Feishu message with the video details for manual publishing."""
     from layers.L6_distribution.publisher import build_publish_card
 
-    session_data = _get_session(cid)
+    state = await _state_store.get(cid)
+    session_data = state.payload
     if not session_data or "last_video_path" not in session_data:
         return
 
@@ -1147,9 +1134,9 @@ async def _handle_memory_approve(cid: str, proposal_id: str) -> None:
 
 
 async def _dispatch_chain(cid: str, text: str) -> None:
-    session = _get_session(cid) or {}
-    active_skill = session.get("current_skill", _current_skill)
-    style_name = session.get("style_name", _current_style)
+    state = await _state_store.get(cid)
+    active_skill = state.skill_id
+    style_name = state.style_name
     style = get_template(style_name)
 
     # ── 垂类快捷指令（解说/科普/故事/奇闻/观点）──
@@ -1198,7 +1185,7 @@ async def _run_creative(cid: str, theme: str, style: StyleTemplate) -> None:
     msg, cost = chains.format_evaluation(evaluation)
     await _notifier.send_text(cid, msg)
 
-    _save_session(cid, scripts=review, evaluation=evaluation, style_name=_current_style, current_theme=theme, source="creative")
+    await _state_store.save(cid, scripts=review, evaluation=evaluation, style_name=style.name, current_theme=theme, source="creative")
 
 
 async def _run_reference(cid: str, ref_input: str, style: StyleTemplate) -> None:
@@ -1215,7 +1202,7 @@ async def _run_reference(cid: str, ref_input: str, style: StyleTemplate) -> None
     msg, cost = chains.format_evaluation(evaluation)
     await _notifier.send_text(cid, msg)
 
-    _save_session(cid, scripts=scripts, evaluation=evaluation, style_name=_current_style, current_theme=ref_input, source="reference")
+    await _state_store.save(cid, scripts=scripts, evaluation=evaluation, style_name=style.name, current_theme=ref_input, source="reference")
 
 
 async def _run_baogai(cid: str, source: str, style: StyleTemplate) -> None:
@@ -1232,7 +1219,7 @@ async def _run_baogai(cid: str, source: str, style: StyleTemplate) -> None:
     msg, cost = chains.format_evaluation(evaluation)
     await _notifier.send_text(cid, msg)
 
-    _save_session(cid, scripts=scripts, evaluation=evaluation, style_name=_current_style, current_theme=source, source="baogai")
+    await _state_store.save(cid, scripts=scripts, evaluation=evaluation, style_name=style.name, current_theme=source, source="baogai")
 
 
 async def _run_vertical(cid: str, theme: str, style: StyleTemplate, vertical_key: str) -> None:
@@ -1252,7 +1239,7 @@ async def _run_vertical(cid: str, theme: str, style: StyleTemplate, vertical_key
     msg, cost = chains.format_evaluation(evaluation)
     await _notifier.send_text(cid, msg)
 
-    _save_session(cid, scripts=review, evaluation=evaluation, style_name=style.name, current_theme=theme, source=vertical_key)
+    await _state_store.save(cid, scripts=review, evaluation=evaluation, style_name=style.name, current_theme=theme, source=vertical_key)
 
 
 async def run_auto_video_job(
@@ -1268,12 +1255,13 @@ async def run_auto_video_job(
         await _notifier.send_text(chat_id, f"自动任务启动（{source}）：{theme}")
         await _run_vertical(chat_id, theme, style, style_name)
         await _handle_confirm(chat_id, f"确认 {choice_idx}")
+    state = await _state_store.get(chat_id)
     return {
         "theme": theme,
         "style_name": style_name,
         "choice_idx": choice_idx,
         "source": source,
-        "last_video_id": (_get_session(chat_id) or {}).get("last_video_id", ""),
+        "last_video_id": state.get("last_video_id", ""),
     }
 
 
@@ -1291,11 +1279,12 @@ async def _run_rewrite(cid: str, source: str, style: StyleTemplate) -> None:
     msg, cost = chains.format_evaluation(evaluation)
     await _notifier.send_text(cid, msg)
 
-    _save_session(cid, scripts=scripts, evaluation=evaluation, style_name=_current_style, current_theme=source, source="rewrite")
+    await _state_store.save(cid, scripts=scripts, evaluation=evaluation, style_name=style.name, current_theme=source, source="rewrite")
 
 
 async def _handle_confirm(cid: str, text: str) -> None:
-    session = _get_session(cid)
+    state = await _state_store.get(cid)
+    session = state.payload
     if not session or "evaluation" not in session:
         await _notifier.send_text(cid, "没有待确认的方案。请先发「解说 <话题>」或「任务 <主题>」生成解说稿。")
         return
@@ -1319,8 +1308,9 @@ async def _handle_confirm(cid: str, text: str) -> None:
         return
 
     plan = plans[choice_idx - 1]
-    style_name = session.get("style_name", _current_style)
-    current_skill = session.get("current_skill", _current_skill)
+    style_name = state.style_name
+    current_skill = state.skill_id
+    character_key = state.character_key
     source_name = session.get("source", "manual")
     style = get_template(style_name)
     scripts_text = session.get("scripts", "")
@@ -1333,7 +1323,7 @@ async def _handle_confirm(cid: str, text: str) -> None:
             skill_id=current_skill or None,
             theme=str(current_theme or ""),
         )
-        _save_session(cid, generation_session_id=gs_id)
+        await _state_store.save(cid, generation_session_id=gs_id)
         log.info("[端到端] 创建 generation_session sid=%s", gs_id)
     except Exception as exc:
         log.warning("[端到端] generation_session 创建失败（不阻断）: %s", exc)
@@ -1343,8 +1333,8 @@ async def _handle_confirm(cid: str, text: str) -> None:
     # ══════════════════════════════════════════
     character = None
     character_ref_path = None
-    if _current_character:
-        character = get_character(_current_character)
+    if character_key:
+        character = get_character(character_key)
     if not character:
         character = resolve_operator_to_character(operator, style_name)
     if character:
@@ -1631,7 +1621,7 @@ def _remember_visual_review_action(style_name: str, action: str, note: str) -> N
 async def _finalize_after_visual_clips(cid: str, review: dict) -> None:
     choice_idx = int(review.get("choice_idx", 1))
     operator = review.get("operator", "解说")
-    style_name = review.get("style_name", _current_style)
+    style_name = review.get("style_name", DEFAULT_STYLE)
     source_name = review.get("source_name", "manual")
     current_theme = review.get("current_theme", operator)
     scripts_text = review.get("scripts_text", "")
@@ -1904,10 +1894,8 @@ async def _finalize_after_visual_clips(cid: str, review: dict) -> None:
         summary_parts.append("已生成封面")
     await _notifier.send_text(cid, "。".join(summary_parts) + "。")
 
-    session = _get_session(cid) or {}
-    session.pop("pending_visual_clip_review", None)
-    session.pop("pending_visual_review", None)
-    _save_session(
+    await _state_store.pop_keys(cid, "pending_visual_clip_review", "pending_visual_review")
+    await _state_store.save(
         cid,
         last_video_path=final_output,
         last_title=title,
@@ -1918,7 +1906,7 @@ async def _finalize_after_visual_clips(cid: str, review: dict) -> None:
     )
     await _notify_video_ready(cid)
     try:
-        gs_id = (_get_session(cid) or {}).get("generation_session_id") or review.get("generation_session_id")
+        gs_id = (await _state_store.get(cid)).get("generation_session_id") or review.get("generation_session_id")
         if gs_id:
             await _gs_update(gs_id, status="completed")
             await _gs_emit(gs_id, stage="final", decision="completed")
@@ -1928,7 +1916,7 @@ async def _finalize_after_visual_clips(cid: str, review: dict) -> None:
 
 
 async def _start_or_resume_visual_clip_review(cid: str, review: dict, *, start_index: int) -> None:
-    style_name = review.get("style_name", _current_style)
+    style_name = review.get("style_name", DEFAULT_STYLE)
     style = get_template(style_name)
     output_dir = review["output_dir"]
     enriched_clips = review["enriched_clips"]
@@ -1965,7 +1953,7 @@ async def _start_or_resume_visual_clip_review(cid: str, review: dict, *, start_i
             clip_paths=clip_paths,
             prev_tail_frame=prev_tail_frame,
         )
-        _save_session(cid, pending_visual_clip_review=review)
+        await _state_store.save(cid, pending_visual_clip_review=review)
         clip_narration = (clip.get("narration_segment") or "").strip()
         narration_chars = len(clip_narration)
         est_audio_sec = estimate_narration_audio_sec(clip_narration)
@@ -2003,7 +1991,8 @@ async def _start_or_resume_visual_clip_review(cid: str, review: dict, *, start_i
 
 
 async def _handle_visual_clip_review(cid: str, text: str) -> bool:
-    session = _get_session(cid)
+    state = await _state_store.get(cid)
+    session = state.payload
     if not session or not session.get("pending_visual_clip_review"):
         return False
     review_cmd: ReviewCommand = parse_review_command(text)
@@ -2013,7 +2002,7 @@ async def _handle_visual_clip_review(cid: str, text: str) -> bool:
     note = review_cmd.raw_note
 
     review = session["pending_visual_clip_review"]
-    style_name = review.get("style_name", _current_style)
+    style_name = review.get("style_name", state.style_name)
     current_index = int(review.get("current_index", 0))
     enriched_clips = review["enriched_clips"]
     current_clip = enriched_clips[current_index]
@@ -2044,8 +2033,7 @@ async def _handle_visual_clip_review(cid: str, text: str) -> bool:
                 await _gs_update(gs_id, status="cancelled")
         except Exception as exc:
             log.warning("[端到端] P8 mark session cancelled 失败（不阻断）: %s", exc)
-        session.pop("pending_visual_clip_review", None)
-        session.pop("pending_visual_review", None)
+        await _state_store.pop_keys(cid, "pending_visual_clip_review", "pending_visual_review")
         await _notifier.send_text(cid, "已取消这条视频的后续生成，并记录你的操作偏好。")
         return True
 
@@ -2074,7 +2062,7 @@ async def _handle_visual_clip_review(cid: str, text: str) -> bool:
             await _finalize_after_visual_clips(cid, review)
         except Exception as exc:
             try:
-                gs_id = (_get_session(cid) or {}).get("generation_session_id") or review.get("generation_session_id")
+                gs_id = (await _state_store.get(cid)).get("generation_session_id") or review.get("generation_session_id")
                 if gs_id:
                     await _gs_update(gs_id, status="failed")
                     await _gs_emit(gs_id, stage="final", decision="failed", comment=str(exc)[:500])
@@ -2161,8 +2149,8 @@ async def _run_rewrite_vlm(cid: str, source: str, style: StyleTemplate) -> None:
                 raise RuntimeError("评估链未返回可用方案")
             msg, _ = chains.format_evaluation(evaluation)
             await _notifier.send_text(cid, msg)
-            _save_session(cid, scripts=scripts, evaluation=evaluation,
-                          style_name=_current_style, current_theme=source, source="rewrite_text")
+            await _state_store.save(cid, scripts=scripts, evaluation=evaluation,
+                          style_name=style.name, current_theme=source, source="rewrite_text")
             return
 
         # VLM 改编路径：视觉 + 音频并行分析，再改写，结果存进 session
@@ -2188,10 +2176,11 @@ async def _run_rewrite_vlm(cid: str, source: str, style: StyleTemplate) -> None:
             f"开始改写...",
         )
 
+        state = await _state_store.get(cid)
         char_name = ""
-        if _current_character:
-            _c = get_character(_current_character)
-            char_name = _c.display_name if _c else _current_character
+        if state.character_key:
+            _c = get_character(state.character_key)
+            char_name = _c.display_name if _c else state.character_key
 
         scripts = await chains.lobster_rewrite_vlm(
             source_text=source if not is_url else f"视频链接：{source}",
@@ -2210,8 +2199,8 @@ async def _run_rewrite_vlm(cid: str, source: str, style: StyleTemplate) -> None:
             raise RuntimeError("评估链未返回可用方案")
         msg, _ = chains.format_evaluation(evaluation)
         await _notifier.send_text(cid, msg)
-        _save_session(cid, scripts=scripts, evaluation=evaluation,
-                      style_name=_current_style, current_theme=source, source="rewrite_vlm")
+        await _state_store.save(cid, scripts=scripts, evaluation=evaluation,
+                      style_name=style.name, current_theme=source, source="rewrite_vlm")
 
     finally:
         if tmp_dir:
@@ -2230,7 +2219,8 @@ async def _run_rewrite_vlm_from_feishu(cid: str, msg_id: str, file_key: str, msg
         await _notifier.send_text(cid, "收到视频，正在下载并分析（多帧 VLM）...")
         await download_file(msg_id, file_key, save_path, resource_type=resource_type)
 
-        style = _get_style()
+        state = await _state_store.get(cid)
+        style = get_template(state.style_name)
         await _notifier.send_text(cid, "正在用 GLM-4V 分析视频画面（6 帧） + librosa/Whisper 分析 BGM...")
         understanding, audio = await asyncio.gather(
             chains.analyze_video_with_vlm(save_path, num_frames=6),
@@ -2254,9 +2244,9 @@ async def _run_rewrite_vlm_from_feishu(cid: str, msg_id: str, file_key: str, msg
         )
 
         char_name = ""
-        if _current_character:
-            _c = get_character(_current_character)
-            char_name = _c.display_name if _c else _current_character
+        if state.character_key:
+            _c = get_character(state.character_key)
+            char_name = _c.display_name if _c else state.character_key
 
         scripts = await chains.lobster_rewrite_vlm(
             source_text="（飞书上传视频）",
@@ -2275,8 +2265,8 @@ async def _run_rewrite_vlm_from_feishu(cid: str, msg_id: str, file_key: str, msg
             raise RuntimeError("评估链未返回可用方案")
         msg, _ = chains.format_evaluation(evaluation)
         await _notifier.send_text(cid, msg)
-        _save_session(cid, scripts=scripts, evaluation=evaluation,
-                      style_name=_current_style, current_theme="飞书视频", source="rewrite_vlm")
+        await _state_store.save(cid, scripts=scripts, evaluation=evaluation,
+                      style_name=style.name, current_theme="飞书视频", source="rewrite_vlm")
     finally:
         import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)

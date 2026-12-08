@@ -539,3 +539,17 @@ class FailRecord(Base):
     suggestion: Mapped[str] = mapped_column(Text, default="")
     event_metadata: Mapped[Optional[dict]] = mapped_column("metadata", JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConversationState(Base):
+    """Per-conversation persistent generation state (replaces in-memory session/globals)."""
+
+    __tablename__ = "conversation_states"
+
+    conversation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    style_name: Mapped[str] = mapped_column(String(64), default="hot_news_commentary")
+    character_key: Mapped[str] = mapped_column(String(64), default="")
+    skill_id: Mapped[str] = mapped_column(String(64), default="")
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
