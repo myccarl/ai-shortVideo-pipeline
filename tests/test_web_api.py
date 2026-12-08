@@ -1,0 +1,642 @@
+"""Backend integration tests for Round W Web Workbench REST/SSE/Asset API."""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import BigInteger, create_engine, event, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import api.web_api as web_api
+import db.connection as db_connection
+import layers.L2_creative.generation_session as gen_session_mod
+import layers.L2_creative.rating_service as rating_service_mod
+import layers.L3_visual.regenerate as regen_mod
+import services.generation.state as state_mod
+import services.generation.web_notifier as web_notifier_mod
+from config.settings import get_settings
+from db.models import Base, WebAsset, WebProject, WebProjectEvent
+from services.generation.fakes import install_fake_pipeline, uninstall_fake_pipeline
+from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
+from services.generation.state import ConversationStateStore
+from services.generation.web_notifier import (
+    InProcessEventBroadcaster,
+    append_project_event,
+    mark_interrupted_projects,
+    register_project_asset,
+    update_project_fields,
+)
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kwargs):
+    return "JSON"
+
+
+@compiles(BigInteger, "sqlite")
+def _compile_bigint_sqlite(_type, _compiler, **_kwargs):
+    return "INTEGER"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, _compiler, **_kwargs):
+    return "JSON"
+
+
+def _build_sqlite_session_factory():
+    engine = create_engine(
+        "sqlite://",
+        future=True,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    sync_factory = sessionmaker(engine, expire_on_commit=False)
+
+    class _AsyncSessionWrapper:
+        def __init__(self):
+            self._session = sync_factory()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            self._session.close()
+            return False
+
+        async def execute(self, statement):
+            return self._session.execute(statement)
+
+        async def get(self, entity, ident):
+            return self._session.get(entity, ident)
+
+        async def commit(self):
+            self._session.commit()
+
+        async def rollback(self):
+            self._session.rollback()
+
+        async def refresh(self, obj):
+            self._session.refresh(obj)
+
+        async def flush(self):
+            self._session.flush()
+
+        def add(self, obj):
+            self._session.add(obj)
+
+        async def delete(self, obj):
+            self._session.delete(obj)
+
+    class _Factory:
+        bind = engine
+
+        def __call__(self):
+            return _AsyncSessionWrapper()
+
+    return _Factory(), engine
+
+
+async def _collect_asgi_sse(
+    app: FastAPI,
+    path: str,
+    *,
+    query_string: str = "",
+    headers: dict[str, str] | None = None,
+    count: int = 1,
+    on_start: Callable[[], Awaitable[None]] | None = None,
+    timeout_sec: float = 5.0,
+) -> tuple[int, dict[str, str], list[dict[str, Any]]]:
+    """Drive FastAPI's ASGI interface directly so infinite SSE streams don't buffer forever."""
+    status_code = 0
+    resp_headers: dict[str, str] = {}
+    events: list[dict[str, Any]] = []
+    disconnected = asyncio.Event()
+    buf = ""
+    on_start_task: asyncio.Task | None = None
+
+    raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
+    ]
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": query_string.encode("utf-8"),
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]):
+        nonlocal status_code, resp_headers, buf, on_start_task
+        mtype = message["type"]
+        if mtype == "http.response.start":
+            status_code = int(message["status"])
+            resp_headers = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in message.get("headers", [])
+            }
+            if status_code == 200 and on_start is not None:
+                on_start_task = asyncio.create_task(on_start())
+        elif mtype == "http.response.body":
+            chunk = message.get("body", b"").decode("utf-8", errors="replace")
+            if chunk:
+                buf += chunk
+                while "\n\n" in buf:
+                    block, buf = buf.split("\n\n", 1)
+                    for line in block.splitlines():
+                        if line.startswith("data: "):
+                            events.append(json.loads(line[6:]))
+                            if len(events) >= count:
+                                disconnected.set()
+            if not message.get("more_body", False):
+                disconnected.set()
+
+    app_task = asyncio.create_task(app(scope, receive, send))
+    try:
+        await asyncio.wait_for(disconnected.wait(), timeout=timeout_sec)
+        # Allow response generator to observe disconnect or cancel cleanly
+        await asyncio.sleep(0.02)
+    finally:
+        disconnected.set()
+        if on_start_task is not None:
+            on_start_task.cancel()
+            try:
+                await on_start_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if not app_task.done():
+            app_task.cancel()
+            try:
+                await app_task
+            except asyncio.CancelledError:
+                pass
+        else:
+            await app_task
+
+    return status_code, resp_headers, events
+
+
+@pytest_asyncio.fixture
+async def web_env(monkeypatch, tmp_path: Path):
+    """Isolated FastAPI app + in-memory SQLite DB + temp output_dir + fake pipeline."""
+    sf, engine = _build_sqlite_session_factory()
+    store = ConversationStateStore(session_factory=sf)
+    broadcaster = InProcessEventBroadcaster()
+
+    monkeypatch.setattr(db_connection, "get_session_factory", lambda: sf)
+    monkeypatch.setattr(gen_session_mod, "get_session_factory", lambda: sf)
+    monkeypatch.setattr(rating_service_mod, "get_session_factory", lambda: sf)
+    monkeypatch.setattr(regen_mod, "get_session_factory", lambda: sf)
+    monkeypatch.setattr(state_mod, "_default_store", store)
+    monkeypatch.setattr(web_api, "_get_state_store", lambda: store)
+    monkeypatch.setattr(web_notifier_mod, "_default_broadcaster", broadcaster)
+    monkeypatch.setattr(web_api, "get_event_broadcaster", lambda: broadcaster)
+    monkeypatch.delenv("WEB_ACCESS_TOKEN", raising=False)
+
+    settings = get_settings()
+    orig_output_dir = settings.output_dir
+    settings.output_dir = tmp_path
+
+    install_fake_pipeline(force=True)
+
+    app = FastAPI()
+    app.include_router(web_api.router)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield {
+            "app": app,
+            "client": client,
+            "session_factory": sf,
+            "store": store,
+            "broadcaster": broadcaster,
+            "output_dir": tmp_path,
+        }
+
+    uninstall_fake_pipeline()
+    settings.output_dir = orig_output_dir
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_web_full_e2e_flow(web_env):
+    """Cover full workflow: options -> create -> select -> edit shot -> generate -> regenerate -> continue x2 -> assets Range -> score."""
+    client: httpx.AsyncClient = web_env["client"]
+    output_dir: Path = web_env["output_dir"]
+
+    # 1. GET /options
+    resp = await client.get("/api/v1/web/options")
+    assert resp.status_code == 200
+    opts = resp.json()
+    assert len(opts["styles"]) > 0
+    assert len(opts["modes"]) >= 5
+    assert "characters" in opts and "skills" in opts
+
+    # 2. POST /projects -> background script completes -> status == planned
+    resp = await client.post(
+        "/api/v1/web/projects",
+        json={"theme": "为什么越自律的人越容易焦虑", "mode": "vertical"},
+    )
+    assert resp.status_code == 201
+    proj_id = resp.json()["id"]
+
+    # Check list & detail
+    list_resp = await client.get("/api/v1/web/projects")
+    assert list_resp.status_code == 200
+    assert any(item["id"] == proj_id for item in list_resp.json()["items"])
+
+    detail_resp = await client.get(f"/api/v1/web/projects/{proj_id}")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["status"] == "planned"
+    assert len(detail["plans"]) >= 2
+
+    # 3. Select plan 1 -> storyboard_ready
+    sel_resp = await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    assert sel_resp.status_code == 200
+    detail = sel_resp.json()
+    assert detail["status"] == "storyboard_ready"
+    assert detail["storyboard_id"]
+    assert len(detail["shots"]) == 2
+
+    # 4. Edit shot 0: P2 char limit (> 40 chars on 5s shot) rejected with 400
+    bad_edit = await client.patch(
+        f"/api/v1/web/projects/{proj_id}/shots/0",
+        json={
+            "narration": "这是一段故意超过四十个字的口播测试文本用来验证五秒镜头字数上限拦截是否生效哈哈哈哈哈哈",
+            "duration_sec": 5,
+        },
+    )
+    assert bad_edit.status_code == 400
+
+    # Valid edit persists
+    new_narration = "你有没有发现，越自律越容易陷入内耗？"
+    ok_edit = await client.patch(
+        f"/api/v1/web/projects/{proj_id}/shots/0",
+        json={"narration": new_narration, "visual_prompt": "深夜书桌特写，台灯暖光", "duration_sec": 5},
+    )
+    assert ok_edit.status_code == 200
+    assert ok_edit.json()["project"]["shots"][0]["narration_segment"] == new_narration
+
+    # 5. Start generation (202) -> clip 0 ready for review
+    gen_resp = await client.post(f"/api/v1/web/projects/{proj_id}/generate")
+    assert gen_resp.status_code == 202
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 0
+    assert detail["shots"][0]["preview_asset_id"]
+
+    # 6. Regenerate clip 0 with hint
+    regen_resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "regenerate", "note": "镜头推进更柔和", "hints": ["动作太僵硬"]},
+    )
+    assert regen_resp.status_code == 202
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 0
+    assert detail["shots"][0]["regen_count"] >= 1
+
+    # 7. Continue clip 0 -> generates clip 1 -> reviewing clip 1
+    c0_resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "continue"},
+    )
+    assert c0_resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 1
+
+    # 8. Continue clip 1 -> post-production -> completed
+    c1_resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/1/review",
+        json={"action": "continue"},
+    )
+    assert c1_resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    assert detail["final_video"] is not None
+    final_asset_id = detail["final_video"]["asset_id"]
+    cover_asset_id = detail["final_video"]["cover_asset_id"]
+    assert final_asset_id
+    assert cover_asset_id
+
+    # No server filesystem path should leak in API responses
+    serialized_detail = json.dumps(detail, ensure_ascii=False)
+    assert str(output_dir) not in serialized_detail
+
+    # 9. Asset serving: full 200, HTTP Range 206, and download=1 header
+    full_vid = await client.get(f"/api/v1/web/assets/{final_asset_id}")
+    assert full_vid.status_code == 200
+    assert full_vid.headers.get("accept-ranges") == "bytes"
+    total_bytes = len(full_vid.content)
+    assert total_bytes > 1000
+
+    range_vid = await client.get(
+        f"/api/v1/web/assets/{final_asset_id}",
+        headers={"Range": "bytes=0-99"},
+    )
+    assert range_vid.status_code == 206
+    assert range_vid.headers.get("content-range") == f"bytes 0-99/{total_bytes}"
+    assert len(range_vid.content) == 100
+    assert range_vid.content == full_vid.content[:100]
+
+    dl_vid = await client.get(f"/api/v1/web/assets/{final_asset_id}?download=1")
+    assert dl_vid.status_code == 200
+    assert "attachment;" in (dl_vid.headers.get("content-disposition") or "")
+
+    # 10. Score final video (1-10)
+    score_resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/score",
+        json={"score": 8},
+    )
+    assert score_resp.status_code == 200
+    score_data = score_resp.json()
+    assert score_data["score"] == 8
+    assert score_data["project_id"] == proj_id
+
+
+@pytest.mark.asyncio
+async def test_sse_replay_after_disconnect_and_last_event_id(web_env):
+    """SSE endpoint replays missed events via ?after= and Last-Event-ID in order with no duplicates."""
+    app: FastAPI = web_env["app"]
+    sf = web_env["session_factory"]
+
+    proj_id = f"proj-{uuid.uuid4().hex[:8]}"
+    async with sf() as db_sess:
+        db_sess.add(
+            WebProject(
+                id=proj_id,
+                title="SSE测试项目",
+                theme="SSE测试主题",
+                mode="vertical",
+                status="planned",
+                conversation_id=f"web:{proj_id}",
+            )
+        )
+        await db_sess.commit()
+
+    ev1 = await append_project_event(proj_id, "text", {"text": "事件一"})
+    ev2 = await append_project_event(proj_id, "text", {"text": "事件二"})
+    ev3 = await append_project_event(proj_id, "progress", {"step": "clip", "done": 1, "total": 2})
+
+    async def _push_live():
+        await asyncio.sleep(0.05)
+        await append_project_event(proj_id, "text", {"text": "实时事件四"})
+
+    # Replay via ?after=ev1.id + receive 1 live event
+    status, hdrs, got_after = await _collect_asgi_sse(
+        app,
+        f"/api/v1/web/projects/{proj_id}/events",
+        query_string=f"after={ev1['id']}",
+        count=3,
+        on_start=_push_live,
+    )
+    assert status == 200
+    assert "text/event-stream" in hdrs.get("content-type", "")
+    ids_after = [e["id"] for e in got_after]
+    assert ids_after[0] == ev2["id"]
+    assert ids_after[1] == ev3["id"]
+    assert got_after[2]["payload"]["text"] == "实时事件四"
+    assert len(set(ids_after)) == len(ids_after)
+
+    # Replay via Last-Event-ID header
+    status2, _, got_header = await _collect_asgi_sse(
+        app,
+        f"/api/v1/web/projects/{proj_id}/events",
+        headers={"Last-Event-ID": str(ev2["id"])},
+        count=2,
+    )
+    assert status2 == 200
+    assert [e["id"] for e in got_header] == [ev3["id"], ids_after[2]]
+
+
+@pytest.mark.asyncio
+async def test_web_auth_and_asset_path_traversal(web_env, monkeypatch):
+    """When WEB_ACCESS_TOKEN is set, endpoints require Bearer (or ?token= for SSE/assets), and path traversal is blocked."""
+    app: FastAPI = web_env["app"]
+    client: httpx.AsyncClient = web_env["client"]
+    sf = web_env["session_factory"]
+    output_dir: Path = web_env["output_dir"]
+
+    token = "roundw-secret-token-123"
+    monkeypatch.setenv("WEB_ACCESS_TOKEN", token)
+    auth_headers = {"Authorization": f"Bearer {token}"}
+
+    # Options requires Bearer
+    assert (await client.get("/api/v1/web/options")).status_code == 401
+    assert (
+        await client.get("/api/v1/web/options", headers={"Authorization": "Bearer wrong"})
+    ).status_code == 401
+    assert (await client.get("/api/v1/web/options", headers=auth_headers)).status_code == 200
+
+    # Create project + real file inside output_dir
+    proj_id = f"proj-{uuid.uuid4().hex[:8]}"
+    sample_file = output_dir / "job_auth" / "sample.jpg"
+    sample_file.parent.mkdir(parents=True, exist_ok=True)
+    sample_file.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-data")
+
+    async with sf() as db_sess:
+        db_sess.add(
+            WebProject(
+                id=proj_id,
+                title="鉴权测试",
+                theme="鉴权测试",
+                mode="vertical",
+                status="completed",
+                conversation_id=f"web:{proj_id}",
+            )
+        )
+        await db_sess.commit()
+
+    asset = await register_project_asset(proj_id, str(sample_file), title="sample.jpg", kind="image")
+    assert asset is not None
+
+    # Asset endpoint rejects missing token, accepts ?token= and Bearer
+    assert (await client.get(f"/api/v1/web/assets/{asset.id}")).status_code == 401
+    assert (await client.get(f"/api/v1/web/assets/{asset.id}?token=wrong")).status_code == 401
+    ok_q = await client.get(f"/api/v1/web/assets/{asset.id}?token={token}")
+    assert ok_q.status_code == 200
+    assert ok_q.content == b"\xff\xd8\xff\xe0fake-jpeg-data"
+
+    # SSE endpoint rejects missing token, accepts ?token=
+    status_unauth, _, _ = await _collect_asgi_sse(
+        app, f"/api/v1/web/projects/{proj_id}/events", count=1
+    )
+    assert status_unauth == 401
+
+    await append_project_event(proj_id, "text", {"text": "鉴权SSE消息"})
+    status_ok, _, evs_ok = await _collect_asgi_sse(
+        app,
+        f"/api/v1/web/projects/{proj_id}/events",
+        query_string=f"token={token}",
+        count=1,
+    )
+    assert status_ok == 200
+    assert evs_ok[0]["payload"]["text"] == "鉴权SSE消息"
+
+    # Path traversal in URL asset_id is rejected
+    assert (
+        await client.get("/api/v1/web/assets/..%2Fetc%2Fpasswd", headers=auth_headers)
+    ).status_code == 400
+    assert (
+        await client.get("/api/v1/web/assets/nested/file.mp4", headers=auth_headers)
+    ).status_code == 400
+
+    # Tampered DB rel_path escaping output_dir is rejected with 403
+    evil_id = f"evil-{uuid.uuid4().hex[:8]}"
+    async with sf() as db_sess:
+        db_sess.add(
+            WebAsset(
+                id=evil_id,
+                project_id=proj_id,
+                kind="file",
+                title="passwd",
+                rel_path="../../etc/passwd",
+                mime_type="text/plain",
+            )
+        )
+        await db_sess.commit()
+
+    evil_resp = await client.get(f"/api/v1/web/assets/{evil_id}", headers=auth_headers)
+    assert evil_resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_shared_concurrency_gate_returns_409(web_env):
+    """Holding the shared generation semaphore causes Web mutation endpoints to return 409."""
+    client: httpx.AsyncClient = web_env["client"]
+
+    # Create a project while semaphore is free
+    create_resp = await client.post(
+        "/api/v1/web/projects",
+        json={"theme": "并发门控测试", "mode": "vertical"},
+    )
+    assert create_resp.status_code == 201
+    proj_id = create_resp.json()["id"]
+
+    sem = get_generation_semaphore()
+    await sem.acquire()
+    try:
+        r_create = await client.post(
+            "/api/v1/web/projects",
+            json={"theme": "另一个项目", "mode": "vertical"},
+        )
+        assert r_create.status_code == 409
+        assert BUSY_MESSAGE in r_create.json()["detail"]
+
+        r_select = await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+        assert r_select.status_code == 409
+
+        r_gen = await client.post(f"/api/v1/web/projects/{proj_id}/generate")
+        assert r_gen.status_code == 409
+
+        r_rev = await client.post(
+            f"/api/v1/web/projects/{proj_id}/clips/0/review",
+            json={"action": "continue"},
+        )
+        assert r_rev.status_code == 409
+
+        await update_project_fields(proj_id, status="interrupted")
+        r_res = await client.post(f"/api/v1/web/projects/{proj_id}/resume")
+        assert r_res.status_code == 409
+    finally:
+        sem.release()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_recovery_and_resume(web_env):
+    """Projects stuck in generating are marked interrupted on restart and can resume from next ungenerated clip."""
+    client: httpx.AsyncClient = web_env["client"]
+    sf = web_env["session_factory"]
+
+    # Create -> select -> generate clip 0 -> lock clip 0 (leaving clip 1 pending/interrupted)
+    proj_id = (
+        await client.post(
+            "/api/v1/web/projects",
+            json={"theme": "断点续跑测试", "mode": "vertical"},
+        )
+    ).json()["id"]
+    await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    await client.post(f"/api/v1/web/projects/{proj_id}/generate")
+
+    # Simulate clip 0 already locked & process killed while generating clip 1
+    store = web_env["store"]
+    conv_id = f"web:{proj_id}"
+    state = await store.get(conv_id)
+    review = dict(state.payload["pending_visual_clip_review"])
+    clips = [dict(c) for c in review["enriched_clips"]]
+    clips[0]["status"] = "locked"
+    clips[1]["status"] = "pending"
+    review["enriched_clips"] = clips
+    review["current_index"] = 1
+    await store.save(conv_id, pending_visual_clip_review=review)
+    await update_project_fields(proj_id, status="generating")
+
+    # Startup recovery marks it interrupted
+    interrupted_ids = await mark_interrupted_projects()
+    assert proj_id in interrupted_ids
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "interrupted"
+
+    # Verify interrupted event was recorded
+    async with sf() as db_sess:
+        evs = (
+            await db_sess.execute(
+                select(WebProjectEvent).where(WebProjectEvent.project_id == proj_id)
+            )
+        ).scalars().all()
+        assert any(
+            e.type == "status" and (e.payload or {}).get("status") == "interrupted"
+            for e in evs
+        )
+
+    # Resume from clip 1
+    resume_resp = await client.post(f"/api/v1/web/projects/{proj_id}/resume")
+    assert resume_resp.status_code == 202
+    assert resume_resp.json()["resume_index"] == 1
+
+    # Clip 1 should now be ready for review, and continuing finishes the video
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 1
+
+    fin_resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/1/review",
+        json={"action": "continue"},
+    )
+    assert fin_resp.status_code == 202
+
+    final_detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert final_detail["status"] == "completed"
+    assert final_detail["final_video"] is not None
+    assert final_detail["final_video"]["asset_id"]

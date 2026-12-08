@@ -148,6 +148,22 @@ def _sanitize_progress_data(data: dict[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in hidden_keys}
 
 
+def _sanitize_text_for_web(text: str) -> str:
+    """Replace server output_dir absolute paths in outbound text with basenames."""
+    if not text:
+        return text
+    out_dir = settings_mod.get_settings().output_dir
+    prefixes = {str(out_dir), str(out_dir.resolve())}
+    cleaned = text
+    for prefix in sorted(prefixes, key=len, reverse=True):
+        if prefix and prefix in cleaned:
+            import re
+
+            pattern = re.compile(re.escape(prefix) + r"[^\s\"'<>]*")
+            cleaned = pattern.sub(lambda m: Path(m.group(0)).name, cleaned)
+    return cleaned
+
+
 async def register_project_asset(
     project_id: str,
     file_path: str | Path,
@@ -333,7 +349,7 @@ class WebNotifier:
         await append_project_event(
             self.project_id,
             "message",
-            {"text": text},
+            {"text": _sanitize_text_for_web(text)},
             broadcaster=self.broadcaster,
             session_factory=self._explicit_factory,
             db_timeout_sec=self._db_timeout_sec,
@@ -343,7 +359,7 @@ class WebNotifier:
         await append_project_event(
             self.project_id,
             "message",
-            {"text": text, "long": True},
+            {"text": _sanitize_text_for_web(text), "long": True},
             broadcaster=self.broadcaster,
             session_factory=self._explicit_factory,
             db_timeout_sec=self._db_timeout_sec,
