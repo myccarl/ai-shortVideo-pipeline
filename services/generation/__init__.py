@@ -6,6 +6,7 @@ from services.generation.notifier import (
     RecordedMessage,
     RecordingNotifier,
 )
+from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.state import (
     DEFAULT_STYLE,
     ConversationData,
@@ -18,6 +19,7 @@ __all__ = [
     "ConversationStateStore",
     "DEFAULT_STYLE",
     "FeishuNotifier",
+    "GenerationOrchestrator",
     "Notifier",
     "RecordedMessage",
     "RecordingNotifier",

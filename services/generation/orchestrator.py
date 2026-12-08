@@ -1,0 +1,1826 @@
+"""Channel-agnostic video generation orchestration service.
+
+Coordinates the full lifecycle:
+  1. Script & plan generation (`start_script` / `start_script_from_video`)
+  2. Plan confirmation, visual prompt assembly, duration planning, anchor extraction (`confirm_plan`)
+  3. Per-clip generation and human review loop (`generate_next_clip`, `review_clip`, `review_clip_from_text`)
+  4. Post-production finalization & delivery (`finalize`)
+
+All outbound notifications go through the injected `Notifier`.
+All per-conversation state goes through `ConversationStateStore`.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import datetime
+from typing import Any
+
+import config.settings as settings_mod
+import db.connection as db_connection
+import layers.L2_creative.chains as chains
+import layers.L2_creative.character_manager as char_mgr
+import layers.L2_creative.generation_session as gs_mod
+import layers.L2_creative.prompt_director.anchors as anchors_mod
+import layers.L2_creative.rating_service as rating_mod
+import layers.L3_visual.image_to_video as i2v_mod
+import layers.L4_audio.audio_analyzer as audio_analyzer_mod
+import layers.L4_audio.bgm as bgm_mod
+import layers.L4_audio.cost_estimator as cost_mod
+import layers.L4_audio.mixer as mixer_mod
+import layers.L4_audio.sfx as sfx_mod
+import layers.L4_audio.visual_planner as visual_planner_mod
+import layers.L4_audio.voiceover as voiceover_mod
+import layers.L5_postprod.av_sync as av_sync_mod
+import layers.L5_postprod.av_sync_rescue as av_rescue_mod
+import layers.L5_postprod.captions as captions_mod
+import layers.L5_postprod.cover as cover_mod
+import layers.L5_postprod.editor as editor_mod
+from core.guard import content_guard
+from core.parsers import parse_json_array, parse_json_object
+from layers.L2_creative.creative_skills import get_creative_skill
+from layers.L2_creative.prompt_director.anchors import StoryAnchors
+from layers.L2_creative.rating_service import ScoreOutcome
+from layers.L2_creative.review_command import ReviewCommand, parse_review_command
+from layers.L2_creative.style_engine import StyleTemplate, get_template
+from layers.L3_visual.prompt_safety import sanitize_visual_prompt
+from layers.L5_postprod.av_sync import AVDriftTooLargeError, AvSyncReport
+from layers.L5_postprod.captions import CaptionItem
+from layers.L5_postprod.text_normalizer import to_simplified_zh
+from services.generation.formatting import (
+    format_av_sync_summary,
+    format_duration_plan,
+    format_score_summary,
+)
+from services.generation.notifier import Notifier
+from services.generation.state import (
+    DEFAULT_STYLE,
+    ConversationData,
+    ConversationStateStore,
+    get_state_store,
+)
+
+log = logging.getLogger(__name__)
+
+_CAMERA_TYPES = {
+    "push_in",
+    "pull_out",
+    "pan_left",
+    "pan_right",
+    "tilt_up",
+    "tilt_down",
+    "orbit",
+    "static",
+}
+
+
+# ── Pure helpers (re-exported for compatibility) ──────────────────────────────
+
+
+def split_caption_text(text: str, max_chars: int = 15) -> list[str]:
+    """Split Chinese narration into short burn-in subtitle chunks."""
+    text = re.sub(r"\s+", "", to_simplified_zh(str(text or "").strip()))
+    if not text:
+        return []
+
+    chunks: list[str] = []
+    buf = ""
+    for ch in text:
+        buf += ch
+        if ch in "，。！？；、,.!?;" or len(buf) >= max_chars:
+            piece = buf.strip("，。！？；、,.!?; ")
+            if piece:
+                chunks.append(piece)
+            buf = ""
+    tail = buf.strip("，。！？；、,.!?; ")
+    if tail:
+        chunks.append(tail)
+    return chunks
+
+
+def build_timed_captions_from_text(
+    text: str,
+    total_duration_sec: float,
+    max_chars: int = 15,
+) -> list[CaptionItem]:
+    chunks = split_caption_text(text, max_chars=max_chars)
+    if not chunks or total_duration_sec <= 0:
+        return []
+
+    total_chars = max(1, sum(len(c) for c in chunks))
+    cursor = 0.0
+    items: list[CaptionItem] = []
+    min_duration = 0.85
+    for idx, chunk in enumerate(chunks):
+        if idx == len(chunks) - 1:
+            end = total_duration_sec
+        else:
+            duration = max(min_duration, total_duration_sec * len(chunk) / total_chars)
+            end = min(total_duration_sec, cursor + duration)
+        if end - cursor >= 0.2:
+            items.append(CaptionItem(text=chunk, start_sec=round(cursor, 2), end_sec=round(end, 2)))
+        cursor = end
+        if cursor >= total_duration_sec:
+            break
+    return items
+
+
+def build_timed_captions_from_plan(
+    clips: list[dict],
+    fallback: list[str] | None = None,
+) -> list[CaptionItem]:
+    items: list[CaptionItem] = []
+    cursor = 0.0
+
+    for clip in clips:
+        text = to_simplified_zh((clip.get("narration_segment") or clip.get("scene_summary") or "").strip())
+        duration = float(clip.get("duration_sec") or 0)
+        if not text or duration <= 0:
+            continue
+        chunks = split_caption_text(text)
+        if chunks:
+            per = duration / len(chunks)
+            for idx, chunk in enumerate(chunks):
+                items.append(
+                    CaptionItem(
+                        text=chunk,
+                        start_sec=round(cursor + idx * per, 2),
+                        end_sec=round(cursor + (idx + 1) * per, 2),
+                    )
+                )
+        else:
+            items.append(
+                CaptionItem(
+                    text=text,
+                    start_sec=round(cursor, 2),
+                    end_sec=round(cursor + duration, 2),
+                )
+            )
+        cursor += duration
+
+    if items:
+        return items
+
+    fallback = fallback or []
+    if not fallback:
+        return []
+
+    total = max(float(cursor), float(len(fallback)))
+    per = total / len(fallback)
+    return [
+        CaptionItem(
+            text=text.strip()[:15],
+            start_sec=round(i * per, 2),
+            end_sec=round((i + 1) * per, 2),
+        )
+        for i, text in enumerate(fallback)
+        if text and text.strip()
+    ]
+
+
+def rebuild_timed_captions_from_narration(
+    clips_spec: list[dict],
+    narration_text: str,
+    voiceover_duration_sec: float,
+) -> list[CaptionItem]:
+    """统一从 narration 重建字幕，绝不用 LLM captions。"""
+    items = build_timed_captions_from_plan(clips_spec)
+    if items:
+        return items
+    if narration_text and voiceover_duration_sec > 0:
+        return build_timed_captions_from_text(
+            narration_text,
+            total_duration_sec=voiceover_duration_sec,
+        )
+    return []
+
+
+def safe_visual_prompt(prompt: str, *, fallback: str = "") -> str:
+    return sanitize_visual_prompt(prompt, fallback=fallback)
+
+
+def shot_map_from_visual(visual: dict) -> dict[int, dict]:
+    shots = visual.get("shots") if isinstance(visual, dict) else None
+    if not isinstance(shots, list):
+        return {}
+    result: dict[int, dict] = {}
+    for idx, shot in enumerate(shots, start=1):
+        if not isinstance(shot, dict):
+            continue
+        try:
+            shot_no = int(shot.get("shot_no") or idx)
+        except (TypeError, ValueError):
+            shot_no = idx
+        result[shot_no] = shot
+    return result
+
+
+def shot_template_map(style_name: str) -> dict[int, dict]:
+    try:
+        shots = chains.get_shot_template(style_name)
+    except Exception as exc:
+        log.warning("[端到端] 分镜模板读取失败: %s", exc)
+        return {}
+    result: dict[int, dict] = {}
+    for idx, shot in enumerate(shots, start=1):
+        if not isinstance(shot, dict):
+            continue
+        try:
+            shot_no = int(shot.get("shot_no") or idx)
+        except (TypeError, ValueError):
+            shot_no = idx
+        result[shot_no] = shot
+    return result
+
+
+def normalize_camera_control(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+
+    camera_type = str(value.get("type") or "").strip()
+    if camera_type not in _CAMERA_TYPES:
+        return None
+
+    raw_config = value.get("config")
+    if not isinstance(raw_config, dict):
+        raw_config = {}
+
+    config: dict[str, int] = {}
+    for key in ("horizontal", "vertical", "zoom"):
+        try:
+            num = int(float(raw_config.get(key, 0)))
+        except (TypeError, ValueError):
+            num = 0
+        config[key] = max(-10, min(10, num))
+
+    return {"type": camera_type, "config": config}
+
+
+def classify_error(exc: Exception) -> str:
+    """Map runtime errors into P9 fail_records error_code buckets."""
+    msg = str(exc).lower()
+    type_name = type(exc).__name__
+    if "timeout" in msg and ("tts" in msg or "websocket" in msg):
+        return "TTS_TIMEOUT"
+    if "kling" in msg or "1201" in msg or "image2video" in msg or "可灵" in str(exc):
+        return "KLING_FAILED"
+    if "drift" in msg or "av_sync" in msg or "AVDriftTooLargeError" in type_name:
+        return "AV_DRIFT"
+    if "text" in msg and "artifact" in msg:
+        return "TEXT_LIKE_DETECTED"
+    if "narration" in msg and ("超过" in str(exc) or "too long" in msg):
+        return "PROMPT_TOO_LONG"
+    return "OTHER"
+
+
+def parse_visual_review_command(text: str) -> tuple[str, str]:
+    raw = str(text or "").strip()
+    if raw in {"1", "1.", "1.继续", "继续", "确认", "确认片段"}:
+        return "continue", ""
+    if raw.startswith("2") or raw.startswith("重新生成"):
+        for sep in (":", "："):
+            if sep in raw:
+                return "regenerate", raw.split(sep, 1)[1].strip()
+        return "regenerate", ""
+    if raw.startswith("3") or raw.startswith("取消"):
+        for sep in (":", "："):
+            if sep in raw:
+                return "cancel", raw.split(sep, 1)[1].strip()
+        return "cancel", ""
+    return "", ""
+
+
+def remember_visual_review_action(style_name: str, action: str, note: str) -> None:
+    try:
+        from core.dreaming_scheduler import MemoryProposal, append_approved_memory
+
+        prompt_rule = {
+            "continue": "用户人工审核通过当前视觉片段，类似画面表达可继续沿用。",
+            "regenerate": f"用户要求重生成视觉片段，修改意见：{note or '未填写具体意见'}。后续生成要优先遵守这类人工改动偏好。",
+            "cancel": f"用户取消了当前视频生成，原因或上下文：{note or '未填写具体原因'}。后续类似方向应谨慎生成。",
+        }.get(action, note)
+        append_approved_memory(
+            MemoryProposal(
+                id=uuid.uuid4().hex[:8].upper(),
+                style_name=style_name or "global",
+                insight="人工片段审核反馈",
+                evidence=note or action,
+                prompt_rule=prompt_rule,
+                confidence=0.85,
+            )
+        )
+    except Exception as exc:
+        log.warning("[visual_review] memory write skipped: %s", exc)
+
+
+async def download_video_url(
+    url: str,
+    dest_dir: str,
+    *,
+    login_hint: str = "请直接把视频上传到聊天，bot 会自动识别并改编。",
+) -> str:
+    """Download video to dest_dir via yt-dlp and return local path."""
+    out_tmpl = os.path.join(dest_dir, "source.%(ext)s")
+    dl_args = ["-o", out_tmpl, "--no-playlist", "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/mp4/best"]
+    cookies_file = settings_mod.get_settings().ytdlp_cookies_file
+    if cookies_file and os.path.isfile(cookies_file):
+        dl_args += ["--cookies", cookies_file]
+        log.info("[改编] 使用 cookies 文件: %s", cookies_file)
+    dl_args.append(url)
+    exe = shutil.which("yt-dlp")
+    cmd = ([exe] + dl_args) if exe else ([sys.executable, "-m", "yt_dlp"] + dl_args)
+    log.info("[改编] yt-dlp 下载: %s", url)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        err = result.stderr
+        if "412" in err or "Precondition Failed" in err:
+            raise RuntimeError(
+                "B站下载需要登录态（HTTP 412）。\n"
+                f"{login_hint}\n"
+                "或在服务器配置 YTDLP_COOKIES_FILE 路径。"
+            )
+        raise RuntimeError(f"yt-dlp 下载失败: {err[-300:]}")
+    for fname in os.listdir(dest_dir):
+        if fname.startswith("source."):
+            return os.path.join(dest_dir, fname)
+    raise RuntimeError("yt-dlp 下载成功但找不到输出文件")
+
+
+async def record_video_output(
+    *,
+    conversation_id: str,
+    source: str,
+    style_name: str,
+    theme: str,
+    title: str,
+    narration: str,
+    tags: list[str] | None,
+    video_path: str,
+    cover_path: str | None,
+    quality_score: float | None = None,
+    plan_id: str | None = None,
+) -> str:
+    from db.models import VideoRecord
+
+    video_id = uuid.uuid4().hex[:10].upper()
+    async with db_connection.get_session_factory()() as session:
+        session.add(
+            VideoRecord(
+                id=video_id,
+                plan_id=plan_id,
+                chat_id=conversation_id,
+                source=source,
+                style_name=style_name,
+                theme=theme,
+                title=title,
+                narration=narration,
+                tags=tags or [],
+                video_path=video_path,
+                cover_path=cover_path or "",
+                quality_score=quality_score,
+            )
+        )
+        await session.commit()
+    return video_id
+
+
+async def _store_storyboard_anchors_guarded(plan_id: str | None, anchors: StoryAnchors) -> None:
+    """Best-effort D41-A anchors persistence; never blocks generation."""
+    if not plan_id or not anchors or (not anchors.characters and not anchors.scenes):
+        return
+    try:
+        from sqlalchemy import or_, select
+        from db.models import Storyboard
+
+        async with db_connection.get_session_factory()() as session:
+            result = await session.execute(
+                select(Storyboard)
+                .where(or_(Storyboard.id == plan_id, Storyboard.plan_id == plan_id))
+                .limit(1)
+            )
+            storyboard = result.scalar_one_or_none()
+            if storyboard is None:
+                log.warning("[anchors] storyboard not found for plan_id=%s; skip anchors persist", plan_id)
+                return
+            storyboard.anchors = anchors.model_dump(mode="json")
+            await session.commit()
+            log.info("[anchors] persisted storyboard anchors plan_id=%s", plan_id)
+    except Exception as exc:
+        log.warning("[anchors] persist failed, continue without blocking: %s", exc)
+
+
+# ── GenerationOrchestrator ────────────────────────────────────────────────────
+
+
+class GenerationOrchestrator:
+    """Channel-agnostic video generation orchestrator."""
+
+    def __init__(
+        self,
+        notifier: Notifier,
+        state_store: ConversationStateStore | None = None,
+    ) -> None:
+        self.notifier = notifier
+        self.state_store = state_store or get_state_store()
+
+    # ── Conversation preference & state API ──────────────────────────────────
+
+    async def get_state(self, conversation_id: str) -> ConversationData:
+        return await self.state_store.get(conversation_id)
+
+    async def set_style(self, conversation_id: str, style_name: str) -> StyleTemplate:
+        tpl = get_template(style_name)
+        await self.state_store.save(conversation_id, style_name=style_name)
+        return tpl
+
+    async def set_character(self, conversation_id: str, character_name: str):
+        char = char_mgr.get_character(character_name)
+        if char is not None:
+            await self.state_store.save(conversation_id, character_key=char.key)
+        return char
+
+    async def set_skill(self, conversation_id: str, skill_name: str) -> Any:
+        skill = get_creative_skill(skill_name)
+        if skill is None:
+            return None
+        state = await self.state_store.get(conversation_id)
+        next_style = state.style_name
+        try:
+            get_template(skill.default_prompt_style)
+            next_style = skill.default_prompt_style
+        except KeyError as exc:
+            log.warning("[creative_skills] default style missing for %s: %s", skill.id, exc)
+        await self.state_store.save(
+            conversation_id,
+            skill_id=skill.id,
+            style_name=next_style,
+            skill_intensity=skill.default_intensity,
+            skill_shot_template_key=skill.shot_template_key,
+            skill_prompt_director_config_key=skill.prompt_director_config_key,
+        )
+        return skill
+
+    # ── Failure & rating helpers ─────────────────────────────────────────────
+
+    async def record_failure(
+        self,
+        conversation_id: str,
+        *,
+        stage: str,
+        exc: Exception,
+        session_id: str | None = None,
+        error_code: str | None = None,
+        metadata: dict | None = None,
+    ) -> None:
+        """Best-effort P9 fail_records write; never blocks video generation."""
+        try:
+            gs_id = session_id or (await self.state_store.get(conversation_id)).get("generation_session_id")
+            await rating_mod.record_fail(
+                session_id=gs_id,
+                stage=stage,
+                error_code=error_code or classify_error(exc),
+                error_message=str(exc),
+                metadata=metadata,
+            )
+        except Exception as fail_exc:
+            log.warning("[端到端] P9 record_fail 失败（不阻断）: %s", fail_exc)
+
+    async def submit_final_score(
+        self,
+        conversation_id: str,
+        score: int,
+    ) -> ScoreOutcome | None:
+        state = await self.state_store.get(conversation_id)
+        pending_sid = state.get("pending_final_score_session_id")
+        if not pending_sid:
+            return None
+        outcome: ScoreOutcome | None = None
+        try:
+            outcome = await rating_mod.record_final_score(pending_sid, score)
+            await self.notifier.send_text(conversation_id, format_score_summary(outcome))
+        except Exception as exc:
+            log.warning("[端到端] P9 record_final_score 失败: %s", exc)
+            await self.notifier.send_text(conversation_id, f"评分记录失败：{exc}")
+        await self.state_store.pop_keys(conversation_id, "pending_final_score_session_id")
+        return outcome
+
+    async def _send_final_score_prompt(self, conversation_id: str, gs_id: str) -> None:
+        await self.state_store.save(conversation_id, pending_final_score_session_id=gs_id)
+        await self.notifier.send_text(
+            conversation_id,
+            "视频已完成。请给本次效果打 1-10 分（10 最好）："
+            "\n - 直接回数字（如 `8`）"
+            "\n - 或 `评分 8`"
+            "\n - >=6 分自动写入偏好库，下次类似生成会参考",
+        )
+
+    async def _notify_video_ready(self, conversation_id: str) -> None:
+        from layers.L6_distribution.publisher import build_publish_card
+
+        state = await self.state_store.get(conversation_id)
+        session_data = state.payload
+        if not session_data or "last_video_path" not in session_data:
+            return
+
+        msg = build_publish_card(
+            title=session_data.get("last_title", ""),
+            video_path=session_data["last_video_path"],
+            tags=session_data.get("last_tags", []),
+            cover_path=session_data.get("last_cover_path"),
+        )
+        await self.notifier.send_text(conversation_id, msg)
+
+    async def _attempt_av_rescue_guarded(
+        self,
+        conversation_id: str,
+        *,
+        mixed_path: str,
+        video_path: str,
+        voiceover_path: str,
+        narration_text: str,
+        drift_err: AVDriftTooLargeError,
+        output_dir: str,
+        voice_key: str,
+        storyboard_id: str | None = None,
+    ) -> str | None:
+        log.info(
+            "[av_rescue] triggered drift=%+.2fs video=%.2fs audio=%.2fs",
+            drift_err.report.drift_sec,
+            drift_err.report.video_sec,
+            drift_err.report.voiceover_sec,
+        )
+        rescue = await av_rescue_mod.attempt_rescue(
+            mixed_path=mixed_path,
+            video_path=video_path,
+            voiceover_path=voiceover_path,
+            narration_text=narration_text,
+            drift_sec=drift_err.report.drift_sec,
+            output_dir=output_dir,
+            tts_voice_key=voice_key,
+            storyboard_id=storyboard_id,
+        )
+        if rescue.success and rescue.new_mixed_path:
+            await self.notifier.send_text(
+                conversation_id,
+                (
+                    f"🛟 自动救援成功（{rescue.strategy.value}）："
+                    f"漂移 {drift_err.report.drift_sec:+.2f}s → {rescue.new_drift_sec:+.2f}s，"
+                    f"成本 ¥{rescue.cost_cny:.2f}"
+                ),
+            )
+            return rescue.new_mixed_path
+        await self.notifier.send_text(conversation_id, f"🔴 救援失败：{rescue.message}")
+        return None
+
+    # ── Stage 1: Script & evaluation generation ──────────────────────────────
+
+    async def start_script(
+        self,
+        conversation_id: str,
+        mode: str,
+        user_input: str,
+        *,
+        style_name: str | None = None,
+        vertical_key: str | None = None,
+        login_hint: str = "请直接把视频上传到聊天，bot 会自动识别并改编。",
+    ) -> dict[str, Any] | None:
+        """Run a script-creation chain and persist evaluation plans for confirmation."""
+        state = await self.state_store.get(conversation_id)
+        resolved_style_name = style_name or state.style_name
+        style = get_template(resolved_style_name)
+
+        await self.notifier.emit_progress(
+            conversation_id, "script", 10, f"开始创作（mode={mode}）"
+        )
+
+        if mode == "vertical":
+            return await self._run_vertical(
+                conversation_id,
+                user_input,
+                style,
+                vertical_key or style.name,
+            )
+        if mode == "creative":
+            return await self._run_creative(conversation_id, user_input, style)
+        if mode == "reference":
+            return await self._run_reference(conversation_id, user_input, style)
+        if mode == "baogai":
+            return await self._run_baogai(conversation_id, user_input, style)
+        if mode == "rewrite":
+            return await self._run_rewrite(conversation_id, user_input, style)
+        if mode == "rewrite_vlm":
+            return await self._run_rewrite_vlm(
+                conversation_id,
+                user_input,
+                style,
+                login_hint=login_hint,
+            )
+        raise ValueError(f"Unsupported script mode: {mode}")
+
+    async def start_script_from_video(
+        self,
+        conversation_id: str,
+        video_path: str,
+        *,
+        source_label: str = "（上传视频）",
+        theme: str = "上传视频",
+        style_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Analyze a local video file with VLM + audio analyzer and generate rewrite plans."""
+        state = await self.state_store.get(conversation_id)
+        style = get_template(style_name or state.style_name)
+        return await self._run_vlm_on_local_video(
+            conversation_id,
+            video_path=video_path,
+            style=style,
+            source_text=source_label,
+            theme=theme,
+            character_key=state.character_key,
+        )
+
+    async def _run_creative(
+        self,
+        conversation_id: str,
+        theme: str,
+        style: StyleTemplate,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(conversation_id, f"创意链启动（风格：{style.display_name}）...")
+        scripts = await chains.lobster_creative(theme, style)
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
+            return None
+
+        review = chains.lobster_review(scripts, style)
+        await self.notifier.send_long(conversation_id, f"解说稿审核完成：\n{review}")
+
+        evaluation = await chains.lobster_evaluate(review)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _cost = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+
+        await self.state_store.save(
+            conversation_id,
+            scripts=review,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=theme,
+            source="creative",
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "脚本方案已生成")
+        return evaluation
+
+    async def _run_reference(
+        self,
+        conversation_id: str,
+        ref_input: str,
+        style: StyleTemplate,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(conversation_id, f"参考改编启动（风格：{style.display_name}）...")
+        scripts = await chains.lobster_reference(ref_input, style)
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
+            return None
+
+        evaluation = await chains.lobster_evaluate(scripts)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _cost = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+
+        await self.state_store.save(
+            conversation_id,
+            scripts=scripts,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=ref_input,
+            source="reference",
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "脚本方案已生成")
+        return evaluation
+
+    async def _run_baogai(
+        self,
+        conversation_id: str,
+        source: str,
+        style: StyleTemplate,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(conversation_id, f"爆改链启动（风格：{style.display_name}）...")
+        scripts = await chains.lobster_baogai(source, style)
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"爆改内容被拦截：{reason}")
+            return None
+
+        evaluation = await chains.lobster_evaluate(scripts)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _cost = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+
+        await self.state_store.save(
+            conversation_id,
+            scripts=scripts,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=source,
+            source="baogai",
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "脚本方案已生成")
+        return evaluation
+
+    async def _run_vertical(
+        self,
+        conversation_id: str,
+        theme: str,
+        style: StyleTemplate,
+        vertical_key: str,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(
+            conversation_id,
+            f"「{style.display_name}」模式启动，主题：{theme}...",
+        )
+        scripts = await chains.lobster_vertical(theme, style, vertical_key)
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
+            return None
+
+        review = chains.lobster_review(scripts, style)
+        await self.notifier.send_long(conversation_id, f"解说稿审核完成：\n{review}")
+
+        evaluation = await chains.lobster_evaluate(review)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _cost = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+
+        await self.state_store.save(
+            conversation_id,
+            scripts=review,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=theme,
+            source=vertical_key,
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "脚本方案已生成")
+        return evaluation
+
+    async def _run_rewrite(
+        self,
+        conversation_id: str,
+        source: str,
+        style: StyleTemplate,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(conversation_id, f"改写链启动（风格：{style.display_name}）...")
+        scripts = await chains.lobster_rewrite(source, style)
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"改写内容被拦截：{reason}")
+            return None
+
+        evaluation = await chains.lobster_evaluate(scripts)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _cost = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+
+        await self.state_store.save(
+            conversation_id,
+            scripts=scripts,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=source,
+            source="rewrite",
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "脚本方案已生成")
+        return evaluation
+
+    async def _run_vlm_on_local_video(
+        self,
+        conversation_id: str,
+        *,
+        video_path: str,
+        style: StyleTemplate,
+        source_text: str,
+        theme: str,
+        character_key: str,
+    ) -> dict[str, Any] | None:
+        await self.notifier.send_text(
+            conversation_id,
+            "正在用 GLM-4V 分析视频画面（6 帧） + librosa/Whisper 分析 BGM...",
+        )
+        understanding, audio = await asyncio.gather(
+            chains.analyze_video_with_vlm(video_path, num_frames=6),
+            audio_analyzer_mod.analyze_audio(video_path),
+            return_exceptions=False,
+        )
+        audio_summary = (
+            f"  BGM：{audio.bpm} BPM（{audio.tempo_label}）"
+            f"{'，有人声' if audio.has_vocals else '，纯BGM'}"
+            if audio.has_audio
+            else "  BGM：无音轨"
+        )
+        await self.notifier.send_text(
+            conversation_id,
+            f"视频理解完成：\n"
+            f"  类型：{understanding.video_type}/{understanding.sub_type or '-'}（能量{understanding.energy_level or '-'}）\n"
+            f"  人物：{understanding.character_appearance[:60]}\n"
+            f"  行为：{understanding.core_action[:60]}\n"
+            f"  场景：{understanding.setting[:60]}\n"
+            f"{audio_summary}\n"
+            f"开始改写...",
+        )
+
+        char_name = ""
+        if character_key:
+            char_obj = char_mgr.get_character(character_key)
+            char_name = char_obj.display_name if char_obj else character_key
+
+        scripts = await chains.lobster_rewrite_vlm(
+            source_text=source_text,
+            style=style,
+            understanding=understanding,
+            audio=audio,
+            character_name=char_name,
+        )
+        ok, reason = content_guard(scripts)
+        if not ok:
+            await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
+            return None
+
+        evaluation = await chains.lobster_evaluate(scripts)
+        if not evaluation.get("plans"):
+            raise RuntimeError("评估链未返回可用方案")
+        msg, _ = chains.format_evaluation(evaluation)
+        await self.notifier.send_text(conversation_id, msg)
+        await self.state_store.save(
+            conversation_id,
+            scripts=scripts,
+            evaluation=evaluation,
+            style_name=style.name,
+            current_theme=theme,
+            source="rewrite_vlm",
+        )
+        await self.notifier.emit_progress(conversation_id, "script", 100, "VLM 改编方案已生成")
+        return evaluation
+
+    async def _run_rewrite_vlm(
+        self,
+        conversation_id: str,
+        source: str,
+        style: StyleTemplate,
+        *,
+        login_hint: str,
+    ) -> dict[str, Any] | None:
+        is_url = source.startswith("http://") or source.startswith("https://")
+        tmp_dir = None
+        video_path = None
+
+        try:
+            if is_url:
+                await self.notifier.send_text(conversation_id, f"正在下载视频（yt-dlp）...\n{source[:80]}")
+                tmp_dir = tempfile.mkdtemp(prefix="rewrite_vlm_")
+                video_path = await download_video_url(source, tmp_dir, login_hint=login_hint)
+                await self.notifier.send_text(conversation_id, "下载完成，开始多帧分析（6 帧）...")
+            elif os.path.isfile(source):
+                video_path = source
+                await self.notifier.send_text(
+                    conversation_id,
+                    f"本地视频：{os.path.basename(source)}，开始多帧分析...",
+                )
+            else:
+                await self.notifier.send_text(conversation_id, "未识别为视频路径/链接，以文字内容改编...")
+                scripts = await chains.lobster_rewrite(source, style)
+                ok, reason = content_guard(scripts)
+                if not ok:
+                    await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
+                    return None
+                evaluation = await chains.lobster_evaluate(scripts)
+                if not evaluation.get("plans"):
+                    raise RuntimeError("评估链未返回可用方案")
+                msg, _ = chains.format_evaluation(evaluation)
+                await self.notifier.send_text(conversation_id, msg)
+                await self.state_store.save(
+                    conversation_id,
+                    scripts=scripts,
+                    evaluation=evaluation,
+                    style_name=style.name,
+                    current_theme=source,
+                    source="rewrite_text",
+                )
+                return evaluation
+
+            state = await self.state_store.get(conversation_id)
+            return await self._run_vlm_on_local_video(
+                conversation_id,
+                video_path=video_path,
+                style=style,
+                source_text=source if not is_url else f"视频链接：{source}",
+                theme=source,
+                character_key=state.character_key,
+            )
+        finally:
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # ── Stage 2: Confirm plan & initialize visual clip review ────────────────
+
+    async def confirm_plan(
+        self,
+        conversation_id: str,
+        choice: int = 1,
+    ) -> dict[str, Any] | None:
+        state = await self.state_store.get(conversation_id)
+        session = state.payload
+        if not session or "evaluation" not in session:
+            await self.notifier.send_text(
+                conversation_id,
+                "没有待确认的方案。请先发「解说 <话题>」或「任务 <主题>」生成解说稿。",
+            )
+            return None
+
+        choice_idx = int(choice)
+        evaluation = session["evaluation"]
+        plans = evaluation.get("plans", [])
+        if not plans:
+            await self.notifier.send_text(conversation_id, "评估数据异常，没有可用方案。请重新发创作指令。")
+            return None
+
+        if choice_idx < 1 or choice_idx > len(plans):
+            await self.notifier.send_text(
+                conversation_id,
+                f"方案序号 {choice_idx} 不存在，共 {len(plans)} 条。发「确认 1」到「确认 {len(plans)}」",
+            )
+            return None
+
+        plan = plans[choice_idx - 1]
+        style_name = state.style_name
+        current_skill = state.skill_id
+        character_key = state.character_key
+        source_name = session.get("source", "manual")
+        style = get_template(style_name)
+        scripts_text = session.get("scripts", "")
+        operator = plan.get("angle", plan.get("operator", "解说"))
+        current_theme = session.get("current_theme", operator)
+
+        gs_id: str | None = None
+        try:
+            gs_id = await gs_mod.create_session(
+                chat_id=conversation_id,
+                skill_id=current_skill or None,
+                theme=str(current_theme or ""),
+            )
+            await self.state_store.save(conversation_id, generation_session_id=gs_id)
+            log.info("[端到端] 创建 generation_session sid=%s", gs_id)
+        except Exception as exc:
+            log.warning("[端到端] generation_session 创建失败（不阻断）: %s", exc)
+
+        # 步骤 0：角色 IP 解析
+        character = None
+        character_ref_path = None
+        if character_key:
+            character = char_mgr.get_character(character_key)
+        if not character:
+            character = char_mgr.resolve_operator_to_character(operator, style_name)
+        if character:
+            ref = character.best_ref_path()
+            if ref:
+                character_ref_path = str(ref)
+            log.info("[端到端] 角色IP: %s (参考图=%s)", character.display_name, bool(character_ref_path))
+
+        if gs_id:
+            try:
+                if character:
+                    await gs_mod.lock_character(gs_id, character.key)
+                await gs_mod.lock_storyboard(
+                    gs_id,
+                    storyboard_id=plan.get("plan_id") or f"plan_{int(time.time())}",
+                    plan_id=plan.get("plan_id"),
+                )
+                await gs_mod.update_session(gs_id, status="in_progress")
+            except Exception as exc:
+                log.warning("[端到端] P8 lock_character/storyboard 失败（不阻断）: %s", exc)
+
+        char_info = f"，角色：{character.display_name}" if character else ""
+        await self.notifier.send_text(
+            conversation_id,
+            f"确认方案{choice_idx}（{operator}{char_info}，{plan.get('total_duration_sec', '?')}秒），开始生成...",
+        )
+        await self.notifier.emit_progress(conversation_id, "confirm", 15, f"确认方案 {choice_idx}")
+
+        # 步骤 P5-a：Hook 增强
+        narration_text = ""
+        for clip in plan.get("clips", []):
+            seg = clip.get("narration_segment", "")
+            if seg:
+                narration_text += seg + " "
+        narration_text = narration_text.strip() or scripts_text[:400]
+
+        try:
+            from layers.L2_creative.hook_engine import format_hook_variants, generate_hook_variants
+
+            hook_result = await generate_hook_variants(narration_text, style_name, n=3)
+            hook_msg = format_hook_variants(hook_result)
+            await self.notifier.send_text(conversation_id, hook_msg)
+        except Exception as exc:
+            log.warning("[端到端] Hook生成失败，跳过: %s", exc)
+
+        # 步骤 P5-b：注意力曲线标注
+        rhythm_plan = None
+        rhythm_density = 0.0
+        try:
+            from layers.L2_creative.rhythm_engine import annotate_rhythm
+
+            total_sec = float(plan.get("total_duration_sec", 25))
+            rhythm_plan = await annotate_rhythm(narration_text, total_sec, style_name)
+            rhythm_density = rhythm_plan.density_score
+            log.info("[端到端] 节奏标注完成，密度=%.1f/10s", rhythm_density)
+        except Exception as exc:
+            log.warning("[端到端] 节奏标注失败，跳过: %s", exc)
+
+        # 步骤 1：生成视觉提示词
+        clips_spec = plan.get("clips", [])
+        fallback_scene = clips_spec[0].get("scene_summary", operator) if clips_spec else operator
+
+        vi: dict[str, Any] = {}
+        try:
+            log.info("[端到端] 步骤1: lobster_visual (角色=%s)", character.display_name if character else "无")
+            selected_script = f"方案{choice_idx}：{operator}，场景：{fallback_scene}"
+            visual_raw = await chains.lobster_visual(selected_script, style, character=character)
+            vi = parse_json_object(visual_raw)
+            log.info("[端到端] lobster_visual 解析结果 keys=%s, captions=%s", list(vi.keys()), vi.get("captions"))
+            if not vi.get("image_prompt"):
+                items = parse_json_array(visual_raw)
+                if items:
+                    vi = items[0]
+        except Exception as exc:
+            log.warning("[端到端] lobster_visual 失败，使用 fallback: %s", exc)
+
+        image_prompt = vi.get("image_prompt", "")
+        kling_prompt = vi.get("kling_prompt", "")
+        shot_map = shot_map_from_visual(vi)
+        template_shot_map = shot_template_map(style.name)
+
+        if not image_prompt:
+            image_prompt = f"{fallback_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else fallback_scene
+            log.info("[端到端] image_prompt fallback: %s", image_prompt[:80])
+        if not kling_prompt:
+            kling_prompt = fallback_scene
+            log.info("[端到端] kling_prompt fallback: %s", kling_prompt[:80])
+
+        captions = vi.get("captions", [])
+        if not captions:
+            captions = [fallback_scene]
+            log.info("[端到端] captions fallback: %s", captions)
+        vi_tags = vi.get("tags", [])
+        plan_duration_sec = float(plan.get("total_duration_sec", 0) or 0)
+        timed_captions = rebuild_timed_captions_from_narration(
+            clips_spec,
+            narration_text,
+            plan_duration_sec,
+        )
+
+        # 步骤 2：组装 clips
+        enriched_clips = []
+        for clip in clips_spec:
+            clip_no = int(clip["clip_no"])
+            shot = shot_map.get(clip_no, {})
+            clip_scene = clip.get("scene_summary", "")
+            clip_image_prompt = shot.get("image_prompt") or clip.get("image_prompt") or image_prompt or clip_scene
+            clip_kling_prompt = shot.get("kling_prompt") or clip.get("kling_prompt") or kling_prompt or clip_scene
+            template_shot = template_shot_map.get(clip_no, {})
+            clip_camera_control = normalize_camera_control(
+                shot.get("camera_control")
+                or clip.get("camera_control")
+                or template_shot.get("camera_control")
+            )
+            enriched_clips.append(
+                {
+                    "clip_no": clip_no,
+                    "duration_sec": clip.get("duration_sec", 5),
+                    "narration_segment": clip.get("narration_segment", ""),
+                    "scene_summary": clip_scene,
+                    "image_prompt": safe_visual_prompt(clip_image_prompt, fallback=clip_scene),
+                    "kling_prompt": safe_visual_prompt(clip_kling_prompt, fallback=clip_scene),
+                    "camera_control": clip_camera_control,
+                    "quality": plan.get("quality", "standard"),
+                    "status": "pending",
+                    "regen_count": 0,
+                    "locked_at": None,
+                    "dirty_reason": None,
+                    "last_hints": [],
+                }
+            )
+
+        if not enriched_clips:
+            enriched_clips = [
+                {
+                    "clip_no": 1,
+                    "duration_sec": 5,
+                    "narration_segment": narration_text,
+                    "scene_summary": fallback_scene,
+                    "image_prompt": safe_visual_prompt(image_prompt, fallback=fallback_scene),
+                    "kling_prompt": safe_visual_prompt(kling_prompt, fallback=fallback_scene),
+                    "camera_control": None,
+                    "quality": "standard",
+                    "status": "pending",
+                    "regen_count": 0,
+                    "locked_at": None,
+                    "dirty_reason": None,
+                    "last_hints": [],
+                }
+            ]
+
+        cfg = settings_mod.get_settings()
+        if not cfg.use_legacy_av_pipeline:
+            try:
+                clip_plans = visual_planner_mod.plan_clip_durations(enriched_clips)
+                for idx, plan_item in enumerate(clip_plans):
+                    if idx < len(enriched_clips):
+                        enriched_clips[idx]["duration_sec"] = plan_item.target_video_sec
+                    if idx < len(clips_spec):
+                        clips_spec[idx]["duration_sec"] = plan_item.target_video_sec
+                await self.notifier.send_text(conversation_id, format_duration_plan(clip_plans))
+                log.info(
+                    "[端到端] P3 时长规划: %d clips, fallback=%d",
+                    len(clip_plans),
+                    sum(1 for p in clip_plans if p.is_fallback),
+                )
+            except Exception as exc:
+                log.warning("[端到端] P3 时长规划失败，走旧路径: %s", exc)
+        else:
+            log.info("[端到端] use_legacy_av_pipeline=True，跳过 P3 时长规划")
+
+        anchors = StoryAnchors()
+        try:
+            first_clip = enriched_clips[0] if enriched_clips else {}
+            anchors = await anchors_mod.extract_anchors_from_first_clip(
+                clip_prompt=str(first_clip.get("image_prompt", "")),
+                clip_narration=str(first_clip.get("narration_segment", "")),
+                skill_name=str(current_skill or style_name or ""),
+                storyboard_id=plan.get("plan_id"),
+            )
+            if anchors.characters or anchors.scenes:
+                for idx, clip in enumerate(enriched_clips):
+                    if idx == 0:
+                        continue
+                    clip["image_prompt"] = anchors_mod.inject_anchors_into_prompt(clip.get("image_prompt", ""), anchors)
+                    clip["kling_prompt"] = anchors_mod.inject_anchors_into_prompt(clip.get("kling_prompt", ""), anchors)
+                await _store_storyboard_anchors_guarded(plan.get("plan_id"), anchors)
+                log.info(
+                    "[anchors] injected anchors into %d clips (skip clip 1 as source; characters=%d scenes=%d)",
+                    max(0, len(enriched_clips) - 1),
+                    len(anchors.characters),
+                    len(anchors.scenes),
+                )
+            else:
+                log.info("[anchors] empty anchors; skip prompt injection")
+        except Exception as exc:
+            anchors = StoryAnchors()
+            log.warning("[anchors] extraction/injection failed, continue without blocking: %s", exc)
+
+        ts = int(time.time())
+        output_dir = str(cfg.output_dir / f"job_{ts}")
+        os.makedirs(output_dir, exist_ok=True)
+
+        total_clips = len(enriched_clips)
+        await self.notifier.send_text(conversation_id, f"开始生成视频（{total_clips} 段，预计 3-10 分钟）...")
+
+        voice_key = character.key if character else chains.get_voice_for_style(style_name)
+        review_state = {
+            "choice_idx": choice_idx,
+            "generation_session_id": gs_id,
+            "operator": operator,
+            "style_name": style_name,
+            "current_skill": current_skill,
+            "source_name": source_name,
+            "current_theme": current_theme,
+            "scripts_text": scripts_text,
+            "plan": plan,
+            "narration_text": narration_text,
+            "fallback_scene": fallback_scene,
+            "captions": captions,
+            "timed_captions": timed_captions,
+            "plan_duration_sec": plan_duration_sec,
+            "image_prompt": image_prompt,
+            "vi_tags": vi_tags,
+            "output_dir": output_dir,
+            "enriched_clips": enriched_clips,
+            "clip_paths": [],
+            "total_clips": total_clips,
+            "rhythm_plan": rhythm_plan,
+            "rhythm_density": rhythm_density,
+            "anchors": anchors.model_dump(mode="json"),
+            "voice_key": voice_key,
+            "character_ref_path": character_ref_path,
+            "prev_tail_frame": None,
+        }
+        await self.generate_next_clip(conversation_id, review_state, start_index=0)
+        return review_state
+
+    # ── Stage 3: Per-clip generation & review ────────────────────────────────
+
+    async def generate_next_clip(
+        self,
+        conversation_id: str,
+        review: dict[str, Any],
+        *,
+        start_index: int = 0,
+    ) -> None:
+        style_name = review.get("style_name", DEFAULT_STYLE)
+        style = get_template(style_name)
+        output_dir = review["output_dir"]
+        enriched_clips = review["enriched_clips"]
+        clip_paths = review.get("clip_paths", [])
+        prev_tail_frame = review.get("prev_tail_frame")
+        character_ref_path = review.get("character_ref_path")
+        total_clips = int(review.get("total_clips", len(enriched_clips)))
+
+        for idx in range(start_index, total_clips):
+            clip = enriched_clips[idx]
+            out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
+            video_result = await i2v_mod.generate_clip(
+                image_prompt=clip["image_prompt"],
+                kling_prompt=clip["kling_prompt"],
+                output_path=out_path,
+                style=style,
+                duration_sec=clip["duration_sec"],
+                quality=clip["quality"],
+                character_ref_path=character_ref_path,
+                first_frame_path=prev_tail_frame,
+                camera_control=clip.get("camera_control"),
+                storyboard_id=(review.get("plan") or {}).get("plan_id") or review.get("generation_session_id"),
+                clip_no=clip.get("clip_no"),
+            )
+            if getattr(video_result, "clip_warning", ""):
+                await self.notifier.send_text(conversation_id, video_result.clip_warning)
+            if out_path not in clip_paths:
+                clip_paths.append(out_path)
+            review.update(
+                current_index=idx,
+                current_clip=clip,
+                current_clip_path=out_path,
+                clip_paths=clip_paths,
+                prev_tail_frame=prev_tail_frame,
+            )
+            await self.state_store.save(conversation_id, pending_visual_clip_review=review)
+            clip_narration = (clip.get("narration_segment") or "").strip()
+            narration_chars = len(clip_narration)
+            est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
+            clip_cost = cost_mod.estimate_clip_cost(
+                model="kling-v2-5-turbo",
+                duration_sec=clip["duration_sec"],
+                quality=clip.get("quality", "standard"),
+                narration_char_count=narration_chars,
+            )
+            locked_count = sum(1 for c in enriched_clips if c.get("status") == "locked")
+            pending_count = total_clips - locked_count
+            cumulative_cost = cost_mod.estimate_clips_total_cost(
+                enriched_clips[: idx + 1],
+                model="kling-v2-5-turbo",
+                quality=clip.get("quality", "standard"),
+            )
+            caption = (
+                f"片段 {idx + 1}/{total_clips} 已生成（🔒 锁定 {locked_count} / ⏳ 待审 {pending_count}）\n"
+                f"━━━━━━━━━━━━━━\n"
+                f"📝 旁白（{narration_chars} 字）：{clip_narration[:80]}{'...' if narration_chars > 80 else ''}\n"
+                f"⏱️ 视频 {clip['duration_sec']}s / 估 TTS {est_audio_sec:.2f}s\n"
+                f"💰 本段 ¥{clip_cost:.2f} / 累计 ¥{cumulative_cost:.2f}\n"
+                f"━━━━━━━━━━━━━━\n"
+                f"回复：1.继续\n"
+                f"或：2.重新生成: 你的改动意见（如 '人物近 + 不要文字'）\n"
+                f"或：3.取消"
+            )
+            await self.notifier.send_file(
+                conversation_id,
+                out_path,
+                title=f"clip_{clip['clip_no']:02d}_preview.mp4",
+                caption=caption,
+            )
+            progress = int(20 + 50 * (idx + 1) / max(1, total_clips))
+            await self.notifier.emit_progress(
+                conversation_id,
+                "clip",
+                progress,
+                f"片段 {idx + 1}/{total_clips} 已生成",
+                {"clip_index": idx + 1, "clip_no": clip["clip_no"], "clip_path": out_path},
+            )
+            return
+
+    async def review_clip_from_text(self, conversation_id: str, text: str) -> bool:
+        """Parse a text review reply and execute `review_clip`."""
+        state = await self.state_store.get(conversation_id)
+        if not state.payload or not state.payload.get("pending_visual_clip_review"):
+            return False
+        review_cmd: ReviewCommand = parse_review_command(text)
+        if not review_cmd.is_actionable:
+            return False
+        return await self.review_clip(
+            conversation_id,
+            review_cmd.action,
+            review_cmd.raw_note,
+            hints=review_cmd.hints,
+        )
+
+    async def review_clip(
+        self,
+        conversation_id: str,
+        action: str,
+        note: str = "",
+        *,
+        hints: list[str] | None = None,
+    ) -> bool:
+        """Process a clip review decision: 'continue' | 'regenerate' | 'cancel'."""
+        if action not in ("continue", "regenerate", "cancel"):
+            return False
+
+        state = await self.state_store.get(conversation_id)
+        session = state.payload
+        if not session or not session.get("pending_visual_clip_review"):
+            return False
+
+        review = session["pending_visual_clip_review"]
+        style_name = review.get("style_name", state.style_name)
+        current_index = int(review.get("current_index", 0))
+        enriched_clips = review["enriched_clips"]
+        current_clip = enriched_clips[current_index]
+        current_path = review.get("current_clip_path")
+        gs_id = session.get("generation_session_id") or review.get("generation_session_id")
+        hints_list = list(hints) if hints is not None else []
+
+        if gs_id:
+            try:
+                await gs_mod.emit_event(
+                    gs_id,
+                    stage="clip",
+                    decision="regen" if action == "regenerate" else action,
+                    clip_index=current_index + 1,
+                    comment=note,
+                    hints=hints_list,
+                    event_metadata={
+                        "regen_count": current_clip.get("regen_count", 0),
+                        "duration_sec": current_clip.get("duration_sec", 5),
+                    },
+                )
+            except Exception as exc:
+                log.warning("[端到端] P8 emit clip event 失败（不阻断）: %s", exc)
+
+        if action == "cancel":
+            current_clip["status"] = "cancelled"
+            remember_visual_review_action(style_name, "cancel", note)
+            try:
+                if gs_id:
+                    await gs_mod.update_session(gs_id, status="cancelled")
+            except Exception as exc:
+                log.warning("[端到端] P8 mark session cancelled 失败（不阻断）: %s", exc)
+            await self.state_store.pop_keys(
+                conversation_id, "pending_visual_clip_review", "pending_visual_review"
+            )
+            await self.notifier.send_text(
+                conversation_id,
+                "已取消这条视频的后续生成，并记录你的操作偏好。",
+            )
+            await self.notifier.emit_progress(conversation_id, "cancelled", 100, "已取消生成")
+            return True
+
+        if action == "regenerate":
+            remember_visual_review_action(style_name, "regenerate", note)
+            if not note:
+                await self.notifier.send_text(
+                    conversation_id,
+                    "请用「2.重新生成: 你的改动意见」告诉我怎么改。",
+                )
+                return True
+            current_clip["status"] = "dirty"
+            current_clip["dirty_reason"] = note
+            current_clip["regen_count"] = current_clip.get("regen_count", 0) + 1
+            current_clip["last_hints"] = hints_list
+            current_clip["image_prompt"] = f"{current_clip.get('image_prompt', '')}, user revision: {note}"
+            current_clip["kling_prompt"] = f"{current_clip.get('kling_prompt', '')}, user revision: {note}"
+            review["clip_paths"] = [p for p in review.get("clip_paths", []) if p != current_path]
+            await self.generate_next_clip(conversation_id, review, start_index=current_index)
+            return True
+
+        current_clip["status"] = "locked"
+        current_clip["locked_at"] = datetime.now().isoformat(timespec="seconds")
+        remember_visual_review_action(style_name, "continue", f"clip_index={current_index + 1}")
+        total_clips = int(review.get("total_clips", len(enriched_clips)))
+        if current_index + 1 >= total_clips:
+            try:
+                await self.finalize(conversation_id, review)
+            except Exception as exc:
+                try:
+                    gs_id = (await self.state_store.get(conversation_id)).get(
+                        "generation_session_id"
+                    ) or review.get("generation_session_id")
+                    if gs_id:
+                        await gs_mod.update_session(gs_id, status="failed")
+                        await gs_mod.emit_event(
+                            gs_id, stage="final", decision="failed", comment=str(exc)[:500]
+                        )
+                        await self.record_failure(
+                            conversation_id,
+                            stage="final",
+                            exc=exc,
+                            session_id=gs_id,
+                        )
+                except Exception:
+                    pass
+                raise
+            return True
+
+        try:
+            tail_out = os.path.join(review["output_dir"], f"tail_{current_clip['clip_no']:02d}.png")
+            if current_path:
+                i2v_mod.extract_last_frame(current_path, tail_out)
+                review["prev_tail_frame"] = tail_out
+        except Exception as exc:
+            review["prev_tail_frame"] = None
+            log.warning("[visual_review] tail frame extraction failed: %s", exc)
+
+        await self.generate_next_clip(conversation_id, review, start_index=current_index + 1)
+        return True
+
+    # ── Stage 4: Post-production & final delivery ────────────────────────────
+
+    async def finalize(
+        self,
+        conversation_id: str,
+        review: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if review is None:
+            state = await self.state_store.get(conversation_id)
+            review = state.payload.get("pending_visual_clip_review")
+            if not review:
+                return None
+
+        choice_idx = int(review.get("choice_idx", 1))
+        operator = review.get("operator", "解说")
+        style_name = review.get("style_name", DEFAULT_STYLE)
+        source_name = review.get("source_name", "manual")
+        current_theme = review.get("current_theme", operator)
+        scripts_text = review.get("scripts_text", "")
+        plan = review.get("plan", {})
+        narration_text = review.get("narration_text", "")
+        fallback_scene = review.get("fallback_scene", operator)
+        captions = review.get("captions", [])
+        timed_captions = review.get("timed_captions", [])
+        plan_duration_sec = float(review.get("plan_duration_sec", 0) or 0)
+        clips_spec = plan.get("clips", []) if isinstance(plan, dict) else []
+        image_prompt = review.get("image_prompt", "")
+        vi_tags = review.get("vi_tags", [])
+        output_dir = review.get("output_dir", "")
+        clip_paths = review.get("clip_paths", [])
+        total_clips = int(review.get("total_clips", len(clip_paths) or 1))
+        rhythm_plan = review.get("rhythm_plan")
+        rhythm_density = float(review.get("rhythm_density", 0.0) or 0.0)
+        voice_key = review.get("voice_key") or chains.get_voice_for_style(style_name)
+        style = get_template(style_name)
+
+        final_path = os.path.join(output_dir, "final.mp4")
+        if len(clip_paths) == 1:
+            final_path = clip_paths[0]
+        else:
+            try:
+                i2v_mod.concat_clips(clip_paths, final_path)
+            except Exception as exc:
+                log.error("[visual_review] concat failed: %s", exc)
+                final_path = clip_paths[0]
+                await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
+
+        await self.notifier.send_text(conversation_id, "视觉片段已全部确认，开始配音、字幕和最终成片...")
+        await self.notifier.emit_progress(conversation_id, "postprod", 75, "开始音频与后期处理")
+
+        voiceover_path = None
+        voiceover_result = None
+        if narration_text:
+            try:
+                vo_out = os.path.join(output_dir, "voiceover.mp3")
+                voiceover_result = await voiceover_mod.synthesize_with_fallback(
+                    text=narration_text, output_path=vo_out, voice=voice_key
+                )
+                voiceover_path = vo_out
+            except Exception as exc:
+                await self.record_failure(conversation_id, stage="final", exc=exc, error_code="TTS_TIMEOUT")
+                log.warning("[visual_review] TTS failed: %s", exc)
+
+        sfx_items = []
+        try:
+            sfx_plan = await sfx_mod.analyze_scene_sfx(
+                fallback_scene, video_duration_sec=plan.get("total_duration_sec", 10)
+            )
+            sfx_items = sfx_plan.items
+        except Exception as exc:
+            log.warning("[visual_review] sfx failed: %s", exc)
+
+        bgm_path = None
+        bgm_volume = 0.3
+        bgm_name = ""
+        try:
+            bgm_match = await bgm_mod.analyze_mood(f"{operator} {fallback_scene} {' '.join(captions)}")
+            bgm_name = getattr(bgm_match, "mood_name", "")
+            if bgm_match.file_path:
+                bgm_path = str(bgm_match.file_path)
+                bgm_volume = bgm_match.volume_ratio
+        except Exception as exc:
+            log.warning("[visual_review] bgm failed: %s", exc)
+
+        mixed_path = final_path
+        if voiceover_path or bgm_path or sfx_items:
+            try:
+                mixed_out = os.path.join(output_dir, "mixed.mp4")
+                await mixer_mod.mix_simple(
+                    video_path=final_path,
+                    output_path=mixed_out,
+                    voiceover_path=voiceover_path,
+                    bgm_path=bgm_path,
+                    bgm_volume=bgm_volume,
+                    sfx_items=sfx_items,
+                )
+                mixed_path = mixed_out
+            except Exception as exc:
+                log.warning("[visual_review] mix failed: %s", exc)
+
+        av_sync_report: AvSyncReport | None = None
+        if mixed_path != final_path and voiceover_path:
+            corrected_out = os.path.join(output_dir, "mixed_corrected.mp4")
+            try:
+                av_sync_report = av_sync_mod.check_and_correct_av_sync(
+                    video_path=final_path,
+                    voiceover_path=voiceover_path,
+                    mixed_path=mixed_path,
+                    corrected_output_path=corrected_out,
+                )
+                if av_sync_report.correction_applied not in ("none", "no_voiceover"):
+                    mixed_path = corrected_out
+                await self.notifier.send_text(
+                    conversation_id, "音画同步：" + format_av_sync_summary(av_sync_report)
+                )
+            except AVDriftTooLargeError as drift_err:
+                rescued_path = await self._attempt_av_rescue_guarded(
+                    conversation_id,
+                    mixed_path=mixed_path,
+                    video_path=final_path,
+                    voiceover_path=voiceover_path,
+                    narration_text=narration_text,
+                    drift_err=drift_err,
+                    output_dir=output_dir,
+                    voice_key=voice_key,
+                    storyboard_id=(review.get("plan") or {}).get("plan_id")
+                    or review.get("generation_session_id"),
+                )
+                if rescued_path:
+                    mixed_path = rescued_path
+                else:
+                    await self.record_failure(
+                        conversation_id,
+                        stage="final",
+                        exc=drift_err,
+                        error_code="AV_DRIFT",
+                        metadata=drift_err.report.model_dump(),
+                    )
+                    log.error("[端到端] 音画漂移过大，救援失败，不发成片: %s", drift_err)
+                    drift_line = format_av_sync_summary(drift_err.report)
+                    await self.notifier.send_text(conversation_id, "音画同步：" + drift_line)
+                    await self.notifier.send_text(
+                        conversation_id,
+                        f"🔴 音画漂移过大且救援失败，不发成片\n{drift_line}\n"
+                        f"建议：缩短旁白、拆段，或重新生成本条视频",
+                    )
+                    return None
+            except Exception as av_err:
+                log.warning("[端到端] av_sync 检查失败但不阻断: %s", av_err)
+
+        captioned_path = mixed_path
+        if bool(settings_mod.get_settings().enable_burn_captions):
+            try:
+                cap_out = os.path.join(output_dir, "captioned.mp4")
+                if timed_captions or narration_text:
+                    voiceover_duration_sec = (
+                        getattr(voiceover_result, "duration_ms", 0) / 1000.0
+                        if voiceover_result
+                        else 0.0
+                    )
+                    caption_duration_sec = voiceover_duration_sec or plan_duration_sec
+                    timed_captions = rebuild_timed_captions_from_narration(
+                        clips_spec,
+                        narration_text,
+                        caption_duration_sec,
+                    )
+                    log.info(
+                        "[端到端] 字幕统一基于 narration 重建: %d items（plan-based=%s）",
+                        len(timed_captions),
+                        bool(build_timed_captions_from_plan(clips_spec)),
+                    )
+                    if timed_captions:
+                        await captions_mod.burn_captions(
+                            video_path=mixed_path,
+                            output_path=cap_out,
+                            captions=timed_captions,
+                            style=getattr(style, "caption_style", "military") or "military",
+                        )
+                    else:
+                        log.warning("[端到端] 无可用字幕文本，跳过字幕烧录")
+                captioned_path = cap_out if os.path.exists(cap_out) else mixed_path
+            except Exception as exc:
+                log.warning("[visual_review] caption failed: %s", exc)
+        else:
+            log.info("[visual_review] caption burn disabled; keeping mixed video without burned subtitles")
+
+        cover_path = None
+        try:
+            cover_out = os.path.join(output_dir, "cover.jpg")
+            await cover_mod.generate_cover(captioned_path, cover_out, title=f"{operator}的故事", frame_sec=1.0)
+            cover_path = cover_out
+        except Exception as exc:
+            log.warning("[visual_review] cover failed: %s", exc)
+
+        final_output = captioned_path
+        try:
+            comp_out = os.path.join(output_dir, "final_compressed.mp4")
+            await editor_mod.compress(input_path=captioned_path, output_path=comp_out, preset="douyin")
+            final_output = comp_out
+        except Exception as exc:
+            log.warning("[visual_review] compress failed: %s", exc)
+
+        if rhythm_plan:
+            try:
+                from layers.L5_postprod.rhythm_editor import apply_rhythm
+
+                rhythm_out = os.path.join(output_dir, "rhythmed.mp4")
+                rhythm_edit_result = await apply_rhythm(final_output, rhythm_out, rhythm_plan)
+                if rhythm_edit_result.output_path != final_output and os.path.exists(
+                    rhythm_edit_result.output_path
+                ):
+                    final_output = rhythm_edit_result.output_path
+            except Exception as exc:
+                log.warning("[visual_review] rhythm failed: %s", exc)
+
+        file_size_mb = os.path.getsize(final_output) / 1024 / 1024
+        q_score = None
+        try:
+            from layers.L7_optimization.quality_gate import format_quality_report, score_content
+
+            q_score = await score_content(
+                narration=narration_text,
+                image_prompt=image_prompt,
+                style_name=style_name,
+                rhythm_density=rhythm_density,
+                voice_key=voice_key,
+            )
+            await self.notifier.send_text(conversation_id, format_quality_report(q_score))
+        except Exception as exc:
+            log.warning("[visual_review] quality failed: %s", exc)
+
+        vl_score = None
+        try:
+            from layers.L7_optimization.critic_engine import format_vl_critic_report, score_video_with_vl
+
+            caption_sample = "\n".join(
+                item.text if hasattr(item, "text") else str(item) for item in timed_captions[:3]
+            )
+            vl_score = await asyncio.to_thread(
+                score_video_with_vl,
+                final_output,
+                narration=narration_text,
+                style_name=style_name,
+                caption_sample=caption_sample,
+                frame_count=6,
+                regen_attempt=0,
+            )
+            await self.notifier.send_text(conversation_id, format_vl_critic_report(vl_score))
+        except Exception as exc:
+            log.warning("[visual_review] vl score failed: %s", exc)
+
+        op: dict[str, Any] = {}
+        try:
+            op_items = parse_json_array(chains.lobster_operation(scripts_text))
+            if op_items:
+                op = op_items[min(choice_idx - 1, len(op_items) - 1)]
+        except Exception as exc:
+            log.warning("[visual_review] operation copy failed: %s", exc)
+
+        await self.notifier.send_file(conversation_id, final_output, title=f"方案{choice_idx}.mp4")
+        if cover_path and os.path.exists(cover_path):
+            await self.notifier.send_file(conversation_id, cover_path, title=f"封面_{choice_idx}.jpg")
+
+        title = op.get("title", "")
+        tags = op.get("tags", vi_tags)
+        video_id = ""
+        try:
+            q_total = (
+                vl_score.total
+                if vl_score is not None and getattr(vl_score, "valid", True)
+                else (q_score.total if q_score is not None else None)
+            )
+            video_id = await record_video_output(
+                conversation_id=conversation_id,
+                source=source_name,
+                style_name=style_name,
+                theme=current_theme or operator,
+                title=title,
+                narration=narration_text,
+                tags=tags if isinstance(tags, list) else [],
+                video_path=final_output,
+                cover_path=cover_path,
+                quality_score=q_total,
+                plan_id=None,
+            )
+        except Exception as exc:
+            log.warning("[visual_review] record failed: %s", exc)
+
+        if title:
+            await self.notifier.send_text(conversation_id, f"【标题】{title}")
+        if tags:
+            tag_str = " ".join(f"#{t}" for t in tags) if isinstance(tags, list) else str(tags)
+            await self.notifier.send_text(conversation_id, f"【话题】{tag_str}")
+
+        summary_parts = [f"视频生成完成（{file_size_mb:.1f}MB，{len(clip_paths)}/{total_clips} 段成功）"]
+        if video_id:
+            summary_parts.append(f"视频ID：{video_id}")
+        if voiceover_path:
+            summary_parts.append("已添加 AI 配音")
+        if bgm_path:
+            summary_parts.append(f"BGM: {bgm_name}")
+        if cover_path:
+            summary_parts.append("已生成封面")
+        await self.notifier.send_text(conversation_id, "。".join(summary_parts) + "。")
+
+        await self.state_store.pop_keys(
+            conversation_id, "pending_visual_clip_review", "pending_visual_review"
+        )
+        await self.state_store.save(
+            conversation_id,
+            last_video_path=final_output,
+            last_title=title,
+            last_tags=tags if isinstance(tags, list) else [],
+            last_cover_path=cover_path,
+            last_plan_id="",
+            last_video_id=video_id,
+        )
+        await self._notify_video_ready(conversation_id)
+        try:
+            gs_id = (await self.state_store.get(conversation_id)).get(
+                "generation_session_id"
+            ) or review.get("generation_session_id")
+            if gs_id:
+                await gs_mod.update_session(gs_id, status="completed")
+                await gs_mod.emit_event(gs_id, stage="final", decision="completed")
+                await self._send_final_score_prompt(conversation_id, gs_id)
+        except Exception as exc:
+            log.warning("[端到端] P8 mark session completed 失败（不阻断）: %s", exc)
+
+        await self.notifier.emit_progress(
+            conversation_id,
+            "completed",
+            100,
+            "成片已完成",
+            {"video_id": video_id, "video_path": final_output, "cover_path": cover_path},
+        )
+        return {
+            "video_id": video_id,
+            "video_path": final_output,
+            "cover_path": cover_path,
+            "title": title,
+            "tags": tags if isinstance(tags, list) else [],
+        }
+
+    # ── Auto-run helper (batch / scheduled jobs) ─────────────────────────────
+
+    async def run_auto_job(
+        self,
+        conversation_id: str,
+        theme: str,
+        *,
+        style_name: str = DEFAULT_STYLE,
+        choice_idx: int = 1,
+        source: str = "auto",
+    ) -> dict[str, Any]:
+        await self.notifier.send_text(conversation_id, f"自动任务启动（{source}）：{theme}")
+        await self.start_script(
+            conversation_id,
+            "vertical",
+            theme,
+            style_name=style_name,
+            vertical_key=style_name,
+        )
+        await self.confirm_plan(conversation_id, choice=choice_idx)
+        state = await self.state_store.get(conversation_id)
+        return {
+            "theme": theme,
+            "style_name": style_name,
+            "choice_idx": choice_idx,
+            "source": source,
+            "last_video_id": state.get("last_video_id", ""),
+        }
