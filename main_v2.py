@@ -7,6 +7,7 @@ import uuid
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from config.settings import get_settings
 from core.langfuse_client import flush as langfuse_flush
@@ -16,6 +17,8 @@ from core.trace_context import reset_current_trace_id, set_current_trace_id
 from api.webhooks import router as webhook_router
 from api.storyboard_api import router as storyboard_router
 from api.clip_api import router as clip_router
+from api.web_api import router as web_router
+from services.generation.web_notifier import mark_interrupted_projects
 
 setup_logging("orchestrator")
 log = logging.getLogger(__name__)
@@ -36,19 +39,24 @@ async def lifespan(app: FastAPI):
     await init_db()
     log.info("PostgreSQL 连接就绪")
 
-    # Initialize Redis
-    from core.scheduler import get_redis
-    redis = await get_redis()
-    await redis.ping()
-    get_langfuse_client()
-    log.info("Redis 连接就绪")
+    # Mark any in-flight Web workbench projects as interrupted after restart
+    await mark_interrupted_projects()
 
-    # Schedule periodic trending fetch
-    from core.scheduler import enqueue_job
-    await enqueue_job("task_fetch_trending", "weibo")
-    await enqueue_job("task_fetch_trending", "douyin")
-    await enqueue_job("task_fetch_trending", "bilibili")
-    log.info("热搜抓取任务已入队")
+    # Initialize Redis (non-fatal for local Web fake-pipeline dev)
+    try:
+        from core.scheduler import get_redis, enqueue_job
+        redis = await get_redis()
+        await redis.ping()
+        log.info("Redis 连接就绪")
+
+        await enqueue_job("task_fetch_trending", "weibo")
+        await enqueue_job("task_fetch_trending", "douyin")
+        await enqueue_job("task_fetch_trending", "bilibili")
+        log.info("热搜抓取任务已入队")
+    except Exception as exc:
+        log.warning("Redis 不可用，跳过热搜入队（不影响 Web 工作台本地运行）: %s", exc)
+
+    get_langfuse_client()
 
     yield
 
@@ -62,6 +70,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="myAiVideos", version="3.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.middleware("http")
@@ -84,6 +105,7 @@ async def trace_id_propagation(request: Request, call_next):
 app.include_router(webhook_router)
 app.include_router(storyboard_router)
 app.include_router(clip_router)
+app.include_router(web_router)
 
 
 @app.get("/health")

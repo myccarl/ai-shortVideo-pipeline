@@ -11,7 +11,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from db.connection import get_session_factory
 from db.models import Clip as ClipORM
@@ -103,7 +103,11 @@ async def get_storyboard(
 ) -> StoryboardDbResponse:
     """Read a storyboard by plan_id. Prefer PG, fallback to in-memory."""
     async with get_session_factory()() as session:
-        result = await session.execute(select(StoryboardORM).where(StoryboardORM.plan_id == plan_id))
+        result = await session.execute(
+            select(StoryboardORM)
+            .where(or_(StoryboardORM.plan_id == plan_id, StoryboardORM.id == plan_id))
+            .limit(1)
+        )
         sb_orm = result.scalar_one_or_none()
 
         if sb_orm:

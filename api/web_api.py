@@ -1,0 +1,1014 @@
+"""Round W Web Workbench REST + SSE API (/api/v1/web)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import secrets
+import uuid
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import quote
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+)
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+
+import db.connection as db_connection
+from db.models import Clip, GenerationSession, VideoRecord, WebAsset, WebProject, WebProjectEvent
+from layers.L2_creative.character_manager import list_characters
+from layers.L2_creative.creative_skills import list_creative_skills
+from layers.L2_creative.schemas import get_narration_char_limit
+from layers.L2_creative.style_engine import get_template, list_template_names, load_all_templates
+from layers.L4_audio.cost_estimator import estimate_clip_cost, estimate_clips_total_cost
+from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
+from services.generation.orchestrator import GenerationOrchestrator
+from services.generation.persistence import GenerationPersistence
+from services.generation.state import ConversationStateStore, get_state_store
+from services.generation.web_notifier import (
+    WebNotifier,
+    append_project_event,
+    get_event_broadcaster,
+    register_project_asset,
+    resolve_safe_asset_path,
+    update_project_fields,
+)
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/web", tags=["web-workbench"])
+
+SSE_HEARTBEAT_SEC = 15.0
+_AUTH_WARNED = False
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+_SCRIPT_MODES = [
+    {"value": "vertical", "label": "垂类快写（按所选风格自动写稿）"},
+    {"value": "creative", "label": "通用创意（5 条多角度方案）"},
+    {"value": "reference", "label": "模仿爆款（参考爆款结构改编）"},
+    {"value": "baogai", "label": "深度爆改（基于原内容二创）"},
+    {"value": "rewrite", "label": "换角度改写"},
+]
+
+
+def _get_state_store() -> ConversationStateStore:
+    return get_state_store()
+
+
+def _build_orchestrator(project_id: str) -> GenerationOrchestrator:
+    notifier = WebNotifier(project_id, broadcaster=get_event_broadcaster())
+    return GenerationOrchestrator(
+        notifier=notifier,
+        state_store=_get_state_store(),
+        persistence=GenerationPersistence(),
+    )
+
+
+# ── Authentication ────────────────────────────────────────────────────────────
+
+
+def _check_web_token(
+    *,
+    authorization: str | None = None,
+    query_token: str | None = None,
+    allow_query_token: bool = False,
+) -> None:
+    global _AUTH_WARNED
+    expected = os.environ.get("WEB_ACCESS_TOKEN", "").strip()
+    if not expected:
+        if not _AUTH_WARNED:
+            log.warning(
+                "[web_api] WEB_ACCESS_TOKEN 未设置，当前为无鉴权本机开发模式；生产环境请务必设置 WEB_ACCESS_TOKEN"
+            )
+            _AUTH_WARNED = True
+        return
+
+    provided = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    elif allow_query_token and query_token:
+        provided = query_token.strip()
+
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="未授权：缺少或无效的访问令牌")
+
+
+async def require_web_auth(
+    authorization: str | None = Header(default=None),
+) -> None:
+    _check_web_token(authorization=authorization, allow_query_token=False)
+
+
+async def require_web_auth_with_query(
+    authorization: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+) -> None:
+    _check_web_token(
+        authorization=authorization,
+        query_token=token,
+        allow_query_token=True,
+    )
+
+
+# ── Request schemas ───────────────────────────────────────────────────────────
+
+
+class CreateProjectRequest(BaseModel):
+    theme: str = Field(..., min_length=1, max_length=2000)
+    mode: Literal["vertical", "creative", "reference", "baogai", "rewrite"] = "vertical"
+    style_name: str | None = None
+    character: str | None = None
+    skill: str | None = None
+
+
+class UpdateShotRequest(BaseModel):
+    narration: str | None = None
+    visual_prompt: str | None = None
+    duration_sec: int | None = None
+
+
+class ReviewClipRequest(BaseModel):
+    action: Literal["continue", "regenerate", "cancel"]
+    note: str = ""
+    hints: list[str] = Field(default_factory=list)
+
+
+class ScoreRequest(BaseModel):
+    score: int = Field(..., ge=1, le=10)
+
+
+# ── Serialization helpers ─────────────────────────────────────────────────────
+
+
+def _project_summary_dict(
+    proj: WebProject,
+    *,
+    cover_asset_id: str = "",
+) -> dict[str, Any]:
+    return {
+        "id": proj.id,
+        "title": proj.title or proj.theme,
+        "theme": proj.theme,
+        "mode": proj.mode,
+        "status": proj.status,
+        "conversation_id": proj.conversation_id,
+        "storyboard_id": proj.storyboard_id,
+        "last_video_id": proj.last_video_id,
+        "cover_asset_id": cover_asset_id,
+        "cover_url": f"/api/v1/web/assets/{cover_asset_id}" if cover_asset_id else "",
+        "error": proj.error or "",
+        "created_at": proj.created_at.isoformat() if proj.created_at else "",
+        "updated_at": proj.updated_at.isoformat() if proj.updated_at else "",
+    }
+
+
+def _format_plans(evaluation: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(evaluation, dict):
+        return []
+    raw_plans = evaluation.get("plans") or []
+    out: list[dict[str, Any]] = []
+    for idx, plan in enumerate(raw_plans, start=1):
+        if not isinstance(plan, dict):
+            continue
+        clips = plan.get("clips") or []
+        narration_parts = [
+            str(c.get("narration_segment") or "").strip()
+            for c in clips
+            if isinstance(c, dict) and str(c.get("narration_segment") or "").strip()
+        ]
+        est_cost = estimate_clips_total_cost(
+            [c for c in clips if isinstance(c, dict)],
+            quality=str(plan.get("quality") or "standard"),
+        )
+        out.append(
+            {
+                "choice": idx,
+                "angle": str(plan.get("angle") or plan.get("operator") or f"方案 {idx}"),
+                "total_duration_sec": float(
+                    plan.get("total_duration_sec")
+                    or sum(float(c.get("duration_sec") or 5) for c in clips if isinstance(c, dict))
+                ),
+                "clip_count": len(clips),
+                "quality": str(plan.get("quality") or "standard"),
+                "quality_reason": str(plan.get("quality_reason") or ""),
+                "narration_summary": " ".join(narration_parts)[:160],
+                "estimated_cost_cny": est_cost,
+                "clips": [
+                    {
+                        "clip_no": int(c.get("clip_no") or (c_idx + 1)),
+                        "duration_sec": int(c.get("duration_sec") or 5),
+                        "scene_summary": str(c.get("scene_summary") or ""),
+                        "narration_segment": str(c.get("narration_segment") or ""),
+                    }
+                    for c_idx, c in enumerate(clips)
+                    if isinstance(c, dict)
+                ],
+            }
+        )
+    return out
+
+
+async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
+    store = _get_state_store()
+    state = await store.get(proj.conversation_id)
+    payload = state.payload or {}
+
+    async with db_connection.get_session_factory()() as db_sess:
+        assets = (
+            await db_sess.execute(
+                select(WebAsset)
+                .where(WebAsset.project_id == proj.id)
+                .order_by(WebAsset.created_at.desc())
+            )
+        ).scalars().all()
+        events = (
+            await db_sess.execute(
+                select(WebProjectEvent)
+                .where(WebProjectEvent.project_id == proj.id)
+                .order_by(WebProjectEvent.id.asc())
+                .limit(300)
+            )
+        ).scalars().all()
+        clips_db: list[Clip] = []
+        if proj.storyboard_id:
+            clips_db = list(
+                (
+                    await db_sess.execute(
+                        select(Clip)
+                        .where(Clip.storyboard_id == proj.storyboard_id)
+                        .order_by(Clip.seq.asc())
+                    )
+                ).scalars().all()
+            )
+        video_rec: VideoRecord | None = None
+        if proj.last_video_id:
+            video_rec = await db_sess.get(VideoRecord, proj.last_video_id)
+        gs_row: GenerationSession | None = None
+        gs_id = payload.get("generation_session_id")
+        if gs_id:
+            gs_row = await db_sess.get(GenerationSession, gs_id)
+
+    # Index assets by rel_path and title for quick lookup (never expose raw server paths)
+    asset_by_rel: dict[str, WebAsset] = {}
+    asset_by_title: dict[str, WebAsset] = {}
+    for a in assets:
+        asset_by_rel.setdefault(a.rel_path, a)
+        asset_by_title.setdefault(a.title, a)
+
+    # Ensure cover & final video assets are registered if present
+    cover_asset_id = ""
+    if proj.cover_path and proj.cover_path in asset_by_rel:
+        cover_asset_id = asset_by_rel[proj.cover_path].id
+    elif payload.get("last_cover_path"):
+        cov = await register_project_asset(proj.id, payload["last_cover_path"], title="cover.jpg", kind="image")
+        if cov:
+            cover_asset_id = cov.id
+            asset_by_rel[cov.rel_path] = cov
+
+    final_video_asset_id = ""
+    if payload.get("last_video_path"):
+        vid = await register_project_asset(proj.id, payload["last_video_path"], title="final.mp4", kind="video")
+        if vid:
+            final_video_asset_id = vid.id
+            asset_by_rel[vid.rel_path] = vid
+    else:
+        for a in assets:
+            if a.kind == "video" and a.title.startswith("方案"):
+                final_video_asset_id = a.id
+                break
+
+    review = payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+    is_active_review = bool(payload.get("pending_visual_clip_review"))
+    current_index = review.get("current_index") if (review and is_active_review) else None
+
+    clip_db_by_seq = {c.seq: c for c in clips_db}
+    shots: list[dict[str, Any]] = []
+    if review and isinstance(review.get("enriched_clips"), list):
+        output_dir = str(review.get("output_dir") or "")
+        for idx, clip in enumerate(review["enriched_clips"]):
+            clip_no = int(clip.get("clip_no") or (idx + 1))
+            dur = int(clip.get("duration_sec") or 5)
+            narr = str(clip.get("narration_segment") or "")
+            status = str(clip.get("status") or "pending")
+            editable = status == "pending" and (
+                not is_active_review or current_index is None or idx > int(current_index)
+            )
+            preview_title = f"clip_{clip_no:02d}_preview.mp4"
+            preview_asset = asset_by_title.get(preview_title)
+            if preview_asset is None and output_dir:
+                cand_path = os.path.join(output_dir, f"clip_{clip_no:02d}.mp4")
+                if os.path.isfile(cand_path):
+                    preview_asset = await register_project_asset(
+                        proj.id, cand_path, title=preview_title, kind="video"
+                    )
+            clip_cost = estimate_clip_cost(
+                model="kling-v2-5-turbo",
+                duration_sec=dur,
+                quality=str(clip.get("quality") or "standard"),
+                narration_char_count=len(narr.strip()),
+            )
+            db_row = clip_db_by_seq.get(clip_no)
+            shots.append(
+                {
+                    "index": idx,
+                    "clip_no": clip_no,
+                    "clip_id": clip.get("clip_id") or (db_row.id if db_row else ""),
+                    "narration_segment": narr,
+                    "narration_limit": get_narration_char_limit(float(dur)),
+                    "scene_summary": str(clip.get("scene_summary") or ""),
+                    "image_prompt": str(clip.get("image_prompt") or ""),
+                    "kling_prompt": str(clip.get("kling_prompt") or ""),
+                    "duration_sec": dur,
+                    "status": status,
+                    "regen_count": int(clip.get("regen_count") or 0),
+                    "dirty_reason": str(clip.get("dirty_reason") or ""),
+                    "editable": editable,
+                    "preview_asset_id": preview_asset.id if preview_asset else "",
+                    "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
+                    "estimated_cost_cny": clip_cost,
+                }
+            )
+    elif clips_db:
+        for idx, c in enumerate(clips_db):
+            preview_title = f"clip_{c.seq:02d}_preview.mp4"
+            preview_asset = asset_by_title.get(preview_title)
+            shots.append(
+                {
+                    "index": idx,
+                    "clip_no": c.seq,
+                    "clip_id": c.id,
+                    "narration_segment": c.narration_segment,
+                    "narration_limit": get_narration_char_limit(float(c.duration_sec or 5)),
+                    "scene_summary": "",
+                    "image_prompt": c.prompt,
+                    "kling_prompt": c.kling_prompt,
+                    "duration_sec": int(c.duration_sec or 5),
+                    "status": c.status,
+                    "regen_count": int(c.regen_count or 0),
+                    "dirty_reason": c.dirty_reason or "",
+                    "editable": False,
+                    "preview_asset_id": preview_asset.id if preview_asset else "",
+                    "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
+                    "estimated_cost_cny": float(c.cost_cny or 0.0),
+                }
+            )
+
+    est_total = round(sum(s["estimated_cost_cny"] for s in shots), 2)
+    spent_cny = round(
+        sum(
+            s["estimated_cost_cny"] * (1 + s["regen_count"])
+            for s in shots
+            if s["status"] != "pending" or s["preview_asset_id"]
+        ),
+        2,
+    )
+
+    final_video = None
+    if final_video_asset_id or proj.last_video_id or proj.status == "completed":
+        final_video = {
+            "video_id": proj.last_video_id or payload.get("last_video_id", ""),
+            "asset_id": final_video_asset_id,
+            "url": f"/api/v1/web/assets/{final_video_asset_id}" if final_video_asset_id else "",
+            "download_url": (
+                f"/api/v1/web/assets/{final_video_asset_id}?download=1"
+                if final_video_asset_id
+                else ""
+            ),
+            "cover_asset_id": cover_asset_id,
+            "cover_url": f"/api/v1/web/assets/{cover_asset_id}" if cover_asset_id else "",
+            "title": payload.get("last_title") or (video_rec.title if video_rec else proj.title),
+            "tags": payload.get("last_tags") or (video_rec.tags if video_rec else []) or [],
+            "quality_score": video_rec.quality_score if video_rec else None,
+            "final_score": gs_row.final_score if gs_row else None,
+            "pending_score": bool(payload.get("pending_final_score_session_id")),
+        }
+
+    base = _project_summary_dict(proj, cover_asset_id=cover_asset_id)
+    base.update(
+        {
+            "preferences": {
+                "style_name": state.style_name,
+                "character_key": state.character_key,
+                "skill_id": state.skill_id,
+            },
+            "plans": _format_plans(payload.get("evaluation")),
+            "selected_choice": int(review["choice_idx"]) if review and review.get("choice_idx") else None,
+            "shots": shots,
+            "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,
+            "final_video": final_video,
+            "cost": {
+                "estimated_total_cny": est_total,
+                "spent_cny": spent_cny,
+            },
+            "events": [
+                {
+                    "id": int(ev.id),
+                    "project_id": ev.project_id,
+                    "type": ev.type,
+                    "payload": ev.payload or {},
+                    "created_at": ev.created_at.isoformat() if ev.created_at else "",
+                }
+                for ev in events
+            ],
+        }
+    )
+    return base
+
+
+async def _load_project_or_404(project_id: str) -> WebProject:
+    async with db_connection.get_session_factory()() as db_sess:
+        proj = await db_sess.get(WebProject, project_id)
+        if proj is None:
+            raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
+        return proj
+
+
+# ── Endpoints ─────────────────────────────────────────────────────────────────
+
+
+@router.get("/options", dependencies=[Depends(require_web_auth)])
+async def get_options() -> dict[str, Any]:
+    templates = load_all_templates()
+    styles = []
+    for name in list_template_names():
+        tpl = templates.get(name) or get_template(name)
+        styles.append(
+            {
+                "value": tpl.name,
+                "label": tpl.display_name or tpl.name,
+                "description": tpl.core_concept[:80] if tpl.core_concept else "",
+                "aspect_ratio": tpl.aspect_ratio,
+            }
+        )
+
+    characters = [
+        {
+            "value": c.key,
+            "label": c.display_name,
+            "description": c.description[:80] if c.description else "",
+            "has_ref": bool(c.best_ref_path()),
+        }
+        for c in list_characters()
+    ]
+
+    skills = [
+        {
+            "value": s.id,
+            "label": s.name,
+            "description": s.description[:80] if s.description else "",
+            "default_style": s.default_prompt_style,
+            "default_intensity": s.default_intensity,
+        }
+        for s in list_creative_skills()
+    ]
+
+    return {
+        "styles": styles,
+        "characters": characters,
+        "skills": skills,
+        "modes": _SCRIPT_MODES,
+    }
+
+
+@router.post("/projects", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_project(
+    body: CreateProjectRequest,
+    bg: BackgroundTasks,
+) -> dict[str, Any]:
+    sem = get_generation_semaphore()
+    if sem.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    project_id = uuid.uuid4().hex[:16].upper()
+    conv_id = f"web:{project_id}"
+    theme = body.theme.strip()
+
+    async with db_connection.get_session_factory()() as db_sess:
+        proj = WebProject(
+            id=project_id,
+            title=theme[:80],
+            theme=theme,
+            mode=body.mode,
+            status="scripting",
+            conversation_id=conv_id,
+        )
+        db_sess.add(proj)
+        await db_sess.commit()
+        await db_sess.refresh(proj)
+
+    orch = _build_orchestrator(project_id)
+    if body.skill:
+        await orch.set_skill(conv_id, body.skill)
+    if body.style_name:
+        try:
+            await orch.set_style(conv_id, body.style_name)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    if body.character:
+        char = await orch.set_character(conv_id, body.character)
+        if char is None:
+            raise HTTPException(status_code=400, detail=f"角色 '{body.character}' 不存在")
+
+    async def _run_script_bg() -> None:
+        async with sem:
+            try:
+                evaluation = await orch.start_script(
+                    conv_id,
+                    body.mode,
+                    theme,
+                    style_name=body.style_name,
+                )
+                if not evaluation or not evaluation.get("plans"):
+                    await update_project_fields(
+                        project_id, status="failed", error="内容被拦截或未返回可用方案"
+                    )
+                    await append_project_event(
+                        project_id,
+                        "status",
+                        {"status": "failed", "message": "内容被拦截或未返回可用方案"},
+                    )
+                else:
+                    first_angle = str(evaluation["plans"][0].get("angle") or "")
+                    updates: dict[str, Any] = {"status": "planned", "error": ""}
+                    if first_angle:
+                        updates["title"] = first_angle[:120]
+                    await update_project_fields(project_id, **updates)
+            except Exception as exc:
+                log.error("[web_api] script failed project=%s: %s", project_id, exc, exc_info=True)
+                await orch.record_failure(conv_id, stage="session", exc=exc)
+                await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+                await append_project_event(
+                    project_id,
+                    "status",
+                    {"status": "failed", "message": f"写稿失败：{str(exc)[:200]}"},
+                )
+
+    bg.add_task(_run_script_bg)
+    return await _build_project_detail(proj)
+
+
+@router.get("/projects", dependencies=[Depends(require_web_auth)])
+async def list_projects(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    async with db_connection.get_session_factory()() as db_sess:
+        projects = (
+            await db_sess.execute(
+                select(WebProject).order_by(desc(WebProject.created_at)).limit(limit)
+            )
+        ).scalars().all()
+        proj_ids = [p.id for p in projects]
+        cover_map: dict[str, str] = {}
+        if proj_ids:
+            assets = (
+                await db_sess.execute(
+                    select(WebAsset)
+                    .where(WebAsset.project_id.in_(proj_ids), WebAsset.kind == "image")
+                    .order_by(WebAsset.created_at.desc())
+                )
+            ).scalars().all()
+            for a in assets:
+                cover_map.setdefault(a.project_id, a.id)
+
+    return {
+        "items": [
+            _project_summary_dict(p, cover_asset_id=cover_map.get(p.id, ""))
+            for p in projects
+        ]
+    }
+
+
+@router.get("/projects/{project_id}", dependencies=[Depends(require_web_auth)])
+async def get_project(project_id: str) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    return await _build_project_detail(proj)
+
+
+@router.post("/projects/{project_id}/plans/{choice}/select", dependencies=[Depends(require_web_auth)])
+async def select_plan(project_id: str, choice: int) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    sem = get_generation_semaphore()
+    if sem.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    orch = _build_orchestrator(project_id)
+    async with sem:
+        try:
+            review = await orch.prepare_storyboard(proj.conversation_id, choice=choice)
+        except Exception as exc:
+            log.error("[web_api] select_plan failed project=%s: %s", project_id, exc, exc_info=True)
+            await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+            raise HTTPException(status_code=500, detail=f"准备分镜失败：{str(exc)[:200]}")
+
+    if review is None:
+        raise HTTPException(status_code=400, detail=f"方案序号 {choice} 无效或尚无可用方案")
+
+    await update_project_fields(
+        project_id,
+        status="storyboard_ready",
+        storyboard_id=review.get("storyboard_id"),
+        title=str(review.get("operator") or proj.title)[:120],
+        error="",
+    )
+    refreshed = await _load_project_or_404(project_id)
+    return await _build_project_detail(refreshed)
+
+
+@router.patch("/projects/{project_id}/shots/{index}", dependencies=[Depends(require_web_auth)])
+async def update_shot(
+    project_id: str,
+    index: int,
+    body: UpdateShotRequest,
+) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    orch = _build_orchestrator(project_id)
+    try:
+        updated = await orch.update_shot(
+            proj.conversation_id,
+            index,
+            narration=body.narration,
+            visual_prompt=body.visual_prompt,
+            duration_sec=body.duration_sec,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    refreshed = await _load_project_or_404(project_id)
+    return {"shot": updated, "project": await _build_project_detail(refreshed)}
+
+
+@router.post("/projects/{project_id}/generate", status_code=202, dependencies=[Depends(require_web_auth)])
+async def start_project_generation(
+    project_id: str,
+    bg: BackgroundTasks,
+) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    sem = get_generation_semaphore()
+    if sem.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    state = await _get_state_store().get(proj.conversation_id)
+    if not state.payload.get("prepared_storyboard"):
+        raise HTTPException(status_code=400, detail="没有待生成的分镜，请先选择方案")
+
+    await update_project_fields(project_id, status="generating", error="")
+    orch = _build_orchestrator(project_id)
+
+    async def _gen_bg() -> None:
+        async with sem:
+            try:
+                await orch.start_generation(proj.conversation_id)
+            except Exception as exc:
+                log.error("[web_api] start_generation failed project=%s: %s", project_id, exc, exc_info=True)
+                await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
+                await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+                await append_project_event(
+                    project_id,
+                    "status",
+                    {"status": "failed", "message": f"生成失败：{str(exc)[:200]}"},
+                )
+
+    bg.add_task(_gen_bg)
+    return {"project_id": project_id, "status": "generating"}
+
+
+@router.post(
+    "/projects/{project_id}/clips/{index}/review",
+    status_code=202,
+    dependencies=[Depends(require_web_auth)],
+)
+async def review_project_clip(
+    project_id: str,
+    index: int,
+    body: ReviewClipRequest,
+    bg: BackgroundTasks,
+) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    sem = get_generation_semaphore()
+    if sem.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    state = await _get_state_store().get(proj.conversation_id)
+    review = state.payload.get("pending_visual_clip_review")
+    if not review:
+        raise HTTPException(status_code=400, detail="当前没有待审核的片段")
+    current_index = int(review.get("current_index", 0))
+    if index != current_index:
+        raise HTTPException(
+            status_code=400,
+            detail=f"当前待审核的是第 {current_index + 1} 段（index={current_index}），而非 index={index}",
+        )
+
+    note = body.note.strip()
+    if body.action == "regenerate":
+        if not note and body.hints:
+            note = " + ".join(body.hints)
+        if not note:
+            raise HTTPException(status_code=400, detail="重新生成时请填写改动意见或选择快捷标签")
+
+    total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
+    if body.action == "cancel":
+        next_status = "cancelled"
+    elif body.action == "continue" and current_index + 1 >= total_clips:
+        next_status = "postprod"
+    else:
+        next_status = "generating"
+
+    await update_project_fields(project_id, status=next_status, error="")
+    orch = _build_orchestrator(project_id)
+
+    async def _review_bg() -> None:
+        async with sem:
+            try:
+                await orch.review_clip(
+                    proj.conversation_id,
+                    body.action,
+                    note,
+                    hints=body.hints,
+                )
+            except Exception as exc:
+                log.error("[web_api] review_clip failed project=%s: %s", project_id, exc, exc_info=True)
+                await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
+                await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+                await append_project_event(
+                    project_id,
+                    "status",
+                    {"status": "failed", "message": f"审核处理失败：{str(exc)[:200]}"},
+                )
+
+    bg.add_task(_review_bg)
+    return {
+        "project_id": project_id,
+        "index": index,
+        "action": body.action,
+        "status": next_status,
+    }
+
+
+@router.post("/projects/{project_id}/resume", status_code=202, dependencies=[Depends(require_web_auth)])
+async def resume_project(
+    project_id: str,
+    bg: BackgroundTasks,
+) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    if proj.status != "interrupted":
+        raise HTTPException(status_code=400, detail=f"仅 interrupted 状态的项目支持续跑（当前：{proj.status}）")
+
+    sem = get_generation_semaphore()
+    if sem.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    state = await _get_state_store().get(proj.conversation_id)
+    payload = state.payload or {}
+    review = payload.get("pending_visual_clip_review")
+    prepared = payload.get("prepared_storyboard")
+    if not review and not prepared:
+        raise HTTPException(status_code=400, detail="找不到可续跑的分镜状态")
+
+    orch = _build_orchestrator(project_id)
+
+    if review:
+        enriched_clips = review.get("enriched_clips") or []
+        total_clips = int(review.get("total_clips", len(enriched_clips)))
+        # Find the first non-locked clip to resume from
+        resume_index = next(
+            (i for i, c in enumerate(enriched_clips) if c.get("status") != "locked"),
+            total_clips,
+        )
+        next_status = "postprod" if resume_index >= total_clips else "generating"
+        await update_project_fields(project_id, status=next_status, error="")
+
+        async def _resume_bg() -> None:
+            async with sem:
+                try:
+                    if resume_index >= total_clips:
+                        await orch.finalize(proj.conversation_id, review)
+                    else:
+                        await orch.generate_next_clip(
+                            proj.conversation_id, review, start_index=resume_index
+                        )
+                except Exception as exc:
+                    log.error("[web_api] resume failed project=%s: %s", project_id, exc, exc_info=True)
+                    await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
+                    await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+                    await append_project_event(
+                        project_id,
+                        "status",
+                        {"status": "failed", "message": f"续跑失败：{str(exc)[:200]}"},
+                    )
+
+        bg.add_task(_resume_bg)
+        return {"project_id": project_id, "status": next_status, "resume_index": resume_index}
+
+    await update_project_fields(project_id, status="generating", error="")
+
+    async def _resume_start_bg() -> None:
+        async with sem:
+            try:
+                await orch.start_generation(proj.conversation_id, review=prepared)
+            except Exception as exc:
+                log.error("[web_api] resume start failed project=%s: %s", project_id, exc, exc_info=True)
+                await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
+                await update_project_fields(project_id, status="failed", error=str(exc)[:500])
+                await append_project_event(
+                    project_id,
+                    "status",
+                    {"status": "failed", "message": f"续跑失败：{str(exc)[:200]}"},
+                )
+
+    bg.add_task(_resume_start_bg)
+    return {"project_id": project_id, "status": "generating", "resume_index": 0}
+
+
+@router.post("/projects/{project_id}/score", dependencies=[Depends(require_web_auth)])
+async def score_project(project_id: str, body: ScoreRequest) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    orch = _build_orchestrator(project_id)
+    state = await _get_state_store().get(proj.conversation_id)
+    if not state.get("pending_final_score_session_id"):
+        gs_id = state.get("generation_session_id")
+        if gs_id:
+            await _get_state_store().save(
+                proj.conversation_id, pending_final_score_session_id=gs_id
+            )
+    outcome = await orch.submit_final_score(proj.conversation_id, body.score)
+    if outcome is None:
+        raise HTTPException(status_code=400, detail="当前项目尚无可评分的生成会话")
+    return {
+        "project_id": project_id,
+        "score": body.score,
+        "memory_written": outcome.memory_written,
+        "memory_id": outcome.memory_id,
+        "message": outcome.to_feishu_line(),
+    }
+
+
+@router.get("/projects/{project_id}/events", dependencies=[Depends(require_web_auth_with_query)])
+async def stream_project_events(
+    project_id: str,
+    request: Request,
+    after: int | None = Query(default=None, ge=0),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    await _load_project_or_404(project_id)
+
+    cursor = 0
+    if after is not None:
+        cursor = max(cursor, int(after))
+    if last_event_id:
+        try:
+            cursor = max(cursor, int(last_event_id.strip()))
+        except ValueError:
+            pass
+
+    broadcaster = get_event_broadcaster()
+
+    def _format_sse(ev: dict[str, Any]) -> str:
+        ev_id = ev.get("id", 0)
+        ev_type = ev.get("type", "message")
+        data = json.dumps(ev, ensure_ascii=False)
+        return f"id: {ev_id}\nevent: {ev_type}\ndata: {data}\n\n"
+
+    async def _event_generator():
+        async with broadcaster.subscribe(project_id) as queue:
+            last_sent_id = cursor
+            # Replay missed persisted events first
+            async with db_connection.get_session_factory()() as db_sess:
+                missed = (
+                    await db_sess.execute(
+                        select(WebProjectEvent)
+                        .where(
+                            WebProjectEvent.project_id == project_id,
+                            WebProjectEvent.id > cursor,
+                        )
+                        .order_by(WebProjectEvent.id.asc())
+                    )
+                ).scalars().all()
+
+            for row in missed:
+                ev = {
+                    "id": int(row.id),
+                    "project_id": row.project_id,
+                    "type": row.type,
+                    "payload": row.payload or {},
+                    "created_at": row.created_at.isoformat() if row.created_at else "",
+                }
+                last_sent_id = max(last_sent_id, int(row.id))
+                yield _format_sse(ev)
+
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(queue.get(), timeout=SSE_HEARTBEAT_SEC)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                ev_id = int(ev.get("id") or 0)
+                if ev_id and ev_id <= last_sent_id:
+                    continue
+                if ev_id:
+                    last_sent_id = ev_id
+                yield _format_sse(ev)
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/assets/{asset_id:path}", dependencies=[Depends(require_web_auth_with_query)])
+async def get_asset(
+    asset_id: str,
+    request: Request,
+    download: bool = Query(default=False),
+) -> StreamingResponse:
+    # Reject any traversal / path-separator attempt in asset_id immediately
+    if not asset_id or "/" in asset_id or "\\" in asset_id or ".." in asset_id:
+        raise HTTPException(status_code=400, detail="非法资产标识")
+
+    async with db_connection.get_session_factory()() as db_sess:
+        asset = await db_sess.get(WebAsset, asset_id)
+        if asset is None:
+            raise HTTPException(status_code=404, detail="资产不存在")
+
+    try:
+        file_path: Path = resolve_safe_asset_path(asset.rel_path)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="禁止访问输出目录以外的文件")
+
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="资产文件不存在")
+
+    file_size = file_path.stat().st_size
+    headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+    }
+    if download:
+        safe_name = asset.title or file_path.name
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(safe_name)}"
+
+    range_header = request.headers.get("range")
+    start = 0
+    end = max(0, file_size - 1)
+    status_code = 200
+
+    if range_header:
+        match = _RANGE_RE.match(range_header.strip())
+        if not match:
+            raise HTTPException(status_code=416, detail="无效的 Range 请求头")
+        raw_start, raw_end = match.groups()
+        if raw_start == "" and raw_end == "":
+            raise HTTPException(status_code=416, detail="无效的 Range 请求头")
+        if raw_start == "":
+            suffix_len = int(raw_end)
+            start = max(0, file_size - suffix_len)
+            end = max(0, file_size - 1)
+        else:
+            start = int(raw_start)
+            end = int(raw_end) if raw_end != "" else max(0, file_size - 1)
+        if start >= file_size or end < start:
+            raise HTTPException(
+                status_code=416,
+                detail="请求范围超出文件大小",
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+        end = min(end, file_size - 1)
+        status_code = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+    content_length = (end - start + 1) if file_size > 0 else 0
+    headers["Content-Length"] = str(content_length)
+
+    def _file_iterator(path: Path, offset: int, length: int, chunk_size: int = 64 * 1024):
+        with open(path, "rb") as f:
+            f.seek(offset)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(chunk_size, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        _file_iterator(file_path, start, content_length),
+        status_code=status_code,
+        media_type=asset.mime_type or "application/octet-stream",
+        headers=headers,
+    )
