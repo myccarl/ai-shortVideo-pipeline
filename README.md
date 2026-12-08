@@ -109,6 +109,29 @@ Health checks:
 - Java Gateway: <http://localhost:8080/actuator/health>
 - Frontend: <http://localhost:5173>
 
+### Local Web Workbench (No Feishu / Optional Zero-Cost Fake Pipeline)
+
+You can run the full video creation workflow (New Project → Plan Selection → Storyboard Editing → Clip-by-Clip Review → Final Video Playback/Download & 1–10 Rating) directly in a desktop browser without Feishu:
+
+```bash
+# 1. Start PostgreSQL (or use an existing instance) and run migrations
+docker compose up -d postgres
+alembic upgrade head
+
+# 2. Start FastAPI backend (set WEB_FAKE_PIPELINE=1 for local zero-cost ffmpeg-synthesized mock mode)
+WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --host 0.0.0.0 --port 8000 --reload
+# Optional: set WEB_ACCESS_TOKEN=<your-token> when exposing beyond localhost (leave unset for local dev)
+
+# 3. Start Vue 3 Web Workbench frontend (in another terminal)
+cd sl-vue
+cp .env.example .env   # VITE_USE_MOCK=false by default; proxies /api -> http://localhost:8000
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173> in your browser.
+> **Warning**: `WEB_FAKE_PIPELINE=1` replaces external LLM / Kling / TTS / BGM calls with deterministic local fakes and ffmpeg-synthesized MP4/JPG files. Never enable it in production.
+
 For Windows / macOS / Linux specific scripts, scenario presets, and troubleshooting, see [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md).
 
 ### Configuration
