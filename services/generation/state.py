@@ -7,6 +7,7 @@ using a process-local fallback only when the database is unavailable.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import copy
 import json
 import logging
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 DEFAULT_STYLE = "hot_news_commentary"
 _PK_RETRY_ATTEMPTS = 3
 DEFAULT_STATE_DB_TIMEOUT_SEC = 1.2
+DEFAULT_FALLBACK_MAX_ENTRIES = 1000
 
 
 @dataclass
@@ -149,10 +151,25 @@ class ConversationStateStore:
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         *,
         db_timeout_sec: float = DEFAULT_STATE_DB_TIMEOUT_SEC,
+        fallback_max_entries: int = DEFAULT_FALLBACK_MAX_ENTRIES,
     ) -> None:
         self._explicit_factory = session_factory
         self._db_timeout_sec = float(db_timeout_sec)
-        self._fallback: dict[str, ConversationData] = {}
+        self._fallback_max_entries = max(1, int(fallback_max_entries))
+        self._fallback: OrderedDict[str, ConversationData] = OrderedDict()
+
+    def _fallback_get(self, conversation_id: str) -> ConversationData | None:
+        cached = self._fallback.get(conversation_id)
+        if cached is not None:
+            self._fallback.move_to_end(conversation_id)
+            return copy.deepcopy(cached)
+        return None
+
+    def _fallback_set(self, conversation_id: str, state: ConversationData) -> None:
+        self._fallback[conversation_id] = copy.deepcopy(state)
+        self._fallback.move_to_end(conversation_id)
+        while len(self._fallback) > self._fallback_max_entries:
+            self._fallback.popitem(last=False)
 
     def _factory(self) -> async_sessionmaker[AsyncSession]:
         return self._explicit_factory or db_connection.get_session_factory()
@@ -179,9 +196,9 @@ class ConversationStateStore:
             return await asyncio.wait_for(_read(), timeout=self._db_timeout_sec)
         except Exception as exc:
             log.warning("[state] DB read failed/timed out for %s, using fallback cache: %s", conversation_id, exc)
-            cached = self._fallback.get(conversation_id)
+            cached = self._fallback_get(conversation_id)
             if cached is not None:
-                return copy.deepcopy(cached)
+                return cached
             return ConversationData(conversation_id=conversation_id)
 
     async def _save_in_db(
@@ -302,11 +319,11 @@ class ConversationStateStore:
                 ),
                 timeout=self._db_timeout_sec,
             )
-            self._fallback[conversation_id] = copy.deepcopy(state)
+            self._fallback_set(conversation_id, state)
             return state
         except Exception as exc:
             log.warning("[state] DB write failed/timed out for %s, using fallback cache: %s", conversation_id, exc)
-            state = self._fallback.get(conversation_id) or ConversationData(conversation_id=conversation_id)
+            state = self._fallback_get(conversation_id) or ConversationData(conversation_id=conversation_id)
             if style_name is not None:
                 state.style_name = style_name
             if character_key is not None:
@@ -315,7 +332,7 @@ class ConversationStateStore:
                 state.skill_id = skill_id
             for key, val in payload_updates.items():
                 state.payload[key] = copy.deepcopy(val)
-            self._fallback[conversation_id] = copy.deepcopy(state)
+            self._fallback_set(conversation_id, state)
             return state
 
     async def pop_keys(self, conversation_id: str, *keys: str) -> ConversationData:
@@ -338,14 +355,14 @@ class ConversationStateStore:
 
         try:
             state = await asyncio.wait_for(_pop(), timeout=self._db_timeout_sec)
-            self._fallback[conversation_id] = copy.deepcopy(state)
+            self._fallback_set(conversation_id, state)
             return state
         except Exception as exc:
             log.warning("[state] DB pop failed/timed out for %s, using fallback cache: %s", conversation_id, exc)
-            state = self._fallback.get(conversation_id) or ConversationData(conversation_id=conversation_id)
+            state = self._fallback_get(conversation_id) or ConversationData(conversation_id=conversation_id)
             for key in keys:
                 state.payload.pop(key, None)
-            self._fallback[conversation_id] = copy.deepcopy(state)
+            self._fallback_set(conversation_id, state)
             return state
 
     async def delete(self, conversation_id: str) -> None:

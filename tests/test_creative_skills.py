@@ -79,13 +79,20 @@ def test_webhook_help_mentions_skill_commands():
     assert "Skill 电影" in HELP_TEXT
 
 
+class _OfflineTestSessionFactory:
+    """Prevents unit tests from touching any local development PostgreSQL."""
+
+    def __call__(self):
+        raise RuntimeError("offline unit test session factory")
+
+
 def test_webhook_skill_command_switches_session(monkeypatch):
     import asyncio
     import api.webhooks as webhooks
     from services.generation.notifier import RecordingNotifier
     from services.generation.state import ConversationStateStore
 
-    store = ConversationStateStore()
+    store = ConversationStateStore(session_factory=_OfflineTestSessionFactory())
     monkeypatch.setattr(webhooks, "_notifier", RecordingNotifier())
     monkeypatch.setattr(webhooks, "_state_store", store)
     bg = _FakeBackgroundTasks()
@@ -109,7 +116,7 @@ def test_dispatch_chain_keeps_active_skill_for_vertical_command(monkeypatch):
     async def fake_run_vertical(cid, theme, style, vertical_key):
         calls.append((cid, theme, style.name, vertical_key))
 
-    store = ConversationStateStore()
+    store = ConversationStateStore(session_factory=_OfflineTestSessionFactory())
     monkeypatch.setattr(webhooks, "_run_vertical", fake_run_vertical)
     monkeypatch.setattr(webhooks, "_state_store", store)
     asyncio.run(

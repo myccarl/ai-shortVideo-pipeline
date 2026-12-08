@@ -316,3 +316,28 @@ async def test_pg_concurrent_writes_preserve_both_keys():
     finally:
         await store_a.delete(conv_id)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_fallback_cache_evicts_lru_over_limit():
+    class _FailingFactory:
+        def __call__(self):
+            raise RuntimeError("db offline")
+
+    store = ConversationStateStore(
+        session_factory=_FailingFactory(),
+        fallback_max_entries=3,
+    )
+
+    await store.save("c1", v=1)
+    await store.save("c2", v=2)
+    await store.save("c3", v=3)
+    # Touch c1 so c2 becomes least-recently-used
+    assert (await store.get("c1")).get("v") == 1
+    await store.save("c4", v=4)
+
+    assert len(store._fallback) == 3
+    assert (await store.get("c2")).get("v") is None
+    assert (await store.get("c1")).get("v") == 1
+    assert (await store.get("c3")).get("v") == 3
+    assert (await store.get("c4")).get("v") == 4
