@@ -172,10 +172,13 @@ def test_migration_013_revision_chain():
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["013"]
+    assert len(heads) == 1
     rev = script.get_revision("013")
     assert rev is not None
     assert rev.down_revision == "012"
+    rev14 = script.get_revision("014")
+    assert rev14 is not None
+    assert rev14.down_revision == "013"
 
 
 @pytest.mark.asyncio

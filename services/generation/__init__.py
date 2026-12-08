@@ -17,18 +17,31 @@ from services.generation.state import (
     get_state_store,
 )
 
+from services.generation.web_notifier import (
+    EventBroadcaster,
+    InProcessEventBroadcaster,
+    WebNotifier,
+    get_event_broadcaster,
+    mark_interrupted_projects,
+)
+
 __all__ = [
     "BUSY_MESSAGE",
     "ConversationData",
     "ConversationStateStore",
     "DEFAULT_STYLE",
+    "EventBroadcaster",
     "FeishuNotifier",
     "GenerationOrchestrator",
     "GenerationPersistence",
+    "InProcessEventBroadcaster",
     "Notifier",
     "RecordedMessage",
     "RecordingNotifier",
     "RoutedNotifier",
+    "WebNotifier",
+    "get_event_broadcaster",
     "get_generation_semaphore",
     "get_state_store",
+    "mark_interrupted_projects",
 ]
