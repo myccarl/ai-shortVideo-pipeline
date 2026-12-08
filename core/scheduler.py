@@ -171,6 +171,7 @@ async def task_generate_video(
             style_name=style_name,
             choice_idx=choice_idx,
             source=source,
+            job_id=job_id or None,
         )
         payload = {"status": "done", **result}
         if job_id:

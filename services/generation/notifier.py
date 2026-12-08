@@ -133,3 +133,42 @@ class RecordingNotifier:
     def clear(self) -> None:
         self.messages.clear()
         self.progress_events.clear()
+
+
+class RoutedNotifier:
+    """Notifier wrapper that routes outbound messages to a fixed target conversation_id.
+
+    Used by background/auto jobs so state storage can use an isolated key
+    (e.g. ``{cid}#job:{job_id}``) while messages still deliver to ``cid``.
+    """
+
+    def __init__(self, inner: Notifier, target_conversation_id: str) -> None:
+        self._inner = inner
+        self._target = target_conversation_id
+
+    async def send_text(self, conversation_id: str, text: str) -> None:
+        await self._inner.send_text(self._target, text)
+
+    async def send_long(self, conversation_id: str, text: str, chunk: int = 3000) -> None:
+        await self._inner.send_long(self._target, text, chunk=chunk)
+
+    async def send_file(
+        self,
+        conversation_id: str,
+        file_path: str,
+        title: str = "video.mp4",
+        caption: str = "",
+    ) -> None:
+        await self._inner.send_file(self._target, file_path, title=title, caption=caption)
+
+    async def emit_progress(
+        self,
+        conversation_id: str,
+        stage: str,
+        progress: int,
+        message: str = "",
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        await self._inner.emit_progress(
+            self._target, stage, progress, message=message, data=data
+        )

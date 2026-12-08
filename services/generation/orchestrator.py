@@ -59,7 +59,7 @@ from services.generation.formatting import (
     format_duration_plan,
     format_score_summary,
 )
-from services.generation.notifier import Notifier
+from services.generation.notifier import Notifier, RoutedNotifier
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import (
     DEFAULT_STYLE,
@@ -403,10 +403,13 @@ class GenerationOrchestrator:
         notifier: Notifier,
         state_store: ConversationStateStore | None = None,
         persistence: GenerationPersistence | None = None,
+        *,
+        session_chat_id: str | None = None,
     ) -> None:
         self.notifier = notifier
         self.state_store = state_store or get_state_store()
         self.persistence = persistence or GenerationPersistence()
+        self._session_chat_id = session_chat_id
 
     # ── Conversation preference & state API ──────────────────────────────────
 
@@ -952,7 +955,7 @@ class GenerationOrchestrator:
         current_theme = session.get("current_theme", operator)
 
         gs_id = await self.persistence.create_generation_session(
-            conversation_id,
+            self._session_chat_id or conversation_id,
             skill_id=current_skill or None,
             theme=str(current_theme or ""),
         )
@@ -1775,7 +1778,7 @@ class GenerationOrchestrator:
                 else (q_score.total if q_score is not None else None)
             )
             video_id = await record_video_output(
-                conversation_id=conversation_id,
+                conversation_id=self._session_chat_id or conversation_id,
                 source=source_name,
                 style_name=style_name,
                 theme=current_theme or operator,
@@ -1857,21 +1860,45 @@ class GenerationOrchestrator:
         style_name: str = DEFAULT_STYLE,
         choice_idx: int = 1,
         source: str = "auto",
+        job_id: str | None = None,
     ) -> dict[str, Any]:
-        await self.notifier.send_text(conversation_id, f"自动任务启动（{source}）：{theme}")
-        await self.start_script(
-            conversation_id,
+        """Run an automated/worker job using an isolated state key.
+
+        Outbound notifications still go to ``conversation_id``, while state reads/writes
+        are scoped to ``{conversation_id}#job:{job_tag}`` with empty character/skill so
+        worker jobs never pollute the user's interactive session or each other.
+        """
+        job_tag = (job_id or uuid.uuid4().hex[:12]).strip()[:32]
+        prefix_limit = 128 - len("#job:") - len(job_tag)
+        state_conv_id = f"{conversation_id[:prefix_limit]}#job:{job_tag}"
+
+        scoped = GenerationOrchestrator(
+            notifier=RoutedNotifier(self.notifier, conversation_id),
+            state_store=self.state_store,
+            persistence=self.persistence,
+            session_chat_id=conversation_id,
+        )
+        await self.state_store.save(
+            state_conv_id,
+            style_name=style_name,
+            character_key="",
+            skill_id="",
+        )
+        await scoped.notifier.send_text(state_conv_id, f"自动任务启动（{source}）：{theme}")
+        await scoped.start_script(
+            state_conv_id,
             "vertical",
             theme,
             style_name=style_name,
             vertical_key=style_name,
         )
-        await self.confirm_plan(conversation_id, choice=choice_idx)
-        state = await self.state_store.get(conversation_id)
+        await scoped.confirm_plan(state_conv_id, choice=choice_idx)
+        state = await self.state_store.get(state_conv_id)
         return {
             "theme": theme,
             "style_name": style_name,
             "choice_idx": choice_idx,
             "source": source,
+            "state_conversation_id": state_conv_id,
             "last_video_id": state.get("last_video_id", ""),
         }

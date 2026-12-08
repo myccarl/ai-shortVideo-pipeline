@@ -5,6 +5,7 @@ from services.generation.notifier import (
     Notifier,
     RecordedMessage,
     RecordingNotifier,
+    RoutedNotifier,
 )
 from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.persistence import GenerationPersistence
@@ -25,5 +26,6 @@ __all__ = [
     "Notifier",
     "RecordedMessage",
     "RecordingNotifier",
+    "RoutedNotifier",
     "get_state_store",
 ]

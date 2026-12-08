@@ -547,6 +547,7 @@ async def run_auto_video_job(
     style_name: str = "hot_news_commentary",
     choice_idx: int = 1,
     source: str = "auto",
+    job_id: str | None = None,
 ) -> dict:
     """Worker-safe helper: generate a video end-to-end without manual confirm."""
     async with _sem:
@@ -556,6 +557,7 @@ async def run_auto_video_job(
             style_name=style_name,
             choice_idx=choice_idx,
             source=source,
+            job_id=job_id,
         )
 
 
