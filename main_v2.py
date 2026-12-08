@@ -18,6 +18,7 @@ from api.webhooks import router as webhook_router
 from api.storyboard_api import router as storyboard_router
 from api.clip_api import router as clip_router
 from api.web_api import router as web_router
+from services.generation.fakes import install_fake_pipeline, is_fake_pipeline_enabled
 from services.generation.web_notifier import mark_interrupted_projects
 
 setup_logging("orchestrator")
@@ -29,6 +30,9 @@ async def lifespan(app: FastAPI):
     # ── Startup ──
     cfg = get_settings()
     cfg.ensure_dirs()
+
+    if is_fake_pipeline_enabled():
+        install_fake_pipeline()
 
     from layers.L2_creative.style_engine import load_all_templates
     templates = load_all_templates()
