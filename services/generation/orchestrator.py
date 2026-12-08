@@ -28,7 +28,6 @@ import config.settings as settings_mod
 import db.connection as db_connection
 import layers.L2_creative.chains as chains
 import layers.L2_creative.character_manager as char_mgr
-import layers.L2_creative.generation_session as gs_mod
 import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
@@ -61,6 +60,7 @@ from services.generation.formatting import (
     format_score_summary,
 )
 from services.generation.notifier import Notifier
+from services.generation.persistence import GenerationPersistence
 from services.generation.state import (
     DEFAULT_STYLE,
     ConversationData,
@@ -392,31 +392,6 @@ async def record_video_output(
     return video_id
 
 
-async def _store_storyboard_anchors_guarded(plan_id: str | None, anchors: StoryAnchors) -> None:
-    """Best-effort D41-A anchors persistence; never blocks generation."""
-    if not plan_id or not anchors or (not anchors.characters and not anchors.scenes):
-        return
-    try:
-        from sqlalchemy import or_, select
-        from db.models import Storyboard
-
-        async with db_connection.get_session_factory()() as session:
-            result = await session.execute(
-                select(Storyboard)
-                .where(or_(Storyboard.id == plan_id, Storyboard.plan_id == plan_id))
-                .limit(1)
-            )
-            storyboard = result.scalar_one_or_none()
-            if storyboard is None:
-                log.warning("[anchors] storyboard not found for plan_id=%s; skip anchors persist", plan_id)
-                return
-            storyboard.anchors = anchors.model_dump(mode="json")
-            await session.commit()
-            log.info("[anchors] persisted storyboard anchors plan_id=%s", plan_id)
-    except Exception as exc:
-        log.warning("[anchors] persist failed, continue without blocking: %s", exc)
-
-
 # ── GenerationOrchestrator ────────────────────────────────────────────────────
 
 
@@ -427,9 +402,11 @@ class GenerationOrchestrator:
         self,
         notifier: Notifier,
         state_store: ConversationStateStore | None = None,
+        persistence: GenerationPersistence | None = None,
     ) -> None:
         self.notifier = notifier
         self.state_store = state_store or get_state_store()
+        self.persistence = persistence or GenerationPersistence()
 
     # ── Conversation preference & state API ──────────────────────────────────
 
@@ -974,17 +951,14 @@ class GenerationOrchestrator:
         operator = plan.get("angle", plan.get("operator", "解说"))
         current_theme = session.get("current_theme", operator)
 
-        gs_id: str | None = None
-        try:
-            gs_id = await gs_mod.create_session(
-                chat_id=conversation_id,
-                skill_id=current_skill or None,
-                theme=str(current_theme or ""),
-            )
+        gs_id = await self.persistence.create_generation_session(
+            conversation_id,
+            skill_id=current_skill or None,
+            theme=str(current_theme or ""),
+        )
+        if gs_id:
             await self.state_store.save(conversation_id, generation_session_id=gs_id)
             log.info("[端到端] 创建 generation_session sid=%s", gs_id)
-        except Exception as exc:
-            log.warning("[端到端] generation_session 创建失败（不阻断）: %s", exc)
 
         # 步骤 0：角色 IP 解析
         character = None
@@ -999,18 +973,8 @@ class GenerationOrchestrator:
                 character_ref_path = str(ref)
             log.info("[端到端] 角色IP: %s (参考图=%s)", character.display_name, bool(character_ref_path))
 
-        if gs_id:
-            try:
-                if character:
-                    await gs_mod.lock_character(gs_id, character.key)
-                await gs_mod.lock_storyboard(
-                    gs_id,
-                    storyboard_id=plan.get("plan_id") or f"plan_{int(time.time())}",
-                    plan_id=plan.get("plan_id"),
-                )
-                await gs_mod.update_session(gs_id, status="in_progress")
-            except Exception as exc:
-                log.warning("[端到端] P8 lock_character/storyboard 失败（不阻断）: %s", exc)
+        if gs_id and character:
+            await self.persistence.lock_character(gs_id, character.key)
 
         char_info = f"，角色：{character.display_name}" if character else ""
         await self.notifier.send_text(
@@ -1177,7 +1141,6 @@ class GenerationOrchestrator:
                         continue
                     clip["image_prompt"] = anchors_mod.inject_anchors_into_prompt(clip.get("image_prompt", ""), anchors)
                     clip["kling_prompt"] = anchors_mod.inject_anchors_into_prompt(clip.get("kling_prompt", ""), anchors)
-                await _store_storyboard_anchors_guarded(plan.get("plan_id"), anchors)
                 log.info(
                     "[anchors] injected anchors into %d clips (skip clip 1 as source; characters=%d scenes=%d)",
                     max(0, len(enriched_clips) - 1),
@@ -1190,6 +1153,39 @@ class GenerationOrchestrator:
             anchors = StoryAnchors()
             log.warning("[anchors] extraction/injection failed, continue without blocking: %s", exc)
 
+        # 持久化 Storyboard 与初始 Clips（失败只记日志，不阻断生成）
+        storyboard_id, clip_id_map = await self.persistence.create_storyboard(
+            conversation_id=conversation_id,
+            title=operator,
+            theme=str(current_theme or operator),
+            style_name=style_name,
+            clips=enriched_clips,
+            plan_id=plan.get("plan_id"),
+            generation_session_id=gs_id,
+            anchors=anchors,
+            metadata={
+                "choice_idx": choice_idx,
+                "source": source_name,
+                "skill_id": current_skill,
+                "operator": operator,
+            },
+        )
+        for clip in enriched_clips:
+            if clip["clip_no"] in clip_id_map:
+                clip["clip_id"] = clip_id_map[clip["clip_no"]]
+        if storyboard_id:
+            await self.state_store.save(conversation_id, storyboard_id=storyboard_id)
+        elif plan.get("plan_id") and (anchors.characters or anchors.scenes):
+            await self.persistence.update_storyboard_anchors(plan.get("plan_id"), anchors)
+
+        if gs_id:
+            await self.persistence.lock_storyboard(
+                gs_id,
+                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{int(time.time())}",
+                plan_id=plan.get("plan_id"),
+            )
+            await self.persistence.update_generation_session(gs_id, status="in_progress")
+
         ts = int(time.time())
         output_dir = str(cfg.output_dir / f"job_{ts}")
         os.makedirs(output_dir, exist_ok=True)
@@ -1201,6 +1197,7 @@ class GenerationOrchestrator:
         review_state = {
             "choice_idx": choice_idx,
             "generation_session_id": gs_id,
+            "storyboard_id": storyboard_id,
             "operator": operator,
             "style_name": style_name,
             "current_skill": current_skill,
@@ -1250,6 +1247,7 @@ class GenerationOrchestrator:
         for idx in range(start_index, total_clips):
             clip = enriched_clips[idx]
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
+            started_at = time.monotonic()
             video_result = await i2v_mod.generate_clip(
                 image_prompt=clip["image_prompt"],
                 kling_prompt=clip["kling_prompt"],
@@ -1260,21 +1258,16 @@ class GenerationOrchestrator:
                 character_ref_path=character_ref_path,
                 first_frame_path=prev_tail_frame,
                 camera_control=clip.get("camera_control"),
-                storyboard_id=(review.get("plan") or {}).get("plan_id") or review.get("generation_session_id"),
+                storyboard_id=review.get("storyboard_id")
+                or (review.get("plan") or {}).get("plan_id")
+                or review.get("generation_session_id"),
                 clip_no=clip.get("clip_no"),
             )
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
             if getattr(video_result, "clip_warning", ""):
                 await self.notifier.send_text(conversation_id, video_result.clip_warning)
             if out_path not in clip_paths:
                 clip_paths.append(out_path)
-            review.update(
-                current_index=idx,
-                current_clip=clip,
-                current_clip_path=out_path,
-                clip_paths=clip_paths,
-                prev_tail_frame=prev_tail_frame,
-            )
-            await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             clip_narration = (clip.get("narration_segment") or "").strip()
             narration_chars = len(clip_narration)
             est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
@@ -1284,6 +1277,37 @@ class GenerationOrchestrator:
                 quality=clip.get("quality", "standard"),
                 narration_char_count=narration_chars,
             )
+
+            default_first_frame = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}_first_frame.png")
+            first_frame_ref = prev_tail_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
+            persisted_clip_id = await self.persistence.upsert_clip_generated(
+                review.get("storyboard_id"),
+                clip_no=int(clip["clip_no"]),
+                clip_id=clip.get("clip_id"),
+                video_url=getattr(video_result, "url", "") or out_path,
+                first_frame_url=first_frame_ref,
+                status="generated",
+                model=getattr(video_result, "model", "") or "kling-v2-5-turbo",
+                cost_cny=clip_cost,
+                duration_ms=elapsed_ms,
+                duration_sec=int(clip["duration_sec"]),
+                prompt=clip.get("image_prompt", ""),
+                kling_prompt=clip.get("kling_prompt", ""),
+                narration_segment=clip_narration,
+                regen_count=int(clip.get("regen_count", 0)),
+                dirty_reason=str(clip.get("dirty_reason") or ""),
+            )
+            if persisted_clip_id:
+                clip["clip_id"] = persisted_clip_id
+
+            review.update(
+                current_index=idx,
+                current_clip=clip,
+                current_clip_path=out_path,
+                clip_paths=clip_paths,
+                prev_tail_frame=prev_tail_frame,
+            )
+            await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             locked_count = sum(1 for c in enriched_clips if c.get("status") == "locked")
             pending_count = total_clips - locked_count
             cumulative_cost = cost_mod.estimate_clips_total_cost(
@@ -1359,31 +1383,32 @@ class GenerationOrchestrator:
         gs_id = session.get("generation_session_id") or review.get("generation_session_id")
         hints_list = list(hints) if hints is not None else []
 
+        storyboard_id = review.get("storyboard_id")
         if gs_id:
-            try:
-                await gs_mod.emit_event(
-                    gs_id,
-                    stage="clip",
-                    decision="regen" if action == "regenerate" else action,
-                    clip_index=current_index + 1,
-                    comment=note,
-                    hints=hints_list,
-                    event_metadata={
-                        "regen_count": current_clip.get("regen_count", 0),
-                        "duration_sec": current_clip.get("duration_sec", 5),
-                    },
-                )
-            except Exception as exc:
-                log.warning("[端到端] P8 emit clip event 失败（不阻断）: %s", exc)
+            await self.persistence.emit_review_event(
+                gs_id,
+                stage="clip",
+                decision="regen" if action == "regenerate" else action,
+                clip_index=current_index + 1,
+                comment=note,
+                hints=hints_list,
+                event_metadata={
+                    "regen_count": current_clip.get("regen_count", 0),
+                    "duration_sec": current_clip.get("duration_sec", 5),
+                },
+            )
 
         if action == "cancel":
             current_clip["status"] = "cancelled"
             remember_visual_review_action(style_name, "cancel", note)
-            try:
-                if gs_id:
-                    await gs_mod.update_session(gs_id, status="cancelled")
-            except Exception as exc:
-                log.warning("[端到端] P8 mark session cancelled 失败（不阻断）: %s", exc)
+            await self.persistence.update_clip_state(
+                storyboard_id,
+                clip_no=int(current_clip["clip_no"]),
+                clip_id=current_clip.get("clip_id"),
+                status="cancelled",
+            )
+            await self.persistence.update_storyboard_status(storyboard_id, "cancelled")
+            await self.persistence.update_generation_session(gs_id, status="cancelled")
             await self.state_store.pop_keys(
                 conversation_id, "pending_visual_clip_review", "pending_visual_review"
             )
@@ -1409,6 +1434,16 @@ class GenerationOrchestrator:
             current_clip["image_prompt"] = f"{current_clip.get('image_prompt', '')}, user revision: {note}"
             current_clip["kling_prompt"] = f"{current_clip.get('kling_prompt', '')}, user revision: {note}"
             review["clip_paths"] = [p for p in review.get("clip_paths", []) if p != current_path]
+            await self.persistence.update_clip_state(
+                storyboard_id,
+                clip_no=int(current_clip["clip_no"]),
+                clip_id=current_clip.get("clip_id"),
+                status="dirty",
+                regen_count=current_clip["regen_count"],
+                dirty_reason=note,
+                prompt=current_clip["image_prompt"],
+                kling_prompt=current_clip["kling_prompt"],
+            )
             await self.generate_next_clip(conversation_id, review, start_index=current_index)
             return True
 
@@ -1417,6 +1452,12 @@ class GenerationOrchestrator:
         remember_visual_review_action(style_name, "continue", f"clip_index={current_index + 1}")
         total_clips = int(review.get("total_clips", len(enriched_clips)))
         if current_index + 1 >= total_clips:
+            await self.persistence.update_clip_state(
+                storyboard_id,
+                clip_no=int(current_clip["clip_no"]),
+                clip_id=current_clip.get("clip_id"),
+                status="locked",
+            )
             try:
                 await self.finalize(conversation_id, review)
             except Exception as exc:
@@ -1424,9 +1465,10 @@ class GenerationOrchestrator:
                     gs_id = (await self.state_store.get(conversation_id)).get(
                         "generation_session_id"
                     ) or review.get("generation_session_id")
+                    await self.persistence.update_storyboard_status(storyboard_id, "failed")
                     if gs_id:
-                        await gs_mod.update_session(gs_id, status="failed")
-                        await gs_mod.emit_event(
+                        await self.persistence.update_generation_session(gs_id, status="failed")
+                        await self.persistence.emit_review_event(
                             gs_id, stage="final", decision="failed", comment=str(exc)[:500]
                         )
                         await self.record_failure(
@@ -1448,6 +1490,14 @@ class GenerationOrchestrator:
         except Exception as exc:
             review["prev_tail_frame"] = None
             log.warning("[visual_review] tail frame extraction failed: %s", exc)
+
+        await self.persistence.update_clip_state(
+            storyboard_id,
+            clip_no=int(current_clip["clip_no"]),
+            clip_id=current_clip.get("clip_id"),
+            status="locked",
+            tail_frame_url=review.get("prev_tail_frame") or "",
+        )
 
         await self.generate_next_clip(conversation_id, review, start_index=current_index + 1)
         return True
@@ -1770,13 +1820,14 @@ class GenerationOrchestrator:
             last_video_id=video_id,
         )
         await self._notify_video_ready(conversation_id)
+        await self.persistence.update_storyboard_status(review.get("storyboard_id"), "completed")
         try:
             gs_id = (await self.state_store.get(conversation_id)).get(
                 "generation_session_id"
             ) or review.get("generation_session_id")
             if gs_id:
-                await gs_mod.update_session(gs_id, status="completed")
-                await gs_mod.emit_event(gs_id, stage="final", decision="completed")
+                await self.persistence.update_generation_session(gs_id, status="completed")
+                await self.persistence.emit_review_event(gs_id, stage="final", decision="completed")
                 await self._send_final_score_prompt(conversation_id, gs_id)
         except Exception as exc:
             log.warning("[端到端] P8 mark session completed 失败（不阻断）: %s", exc)
