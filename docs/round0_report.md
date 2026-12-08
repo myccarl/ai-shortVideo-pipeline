@@ -144,7 +144,42 @@ Web 工作台可通过 `emit_progress(conversation_id, stage, progress, message,
 
 - **分支**：`refactor/round0-generation-service`（未合并、未推送至 `main`，未提交 `docs/handoff/`）
 - **关键核对结果**：
-  - `wc -l api/webhooks.py`：`582` 行（目标 < 800）
+  - `wc -l api/webhooks.py`：`586` 行（目标 < 800）
   - `grep -nE "_session_store|_current_style|_current_character|_current_skill" -r api services`：空
   - `grep -n "feishu" services/generation/orchestrator.py`：空
-  - 新增测试：`15 passed`（含 4 项飞书特征基准测试 + 11 项服务层单测）；全量回归维持零新增失败（`829 passed`，13 项为基线既有失败）
+  - 全量测试：`835 passed, 1 skipped, 13 failed`（13 项失败与基线 `1dee31f` 完全一致，1 项 skipped 为未设 `DATABASE_URL` 时的 `@pytest.mark.pg` 用例）
+  - 真实 PostgreSQL 并发写测试（`DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:55432/myaivideos pytest -q -m pg`）：`1 passed`
+
+---
+
+## 七、行为变化
+
+本轮在保持飞书端核心交互文案与消息顺序不变的前提下，因“全局变量改按会话持久化”和“接入真实 Storyboard/Clip 入库”引入了以下 4 处用户可见或下游可观测的行为变化，由用户确认是否接受：
+
+1. **风格、角色、Skill 由进程级全局改为按会话（`conversation_id`）隔离**：
+   - 私聊里切换风格/角色/Skill 不再影响群聊或其他会话；
+   - 发送「风格」指令时，列表里 `>` 标出的“当前风格”只反映当前聊天的设置，而非所有聊天最后一次切换的全局值；
+   - 直接上传视频到聊天走 VLM 改编时，使用的是当前会话的风格，而非全局 `_current_style`。
+2. **「解说 X」→ 改风格 →「任务 Y」的风格生效顺序变化**：
+   - 旧代码里「解说 X」把 `style_name="hot_news_commentary"` 写进会话字典，而「风格 <新风格>」只改全局变量 `_current_style`、未改会话字典，导致后续「任务 Y」仍优先读取会话里的 `hot_news_commentary`；
+   - 改造后「风格 <新风格>」直接更新当前会话的 `style_name`，因此「解说 X」→ 改风格 →「任务 Y」会按用户新切换的风格写稿。
+3. **`generate_clip` 的 `storyboard_id` 与 `lock_storyboard` 写入值变更**：
+   - 旧代码未持久化 `Storyboard` 表，传给 `generate_clip(..., storyboard_id=...)` 与 `GenerationSession.locked_storyboard_id` 的是 `plan.get("plan_id")` 或临时拼接的 `plan_<ts>`；
+   - 改造后确认方案时会先在 `storyboards` 表落库，传给 `generate_clip`（`orchestrator.py`）和写入 `lock_storyboard` 的值改为新建 `Storyboard.id`（16 位主键，若数据库写入失败才回退旧值）。
+4. **片段「重新生成」失败时的会话状态语义变化**：
+   - 旧代码通过修改内存字典引用原地更新 `current_clip`（`status="dirty"`、`regen_count += 1`、向 prompt 追加 `user revision: ...`），即便随后 `generate_clip` 抛错失败，内存中的修改仍残留；
+   - 改造后会话状态通过 `ConversationStateStore` 持久化，仅在 `generate_clip` 成功后才把新的 `pending_visual_clip_review` 写回会话表，因此重生成调用本身失败时，会话层不会残留未完成的 `dirty` / `regen_count` / revision 修改（`Clip` 表已先记录 `dirty` 与 `regen_count`，便于排查）。
+
+---
+
+## 八、返修记录
+
+按 `docs/handoff/round0_fixes.md`（1–5 条）在 `refactor/round0-generation-service` 逐条返修并独立提交：
+
+| 条目 | Commit | 修改摘要与验证 |
+|---|---|---|
+| 1. Worker 与 webhook 会话状态隔离 | `cf9fe8d` | 新增 `RoutedNotifier`；`run_auto_job` / `run_auto_video_job` / `task_generate_video` 使用隔离状态键 `{cid}#job:{job_id}`（初始 `style_name=入队参数`、`character_key=""`、`skill_id=""`），出站消息与 `GenerationSession`/`VideoRecord` 归属仍指向原 `cid`。新增 `tests/test_generation_auto_isolation.py` 覆盖批量双任务 + 用户后续「解说」「确认 1」无污染。 |
+| 2. 会话状态并发安全写入 | `0f595c1` | `ConversationStateStore.save` 在 PostgreSQL 上改用单条原子 `INSERT ... ON CONFLICT (conversation_id) DO UPDATE` + `jsonb ||` 合并；`pop_keys` 与非 PG 路径加 `SELECT ... FOR UPDATE` 与主键冲突 3 次重试；写前做 `json.dumps(..., allow_nan=False)` 强校验，不可序列化直接抛错。新增 `pg` marker（`tests/conftest.py`）及真实 PostgreSQL 并发写测试，在本机 `localhost:55432`（PostgreSQL 16.16）运行 `pytest -q -m pg` 通过。 |
+| 3. DB 超时与 webhook 快速返回 | `ffbf9b5` | `db/connection.py` 引擎增加 `connect_args={"timeout": 5}`；`state.py`（1.2s）与 `persistence.py`（3.0s）每次数据库调用均包上 `asyncio.wait_for`，超时降级兜底并记 warning；`api/webhooks.py` 去掉热路径第二次重复 `_state_store.get(cid)`，并将 `runtime_set` 与评分写入放入 `BackgroundTasks`（重活如写稿/确认/审核/视频分析均已在 `BackgroundTasks` 中异步执行）。新增 `tests/test_generation_timeouts.py` 验证 10 秒卡死 session factory 下 webhook 在 2 秒内返回。 |
+| 5. 兜底缓存 LRU 上限与单测 DB 隔离 | `c60cfcb` | `ConversationStateStore` 兜底缓存改为 `OrderedDict` LRU，默认上限 1000 条并补充淘汰单测；`tests/test_creative_skills.py` 为 `ConversationStateStore` 注入离线测试 `session_factory`，避免本机有 PG 时写入开发库（`tests/test_phase4.py` 未实例化 `ConversationStateStore`）。 |
+| 4. 行为变化与返修记录文档 | 本次提交 | 在本报告补充「七、行为变化」与「八、返修记录」。 |
