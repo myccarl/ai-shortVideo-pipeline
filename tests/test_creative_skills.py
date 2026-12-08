@@ -82,8 +82,9 @@ def test_webhook_help_mentions_skill_commands():
 def test_webhook_skill_command_switches_session(monkeypatch):
     import asyncio
     import api.webhooks as webhooks
+    from services.generation.notifier import RecordingNotifier
 
-    monkeypatch.setattr(webhooks, "send_text", _noop_send_text)
+    monkeypatch.setattr(webhooks, "_notifier", RecordingNotifier())
     monkeypatch.setattr(webhooks, "_current_style", "hot_news_commentary")
     monkeypatch.setattr(webhooks, "_current_skill", "")
     webhooks._session_store.pop("chat-p5", None)
