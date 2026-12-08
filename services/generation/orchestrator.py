@@ -49,6 +49,7 @@ from layers.L2_creative.creative_skills import get_creative_skill
 from layers.L2_creative.prompt_director.anchors import StoryAnchors
 from layers.L2_creative.rating_service import ScoreOutcome
 from layers.L2_creative.review_command import ReviewCommand, parse_review_command
+from layers.L2_creative.schemas import get_narration_char_limit
 from layers.L2_creative.style_engine import StyleTemplate, get_template
 from layers.L3_visual.prompt_safety import sanitize_visual_prompt
 from layers.L5_postprod.av_sync import AVDriftTooLargeError, AvSyncReport
@@ -914,13 +915,14 @@ class GenerationOrchestrator:
             if tmp_dir:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    # ── Stage 2: Confirm plan & initialize visual clip review ────────────────
+    # ── Stage 2: Confirm plan, prepare editable storyboard, and start generation ─
 
-    async def confirm_plan(
+    async def prepare_storyboard(
         self,
         conversation_id: str,
         choice: int = 1,
     ) -> dict[str, Any] | None:
+        """Prepare visual prompts, duration plan, anchors, and persist Storyboard/Clips without generating yet."""
         state = await self.state_store.get(conversation_id)
         session = state.payload
         if not session or "evaluation" not in session:
@@ -1194,8 +1196,6 @@ class GenerationOrchestrator:
         os.makedirs(output_dir, exist_ok=True)
 
         total_clips = len(enriched_clips)
-        await self.notifier.send_text(conversation_id, f"开始生成视频（{total_clips} 段，预计 3-10 分钟）...")
-
         voice_key = character.key if character else chains.get_voice_for_style(style_name)
         review_state = {
             "choice_idx": choice_idx,
@@ -1226,8 +1226,139 @@ class GenerationOrchestrator:
             "character_ref_path": character_ref_path,
             "prev_tail_frame": None,
         }
-        await self.generate_next_clip(conversation_id, review_state, start_index=0)
+        await self.state_store.save(conversation_id, prepared_storyboard=review_state)
+        await self.notifier.emit_progress(
+            conversation_id,
+            "storyboard_ready",
+            20,
+            "分镜已就绪",
+            {"storyboard_id": storyboard_id, "total_clips": total_clips},
+        )
         return review_state
+
+    async def update_shot(
+        self,
+        conversation_id: str,
+        index: int,
+        *,
+        narration: str | None = None,
+        visual_prompt: str | None = None,
+        duration_sec: int | None = None,
+    ) -> dict[str, Any]:
+        """Edit an ungenerated shot (0-based index) and sync changes to ConversationState and Clip table."""
+        state = await self.state_store.get(conversation_id)
+        review_key = "pending_visual_clip_review"
+        review = state.payload.get("pending_visual_clip_review")
+        if not review:
+            review_key = "prepared_storyboard"
+            review = state.payload.get("prepared_storyboard")
+        if not review:
+            raise ValueError("当前没有可编辑的分镜，请先选择方案")
+
+        enriched_clips = review.get("enriched_clips") or []
+        if index < 0 or index >= len(enriched_clips):
+            raise ValueError(f"镜头索引 {index} 超出范围（共 {len(enriched_clips)} 镜）")
+
+        clip = enriched_clips[index]
+        current_index = review.get("current_index")
+        if clip.get("status") != "pending" or (
+            review_key == "pending_visual_clip_review"
+            and current_index is not None
+            and index <= int(current_index)
+        ):
+            raise ValueError(f"第 {index + 1} 镜已开始生成或已锁定，无法直接修改分镜")
+
+        target_duration = int(duration_sec) if duration_sec is not None else int(clip.get("duration_sec", 5))
+        if duration_sec is not None and target_duration not in (5, 10):
+            raise ValueError("镜头时长仅支持 5 秒或 10 秒")
+
+        target_narration = (
+            narration.strip()
+            if narration is not None
+            else str(clip.get("narration_segment") or "").strip()
+        )
+        char_limit = get_narration_char_limit(float(target_duration))
+        if len(target_narration) > char_limit:
+            raise ValueError(
+                f"旁白字数（{len(target_narration)} 字）超过 {target_duration}s 片段上限 {char_limit} 字，请精简后再保存"
+            )
+
+        clip["duration_sec"] = target_duration
+        clip["narration_segment"] = target_narration
+
+        if visual_prompt is not None:
+            cleaned_visual = visual_prompt.strip()
+            clip["scene_summary"] = cleaned_visual
+            sanitized = safe_visual_prompt(cleaned_visual, fallback=cleaned_visual)
+            clip["image_prompt"] = sanitized
+            clip["kling_prompt"] = sanitized
+
+        plan = review.get("plan")
+        if isinstance(plan, dict) and isinstance(plan.get("clips"), list) and index < len(plan["clips"]):
+            plan_clip = plan["clips"][index]
+            plan_clip["duration_sec"] = target_duration
+            plan_clip["narration_segment"] = target_narration
+            if visual_prompt is not None:
+                plan_clip["scene_summary"] = visual_prompt.strip()
+
+        full_narration = " ".join(
+            (c.get("narration_segment") or "").strip()
+            for c in enriched_clips
+            if (c.get("narration_segment") or "").strip()
+        ).strip()
+        total_duration = float(sum(int(c.get("duration_sec") or 5) for c in enriched_clips))
+        review["narration_text"] = full_narration or review.get("narration_text", "")
+        review["plan_duration_sec"] = total_duration
+        review["timed_captions"] = rebuild_timed_captions_from_narration(
+            enriched_clips,
+            review["narration_text"],
+            total_duration,
+        )
+
+        await self.state_store.save(conversation_id, **{review_key: review})
+        await self.persistence.update_clip_state(
+            review.get("storyboard_id"),
+            clip_no=int(clip["clip_no"]),
+            clip_id=clip.get("clip_id"),
+            narration_segment=target_narration,
+            duration_sec=target_duration,
+            prompt=clip.get("image_prompt"),
+            kling_prompt=clip.get("kling_prompt"),
+        )
+        return dict(clip)
+
+    async def start_generation(
+        self,
+        conversation_id: str,
+        review: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Start clip-by-clip video generation from clip 1 for a prepared storyboard."""
+        if review is None:
+            state = await self.state_store.get(conversation_id)
+            review = state.payload.get("prepared_storyboard")
+        if not review:
+            raise ValueError("没有待生成的分镜，请先选择方案")
+
+        total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
+        await self.notifier.send_text(
+            conversation_id, f"开始生成视频（{total_clips} 段，预计 3-10 分钟）..."
+        )
+        await self.notifier.emit_progress(
+            conversation_id, "generating", 22, f"开始生成第 1/{total_clips} 段"
+        )
+        await self.state_store.pop_keys(conversation_id, "prepared_storyboard")
+        await self.generate_next_clip(conversation_id, review, start_index=0)
+        return review
+
+    async def confirm_plan(
+        self,
+        conversation_id: str,
+        choice: int = 1,
+    ) -> dict[str, Any] | None:
+        review_state = await self.prepare_storyboard(conversation_id, choice=choice)
+        if review_state is None:
+            return None
+        return await self.start_generation(conversation_id, review=review_state)
 
     # ── Stage 3: Per-clip generation & review ────────────────────────────────
 

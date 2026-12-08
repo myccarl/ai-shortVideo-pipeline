@@ -35,6 +35,7 @@ from layers.L5_postprod.captions import burn_captions  # noqa: F401
 from layers.L5_postprod.cover import generate_cover  # noqa: F401
 from layers.L5_postprod.editor import compress  # noqa: F401
 from layers.L5_postprod.multi_ratio import generate_all_ratios  # noqa: F401
+from services.generation.gate import get_generation_semaphore
 from services.generation.notifier import FeishuNotifier, Notifier
 from services.generation.orchestrator import (
     GenerationOrchestrator,
@@ -53,7 +54,7 @@ from services.generation.state import ConversationStateStore, get_state_store
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["webhook"])
-_sem = asyncio.Semaphore(1)
+_sem = get_generation_semaphore()
 _notifier: Notifier = FeishuNotifier()
 _state_store: ConversationStateStore = get_state_store()
 

@@ -308,8 +308,10 @@ class GenerationPersistence:
         tail_frame_url: str | None = None,
         prompt: str | None = None,
         kling_prompt: str | None = None,
+        narration_segment: str | None = None,
+        duration_sec: int | None = None,
     ) -> None:
-        """Update Clip fields during human review (lock / dirty / cancel / tail frame)."""
+        """Update Clip fields during storyboard edit or human review."""
         if not storyboard_id:
             return
 
@@ -341,6 +343,10 @@ class GenerationPersistence:
                     clip_row.prompt = prompt
                 if kling_prompt is not None:
                     clip_row.kling_prompt = kling_prompt
+                if narration_segment is not None:
+                    clip_row.narration_segment = narration_segment
+                if duration_sec is not None:
+                    clip_row.duration_sec = int(duration_sec)
 
                 await db_sess.commit()
 
