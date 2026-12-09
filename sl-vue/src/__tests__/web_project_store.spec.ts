@@ -1,7 +1,9 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ReviewOpsPanel from "@/components/clip/ReviewOpsPanel.vue";
 import StoryboardEditor from "@/components/workbench/StoryboardEditor.vue";
+import { MOCK_STORYBOARD } from "@/fixtures/storyboard_mock";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import { CLIP_STATUS_LABELS, formatClipStatus, type WebProjectDetail, type WebShot } from "@/types/web";
 
@@ -212,5 +214,17 @@ describe("CLIP_STATUS_LABELS", () => {
     for (const label of Object.values(CLIP_STATUS_LABELS)) {
       expect(/[\u4e00-\u9fa5]/.test(label)).toBe(true);
     }
+  });
+});
+
+describe("ReviewOpsPanel theme variant", () => {
+  it("supports dark variant for workbench while preserving light default", () => {
+    const clip = MOCK_STORYBOARD.clip_nodes[1];
+    const dark = mount(ReviewOpsPanel, { props: { clip, theme: "dark" } });
+    expect(dark.html()).toContain("bg-slate-900");
+    expect(dark.html()).not.toContain("bg-white");
+
+    const light = mount(ReviewOpsPanel, { props: { clip } });
+    expect(light.html()).toContain("bg-white");
   });
 });

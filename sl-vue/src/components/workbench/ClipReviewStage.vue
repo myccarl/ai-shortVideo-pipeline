@@ -219,11 +219,12 @@ function shotStatusClass(shot: WebShot): string {
         </div>
       </div>
 
-      <!-- Review panel (reusing ReviewOpsPanel) -->
+      <!-- Review panel (reusing ReviewOpsPanel in dark theme) -->
       <div class="xl:col-span-6 space-y-3">
-        <div v-if="reviewClipNode && status === 'reviewing'" class="rounded-xl overflow-hidden text-stone-900">
+        <div v-if="reviewClipNode && status === 'reviewing'">
           <ReviewOpsPanel
             :clip="reviewClipNode"
+            theme="dark"
             @continue="handleContinue"
             @regenerate="handleRegenerate"
             @cancel="handleCancel"

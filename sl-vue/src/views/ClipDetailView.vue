@@ -58,7 +58,7 @@ function handleCancel(): void {
     <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <ClipCard :clip="clip" size="detail" />
       <div class="space-y-4">
-        <ReviewOpsPanel :clip="clip" @continue="handleContinue" @regenerate="handleRegen" @cancel="handleCancel" />
+        <ReviewOpsPanel :clip="clip" theme="dark" @continue="handleContinue" @regenerate="handleRegen" @cancel="handleCancel" />
 
         <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
           <h3 class="text-sm font-semibold text-slate-100 mb-2">依赖关系</h3>
