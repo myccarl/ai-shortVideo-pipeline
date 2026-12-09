@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 import api.webhooks as webhooks
 import layers.L2_creative.chains as chains_mod
-from db.models import GenerationSession
+from db.models import ConversationState, GenerationSession
 from services.generation.state import ConversationStateStore
 from tests.test_generation_golden import golden_harness  # noqa: F401
 
@@ -91,13 +91,18 @@ async def test_batch_worker_jobs_do_not_pollute_user_chat_session(golden_harness
         for m in golden_harness["outbound"]
     )
 
-    # Each job used its own isolated state key and did not overwrite each other
+    # Each job used its own isolated state key, ran all the way to final video, AND cleaned up its state row
     assert res1["state_conversation_id"] == f"{chat_id}#job:job-batch-001"
     assert res2["state_conversation_id"] == f"{chat_id}#job:job-batch-002"
-    state_job1 = await store.get(res1["state_conversation_id"])
-    state_job2 = await store.get(res2["state_conversation_id"])
-    assert state_job1.get("current_theme") == "批量热搜1"
-    assert state_job2.get("current_theme") == "批量热搜2"
+    assert res1["video_path"]
+    assert res2["video_path"]
+    async with sf() as db_sess:
+        leftover_jobs = (
+            await db_sess.execute(
+                select(ConversationState).where(ConversationState.conversation_id.like(f"{chat_id}#job:%"))
+            )
+        ).scalars().all()
+        assert leftover_jobs == []
 
     # Worker jobs did NOT inherit the user's character or skill
     assert visual_chars == [None, None]
@@ -129,3 +134,48 @@ async def test_batch_worker_jobs_do_not_pollute_user_chat_session(golden_harness
     assert any("用户专属话题" in t for t in texts)
     assert any("确认方案1（用户专属角度" in t for t in texts)
     assert not any("请回复：1.继续" in t for t in texts)
+
+
+@pytest.mark.asyncio
+async def test_auto_job_runs_multi_clip_without_human_review_and_cleans_up_on_failure(golden_harness, monkeypatch):
+    """Multi-clip auto job finishes all clips to final video; failing auto job still cleans up its #job state row."""
+    chat_id = "chat_auto_multi"
+    sf = golden_harness["session_factory"]
+    store = ConversationStateStore(session_factory=sf)
+    monkeypatch.setattr(webhooks, "_state_store", store)
+
+    # Multi-clip (2 clips) auto job completes end-to-end with zero human review
+    res = await webhooks.run_auto_video_job(
+        chat_id=chat_id,
+        theme="两段自动成片验证",
+        style_name="hot_news_commentary",
+        choice_idx=1,
+        source="cron",
+        job_id="job-multi-ok",
+    )
+    assert res["video_path"]
+    assert res["last_video_id"]
+    assert len(golden_harness["generate_clip_calls"]) == 2
+    assert any(
+        m["kind"] == "file" and m["title"] == "方案1.mp4"
+        for m in golden_harness["outbound"]
+    )
+    async with sf() as db_sess:
+        assert await db_sess.get(ConversationState, f"{chat_id}#job:job-multi-ok") is None
+
+    # Failing auto job STILL cleans up its #job state row in finally
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("simulated LLM outage")
+
+    monkeypatch.setattr(chains_mod, "lobster_evaluate", _boom)
+    with pytest.raises(RuntimeError, match="simulated LLM outage"):
+        await webhooks.run_auto_video_job(
+            chat_id=chat_id,
+            theme="失败清理验证",
+            style_name="hot_news_commentary",
+            choice_idx=1,
+            source="cron",
+            job_id="job-multi-fail",
+        )
+    async with sf() as db_sess:
+        assert await db_sess.get(ConversationState, f"{chat_id}#job:job-multi-fail") is None

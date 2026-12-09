@@ -2230,12 +2230,13 @@ class GenerationOrchestrator:
         choice_idx: int = 1,
         source: str = "auto",
         job_id: str | None = None,
+        max_clip_retries: int = 2,
     ) -> dict[str, Any]:
-        """Run an automated/worker job using an isolated state key.
+        """Run an automated/worker job end-to-end without pausing for human clip review.
 
         Outbound notifications still go to ``conversation_id``, while state reads/writes
-        are scoped to ``{conversation_id}#job:{job_tag}`` with empty character/skill so
-        worker jobs never pollute the user's interactive session or each other.
+        are scoped to ``{conversation_id}#job:{job_tag}`` with empty character/skill and
+        always cleaned up in ``finally`` (both on success and failure).
         """
         job_tag = (job_id or uuid.uuid4().hex[:12]).strip()[:32]
         prefix_limit = 128 - len("#job:") - len(job_tag)
@@ -2247,27 +2248,99 @@ class GenerationOrchestrator:
             persistence=self.persistence,
             session_chat_id=conversation_id,
         )
-        await self.state_store.save(
-            state_conv_id,
-            style_name=style_name,
-            character_key="",
-            skill_id="",
-        )
-        await scoped.notifier.send_text(state_conv_id, f"自动任务启动（{source}）：{theme}")
-        await scoped.start_script(
-            state_conv_id,
-            "vertical",
-            theme,
-            style_name=style_name,
-            vertical_key=style_name,
-        )
-        await scoped.confirm_plan(state_conv_id, choice=choice_idx)
-        state = await self.state_store.get(state_conv_id)
-        return {
-            "theme": theme,
-            "style_name": style_name,
-            "choice_idx": choice_idx,
-            "source": source,
-            "state_conversation_id": state_conv_id,
-            "last_video_id": state.get("last_video_id", ""),
-        }
+        try:
+            await self.state_store.save(
+                state_conv_id,
+                style_name=style_name,
+                character_key="",
+                skill_id="",
+            )
+            await scoped.notifier.send_text(state_conv_id, f"自动任务启动（{source}）：{theme}")
+            evaluation = await scoped.start_script(
+                state_conv_id,
+                "vertical",
+                theme,
+                style_name=style_name,
+                vertical_key=style_name,
+            )
+            if not evaluation or not evaluation.get("plans"):
+                raise RuntimeError("自动任务未获得可用方案")
+
+            review = await scoped.prepare_storyboard(state_conv_id, choice=choice_idx)
+            if not review:
+                raise RuntimeError(f"自动任务准备分镜失败（choice={choice_idx}）")
+
+            enriched_clips = review.get("enriched_clips") or []
+            total_clips = int(review.get("total_clips", len(enriched_clips)))
+            storyboard_id = review.get("storyboard_id")
+            await scoped.notifier.send_text(
+                state_conv_id,
+                f"开始自动生成视频（{total_clips} 段，跳过人工逐段审核）...",
+            )
+
+            # Generate every clip sequentially with bounded retries, auto-locking each clip
+            for idx in range(total_clips):
+                last_exc: Exception | None = None
+                for attempt in range(max(1, int(max_clip_retries)) + 1):
+                    try:
+                        await scoped.generate_next_clip(state_conv_id, review, start_index=idx)
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        log.warning(
+                            "[auto_job] clip %d/%d failed (attempt %d): %s",
+                            idx + 1,
+                            total_clips,
+                            attempt + 1,
+                            exc,
+                        )
+                if last_exc is not None:
+                    raise last_exc
+
+                st_after = await self.state_store.get(state_conv_id)
+                review = st_after.payload.get("pending_visual_clip_review") or review
+                cur_clip = review["enriched_clips"][idx]
+                cur_clip["status"] = ClipStatus.LOCKED.value
+                cur_clip["locked_at"] = datetime.now().isoformat(timespec="seconds")
+                cur_path = review.get("current_clip_path") or ""
+
+                if idx + 1 < total_clips:
+                    try:
+                        tail_out = os.path.join(review["output_dir"], f"tail_{cur_clip['clip_no']:02d}.png")
+                        if cur_path:
+                            i2v_mod.extract_last_frame(cur_path, tail_out)
+                            review["prev_tail_frame"] = tail_out
+                    except Exception as exc:
+                        review["prev_tail_frame"] = None
+                        qr = QualityReport.from_dict(review.get("quality_report"))
+                        qr.warn(
+                            "TAIL_FRAME_FAILED",
+                            f"自动任务第 {cur_clip['clip_no']} 段抽尾帧失败，下一段将重新文生图首帧",
+                            {"clip_no": cur_clip["clip_no"], "error": str(exc)[:200]},
+                        )
+                        review["quality_report"] = qr.to_dict()
+
+                await scoped.persistence.update_clip_state(
+                    storyboard_id,
+                    clip_no=int(cur_clip["clip_no"]),
+                    clip_id=cur_clip.get("clip_id"),
+                    status=ClipStatus.LOCKED.value,
+                    tail_frame_url=review.get("prev_tail_frame") or "",
+                )
+                await self.state_store.save(state_conv_id, pending_visual_clip_review=review)
+
+            final_res = await scoped.finalize(state_conv_id, review) or {}
+            state = await self.state_store.get(state_conv_id)
+            return {
+                "theme": theme,
+                "style_name": style_name,
+                "choice_idx": choice_idx,
+                "source": source,
+                "state_conversation_id": state_conv_id,
+                "last_video_id": final_res.get("video_id") or state.get("last_video_id", ""),
+                "video_path": final_res.get("video_path") or state.get("last_video_path", ""),
+                "quality_report": final_res.get("quality_report") or state.get("last_quality_report"),
+            }
+        finally:
+            await self.state_store.delete(state_conv_id)
