@@ -447,7 +447,7 @@ async def get_options() -> dict[str, Any]:
             {
                 "value": tpl.name,
                 "label": tpl.display_name or tpl.name,
-                "description": tpl.core_concept[:80] if tpl.core_concept else "",
+                "description": (tpl.core_concept or "").strip()[:80],
                 "aspect_ratio": tpl.aspect_ratio,
             }
         )
@@ -456,7 +456,7 @@ async def get_options() -> dict[str, Any]:
         {
             "value": c.key,
             "label": c.display_name,
-            "description": c.description[:80] if c.description else "",
+            "description": (c.description or "").strip()[:80],
             "has_ref": bool(c.best_ref_path()),
         }
         for c in list_characters()
@@ -466,7 +466,7 @@ async def get_options() -> dict[str, Any]:
         {
             "value": s.id,
             "label": s.name,
-            "description": s.description[:80] if s.description else "",
+            "description": (s.description or "").strip()[:80],
             "default_style": s.default_prompt_style,
             "default_intensity": s.default_intensity,
         }

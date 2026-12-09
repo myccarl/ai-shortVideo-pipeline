@@ -11,21 +11,25 @@ export type WebProjectStatus =
   | "interrupted";
 
 export interface StyleOption {
-  name: string;
-  display_name: string;
+  value: string;
+  label: string;
   description: string;
+  aspect_ratio?: string;
 }
 
 export interface CharacterOption {
-  id: string;
-  name: string;
+  value: string;
+  label: string;
   description: string;
+  has_ref?: boolean;
 }
 
 export interface SkillOption {
-  id: string;
-  name: string;
+  value: string;
+  label: string;
   description: string;
+  default_style?: string;
+  default_intensity?: string;
 }
 
 export interface ModeOption {

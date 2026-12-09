@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import type { ModeOption } from "@/types/web";
@@ -19,11 +19,21 @@ const EXAMPLE_THEMES = [
   "深夜加班后，这 3 个习惯正在悄悄毁掉精力",
 ];
 
+const selectedStyle = computed(
+  () => store.options?.styles.find((st) => st.value === styleName.value) ?? null,
+);
+const selectedCharacter = computed(
+  () => store.options?.characters.find((c) => c.value === character.value) ?? null,
+);
+const selectedSkill = computed(
+  () => store.options?.skills.find((sk) => sk.value === skill.value) ?? null,
+);
+
 onMounted(async () => {
   store.clearFeedback();
   const opts = await store.loadOptions();
   if (opts && opts.styles.length && !styleName.value) {
-    styleName.value = opts.styles[0].name;
+    styleName.value = opts.styles[0].value;
   }
 });
 
@@ -120,42 +130,72 @@ async function handleSubmit(): Promise<void> {
       <!-- Style / Character / Skill -->
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div class="space-y-1.5">
-          <label class="block text-xs font-medium text-slate-300">视频风格</label>
+          <label for="select-style" class="block text-xs font-medium text-slate-300">视频风格</label>
           <select
+            id="select-style"
             v-model="styleName"
+            data-testid="style-select"
             class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
           >
             <option value="">默认风格</option>
-            <option v-for="st in store.options?.styles || []" :key="st.name" :value="st.name">
-              {{ st.display_name }}
+            <option
+              v-for="st in store.options?.styles || []"
+              :key="st.value"
+              :value="st.value"
+              :title="st.description"
+            >
+              {{ st.label }}
             </option>
           </select>
+          <p v-if="selectedStyle?.description" class="text-[11px] text-slate-400 leading-relaxed">
+            {{ selectedStyle.description }}
+          </p>
         </div>
 
         <div class="space-y-1.5">
-          <label class="block text-xs font-medium text-slate-300">固定主角（可选）</label>
+          <label for="select-character" class="block text-xs font-medium text-slate-300">固定主角（可选）</label>
           <select
+            id="select-character"
             v-model="character"
+            data-testid="character-select"
             class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
           >
             <option value="">不指定角色</option>
-            <option v-for="c in store.options?.characters || []" :key="c.id" :value="c.id">
-              {{ c.name }}
+            <option
+              v-for="c in store.options?.characters || []"
+              :key="c.value"
+              :value="c.value"
+              :title="c.description"
+            >
+              {{ c.label }}
             </option>
           </select>
+          <p v-if="selectedCharacter?.description" class="text-[11px] text-slate-400 leading-relaxed">
+            {{ selectedCharacter.description }}
+          </p>
         </div>
 
         <div class="space-y-1.5">
-          <label class="block text-xs font-medium text-slate-300">创作技能包（可选）</label>
+          <label for="select-skill" class="block text-xs font-medium text-slate-300">创作技能包（可选）</label>
           <select
+            id="select-skill"
             v-model="skill"
+            data-testid="skill-select"
             class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
           >
             <option value="">默认通用</option>
-            <option v-for="sk in store.options?.skills || []" :key="sk.id" :value="sk.id">
-              {{ sk.name }}
+            <option
+              v-for="sk in store.options?.skills || []"
+              :key="sk.value"
+              :value="sk.value"
+              :title="sk.description"
+            >
+              {{ sk.label }}
             </option>
           </select>
+          <p v-if="selectedSkill?.description" class="text-[11px] text-slate-400 leading-relaxed">
+            {{ selectedSkill.description }}
+          </p>
         </div>
       </div>
 

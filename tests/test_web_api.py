@@ -245,6 +245,39 @@ async def web_env(monkeypatch, tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_options_response_contract(web_env):
+    """Contract test: /options returns {value, label, description} matching frontend fixture keys."""
+    client: httpx.AsyncClient = web_env["client"]
+    resp = await client.get("/api/v1/web/options")
+    assert resp.status_code == 200
+    opts = resp.json()
+
+    assert set(opts.keys()) == {"styles", "characters", "skills", "modes"}
+    assert len(opts["styles"]) > 0
+    assert len(opts["characters"]) > 0
+    assert len(opts["skills"]) > 0
+    assert len(opts["modes"]) >= 5
+
+    for group in ("styles", "characters", "skills"):
+        for item in opts[group]:
+            assert isinstance(item.get("value"), str) and item["value"].strip()
+            assert isinstance(item.get("label"), str) and item["label"].strip()
+            assert isinstance(item.get("description"), str)
+            assert "name" not in item and "display_name" not in item and "id" not in item
+
+    for mode in opts["modes"]:
+        assert isinstance(mode.get("value"), str) and mode["value"].strip()
+        assert isinstance(mode.get("label"), str) and mode["label"].strip()
+
+    # Cross-check frontend fixture schema matches live backend schema
+    fixture_path = Path(__file__).resolve().parents[1] / "sl-vue" / "src" / "fixtures" / "web_options_fixture.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    assert set(fixture.keys()) == set(opts.keys())
+    for group in ("styles", "characters", "skills", "modes"):
+        assert set(fixture[group][0].keys()) == set(opts[group][0].keys())
+
+
+@pytest.mark.asyncio
 async def test_web_full_e2e_flow(web_env):
     """Cover full workflow: options -> create -> select -> edit shot -> generate -> regenerate -> continue x2 -> assets Range -> score."""
     client: httpx.AsyncClient = web_env["client"]

@@ -1,0 +1,74 @@
+{
+  "styles": [
+    {
+      "value": "curiosity_facts",
+      "label": "奇闻趣事",
+      "description": "猎奇、未解之谜、世界之最等引发好奇心的内容。 用悬疑感的旁白和画面制造\"想看下去\"的欲望，信息密度高。",
+      "aspect_ratio": "9:16"
+    },
+    {
+      "value": "hot_news_commentary",
+      "label": "热搜解说",
+      "description": "对社会热点事件进行快速解读，高信息密度旁白配合新闻感配图， 让观众在30秒内了解事件全貌。节奏快、信息量大、观点鲜明。",
+      "aspect_ratio": "9:16"
+    },
+    {
+      "value": "knowledge_explainer",
+      "label": "知识科普",
+      "description": "将冷知识、历史、科学等知识内容用通俗易懂的方式呈现。 配图清晰教育感强，旁白讲解精准，让观众觉得\"涨知识了\"。",
+      "aspect_ratio": "9:16"
+    }
+  ],
+  "characters": [
+    {
+      "value": "su_wan",
+      "label": "苏晚",
+      "description": "深栗色长直发及腰，带层次感碎刘海，杏仁色眼眸，心形脸型。 日常穿搭为白色V领T恤搭驼色针织开衫，简约金色锁骨链, 气质温柔大方又不失利落感。",
+      "has_ref": true
+    },
+    {
+      "value": "lin_yue",
+      "label": "林悦",
+      "description": "深焦糖色中长发微卷，空气刘海，金色细框圆眼镜是标志， 圆脸偏鹅蛋，笑起来有梨涡。",
+      "has_ref": true
+    }
+  ],
+  "skills": [
+    {
+      "value": "cinematic_narrative",
+      "label": "电影级叙事",
+      "description": "情绪短片、品牌故事、人物成长、城市氛围片",
+      "default_style": "emotional_story",
+      "default_intensity": "标准增强"
+    },
+    {
+      "value": "douyin_viral",
+      "label": "抖音爆款短视频",
+      "description": "强开头、强反差、强钩子、快节奏信息流",
+      "default_style": "hot_news_commentary",
+      "default_intensity": "强风格化"
+    }
+  ],
+  "modes": [
+    {
+      "value": "vertical",
+      "label": "垂类快写（按所选风格自动写稿）"
+    },
+    {
+      "value": "creative",
+      "label": "通用创意（5 条多角度方案）"
+    },
+    {
+      "value": "reference",
+      "label": "模仿爆款（参考爆款结构改编）"
+    },
+    {
+      "value": "baogai",
+      "label": "深度爆改（基于原内容二创）"
+    },
+    {
+      "value": "rewrite",
+      "label": "换角度改写"
+    }
+  ]
+}
