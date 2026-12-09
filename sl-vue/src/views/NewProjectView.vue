@@ -31,10 +31,7 @@ const selectedSkill = computed(
 
 onMounted(async () => {
   store.clearFeedback();
-  const opts = await store.loadOptions();
-  if (opts && opts.styles.length && !styleName.value) {
-    styleName.value = opts.styles[0].value;
-  }
+  await store.loadOptions();
 });
 
 async function handleSubmit(): Promise<void> {

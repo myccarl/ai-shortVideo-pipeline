@@ -21,6 +21,29 @@ const STAGE_ICONS: Record<string, string> = {
   final: "🎞️",
 };
 
+const STAGE_LABELS: Record<string, string> = {
+  session: "会话",
+  character: "角色",
+  scene: "场景",
+  refimg: "参考图",
+  storyboard: "分镜",
+  clip: "片段",
+  final: "成片",
+};
+
+const DECISION_LABELS: Record<string, string> = {
+  created: "创建",
+  continue: "通过",
+  approved: "通过",
+  locked: "已锁定",
+  completed: "已完成",
+  regen: "重生成",
+  cancel: "已取消",
+  cancelled: "已取消",
+  rejected: "已驳回",
+  failed: "失败",
+};
+
 const DECISION_TONE: Record<string, string> = {
   created: "text-slate-300",
   continue: "text-emerald-400",
@@ -29,9 +52,18 @@ const DECISION_TONE: Record<string, string> = {
   completed: "text-emerald-300",
   regen: "text-amber-400",
   cancel: "text-slate-400",
+  cancelled: "text-slate-400",
   rejected: "text-rose-400",
   failed: "text-rose-400",
 };
+
+function stageLabel(stage: string): string {
+  return STAGE_LABELS[stage] ?? stage;
+}
+
+function decisionLabel(decision: string): string {
+  return DECISION_LABELS[decision] ?? decision;
+}
 
 const sorted = computed(() => [...props.events].sort((a, b) => a.id - b.id));
 
@@ -49,7 +81,9 @@ function clickEvent(event: ClipReviewEvent): void {
 </script>
 
 <template>
-  <aside class="w-72 bg-slate-900 border-l border-slate-800 flex flex-col h-full text-slate-200">
+  <aside
+    class="w-full lg:w-72 shrink-0 bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col max-h-72 lg:max-h-none lg:h-full text-slate-200"
+  >
     <div class="px-4 py-3 border-b border-slate-800">
       <h3 class="text-sm font-semibold text-slate-100">审核轨迹</h3>
       <p class="text-xs text-slate-400 mt-0.5">{{ sorted.length }} 条事件</p>
@@ -73,9 +107,9 @@ function clickEvent(event: ClipReviewEvent): void {
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
             <span class="text-base">{{ STAGE_ICONS[event.stage] ?? "•" }}</span>
-            <span class="text-slate-400">{{ event.stage }}</span>
+            <span class="text-slate-400">{{ stageLabel(event.stage) }}</span>
             <span :class="['font-medium', DECISION_TONE[event.decision] ?? 'text-slate-200']">
-              {{ event.decision }}
+              {{ decisionLabel(event.decision) }}
             </span>
           </div>
           <span class="text-slate-500 text-[10px]">{{ fmtTime(event.created_at) }}</span>
