@@ -137,6 +137,9 @@ class Settings(BaseSettings):
     audio_target_lufs: float = -14.0
     audio_target_tp_db: float = -1.5
     audio_target_lra: float = 11.0
+    # ── 拼接与转场（第 1 轮：xfade）──
+    default_transition_type: str = "fade"
+    default_transition_duration_sec: float = 0.3
     # Phase P P3：是否走旧链路（先视频后 TTS）。默认 False = 走 P3 新链路（先 TTS 估时再选视频档）
     # 旧链路保留兜底：如果 P3 出 bug 影响生产，env 设 USE_LEGACY_AV_PIPELINE=true 可一键回退
     use_legacy_av_pipeline: bool = False

@@ -1687,16 +1687,44 @@ class GenerationOrchestrator:
         quality_report.metric("succeeded_clips", len(clip_paths))
 
         final_path = os.path.join(output_dir, "final.mp4")
+        cfg_settings = settings_mod.get_settings()
+        transition_type = getattr(style, "transition_type", None) or cfg_settings.default_transition_type
+        transition_dur = (
+            getattr(style, "transition_duration_sec", None)
+            if getattr(style, "transition_duration_sec", None) is not None
+            else cfg_settings.default_transition_duration_sec
+        )
+        effective_video_duration_sec = plan_duration_sec
         if len(clip_paths) == 1:
             final_path = clip_paths[0]
         else:
+            transitions = [
+                {"type": transition_type, "duration_sec": float(transition_dur)}
+                for _ in range(len(clip_paths) - 1)
+            ]
             try:
-                i2v_mod.concat_clips(clip_paths, final_path)
-            except Exception as exc:
-                log.error("[visual_review] concat failed: %s", exc)
-                quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})
-                final_path = clip_paths[0]
-                await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
+                final_path, effective_video_duration_sec = await asyncio.to_thread(
+                    i2v_mod.concat_with_transitions,
+                    clip_paths,
+                    transitions,
+                    final_path,
+                )
+                quality_report.metric("transition_type", f"{transition_type} ({float(transition_dur):.2f}s)")
+                quality_report.metric("video_duration_after_transitions_sec", effective_video_duration_sec)
+            except Exception as xfade_exc:
+                log.warning("[visual_review] xfade concat failed, falling back to concat_clips: %s", xfade_exc)
+                quality_report.warn(
+                    "TRANSITION_FALLBACK",
+                    f"转场拼接失败（{transition_type}），已退回硬切拼接",
+                    {"transition": transition_type, "error": str(xfade_exc)[:200]},
+                )
+                try:
+                    i2v_mod.concat_clips(clip_paths, final_path)
+                except Exception as exc:
+                    log.error("[visual_review] concat failed: %s", exc)
+                    quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})
+                    final_path = clip_paths[0]
+                    await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
 
         await self.notifier.send_text(conversation_id, "视觉片段已全部确认，开始配音、字幕和最终成片...")
         await self.notifier.emit_progress(conversation_id, "postprod", 75, "开始音频与后期处理")
@@ -1720,7 +1748,8 @@ class GenerationOrchestrator:
         sfx_items = []
         try:
             sfx_plan = await sfx_mod.analyze_scene_sfx(
-                fallback_scene, video_duration_sec=plan.get("total_duration_sec", 10)
+                fallback_scene,
+                video_duration_sec=effective_video_duration_sec or plan.get("total_duration_sec", 10),
             )
             sfx_items = list(sfx_plan.items)
         except Exception as exc:
@@ -1915,6 +1944,7 @@ class GenerationOrchestrator:
                     )
                     caption_duration_sec = (
                         (float(av_sync_report.final_sec) if av_sync_report and av_sync_report.final_sec else 0.0)
+                        or effective_video_duration_sec
                         or voiceover_duration_sec
                         or plan_duration_sec
                     )
