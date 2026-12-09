@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 
-def test_caption_burn_is_disabled_by_default():
+def test_caption_burn_is_enabled_by_default():
     from config.settings import Settings
 
-    assert Settings().enable_burn_captions is False
+    assert Settings().enable_burn_captions is True
 
 
 def test_caption_burn_helper_reads_settings(monkeypatch):
