@@ -37,7 +37,7 @@ const connectionDotClass: Record<SseConnectionState, string> = {
 const connectionLabel: Record<SseConnectionState, string> = {
   idle: "未连接",
   connecting: "连接中",
-  open: "实时已连",
+  open: "已连接",
   reconnecting: "重连补发中",
   closed: "已断开",
 };

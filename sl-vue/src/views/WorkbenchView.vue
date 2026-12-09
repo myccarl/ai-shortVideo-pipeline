@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from "vue";
+import { computed, onMounted, onUnmounted, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import ClipReviewStage from "@/components/workbench/ClipReviewStage.vue";
 import FinalVideoStage from "@/components/workbench/FinalVideoStage.vue";
@@ -14,22 +14,23 @@ const props = defineProps<{ id: string }>();
 const router = useRouter();
 const store = useWebProjectStore();
 
-let sseController: ReturnType<typeof useProjectEvents> | null = null;
+const sseController = shallowRef<ReturnType<typeof useProjectEvents> | null>(null);
 
 function setupSse(projectId: string, afterId: number): void {
-  if (sseController) {
-    sseController.disconnect();
-    sseController = null;
+  if (sseController.value) {
+    sseController.value.disconnect();
+    sseController.value = null;
   }
-  sseController = useProjectEvents({
+  const ctrl = useProjectEvents({
     projectId,
     initialLastEventId: afterId,
     onEvent: (ev) => store.applyEvent(ev),
   });
-  sseController.connect(afterId);
+  sseController.value = ctrl;
+  ctrl.connect(afterId);
 }
 
-const connectionState = computed(() => sseController?.connectionState.value ?? "idle");
+const connectionState = computed(() => sseController.value?.connectionState.value ?? "idle");
 
 async function initProject(projectId: string): Promise<void> {
   store.resetCurrentProject();
@@ -53,9 +54,9 @@ watch(
 );
 
 onUnmounted(() => {
-  if (sseController) {
-    sseController.disconnect();
-    sseController = null;
+  if (sseController.value) {
+    sseController.value.disconnect();
+    sseController.value = null;
   }
 });
 
