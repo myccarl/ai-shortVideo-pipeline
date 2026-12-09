@@ -125,6 +125,18 @@ class Settings(BaseSettings):
     # ── 并发 ──
     max_concurrent_jobs: int = 1
     enable_burn_captions: bool = False
+    # ── 音频混音（第 1 轮：ducking + 淡入淡出 + 响度标准化）──
+    bgm_ducking_enabled: bool = True
+    bgm_ducking_threshold: float = 0.03
+    bgm_ducking_ratio: float = 6.0
+    bgm_ducking_attack_ms: float = 20.0
+    bgm_ducking_release_ms: float = 350.0
+    bgm_fade_in_sec: float = 1.0
+    bgm_fade_out_sec: float = 1.5
+    audio_loudnorm_enabled: bool = True
+    audio_target_lufs: float = -14.0
+    audio_target_tp_db: float = -1.5
+    audio_target_lra: float = 11.0
     # Phase P P3：是否走旧链路（先视频后 TTS）。默认 False = 走 P3 新链路（先 TTS 估时再选视频档）
     # 旧链路保留兜底：如果 P3 出 bug 影响生产，env 设 USE_LEGACY_AV_PIPELINE=true 可一键回退
     use_legacy_av_pipeline: bool = False

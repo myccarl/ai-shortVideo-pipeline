@@ -1722,17 +1722,41 @@ class GenerationOrchestrator:
             sfx_plan = await sfx_mod.analyze_scene_sfx(
                 fallback_scene, video_duration_sec=plan.get("total_duration_sec", 10)
             )
-            sfx_items = sfx_plan.items
-            missing_sfx = [getattr(it, "sfx_type", "") for it in sfx_items if not getattr(it, "file_path", None)]
-            if missing_sfx:
-                quality_report.warn(
-                    "SFX_MISSING",
-                    f"缺少音效素材（{', '.join(missing_sfx[:4])}），对应音效已跳过",
-                    {"missing_types": missing_sfx},
-                )
+            sfx_items = list(sfx_plan.items)
         except Exception as exc:
             log.warning("[visual_review] sfx failed: %s", exc)
             quality_report.warn("SFX_FAILED", "音效分析失败，已跳过音效", {"error": str(exc)[:200]})
+
+        # Extract rhythm SFX cues BEFORE mixing so they are actually mixed into the audio track
+        if rhythm_plan:
+            try:
+                from layers.L5_postprod.rhythm_editor import extract_sfx_cues
+
+                for cue in extract_sfx_cues(rhythm_plan):
+                    sfx_type = cue["sfx_type"]
+                    sfx_items.append(
+                        sfx_mod.SFXItem(
+                            category=sfx_type,
+                            name=sfx_type,
+                            timestamp_sec=float(cue["timestamp_sec"]),
+                            duration_sec=1.2,
+                            file_path=sfx_mod._resolve_sfx_file(sfx_type),
+                        )
+                    )
+            except Exception as exc:
+                log.warning("[visual_review] rhythm sfx cue extraction failed: %s", exc)
+
+        missing_sfx = [
+            getattr(it, "category", "") or getattr(it, "name", "")
+            for it in sfx_items
+            if not getattr(it, "file_path", None)
+        ]
+        if missing_sfx:
+            quality_report.warn(
+                "SFX_MISSING",
+                f"缺少音效素材（{', '.join(missing_sfx[:4])}），对应音效已跳过",
+                {"missing_types": missing_sfx},
+            )
 
         bgm_path = None
         bgm_volume = 0.3
@@ -1758,6 +1782,9 @@ class GenerationOrchestrator:
         except Exception as exc:
             log.warning("[visual_review] bgm failed: %s", exc)
             quality_report.warn("BGM_MISSING", "配乐匹配失败，成片无 BGM", {"error": str(exc)[:200]})
+
+        if bgm_name:
+            quality_report.metric("bgm_mood", bgm_name)
 
         mixed_path = final_path
         if voiceover_path or bgm_path or sfx_items:
@@ -1895,18 +1922,15 @@ class GenerationOrchestrator:
             log.warning("[visual_review] compress failed: %s", exc)
             quality_report.warn("COMPRESS_FAILED", "成片压缩失败，已使用未压缩版本", {"error": str(exc)[:200]})
 
-        if rhythm_plan:
-            try:
-                from layers.L5_postprod.rhythm_editor import apply_rhythm
-
-                rhythm_out = os.path.join(output_dir, "rhythmed.mp4")
-                rhythm_edit_result = await apply_rhythm(final_output, rhythm_out, rhythm_plan)
-                if rhythm_edit_result.output_path != final_output and os.path.exists(
-                    rhythm_edit_result.output_path
-                ):
-                    final_output = rhythm_edit_result.output_path
-            except Exception as exc:
-                log.warning("[visual_review] rhythm failed: %s", exc)
+        # Measure final output loudness (EBU R128) for quality report metrics
+        try:
+            loud = await asyncio.to_thread(mixer_mod.measure_loudness, final_output)
+            if "integrated_lufs" in loud:
+                quality_report.metric("loudness_lufs", loud["integrated_lufs"])
+            if "true_peak_db" in loud:
+                quality_report.metric("true_peak_db", loud["true_peak_db"])
+        except Exception as exc:
+            log.debug("[visual_review] measure_loudness skipped: %s", exc)
 
         file_size_mb = os.path.getsize(final_output) / 1024 / 1024
         quality_report.metric("file_size_mb", round(file_size_mb, 2))

@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "kind": "bgm",
+  "items": [
+    {
+      "filename": "chill_warm_pad.mp3",
+      "tags": [
+        "chill",
+        "healing",
+        "romantic"
+      ],
+      "bpm": 90,
+      "duration_sec": 30.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "default_fallback": true,
+      "description": "温暖舒缓 C 大调氛围垫音（程序合成）"
+    },
+    {
+      "filename": "tech_pulse_pad.mp3",
+      "tags": [
+        "cyberpunk",
+        "suspense",
+        "military"
+      ],
+      "bpm": 118,
+      "duration_sec": 30.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "default_fallback": false,
+      "description": "科技脉动 A 小调电子氛围（程序合成）"
+    },
+    {
+      "filename": "epic_rise_pad.mp3",
+      "tags": [
+        "epic",
+        "hot_blooded",
+        "military"
+      ],
+      "bpm": 128,
+      "duration_sec": 30.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "default_fallback": false,
+      "description": "热血史诗 D 小调推进垫音（程序合成）"
+    },
+    {
+      "filename": "upbeat_bright_pad.mp3",
+      "tags": [
+        "funny",
+        "chill",
+        "chinese"
+      ],
+      "bpm": 112,
+      "duration_sec": 30.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "default_fallback": false,
+      "description": "明快五声音阶节奏氛围（程序合成）"
+    },
+    {
+      "filename": "soft_melancholy_pad.mp3",
+      "tags": [
+        "sad",
+        "healing",
+        "romantic"
+      ],
+      "bpm": 78,
+      "duration_sec": 30.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "default_fallback": false,
+      "description": "柔和抒情 E 小调慢板垫音（程序合成）"
+    }
+  ]
+}
