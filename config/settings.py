@@ -124,7 +124,7 @@ class Settings(BaseSettings):
 
     # ── 并发 ──
     max_concurrent_jobs: int = 1
-    enable_burn_captions: bool = False
+    enable_burn_captions: bool = True
     # ── 音频混音（第 1 轮：ducking + 淡入淡出 + 响度标准化）──
     bgm_ducking_enabled: bool = True
     bgm_ducking_threshold: float = 0.03

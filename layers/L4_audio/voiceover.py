@@ -101,6 +101,7 @@ class TTSResult:
     voice_type: str
     text: str
     word_timestamps: list[WordTimestamp] = field(default_factory=list)
+    timestamp_source: str = ""
 
 
 def _build_v3_frame(event: int, payload_json: dict | None = None, session_id: str = "") -> bytes:
@@ -554,7 +555,9 @@ async def synthesize_with_fallback(
         with_timestamps=True,
     )
 
-    if not result.word_timestamps:
+    if result.word_timestamps:
+        result.timestamp_source = "tts"
+    else:
         logger.info("TTS 未返回时间戳，启动 Whisper ASR 兜底")
         fallback = await whisper_fallback_timestamps(result.audio_path)
         if fallback:
@@ -565,7 +568,10 @@ async def synthesize_with_fallback(
                 voice_type=result.voice_type,
                 text=result.text,
                 word_timestamps=fallback,
+                timestamp_source="whisper",
             )
+        else:
+            result.timestamp_source = "none"
 
     return result
 

@@ -1870,33 +1870,75 @@ class GenerationOrchestrator:
         if bool(settings_mod.get_settings().enable_burn_captions):
             try:
                 cap_out = os.path.join(output_dir, "captioned.mp4")
-                if timed_captions or narration_text:
+                caption_style = getattr(style, "caption_style", "military") or "military"
+                word_ts = list(getattr(voiceover_result, "word_timestamps", None) or [])
+                ts_src = str(getattr(voiceover_result, "timestamp_source", "") or "")
+                caption_source = (
+                    "whisper_timestamps"
+                    if ts_src == "whisper"
+                    else ("tts_timestamps" if word_ts else "")
+                )
+
+                # Priority 2: run Whisper alignment if synthesize_with_fallback didn't already attempt it
+                if (
+                    not word_ts
+                    and ts_src != "none"
+                    and voiceover_path
+                    and os.path.isfile(voiceover_path)
+                    and os.path.getsize(voiceover_path) > 512
+                ):
+                    try:
+                        whisper_ts = await voiceover_mod.whisper_fallback_timestamps(voiceover_path)
+                        if whisper_ts:
+                            word_ts = list(whisper_ts)
+                            caption_source = "whisper_timestamps"
+                    except Exception as w_exc:
+                        log.warning("[端到端] Whisper 对齐失败: %s", w_exc)
+
+                if word_ts:
+                    await captions_mod.burn_captions_from_word_timestamps(
+                        video_path=mixed_path,
+                        output_path=cap_out,
+                        word_timestamps=word_ts,
+                        chars_per_line=14,
+                        style=caption_style,
+                    )
+                    cap_items = captions_mod.group_words_to_caption_items(word_ts, chars_per_line=14)
+                    quality_report.metric("caption_count", len(cap_items))
+                    quality_report.metric("caption_source", caption_source)
+                elif narration_text:
+                    # Priority 3: char-weighted fallback from narration ONLY + explicit warning
                     voiceover_duration_sec = (
                         getattr(voiceover_result, "duration_ms", 0) / 1000.0
                         if voiceover_result
                         else 0.0
                     )
-                    caption_duration_sec = voiceover_duration_sec or plan_duration_sec
-                    timed_captions = rebuild_timed_captions_from_narration(
-                        clips_spec,
+                    caption_duration_sec = (
+                        (float(av_sync_report.final_sec) if av_sync_report and av_sync_report.final_sec else 0.0)
+                        or voiceover_duration_sec
+                        or plan_duration_sec
+                    )
+                    weighted_items = captions_mod.build_weighted_caption_items(
                         narration_text,
                         caption_duration_sec,
+                        max_chars_per_line=14,
                     )
-                    log.info(
-                        "[端到端] 字幕统一基于 narration 重建: %d items（plan-based=%s）",
-                        len(timed_captions),
-                        bool(build_timed_captions_from_plan(clips_spec)),
+                    quality_report.warn(
+                        "CAPTION_TIMESTAMPS_FALLBACK",
+                        "TTS 与 Whisper 均未返回字级时间戳，已退回按字数加权分配字幕时间轴",
+                        {"caption_count": len(weighted_items)},
                     )
-                    if timed_captions:
+                    if weighted_items:
                         await captions_mod.burn_captions(
                             video_path=mixed_path,
                             output_path=cap_out,
-                            captions=timed_captions,
-                            style=getattr(style, "caption_style", "military") or "military",
+                            captions=weighted_items,
+                            style=caption_style,
                         )
-                        quality_report.metric("caption_count", len(timed_captions))
-                    else:
-                        log.warning("[端到端] 无可用字幕文本，跳过字幕烧录")
+                        quality_report.metric("caption_count", len(weighted_items))
+                        quality_report.metric("caption_source", "weighted_fallback")
+                else:
+                    log.warning("[端到端] 无可用旁白文本，跳过字幕烧录")
                 captioned_path = cap_out if os.path.exists(cap_out) else mixed_path
             except Exception as exc:
                 log.warning("[visual_review] caption failed: %s", exc)

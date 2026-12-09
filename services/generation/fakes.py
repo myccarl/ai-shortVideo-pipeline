@@ -519,6 +519,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     _patch(i2v_mod, "extract_last_frame", _fake_extract_last_frame)
     _patch(i2v_mod, "concat_clips", _concat_videos)
     _patch(voiceover_mod, "synthesize_with_fallback", _fake_tts)
+    _patch(voiceover_mod, "whisper_fallback_timestamps", lambda *a, **k: asyncio.sleep(0, result=[]))
     _patch(sfx_mod, "analyze_scene_sfx", _fake_sfx)
     _patch(bgm_mod, "analyze_mood", _fake_bgm)
     _patch(mixer_mod, "mix_simple", _fake_mix)
