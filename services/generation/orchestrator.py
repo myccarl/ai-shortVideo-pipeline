@@ -1020,35 +1020,51 @@ class GenerationOrchestrator:
         except Exception as exc:
             log.warning("[端到端] 节奏标注失败，跳过: %s", exc)
 
-        # 步骤 1：生成视觉提示词
+        # 步骤 1：生成视觉提示词（传入完整多段方案，逐段匹配，缺失仅补单段）
         clips_spec = plan.get("clips", [])
         fallback_scene = clips_spec[0].get("scene_summary", operator) if clips_spec else operator
+        prepare_qr = QualityReport()
 
         vi: dict[str, Any] = {}
         try:
-            log.info("[端到端] 步骤1: lobster_visual (角色=%s)", character.display_name if character else "无")
-            selected_script = f"方案{choice_idx}：{operator}，场景：{fallback_scene}"
-            visual_raw = await chains.lobster_visual(selected_script, style, character=character)
+            import inspect
+
+            log.info("[端到端] 步骤1: lobster_visual (角色=%s 段数=%d)", character.display_name if character else "无", len(clips_spec))
+            selected_script = chains.format_plan_for_visual(plan, choice_idx=choice_idx)
+            vis_sig = inspect.signature(chains.lobster_visual)
+            if "plan_clips" in vis_sig.parameters:
+                visual_raw = await chains.lobster_visual(
+                    selected_script, style, character=character, plan_clips=clips_spec
+                )
+            else:
+                visual_raw = await chains.lobster_visual(selected_script, style, character=character)
             vi = parse_json_object(visual_raw)
-            log.info("[端到端] lobster_visual 解析结果 keys=%s, captions=%s", list(vi.keys()), vi.get("captions"))
-            if not vi.get("image_prompt"):
+            log.info("[端到端] lobster_visual 解析结果 keys=%s, shots=%d", list(vi.keys()), len(vi.get("shots") or []))
+            if not vi.get("shots") and not vi.get("image_prompt"):
                 items = parse_json_array(visual_raw)
                 if items:
                     vi = items[0]
         except Exception as exc:
-            log.warning("[端到端] lobster_visual 失败，使用 fallback: %s", exc)
+            log.warning("[端到端] lobster_visual 失败，按各段场景补默认模板: %s", exc)
+            prepare_qr.warn(
+                "VISUAL_PROMPT_FALLBACK",
+                "视觉提示词生成失败，已按各段场景描述补默认模板",
+                {"error": str(exc)[:200]},
+            )
 
-        image_prompt = vi.get("image_prompt", "")
-        kling_prompt = vi.get("kling_prompt", "")
         shot_map = shot_map_from_visual(vi)
         template_shot_map = shot_template_map(style.name)
+        image_prompt = vi.get("image_prompt", "") or (
+            f"{fallback_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else fallback_scene
+        )
+        kling_prompt = vi.get("kling_prompt", "") or fallback_scene
 
-        if not image_prompt:
-            image_prompt = f"{fallback_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else fallback_scene
-            log.info("[端到端] image_prompt fallback: %s", image_prompt[:80])
-        if not kling_prompt:
-            kling_prompt = fallback_scene
-            log.info("[端到端] kling_prompt fallback: %s", kling_prompt[:80])
+        if clips_spec and len(shot_map) != len(clips_spec) and vi:
+            prepare_qr.warn(
+                "VISUAL_PROMPT_COUNT_MISMATCH",
+                f"视觉链返回 {len(shot_map)} 段，与方案 {len(clips_spec)} 段不一致，仅对缺失段补默认模板",
+                {"expected": len(clips_spec), "actual": len(shot_map)},
+            )
 
         captions = vi.get("captions", [])
         if not captions:
@@ -1062,14 +1078,30 @@ class GenerationOrchestrator:
             plan_duration_sec,
         )
 
-        # 步骤 2：组装 clips
+        # 步骤 2：组装 clips（缺失提示词仅按本段 scene_summary 补模板，不整体回退）
         enriched_clips = []
-        for clip in clips_spec:
-            clip_no = int(clip["clip_no"])
+        for idx_c, clip in enumerate(clips_spec, start=1):
+            clip_no = int(clip.get("clip_no") or idx_c)
             shot = shot_map.get(clip_no, {})
-            clip_scene = clip.get("scene_summary", "")
-            clip_image_prompt = shot.get("image_prompt") or clip.get("image_prompt") or image_prompt or clip_scene
-            clip_kling_prompt = shot.get("kling_prompt") or clip.get("kling_prompt") or kling_prompt or clip_scene
+            clip_scene = str(clip.get("scene_summary") or "").strip() or f"{operator} 第{clip_no}段"
+            raw_img = str(shot.get("image_prompt") or clip.get("image_prompt") or "").strip()
+            raw_kling = str(shot.get("kling_prompt") or clip.get("kling_prompt") or "").strip()
+            if not raw_img:
+                raw_img = f"{clip_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else clip_scene
+                if vi:
+                    prepare_qr.warn(
+                        "VISUAL_PROMPT_PARTIAL_FALLBACK",
+                        f"第 {clip_no} 段缺少 image_prompt，已按本段场景补默认模板",
+                        {"clip_no": clip_no, "field": "image_prompt"},
+                    )
+            if not raw_kling:
+                raw_kling = clip_scene
+                if vi:
+                    prepare_qr.warn(
+                        "VISUAL_PROMPT_PARTIAL_FALLBACK",
+                        f"第 {clip_no} 段缺少 kling_prompt，已按本段场景补默认模板",
+                        {"clip_no": clip_no, "field": "kling_prompt"},
+                    )
             template_shot = template_shot_map.get(clip_no, {})
             clip_camera_control = normalize_camera_control(
                 shot.get("camera_control")
@@ -1082,8 +1114,10 @@ class GenerationOrchestrator:
                     "duration_sec": clip.get("duration_sec", 5),
                     "narration_segment": clip.get("narration_segment", ""),
                     "scene_summary": clip_scene,
-                    "image_prompt": safe_visual_prompt(clip_image_prompt, fallback=clip_scene),
-                    "kling_prompt": safe_visual_prompt(clip_kling_prompt, fallback=clip_scene),
+                    "scene_id": str(clip.get("scene_id") or "").strip(),
+                    "location": str(clip.get("location") or "").strip(),
+                    "image_prompt": safe_visual_prompt(raw_img, fallback=clip_scene),
+                    "kling_prompt": safe_visual_prompt(raw_kling, fallback=clip_scene),
                     "camera_control": clip_camera_control,
                     "quality": plan.get("quality", "standard"),
                     "status": "pending",
@@ -1227,6 +1261,7 @@ class GenerationOrchestrator:
             "voice_key": voice_key,
             "character_ref_path": character_ref_path,
             "prev_tail_frame": None,
+            "quality_report": prepare_qr.to_dict(),
         }
         await self.state_store.save(conversation_id, prepared_storyboard=review_state)
         await self.notifier.emit_progress(
@@ -2099,7 +2134,7 @@ class GenerationOrchestrator:
             quality_report.metric("vl_critic_score", round(float(vl_score.total), 1))
 
         qr_dict = quality_report.to_dict()
-        degrade_line = quality_report.format_feishu_line()
+        degrade_line = quality_report.format_summary_line()
         summary_msg = "。".join(summary_parts) + "。"
         if degrade_line:
             summary_msg += f"\n⚠️ {degrade_line}"

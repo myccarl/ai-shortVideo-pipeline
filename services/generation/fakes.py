@@ -336,30 +336,36 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
             ]
         }
 
-    async def _fake_visual(selected: str, style, character=None) -> str:
+    async def _fake_visual(selected: str, style, character=None, plan_clips=None) -> str:
+        clips = list(plan_clips or [])
+        if not clips:
+            clips = [
+                {"clip_no": 1, "scene_summary": "night skyline with soft indigo neon reflections", "narration_segment": "核心拆解"},
+                {"clip_no": 2, "scene_summary": "creator desk in moody studio with warm rim lighting", "narration_segment": "实操落地"},
+            ]
+        cam_cycle = [
+            {"type": "push_in", "config": {"horizontal": 0, "vertical": 0, "zoom": 5}},
+            {"type": "pan_right", "config": {"horizontal": 4, "vertical": 0, "zoom": 0}},
+            {"type": "pull_out", "config": {"horizontal": 0, "vertical": 0, "zoom": -4}},
+        ]
+        shots = []
+        for idx, c in enumerate(clips, start=1):
+            c_no = int(c.get("clip_no") or idx)
+            scene = str(c.get("scene_summary") or f"scene {c_no}")
+            narr = str(c.get("narration_segment") or f"镜头{c_no}")
+            shots.append(
+                {
+                    "shot_no": c_no,
+                    "image_prompt": f"cinematic shot {c_no}: {scene}, soft rim lighting, vertical 9:16 editorial",
+                    "kling_prompt": f"smooth camera movement across shot {c_no}: {scene}",
+                    "camera_control": cam_cycle[(c_no - 1) % len(cam_cycle)],
+                    "narration_segment": narr,
+                }
+            )
         return json.dumps(
             {
-                "shots": [
-                    {
-                        "shot_no": 1,
-                        "image_prompt": "cinematic night skyline with soft indigo neon reflections",
-                        "kling_prompt": "smooth slow push in across glowing skyline",
-                        "camera_control": {"type": "push_in", "config": {"horizontal": 0, "vertical": 0, "zoom": 5}},
-                    },
-                    {
-                        "shot_no": 2,
-                        "image_prompt": "creator desk in moody studio with warm rim lighting",
-                        "kling_prompt": "gentle horizontal pan across modern studio workspace",
-                        "camera_control": {"type": "pan_right", "config": {"horizontal": 4, "vertical": 0, "zoom": 0}},
-                    },
-                    {
-                        "shot_no": 3,
-                        "image_prompt": "sunrise over futuristic glass cityscape wide aerial view",
-                        "kling_prompt": "slow cinematic pull out over sunlit skyline",
-                        "camera_control": {"type": "pull_out", "config": {"horizontal": 0, "vertical": 0, "zoom": -4}},
-                    },
-                ],
-                "captions": ["核心拆解", "实操落地"],
+                "shots": shots,
+                "captions": [s["narration_segment"][:12] for s in shots],
                 "tags": ["AI工作台", "短视频", "效率工具"],
             },
             ensure_ascii=False,

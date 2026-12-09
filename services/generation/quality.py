@@ -86,12 +86,14 @@ class QualityReport:
         metrics = dict(data.get("metrics") or {}) if isinstance(data.get("metrics"), dict) else {}
         return cls(warnings=warnings, metrics=metrics)
 
-    def format_feishu_line(self) -> str:
+    def format_summary_line(self) -> str:
         """Return a concise single-line Chinese warning summary, or empty string when clean."""
         if not self.warnings:
             return ""
         parts = [f"{w.code}（{w.message}）" if w.message else w.code for w in self.warnings]
         return f"本次成片有 {len(self.warnings)} 项降级：" + "；".join(parts)
+
+    format_feishu_line = format_summary_line
 
     def to_markdown(self, title: str = "成片质量报告") -> str:
         """Render a human-readable Markdown quality report."""
