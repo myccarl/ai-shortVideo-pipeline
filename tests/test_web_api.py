@@ -17,6 +17,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import api.storyboard_api as storyboard_api
 import api.web_api as web_api
 import db.connection as db_connection
 import layers.L2_creative.generation_session as gen_session_mod
@@ -210,6 +211,7 @@ async def web_env(monkeypatch, tmp_path: Path):
     broadcaster = InProcessEventBroadcaster()
 
     monkeypatch.setattr(db_connection, "get_session_factory", lambda: sf)
+    monkeypatch.setattr(storyboard_api, "get_session_factory", lambda: sf)
     monkeypatch.setattr(gen_session_mod, "get_session_factory", lambda: sf)
     monkeypatch.setattr(rating_service_mod, "get_session_factory", lambda: sf)
     monkeypatch.setattr(regen_mod, "get_session_factory", lambda: sf)
@@ -227,6 +229,7 @@ async def web_env(monkeypatch, tmp_path: Path):
 
     app = FastAPI()
     app.include_router(web_api.router)
+    app.include_router(storyboard_api.router)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -437,6 +440,24 @@ async def test_web_full_e2e_flow(web_env):
     score_data = score_resp.json()
     assert score_data["score"] == 8
     assert score_data["project_id"] == proj_id
+
+    # 11. Canvas / Grid storyboard API: real web asset URLs, non-zero regen cost, real review events
+    sb_id = detail["storyboard_id"]
+    sb_resp = await client.get(f"/api/v1/storyboards/{sb_id}")
+    assert sb_resp.status_code == 200
+    sb_data = sb_resp.json()
+    assert sb_data["cost_summary"]["regen_total_cny"] > 0
+    assert sb_data["clip_nodes"][0]["cost"]["regen_count"] >= 1
+    assert sb_data["clip_nodes"][0]["cost"]["regen_total_cny"] > 0
+    assert sb_data["clip_nodes"][0]["preview"]["video_url"].startswith("/api/v1/web/assets/")
+    assert str(output_dir) not in json.dumps(sb_data, ensure_ascii=False)
+
+    ev_resp = await client.get(f"/api/v1/storyboards/{sb_id}/events")
+    assert ev_resp.status_code == 200
+    sb_events = ev_resp.json()
+    assert len(sb_events) >= 3
+    assert any(e["decision"] == "regen" for e in sb_events)
+    assert any(e["decision"] == "continue" for e in sb_events)
 
 
 @pytest.mark.asyncio

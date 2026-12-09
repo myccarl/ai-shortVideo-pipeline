@@ -284,6 +284,10 @@ class GenerationPersistence:
                 clip_row.regen_count = int(regen_count or 0)
                 clip_row.version = 1 + int(regen_count or 0)
                 clip_row.dirty_reason = dirty_reason or ""
+                breakdown = dict(clip_row.cost_breakdown or {})
+                breakdown["video"] = round(float(cost_cny or 0.0), 4)
+                breakdown["regen_total"] = round(float(cost_cny or 0.0) * int(regen_count or 0), 4)
+                clip_row.cost_breakdown = breakdown
 
                 await db_sess.flush()
                 persisted_id = clip_row.id

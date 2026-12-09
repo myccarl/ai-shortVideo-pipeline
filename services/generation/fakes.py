@@ -420,8 +420,16 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
             label=label,
             color_hex=color,
         )
+        first_frame_out = os.path.join(os.path.dirname(output_path), f"clip_{idx:02d}_first_frame.png")
+        if not os.path.isfile(first_frame_out):
+            await asyncio.to_thread(
+                _synthesize_image,
+                first_frame_out,
+                color_hex=color,
+                label=label,
+            )
         return VideoResult(
-            url=f"fake://{os.path.basename(output_path)}",
+            url="",
             local_path=output_path,
             duration_sec=float(duration_sec or 5),
             model="fake-ffmpeg-v1",
