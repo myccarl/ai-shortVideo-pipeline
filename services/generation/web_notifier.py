@@ -149,18 +149,49 @@ def _sanitize_progress_data(data: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _sanitize_text_for_web(text: str) -> str:
-    """Replace server output_dir absolute paths in outbound text with basenames."""
+    """Sanitize outbound text for the Web workbench: strip server paths and adapt Feishu-only cues."""
     if not text:
         return text
+    import re
+
     out_dir = settings_mod.get_settings().output_dir
     prefixes = {str(out_dir), str(out_dir.resolve())}
     cleaned = text
     for prefix in sorted(prefixes, key=len, reverse=True):
         if prefix and prefix in cleaned:
-            import re
-
             pattern = re.compile(re.escape(prefix) + r"[^\s\"'<>]*")
             cleaned = pattern.sub(lambda m: Path(m.group(0)).name, cleaned)
+
+    # Adapt Feishu chat reply instructions into Web workbench UI guidance
+    replacements: list[tuple[str, str]] = [
+        (
+            r"回复：1\.继续\s*\n或：2\.重新生成[^\n]*\n或：3\.取消",
+            "请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+        ),
+        (
+            r"发[「『]确认[」』]开始一键生成推荐方案\s*(?:\n也可发[「『]确认[^\n]*)?",
+            "请在左侧方案卡片中点击「选用此方案」进入分镜编辑。",
+        ),
+        (
+            r"发[「『]确认[」』]时系统自动使用推荐 Hook[。.]?",
+            "选用方案时系统将自动应用推荐 Hook。",
+        ),
+        (
+            r"视频已完成。请给本次效果打 1-10 分（10 最好）：\s*\n\s*-\s*直接回数字[^\n]*\n\s*-\s*或\s*`?评分 8`?\s*\n\s*-\s*>=6 分自动写入偏好库[^\n]*",
+            "视频已完成，请在左侧评分栏为本次效果打 1–10 分（≥6 分将自动沉淀到创作偏好库）。",
+        ),
+        (
+            r"请手动发布到各平台[。.]?",
+            "可在左侧成片区直接播放或下载成片 MP4。",
+        ),
+        (
+            r"请用「2\.重新生成: 你的改动意见」告诉我怎么改[。.]?",
+            "重新生成时请在左侧审核面板选择快捷标签或填写改动意见。",
+        ),
+    ]
+    for pat, repl in replacements:
+        cleaned = re.sub(pat, repl, cleaned)
+
     return cleaned
 
 
@@ -384,7 +415,7 @@ class WebNotifier:
             "url": f"/api/v1/web/assets/{asset.id}" if asset else "",
             "kind": asset.kind if asset else "file",
             "title": title,
-            "caption": caption,
+            "caption": _sanitize_text_for_web(caption),
             "mime_type": asset.mime_type if asset else "application/octet-stream",
         }
         await append_project_event(

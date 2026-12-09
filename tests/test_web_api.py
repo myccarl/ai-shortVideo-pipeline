@@ -407,9 +407,18 @@ async def test_web_full_e2e_flow(web_env):
     assert final_asset_id
     assert cover_asset_id
 
-    # No server filesystem path should leak in API responses
+    # No server filesystem path or Feishu-only chat prompt should leak in Web API responses
     serialized_detail = json.dumps(detail, ensure_ascii=False)
     assert str(output_dir) not in serialized_detail
+    for feishu_phrase in (
+        "回复：1.继续",
+        "发「确认」",
+        "发『确认』",
+        "直接回数字",
+        "评分 8",
+        "请手动发布到各平台",
+    ):
+        assert feishu_phrase not in serialized_detail, f"Feishu-only cue leaked to web: {feishu_phrase}"
 
     # 9. Asset serving: full 200, HTTP Range 206, and download=1 header
     full_vid = await client.get(f"/api/v1/web/assets/{final_asset_id}")
