@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
+import { formatTime } from "@/utils/time";
 
 const router = useRouter();
 const store = useWebProjectStore();
@@ -13,13 +14,7 @@ onMounted(() => {
 });
 
 function formatDate(iso: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso.endsWith("Z") ? iso : `${iso}Z`);
-    return d.toLocaleString("zh-CN", { hour12: false });
-  } catch {
-    return iso.slice(0, 16).replace("T", " ");
-  }
+  return formatTime(iso, { includeDate: true });
 }
 
 const MODE_LABELS: Record<string, string> = {

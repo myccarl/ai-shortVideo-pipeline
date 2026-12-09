@@ -3,6 +3,7 @@ import { nextTick, ref, watch } from "vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { SseConnectionState } from "@/composables/useProjectEvents";
 import type { WebProjectEvent } from "@/types/web";
+import { formatTime } from "@/utils/time";
 
 const props = defineProps<{
   events: WebProjectEvent[];
@@ -20,16 +21,6 @@ watch(
     }
   },
 );
-
-function formatTime(iso: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso.endsWith("Z") ? iso : `${iso}Z`);
-    return d.toLocaleTimeString("zh-CN", { hour12: false });
-  } catch {
-    return iso.slice(11, 19);
-  }
-}
 
 function asString(v: unknown): string {
   return typeof v === "string" ? v : v == null ? "" : String(v);

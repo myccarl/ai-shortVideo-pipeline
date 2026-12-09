@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ClipReviewEvent } from "@/types/events";
+import { formatTime } from "@/utils/time";
 
 const props = defineProps<{
   events: ClipReviewEvent[];
@@ -35,11 +36,7 @@ const DECISION_TONE: Record<string, string> = {
 const sorted = computed(() => [...props.events].sort((a, b) => a.id - b.id));
 
 function fmtTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString("zh-CN", { hour12: false });
-  } catch {
-    return iso;
-  }
+  return formatTime(iso) || iso;
 }
 
 function isHighlighted(event: ClipReviewEvent): boolean {
