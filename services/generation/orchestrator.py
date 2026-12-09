@@ -1415,8 +1415,18 @@ class GenerationOrchestrator:
         character_ref_path = review.get("character_ref_path")
         total_clips = int(review.get("total_clips", len(enriched_clips)))
 
+        ff_strategy = str(getattr(settings_mod.get_settings(), "first_frame_strategy", "auto") or "auto")
         for idx in range(start_index, total_clips):
             clip = enriched_clips[idx]
+            prev_clip = enriched_clips[idx - 1] if idx > 0 else None
+            ff_source, chosen_first_frame = i2v_mod.decide_first_frame_source(
+                ff_strategy,
+                clip_index=idx,
+                current_clip=clip,
+                prev_clip=prev_clip,
+                prev_tail_frame=prev_tail_frame,
+            )
+            clip["first_frame_source"] = ff_source
             clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
             started_at = time.monotonic()
@@ -1428,7 +1438,7 @@ class GenerationOrchestrator:
                 duration_sec=clip["duration_sec"],
                 quality=clip["quality"],
                 character_ref_path=character_ref_path,
-                first_frame_path=prev_tail_frame,
+                first_frame_path=chosen_first_frame,
                 camera_control=clip.get("camera_control"),
                 storyboard_id=review.get("storyboard_id")
                 or (review.get("plan") or {}).get("plan_id")
@@ -1436,22 +1446,44 @@ class GenerationOrchestrator:
                 clip_no=clip.get("clip_no"),
             )
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            qr = QualityReport.from_dict(review.get("quality_report"))
+            if getattr(video_result, "clip_score", None) is not None:
+                scores = dict(qr.metrics.get("clip_consistency_scores") or {})
+                scores[f"clip_{clip['clip_no']}"] = round(float(video_result.clip_score), 3)
+                qr.metric("clip_consistency_scores", scores)
             if getattr(video_result, "clip_warning", ""):
                 await self.notifier.send_text(conversation_id, video_result.clip_warning)
+                qr.warn(
+                    "CONSISTENCY_LOW",
+                    f"第 {clip['clip_no']} 段关键帧一致性分低于阈值（{getattr(video_result, 'clip_score', '?')}）",
+                    {"clip_no": clip["clip_no"], "score": getattr(video_result, "clip_score", None)},
+                )
+            if getattr(video_result, "artifact_warning", ""):
+                qr.warn(
+                    "TEXT_ARTIFACT",
+                    f"第 {clip['clip_no']} 段重试后仍检测到疑似文字/水印伪影",
+                    {"clip_no": clip["clip_no"], "reason": video_result.artifact_warning[:200]},
+                )
+            review["quality_report"] = qr.to_dict()
+
             if out_path not in clip_paths:
                 clip_paths.append(out_path)
             clip_narration = (clip.get("narration_segment") or "").strip()
             narration_chars = len(clip_narration)
             est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
-            clip_cost = cost_mod.estimate_clip_cost(
+            extra_attempts = int(getattr(video_result, "extra_attempts", 0) or 0)
+            unit_cost = cost_mod.estimate_clip_cost(
                 model="kling-v2-5-turbo",
                 duration_sec=clip["duration_sec"],
                 quality=clip.get("quality", "standard"),
                 narration_char_count=narration_chars,
             )
+            clip_cost = round(unit_cost * (1 + extra_attempts), 4) if extra_attempts else unit_cost
+            if extra_attempts:
+                clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
             default_first_frame = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}_first_frame.png")
-            first_frame_ref = prev_tail_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
+            first_frame_ref = chosen_first_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
             clip["status"] = ClipStatus.WAITING_REVIEW.value
             persisted_clip_id = await self.persistence.upsert_clip_generated(
                 review.get("storyboard_id"),

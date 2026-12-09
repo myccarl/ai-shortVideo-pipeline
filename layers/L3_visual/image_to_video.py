@@ -39,9 +39,66 @@ _VIDEO_ARTIFACT_SAMPLE_FPS = 1
 _VIDEO_ARTIFACT_MAX_SEC = 8
 _VIDEO_ARTIFACT_MAX_FRAMES = 6
 _VIDEO_ARTIFACT_MIN_FRAME_HITS = 2
-_TEXT_ARTIFACT_GUARD_BLOCKING = False
+_TEXT_ARTIFACT_GUARD_BLOCKING = True
 _PROMPT_MAX_LEN = 2400
 _SINGLE_FRAME_BLOCK_TYPES = {"readable_text", "logo", "watermark", "subtitle"}
+_SCENE_SIMILARITY_THRESHOLD = 0.35
+
+
+def _text_bigrams(text: str) -> set[str]:
+    cleaned = "".join(ch for ch in str(text or "").lower() if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+    if len(cleaned) < 2:
+        return {cleaned} if cleaned else set()
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _scene_similarity(scene_a: str, scene_b: str) -> float:
+    ga = _text_bigrams(scene_a)
+    gb = _text_bigrams(scene_b)
+    if not ga or not gb:
+        return 0.0
+    return len(ga & gb) / max(1, len(ga | gb))
+
+
+def is_same_scene(prev_clip: dict | None, current_clip: dict | None) -> bool:
+    """Determine whether two consecutive clips share the same scene.
+
+    Priority:
+      1. Explicit `scene_id` or `location` field when present on either clip.
+      2. Bigram Jaccard similarity of `scene_summary` (>= 0.35 means same scene).
+    """
+    if not prev_clip or not current_clip:
+        return False
+    prev_id = str(prev_clip.get("scene_id") or prev_clip.get("location") or "").strip().lower()
+    curr_id = str(current_clip.get("scene_id") or current_clip.get("location") or "").strip().lower()
+    if prev_id or curr_id:
+        return bool(prev_id and curr_id and prev_id == curr_id)
+    prev_summary = str(prev_clip.get("scene_summary") or "").strip()
+    curr_summary = str(current_clip.get("scene_summary") or "").strip()
+    if not prev_summary or not curr_summary:
+        return True
+    return _scene_similarity(prev_summary, curr_summary) >= _SCENE_SIMILARITY_THRESHOLD
+
+
+def decide_first_frame_source(
+    strategy: str | None,
+    *,
+    clip_index: int,
+    current_clip: dict,
+    prev_clip: dict | None,
+    prev_tail_frame: str | None,
+) -> tuple[str, str | None]:
+    """Decide whether clip uses a freshly generated first frame ('fresh') or chained tail frame ('chain')."""
+    mode = (strategy or "auto").strip().lower()
+    has_tail = bool(prev_tail_frame and os.path.isfile(prev_tail_frame))
+    if clip_index <= 0 or not has_tail or mode == "fresh":
+        return "fresh", None
+    if mode == "chain":
+        return "chain", prev_tail_frame
+    # Default: auto — chain only when staying in the same scene; fresh T2I on scene change
+    if is_same_scene(prev_clip, current_clip):
+        return "chain", prev_tail_frame
+    return "fresh", None
 
 
 async def image_to_video(
@@ -172,6 +229,11 @@ async def generate_clip(
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
     """
+    cfg = get_settings()
+    blocking = bool(getattr(cfg, "text_artifact_guard_blocking", _TEXT_ARTIFACT_GUARD_BLOCKING))
+    max_video_attempts = max(1, int(getattr(cfg, "text_artifact_max_retries", _VIDEO_ARTIFACT_MAX_ATTEMPTS)))
+    max_consistency_retries = max(0, int(getattr(cfg, "consistency_max_auto_retries", 1)))
+
     work_dir = os.path.dirname(output_path) or "."
     os.makedirs(work_dir, exist_ok=True)
 
@@ -183,13 +245,16 @@ async def generate_clip(
     first_frame_clip_score: float | None = None
     first_frame_clip_passed = True
     first_frame_clip_warning = ""
+    extra_attempts = 0
+    last_result: VideoResult | None = None
 
-    for clip_attempt in range(_VIDEO_ARTIFACT_MAX_ATTEMPTS):
+    for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
         kling_prompt_for_attempt = safe_kling_prompt
         chained_first_frame = first_frame_path
 
         if clip_attempt:
+            extra_attempts += 1
             image_prompt_for_attempt = _stronger_textless_prompt(safe_image_prompt)
             kling_prompt_for_attempt = _stronger_textless_prompt(safe_kling_prompt)
             chained_first_frame = None
@@ -207,7 +272,11 @@ async def generate_clip(
                 generated_first_frame_path,
                 bool(character_ref_path),
             )
-            for frame_attempt in range(2):
+            max_frame_attempts = max(2, 1 + max_consistency_retries)
+            consistency_retries_used = 0
+            best_score = -1.0
+            best_frame_backup = os.path.join(work_dir, f"{base_name}_first_frame_best.png")
+            for frame_attempt in range(max_frame_attempts):
                 attempt_prompt = image_prompt_for_attempt
                 if frame_attempt:
                     attempt_prompt = _stronger_textless_prompt(image_prompt_for_attempt)
@@ -223,20 +292,64 @@ async def generate_clip(
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed
                 first_frame_clip_warning = image_result.clip_warning
+
+                if (
+                    image_result.clip_score is not None
+                    and image_result.clip_score > best_score
+                    and os.path.isfile(generated_first_frame_path)
+                ):
+                    import shutil as _shutil
+
+                    best_score = image_result.clip_score
+                    _shutil.copy2(generated_first_frame_path, best_frame_backup)
+
                 report = await asyncio.to_thread(inspect_text_artifacts, generated_first_frame_path)
-                if not report.has_artifacts:
-                    break
-                log.warning(
-                    "[pipeline] first frame text artifact advisory, retry=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s",
-                    frame_attempt + 1,
-                    _TEXT_ARTIFACT_GUARD_BLOCKING,
-                    getattr(report, "artifact_type", "unknown"),
-                    float(getattr(report, "confidence", 1.0)),
-                    getattr(report, "evidence", ""),
-                    report.reason,
+                has_art = bool(report.has_artifacts)
+                if has_art:
+                    log.warning(
+                        "[pipeline] first frame text artifact advisory, retry=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s",
+                        frame_attempt + 1,
+                        blocking,
+                        getattr(report, "artifact_type", "unknown"),
+                        float(getattr(report, "confidence", 1.0)),
+                        getattr(report, "evidence", ""),
+                        report.reason,
+                    )
+
+                needs_consistency_retry = (
+                    not first_frame_clip_passed
+                    and consistency_retries_used < max_consistency_retries
                 )
-                if not _TEXT_ARTIFACT_GUARD_BLOCKING:
-                    break
+                needs_artifact_retry = has_art and blocking and (frame_attempt + 1 < max_frame_attempts)
+                if needs_consistency_retry:
+                    consistency_retries_used += 1
+                    extra_attempts += 1
+                    log.warning(
+                        "[pipeline] first frame CLIP consistency low (score=%s), auto-retrying (%d/%d)",
+                        first_frame_clip_score,
+                        consistency_retries_used,
+                        max_consistency_retries,
+                    )
+                    continue
+                if needs_artifact_retry:
+                    extra_attempts += 1
+                    continue
+                break
+
+            if (
+                not first_frame_clip_passed
+                and os.path.isfile(best_frame_backup)
+                and best_score > (first_frame_clip_score if first_frame_clip_score is not None else -1.0)
+            ):
+                import shutil as _shutil
+
+                _shutil.copy2(best_frame_backup, generated_first_frame_path)
+                first_frame_clip_score = best_score
+            if os.path.isfile(best_frame_backup):
+                try:
+                    os.unlink(best_frame_backup)
+                except OSError:
+                    pass
             image_path_for_video = generated_first_frame_path
 
         log.info("[pipeline] step2 image-to-video duration=%ds -> %s", duration_sec, output_path)
@@ -253,6 +366,9 @@ async def generate_clip(
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
+        result.extra_attempts = extra_attempts
+        result.first_frame_source = "chain" if chained_first_frame else "fresh"
+        last_result = result
 
         artifact_report = await asyncio.to_thread(_inspect_video_text_artifacts, output_path)
         if not artifact_report:
@@ -262,18 +378,23 @@ async def generate_clip(
         log.warning(
             "[pipeline] sampled video text artifact advisory, clip attempt=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s frame=%s",
             clip_attempt + 1,
-            _TEXT_ARTIFACT_GUARD_BLOCKING,
+            blocking,
             getattr(artifact_report, "artifact_type", "unknown"),
             float(getattr(artifact_report, "confidence", 1.0)),
             getattr(artifact_report, "evidence", ""),
             artifact_report.reason,
             getattr(artifact_report, "frame_path", ""),
         )
-        if not _TEXT_ARTIFACT_GUARD_BLOCKING:
+        result.artifact_warning = f"检测到疑似文字/水印伪影（{getattr(artifact_report, 'artifact_type', 'unknown')}）：{artifact_report.reason}"
+        if not blocking:
             return result
 
+    if last_result is not None:
+        last_result.extra_attempts = extra_attempts
+        return last_result
+
     raise RuntimeError(
-        f"video text artifact guard failed after {_VIDEO_ARTIFACT_MAX_ATTEMPTS} attempts: "
+        f"video text artifact guard failed after {max_video_attempts} attempts: "
         f"{last_report.reason if last_report else 'unknown artifact'}"
     )
 

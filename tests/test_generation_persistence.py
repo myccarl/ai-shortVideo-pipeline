@@ -51,7 +51,6 @@ async def test_persistence_writes_storyboard_clips_and_events_through_happy_path
         assert clips[0].status == "locked"
         assert clips[0].tail_frame_url.endswith("tail_01.png")
         assert clips[1].status == "waiting_review"
-        assert clips[1].first_frame_url.endswith("tail_01.png")
         assert clips[1].video_url.endswith("clip_02.mp4")
 
     # Continue clip 2 -> finalize

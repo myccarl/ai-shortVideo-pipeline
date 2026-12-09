@@ -140,6 +140,11 @@ class Settings(BaseSettings):
     # ── 拼接与转场（第 1 轮：xfade）──
     default_transition_type: str = "fade"
     default_transition_duration_sec: float = 0.3
+    # ── 首帧策略与一致性守卫（第 1 轮）──
+    first_frame_strategy: str = "auto"  # auto | chain | fresh
+    text_artifact_guard_blocking: bool = True
+    text_artifact_max_retries: int = 2
+    consistency_max_auto_retries: int = 1
     # Phase P P3：是否走旧链路（先视频后 TTS）。默认 False = 走 P3 新链路（先 TTS 估时再选视频档）
     # 旧链路保留兜底：如果 P3 出 bug 影响生产，env 设 USE_LEGACY_AV_PIPELINE=true 可一键回退
     use_legacy_av_pipeline: bool = False
