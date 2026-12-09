@@ -63,6 +63,7 @@ from services.generation.formatting import (
 )
 from services.generation.notifier import Notifier, RoutedNotifier
 from services.generation.persistence import GenerationPersistence
+from services.generation.quality import QualityReport
 from services.generation.state import (
     DEFAULT_STYLE,
     ConversationData,
@@ -1627,6 +1628,13 @@ class GenerationOrchestrator:
         except Exception as exc:
             review["prev_tail_frame"] = None
             log.warning("[visual_review] tail frame extraction failed: %s", exc)
+            qr = QualityReport.from_dict(review.get("quality_report"))
+            qr.warn(
+                "TAIL_FRAME_FAILED",
+                f"第 {current_clip['clip_no']} 段抽尾帧失败，下一段将回退为重新文生图首帧",
+                {"clip_no": current_clip["clip_no"], "error": str(exc)[:200]},
+            )
+            review["quality_report"] = qr.to_dict()
 
         await self.persistence.update_clip_state(
             storyboard_id,
@@ -1674,6 +1682,9 @@ class GenerationOrchestrator:
         rhythm_density = float(review.get("rhythm_density", 0.0) or 0.0)
         voice_key = review.get("voice_key") or chains.get_voice_for_style(style_name)
         style = get_template(style_name)
+        quality_report = QualityReport.from_dict(review.get("quality_report"))
+        quality_report.metric("total_clips", total_clips)
+        quality_report.metric("succeeded_clips", len(clip_paths))
 
         final_path = os.path.join(output_dir, "final.mp4")
         if len(clip_paths) == 1:
@@ -1683,6 +1694,7 @@ class GenerationOrchestrator:
                 i2v_mod.concat_clips(clip_paths, final_path)
             except Exception as exc:
                 log.error("[visual_review] concat failed: %s", exc)
+                quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})
                 final_path = clip_paths[0]
                 await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
 
@@ -1698,9 +1710,12 @@ class GenerationOrchestrator:
                     text=narration_text, output_path=vo_out, voice=voice_key
                 )
                 voiceover_path = vo_out
+                if getattr(voiceover_result, "duration_ms", 0):
+                    quality_report.metric("voiceover_sec", round(voiceover_result.duration_ms / 1000.0, 2))
             except Exception as exc:
                 await self.record_failure(conversation_id, stage="final", exc=exc, error_code="TTS_TIMEOUT")
                 log.warning("[visual_review] TTS failed: %s", exc)
+                quality_report.warn("TTS_FAILED", "AI 配音生成失败，成片将无旁白", {"error": str(exc)[:200]})
 
         sfx_items = []
         try:
@@ -1708,8 +1723,16 @@ class GenerationOrchestrator:
                 fallback_scene, video_duration_sec=plan.get("total_duration_sec", 10)
             )
             sfx_items = sfx_plan.items
+            missing_sfx = [getattr(it, "sfx_type", "") for it in sfx_items if not getattr(it, "file_path", None)]
+            if missing_sfx:
+                quality_report.warn(
+                    "SFX_MISSING",
+                    f"缺少音效素材（{', '.join(missing_sfx[:4])}），对应音效已跳过",
+                    {"missing_types": missing_sfx},
+                )
         except Exception as exc:
             log.warning("[visual_review] sfx failed: %s", exc)
+            quality_report.warn("SFX_FAILED", "音效分析失败，已跳过音效", {"error": str(exc)[:200]})
 
         bgm_path = None
         bgm_volume = 0.3
@@ -1720,8 +1743,21 @@ class GenerationOrchestrator:
             if bgm_match.file_path:
                 bgm_path = str(bgm_match.file_path)
                 bgm_volume = bgm_match.volume_ratio
+                if getattr(bgm_match, "is_fallback", False):
+                    quality_report.warn(
+                        "BGM_FALLBACK",
+                        f"未精确匹配到「{bgm_name or bgm_match.mood}」配乐，已使用兜底配乐",
+                        {"mood": bgm_match.mood},
+                    )
+            else:
+                quality_report.warn(
+                    "BGM_MISSING",
+                    f"未找到可用配乐素材（情绪：{bgm_name or bgm_match.mood}），成片无 BGM",
+                    {"mood": bgm_match.mood},
+                )
         except Exception as exc:
             log.warning("[visual_review] bgm failed: %s", exc)
+            quality_report.warn("BGM_MISSING", "配乐匹配失败，成片无 BGM", {"error": str(exc)[:200]})
 
         mixed_path = final_path
         if voiceover_path or bgm_path or sfx_items:
@@ -1738,6 +1774,7 @@ class GenerationOrchestrator:
                 mixed_path = mixed_out
             except Exception as exc:
                 log.warning("[visual_review] mix failed: %s", exc)
+                quality_report.warn("AUDIO_MIX_FAILED", "音轨混音失败，已保留原视频音轨", {"error": str(exc)[:200]})
 
         av_sync_report: AvSyncReport | None = None
         if mixed_path != final_path and voiceover_path:
@@ -1749,8 +1786,15 @@ class GenerationOrchestrator:
                     mixed_path=mixed_path,
                     corrected_output_path=corrected_out,
                 )
+                quality_report.metric("duration_sec", round(float(av_sync_report.final_sec or 0), 2))
+                quality_report.metric("av_drift_sec", round(float(av_sync_report.drift_sec or 0), 2))
                 if av_sync_report.correction_applied not in ("none", "no_voiceover"):
                     mixed_path = corrected_out
+                    quality_report.warn(
+                        "AV_DRIFT_RESCUED",
+                        f"音画漂移 {av_sync_report.drift_sec:+.2f}s，已自动校准（{av_sync_report.correction_applied}）",
+                        {"drift_sec": av_sync_report.drift_sec, "correction": av_sync_report.correction_applied},
+                    )
                 await self.notifier.send_text(
                     conversation_id, "音画同步：" + format_av_sync_summary(av_sync_report)
                 )
@@ -1769,6 +1813,11 @@ class GenerationOrchestrator:
                 )
                 if rescued_path:
                     mixed_path = rescued_path
+                    quality_report.warn(
+                        "AV_DRIFT_RESCUED",
+                        f"音画漂移过大（{drift_err.report.drift_sec:+.2f}s），已通过自动救援修复",
+                        {"drift_sec": drift_err.report.drift_sec},
+                    )
                 else:
                     await self.record_failure(
                         conversation_id,
@@ -1788,6 +1837,7 @@ class GenerationOrchestrator:
                     return None
             except Exception as av_err:
                 log.warning("[端到端] av_sync 检查失败但不阻断: %s", av_err)
+                quality_report.warn("AV_SYNC_CHECK_FAILED", "音画同步检查异常，已跳过自动校准", {"error": str(av_err)[:200]})
 
         captioned_path = mixed_path
         if bool(settings_mod.get_settings().enable_burn_captions):
@@ -1817,11 +1867,13 @@ class GenerationOrchestrator:
                             captions=timed_captions,
                             style=getattr(style, "caption_style", "military") or "military",
                         )
+                        quality_report.metric("caption_count", len(timed_captions))
                     else:
                         log.warning("[端到端] 无可用字幕文本，跳过字幕烧录")
                 captioned_path = cap_out if os.path.exists(cap_out) else mixed_path
             except Exception as exc:
                 log.warning("[visual_review] caption failed: %s", exc)
+                quality_report.warn("CAPTION_BURN_FAILED", "字幕烧录失败，成片不含烧录字幕", {"error": str(exc)[:200]})
         else:
             log.info("[visual_review] caption burn disabled; keeping mixed video without burned subtitles")
 
@@ -1832,6 +1884,7 @@ class GenerationOrchestrator:
             cover_path = cover_out
         except Exception as exc:
             log.warning("[visual_review] cover failed: %s", exc)
+            quality_report.warn("COVER_FAILED", "封面生成失败", {"error": str(exc)[:200]})
 
         final_output = captioned_path
         try:
@@ -1840,6 +1893,7 @@ class GenerationOrchestrator:
             final_output = comp_out
         except Exception as exc:
             log.warning("[visual_review] compress failed: %s", exc)
+            quality_report.warn("COMPRESS_FAILED", "成片压缩失败，已使用未压缩版本", {"error": str(exc)[:200]})
 
         if rhythm_plan:
             try:
@@ -1855,6 +1909,7 @@ class GenerationOrchestrator:
                 log.warning("[visual_review] rhythm failed: %s", exc)
 
         file_size_mb = os.path.getsize(final_output) / 1024 / 1024
+        quality_report.metric("file_size_mb", round(file_size_mb, 2))
         q_score = None
         try:
             from layers.L7_optimization.quality_gate import format_quality_report, score_content
@@ -1942,7 +1997,22 @@ class GenerationOrchestrator:
             summary_parts.append(f"BGM: {bgm_name}")
         if cover_path:
             summary_parts.append("已生成封面")
-        await self.notifier.send_text(conversation_id, "。".join(summary_parts) + "。")
+        if q_score is not None:
+            quality_report.metric("content_quality_score", round(float(q_score.total), 1))
+        if vl_score is not None and getattr(vl_score, "valid", True):
+            quality_report.metric("vl_critic_score", round(float(vl_score.total), 1))
+
+        qr_dict = quality_report.to_dict()
+        degrade_line = quality_report.format_feishu_line()
+        summary_msg = "。".join(summary_parts) + "。"
+        if degrade_line:
+            summary_msg += f"\n⚠️ {degrade_line}"
+        await self.notifier.send_text(conversation_id, summary_msg)
+
+        await self.persistence.update_storyboard_metadata(
+            review.get("storyboard_id"),
+            {"quality_report": qr_dict},
+        )
 
         await self.state_store.pop_keys(
             conversation_id, "pending_visual_clip_review", "pending_visual_review"
@@ -1955,6 +2025,7 @@ class GenerationOrchestrator:
             last_cover_path=cover_path,
             last_plan_id="",
             last_video_id=video_id,
+            last_quality_report=qr_dict,
         )
         await self._notify_video_ready(conversation_id)
         await self.persistence.update_storyboard_status(review.get("storyboard_id"), "completed")
@@ -1982,6 +2053,7 @@ class GenerationOrchestrator:
             "cover_path": cover_path,
             "title": title,
             "tags": tags if isinstance(tags, list) else [],
+            "quality_report": qr_dict,
         }
 
     # ── Auto-run helper (batch / scheduled jobs) ─────────────────────────────

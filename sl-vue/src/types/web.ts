@@ -98,6 +98,18 @@ export interface WebShot {
   estimated_cost_cny: number;
 }
 
+export interface QualityWarningItem {
+  code: string;
+  message: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface WebQualityReport {
+  warning_count: number;
+  warnings: QualityWarningItem[];
+  metrics: Record<string, unknown>;
+}
+
 export interface WebFinalVideo {
   video_id: string;
   asset_id: string;
@@ -110,6 +122,7 @@ export interface WebFinalVideo {
   quality_score: number | null;
   final_score: number | null;
   pending_score: boolean;
+  quality_report?: WebQualityReport | null;
 }
 
 export interface WebProjectEvent {
