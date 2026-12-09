@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StoryboardEditor from "@/components/workbench/StoryboardEditor.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
-import type { WebProjectDetail, WebShot } from "@/types/web";
+import { CLIP_STATUS_LABELS, formatClipStatus, type WebProjectDetail, type WebShot } from "@/types/web";
 
 vi.mock("@/api/webApi", () => ({
   fetchWebOptions: vi.fn(),
@@ -197,5 +197,20 @@ describe("StoryboardEditor", () => {
     expect(emitted).toBeTruthy();
     expect(emitted?.[0]?.[0]).toBe(0);
     expect(emitted?.[0]?.[1]).toMatchObject({ duration_sec: 10 });
+  });
+});
+
+describe("CLIP_STATUS_LABELS", () => {
+  it("maps every ClipStatus value to a Chinese label without English leaks", () => {
+    expect(formatClipStatus("pending")).toBe("待生成");
+    expect(formatClipStatus("in_progress")).toBe("生成中");
+    expect(formatClipStatus("waiting_review")).toBe("待审核");
+    expect(formatClipStatus("dirty")).toBe("需重审");
+    expect(formatClipStatus("locked")).toBe("已通过");
+    expect(formatClipStatus("cancelled")).toBe("已取消");
+    expect(formatClipStatus("failed")).toBe("失败");
+    for (const label of Object.values(CLIP_STATUS_LABELS)) {
+      expect(/[\u4e00-\u9fa5]/.test(label)).toBe(true);
+    }
   });
 });

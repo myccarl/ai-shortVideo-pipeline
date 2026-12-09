@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import ReviewOpsPanel from "@/components/clip/ReviewOpsPanel.vue";
 import type { ClipNodeData } from "@/types/clip_node";
-import type { ReviewClipPayload, WebShot } from "@/types/web";
+import { formatClipStatus, type ReviewClipPayload, type WebShot } from "@/types/web";
 
 const props = defineProps<{
   shots: WebShot[];
@@ -115,15 +115,26 @@ function handleCancel(): void {
 }
 
 function shotStatusLabel(st: string): string {
-  const map: Record<string, string> = {
-    pending: "待生成",
-    generating: "生成中",
-    reviewing: "待审核",
-    locked: "已通过",
-    completed: "已完成",
-    failed: "失败",
-  };
-  return map[st] ?? st;
+  return formatClipStatus(st);
+}
+
+function shotStatusClass(shot: WebShot): string {
+  if (shot.status === "locked" || shot.status === "done") {
+    return "bg-emerald-500/20 text-emerald-300";
+  }
+  if (shot.status === "waiting_review" || shot.status === "generated") {
+    return "bg-amber-500/20 text-amber-300";
+  }
+  if (shot.status === "dirty") {
+    return "bg-orange-500/20 text-orange-300";
+  }
+  if (shot.status === "in_progress") {
+    return "bg-sky-500/20 text-sky-300";
+  }
+  if (shot.status === "failed") {
+    return "bg-rose-500/20 text-rose-300";
+  }
+  return "bg-slate-800 text-slate-400";
 }
 </script>
 
@@ -150,11 +161,7 @@ function shotStatusLabel(st: string): string {
             <span
               :class="[
                 'text-[10px] px-1.5 py-0.5 rounded',
-                shot.status === 'locked'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : shot.index === currentReviewIndex && status === 'reviewing'
-                    ? 'bg-amber-500/20 text-amber-300'
-                    : 'bg-slate-800 text-slate-400',
+                shotStatusClass(shot),
               ]"
             >
               {{ shotStatusLabel(shot.status) }}

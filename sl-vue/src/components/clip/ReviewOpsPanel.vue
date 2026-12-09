@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { ClipNodeData } from "@/types/clip_node";
+import { formatClipStatus } from "@/types/web";
 
 const HINT_LABELS: Array<{ key: string; label: string; group: string }> = [
   { key: "closer_shot", label: "人物近", group: "镜头" },
@@ -60,7 +61,9 @@ function submitRegen(): void {
   <div class="border border-stone-200 rounded-lg p-4 bg-white">
     <div class="flex items-center justify-between mb-3">
       <h3 class="text-sm font-semibold text-stone-800">审核操作</h3>
-      <span class="text-xs text-stone-400">clip {{ props.clip.seq }} · {{ props.clip.review.status }}</span>
+      <span class="text-xs text-stone-400">
+        镜头 {{ props.clip.seq }} · {{ formatClipStatus(props.clip.review.status) }}
+      </span>
     </div>
 
     <div v-if="mode === 'idle'" class="flex gap-2">

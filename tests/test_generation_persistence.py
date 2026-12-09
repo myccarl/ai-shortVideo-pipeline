@@ -37,7 +37,7 @@ async def test_persistence_writes_storyboard_clips_and_events_through_happy_path
             await db_sess.execute(select(Clip).where(Clip.storyboard_id == sb_id).order_by(Clip.seq))
         ).scalars().all()
         assert len(clips) == 2
-        assert clips[0].status == "generated"
+        assert clips[0].status == "waiting_review"
         assert clips[0].video_url.endswith("clip_01.mp4")
         assert clips[0].regen_count == 0
         assert clips[1].status == "pending"
@@ -50,7 +50,7 @@ async def test_persistence_writes_storyboard_clips_and_events_through_happy_path
         ).scalars().all()
         assert clips[0].status == "locked"
         assert clips[0].tail_frame_url.endswith("tail_01.png")
-        assert clips[1].status == "generated"
+        assert clips[1].status == "waiting_review"
         assert clips[1].first_frame_url.endswith("tail_01.png")
         assert clips[1].video_url.endswith("clip_02.mp4")
 
@@ -108,7 +108,7 @@ async def test_persistence_tracks_clip_regeneration_count_and_cancel(golden_harn
         assert clip1.version == 2
         assert clip1.dirty_reason == "更近景"
         assert "user revision: 更近景" in clip1.prompt
-        assert clip1.status == "generated"
+        assert clip1.status == "waiting_review"
 
     assert await orch.review_clip(conv, "cancel", "换题材") is True
     async with sf() as db_sess:

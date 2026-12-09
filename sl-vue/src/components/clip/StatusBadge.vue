@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { formatClipStatus } from "@/types/web";
 
 const props = defineProps<{ status: string }>();
 
-const styleMap: Record<string, { label: string; classes: string }> = {
-  pending: { label: "待生成", classes: "bg-stone-100 text-stone-700 border-stone-300" },
-  in_progress: { label: "生成中", classes: "bg-blue-50 text-blue-700 border-blue-300" },
-  waiting_review: { label: "待审核", classes: "bg-amber-50 text-amber-700 border-amber-300" },
-  locked: { label: "已锁定", classes: "bg-emerald-50 text-emerald-700 border-emerald-300" },
-  dirty: { label: "需重生", classes: "bg-red-50 text-red-700 border-red-300" },
-  cancelled: { label: "已取消", classes: "bg-stone-100 text-stone-500 border-stone-300" },
-  failed: { label: "失败", classes: "bg-red-100 text-red-800 border-red-400" },
-  done: { label: "完成", classes: "bg-emerald-100 text-emerald-800 border-emerald-400" },
+const classMap: Record<string, string> = {
+  pending: "bg-slate-800 text-slate-300 border-slate-700",
+  in_progress: "bg-sky-500/20 text-sky-300 border-sky-500/40",
+  waiting_review: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+  generated: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+  locked: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+  done: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+  dirty: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+  cancelled: "bg-slate-800/80 text-slate-400 border-slate-700",
+  failed: "bg-rose-600/25 text-rose-200 border-rose-500/50",
 };
 
-const config = computed(() => styleMap[props.status] ?? styleMap.pending);
+const label = computed(() => formatClipStatus(props.status));
+const classes = computed(() => classMap[props.status] ?? classMap.pending);
 </script>
 
 <template>
-  <span :class="['inline-flex items-center px-2 py-0.5 rounded text-xs border', config.classes]">
-    {{ config.label }}
+  <span :class="['inline-flex items-center px-2 py-0.5 rounded text-xs border', classes]">
+    {{ label }}
   </span>
 </template>

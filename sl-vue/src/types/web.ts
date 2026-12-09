@@ -191,3 +191,31 @@ export const STATUS_BADGE_CLASSES: Record<WebProjectStatus, string> = {
   failed: "bg-rose-500/20 text-rose-300 border-rose-500/30",
   interrupted: "bg-orange-500/20 text-orange-300 border-orange-500/40",
 };
+
+export type ClipStatus =
+  | "pending"
+  | "in_progress"
+  | "waiting_review"
+  | "generated"
+  | "dirty"
+  | "locked"
+  | "done"
+  | "cancelled"
+  | "failed";
+
+export const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
+  pending: "待生成",
+  in_progress: "生成中",
+  waiting_review: "待审核",
+  generated: "待审核",
+  dirty: "需重审",
+  locked: "已通过",
+  done: "已通过",
+  cancelled: "已取消",
+  failed: "失败",
+};
+
+export function formatClipStatus(status: string | null | undefined): string {
+  if (!status) return CLIP_STATUS_LABELS.pending;
+  return CLIP_STATUS_LABELS[status as ClipStatus] ?? status;
+}

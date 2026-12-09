@@ -233,7 +233,7 @@ class GenerationPersistence:
         video_url: str = "",
         first_frame_url: str = "",
         tail_frame_url: str = "",
-        status: str = "generated",
+        status: str = "waiting_review",
         model: str = "",
         cost_cny: float = 0.0,
         duration_ms: int = 0,

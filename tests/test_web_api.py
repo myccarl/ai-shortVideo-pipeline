@@ -277,6 +277,23 @@ async def test_options_response_contract(web_env):
         assert set(fixture[group][0].keys()) == set(opts[group][0].keys())
 
 
+def test_clip_status_enum_matches_frontend():
+    """Ensure backend ClipStatus enum & labels stay 1:1 with frontend sl-vue/src/types/web.ts."""
+    import re
+    from services.generation.clip_status import CLIP_STATUS_LABELS
+
+    ts_path = Path(__file__).resolve().parents[1] / "sl-vue" / "src" / "types" / "web.ts"
+    ts_text = ts_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"export const CLIP_STATUS_LABELS: Record<ClipStatus, string> = \{([^}]+)\};",
+        ts_text,
+        re.S,
+    )
+    assert match is not None, "CLIP_STATUS_LABELS not found in sl-vue/src/types/web.ts"
+    fe_map = dict(re.findall(r'(\w+):\s*"([^"]+)"', match.group(1)))
+    assert fe_map == CLIP_STATUS_LABELS
+
+
 @pytest.mark.asyncio
 async def test_web_full_e2e_flow(web_env):
     """Cover full workflow: options -> create -> select -> edit shot -> generate -> regenerate -> continue x2 -> assets Range -> score."""
@@ -344,6 +361,8 @@ async def test_web_full_e2e_flow(web_env):
     detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
     assert detail["status"] == "reviewing"
     assert detail["current_review_index"] == 0
+    assert detail["shots"][0]["status"] == "waiting_review"
+    assert detail["shots"][1]["status"] == "pending"
     assert detail["shots"][0]["preview_asset_id"]
 
     # 6. Regenerate clip 0 with hint
@@ -356,6 +375,7 @@ async def test_web_full_e2e_flow(web_env):
     detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
     assert detail["status"] == "reviewing"
     assert detail["current_review_index"] == 0
+    assert detail["shots"][0]["status"] == "waiting_review"
     assert detail["shots"][0]["regen_count"] >= 1
 
     # 7. Continue clip 0 -> generates clip 1 -> reviewing clip 1
@@ -367,6 +387,8 @@ async def test_web_full_e2e_flow(web_env):
     detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
     assert detail["status"] == "reviewing"
     assert detail["current_review_index"] == 1
+    assert detail["shots"][0]["status"] == "locked"
+    assert detail["shots"][1]["status"] == "waiting_review"
 
     # 8. Continue clip 1 -> post-production -> completed
     c1_resp = await client.post(

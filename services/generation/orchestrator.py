@@ -55,6 +55,7 @@ from layers.L3_visual.prompt_safety import sanitize_visual_prompt
 from layers.L5_postprod.av_sync import AVDriftTooLargeError, AvSyncReport
 from layers.L5_postprod.captions import CaptionItem
 from layers.L5_postprod.text_normalizer import to_simplified_zh
+from services.generation.clip_status import ClipStatus
 from services.generation.formatting import (
     format_av_sync_summary,
     format_duration_plan,
@@ -1380,6 +1381,7 @@ class GenerationOrchestrator:
 
         for idx in range(start_index, total_clips):
             clip = enriched_clips[idx]
+            clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
             started_at = time.monotonic()
             video_result = await i2v_mod.generate_clip(
@@ -1414,13 +1416,14 @@ class GenerationOrchestrator:
 
             default_first_frame = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}_first_frame.png")
             first_frame_ref = prev_tail_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
+            clip["status"] = ClipStatus.WAITING_REVIEW.value
             persisted_clip_id = await self.persistence.upsert_clip_generated(
                 review.get("storyboard_id"),
                 clip_no=int(clip["clip_no"]),
                 clip_id=clip.get("clip_id"),
                 video_url=getattr(video_result, "url", "") or out_path,
                 first_frame_url=first_frame_ref,
-                status="generated",
+                status=ClipStatus.WAITING_REVIEW.value,
                 model=getattr(video_result, "model", "") or "kling-v2-5-turbo",
                 cost_cny=clip_cost,
                 duration_ms=elapsed_ms,
