@@ -45,53 +45,53 @@ function handleCancel(): void {
 </script>
 
 <template>
-  <div>
+  <div class="max-w-6xl mx-auto">
     <div class="flex items-center justify-between mb-4">
-      <button class="text-sm text-stone-600 hover:text-brand-600" @click="router.back()">← 返回</button>
-      <span class="text-sm text-stone-500">clip {{ clipId }}</span>
+      <button class="text-sm text-slate-400 hover:text-indigo-300" @click="router.back()">← 返回</button>
+      <span class="text-sm text-slate-400 font-mono">clip {{ clipId }}</span>
     </div>
 
-    <div v-if="!clip" class="text-stone-500">
+    <div v-if="!clip" class="text-slate-400">
       clip 未加载。请从网格点击进入（直接打开链接需带 ?storyboard=plan_id）。
     </div>
 
     <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <ClipCard :clip="clip" size="detail" />
       <div class="space-y-4">
-        <ReviewOpsPanel :clip="clip" @continue="handleContinue" @regenerate="handleRegen" @cancel="handleCancel" />
+        <ReviewOpsPanel :clip="clip" theme="dark" @continue="handleContinue" @regenerate="handleRegen" @cancel="handleCancel" />
 
-        <div class="border border-stone-200 rounded-lg p-4 bg-white">
-          <h3 class="text-sm font-semibold text-stone-800 mb-2">依赖关系</h3>
-          <div class="text-xs text-stone-600 space-y-1">
+        <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
+          <h3 class="text-sm font-semibold text-slate-100 mb-2">依赖关系</h3>
+          <div class="text-xs text-slate-300 space-y-1">
             <div>
-              <span class="text-stone-400">上游（首帧来自）：</span>
+              <span class="text-slate-500">上游（首帧来自）：</span>
               <span v-if="clip.dependencies.depends_on.length">clip {{ clip.dependencies.depends_on.join("/") }}</span>
               <span v-else>无（首段或链式断裂）</span>
             </div>
             <div>
-              <span class="text-stone-400">下游（重生影响）：</span>
+              <span class="text-slate-500">下游（重生影响）：</span>
               <span v-if="clip.dependencies.blocking_for.length">clip {{ clip.dependencies.blocking_for.join("/") }}</span>
               <span v-else>无（末段）</span>
             </div>
           </div>
           <div
             v-if="clip.dependencies.blocking_for.length"
-            class="mt-3 text-xs bg-amber-50 border border-amber-300 rounded p-2 text-amber-700"
+            class="mt-3 text-xs bg-amber-500/10 border border-amber-500/30 rounded p-2 text-amber-300"
           >
             重生成本段会让 clip {{ clip.dependencies.blocking_for.join("/") }} 标 dirty。
           </div>
         </div>
 
-        <div class="border border-stone-200 rounded-lg p-4 bg-white">
-          <h3 class="text-sm font-semibold text-stone-800 mb-2">完整 Prompt</h3>
+        <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
+          <h3 class="text-sm font-semibold text-slate-100 mb-2">完整 Prompt</h3>
           <div class="text-xs space-y-2">
             <div>
-              <div class="text-stone-400">visual_prompt</div>
-              <div class="text-stone-700 font-mono break-all">{{ clip.text.visual_prompt }}</div>
+              <div class="text-slate-500">visual_prompt</div>
+              <div class="text-slate-300 font-mono break-all">{{ clip.text.visual_prompt }}</div>
             </div>
             <div>
-              <div class="text-stone-400">kling_prompt</div>
-              <div class="text-stone-700 font-mono break-all">{{ clip.text.kling_prompt }}</div>
+              <div class="text-slate-500">kling_prompt</div>
+              <div class="text-slate-300 font-mono break-all">{{ clip.text.kling_prompt }}</div>
             </div>
           </div>
         </div>

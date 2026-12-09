@@ -108,6 +108,31 @@ cd sl-vue && npm install && npm run dev
 - Java Gateway：<http://localhost:8080/actuator/health>
 - 前端：<http://localhost:5173>
 
+### 本机启动 Web 工作台（无需飞书 / 支持本地零成本假管线）
+
+不接飞书即可在电脑浏览器完成**新建选题 → 写稿选方案 → 编辑分镜 → 逐段生成与审核 → 成片播放下载与 1–10 打分**全流程：
+
+```bash
+# 1. 启动 PostgreSQL（或使用已有实例）并执行数据库迁移
+docker compose up -d postgres
+alembic upgrade head
+
+# 2. 启动后端 FastAPI（本地联调可加 WEB_FAKE_PIPELINE=1 开启假管线模式，无需外部 API Key）
+WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --host 0.0.0.0 --port 8000 --reload
+# 安全说明：未设置 WEB_ACCESS_TOKEN 时仅放行本机回环地址（127.0.0.1 / ::1），非本机访问一律返回 401。
+# 局域网/生产环境部署时请在服务端设置 WEB_ACCESS_TOKEN，并在页面右上角「访问令牌」按钮中输入（仅存于浏览器 localStorage）。
+# 切勿在生产构建中配置 VITE_WEB_ACCESS_TOKEN（Vite 会将 VITE_* 变量打入前端 JS 产物，该变量仅供本机开发使用）。
+
+# 3. 新开终端启动前端 Vue 3 工作台
+cd sl-vue
+cp .env.example .env   # 默认 VITE_USE_MOCK=false，Vite 自动将 /api 代理到 http://localhost:8000
+npm install
+npm run dev
+```
+
+打开浏览器访问 <http://localhost:5173> 即可使用工作台。
+> **提示**：`WEB_FAKE_PIPELINE=1` 会将 LLM / 可灵 / TTS / BGM 替换为本地确定性模拟，并用 `ffmpeg` 现场合成可播放的 9:16 MP4 与封面图，仅用于本机演示与自动化测试，**严禁在生产环境开启**。
+
 详细步骤、不同场景启动方式、故障排查见 [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md)。
 
 ### 配置说明

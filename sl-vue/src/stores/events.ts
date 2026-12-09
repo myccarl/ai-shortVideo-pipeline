@@ -1,6 +1,8 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
+import client from "@/api/client";
 import { pollJobUntilDone, type JobStatus } from "@/api/jobs";
+import { getWebToken } from "@/api/webApi";
 import { getMockEvents } from "@/fixtures/events_mock";
 import type { ClipReviewEvent } from "@/types/events";
 
@@ -22,15 +24,23 @@ export const useEventsStore = defineStore("events", () => {
     events.value.push(event);
   }
 
-  async function load(sessionId: string): Promise<void> {
+  async function load(storyboardOrSessionId: string): Promise<void> {
     loading.value = true;
     try {
       if (USE_MOCK) {
-        events.value = getMockEvents(sessionId);
+        events.value = getMockEvents(storyboardOrSessionId);
       } else {
-        // TODO F4+: replace with GET /api/v1/sessions/{sessionId}/events.
-        events.value = getMockEvents(sessionId);
+        const token = getWebToken();
+        const resp = await client.get<ClipReviewEvent[]>(
+          `/api/v1/storyboards/${encodeURIComponent(storyboardOrSessionId)}/events`,
+          {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          },
+        );
+        events.value = Array.isArray(resp.data) ? resp.data : [];
       }
+    } catch {
+      events.value = [];
     } finally {
       loading.value = false;
     }

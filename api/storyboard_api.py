@@ -11,12 +11,16 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from db.connection import get_session_factory
 from db.models import Clip as ClipORM
+from db.models import ClipReviewEvent as ClipReviewEventORM
 from db.models import FrameAsset as FrameAssetORM
+from db.models import GenerationSession as GenerationSessionORM
 from db.models import Storyboard as StoryboardORM
+from db.models import WebAsset as WebAssetORM
+from db.models import WebProject as WebProjectORM
 from layers.L2_creative.canvas_node_service import (
     ClipNodeData,
     CostSummary,
@@ -25,6 +29,7 @@ from layers.L2_creative.canvas_node_service import (
 )
 from layers.L2_creative.schemas import Storyboard
 from layers.L2_creative.storyboard_engine import generate_storyboard_thumbnails
+from services.generation.web_notifier import register_project_asset
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +101,82 @@ class StoryboardPreviewResponse(BaseModel):
     thumbnails: list[ThumbnailItemResponse]
 
 
+class ClipReviewEventResponse(BaseModel):
+    id: int
+    session_id: str
+    stage: str
+    decision: str
+    clip_index: int | None = None
+    comment: str = ""
+    hints: list[str] | None = None
+    event_metadata: dict | None = None
+    created_at: str = ""
+
+
+def _is_local_file_path(url: str | None) -> bool:
+    if not url:
+        return False
+    s = str(url).strip()
+    if not s:
+        return False
+    return not (s.startswith("http://") or s.startswith("https://") or s.startswith("/api/"))
+
+
+async def _rewrite_local_media_to_web_assets(
+    session,
+    storyboard_id: str,
+    clip_nodes: list[ClipNodeData],
+) -> None:
+    """Replace local filesystem paths in clip previews with /api/v1/web/assets/{id} URLs."""
+    needs_rewrite = any(
+        _is_local_file_path(n.preview.first_frame_url)
+        or _is_local_file_path(n.preview.video_url)
+        or _is_local_file_path(n.preview.tail_frame_url)
+        for n in clip_nodes
+    )
+    if not needs_rewrite:
+        return
+
+    proj_row = (
+        await session.execute(
+            select(WebProjectORM).where(WebProjectORM.storyboard_id == storyboard_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if proj_row is None:
+        return
+
+    sf = get_session_factory()
+    existing_assets = (
+        await session.execute(
+            select(WebAssetORM).where(WebAssetORM.project_id == proj_row.id)
+        )
+    ).scalars().all()
+    asset_by_title = {a.title: a for a in existing_assets}
+
+    for node in clip_nodes:
+        for attr, kind, suffix in (
+            ("first_frame_url", "image", "first_frame.png"),
+            ("video_url", "video", "preview.mp4"),
+            ("tail_frame_url", "image", "tail_frame.png"),
+        ):
+            raw = getattr(node.preview, attr, "")
+            if not _is_local_file_path(raw):
+                continue
+            title = f"clip_{node.seq:02d}_{suffix}"
+            asset = None
+            if raw and not raw.startswith("fake://"):
+                asset = await register_project_asset(
+                    proj_row.id,
+                    raw,
+                    title=title,
+                    kind=kind,
+                    session_factory=sf,
+                )
+            if asset is None:
+                asset = asset_by_title.get(title)
+            setattr(node.preview, attr, f"/api/v1/web/assets/{asset.id}" if asset else "")
+
+
 @router.get("/{plan_id}", response_model=StoryboardDbResponse)
 async def get_storyboard(
     plan_id: str,
@@ -103,7 +184,11 @@ async def get_storyboard(
 ) -> StoryboardDbResponse:
     """Read a storyboard by plan_id. Prefer PG, fallback to in-memory."""
     async with get_session_factory()() as session:
-        result = await session.execute(select(StoryboardORM).where(StoryboardORM.plan_id == plan_id))
+        result = await session.execute(
+            select(StoryboardORM)
+            .where(or_(StoryboardORM.plan_id == plan_id, StoryboardORM.id == plan_id))
+            .limit(1)
+        )
         sb_orm = result.scalar_one_or_none()
 
         if sb_orm:
@@ -125,6 +210,18 @@ async def get_storyboard(
             clip_nodes = [build_clip_node_data(c, frame_assets=frame_list) for c in clips]
             cost_summary = build_cost_summary(list(clips))
 
+            # Fallback regen_total_cny from Clip.cost_cny * Clip.regen_count when breakdown omitted it
+            recomputed_regen = 0.0
+            for node in clip_nodes:
+                if node.cost.regen_count > 0 and node.cost.regen_total_cny <= 0 and node.cost.clip_cny > 0:
+                    node.cost.regen_total_cny = round(node.cost.clip_cny * node.cost.regen_count, 2)
+                recomputed_regen += node.cost.regen_total_cny
+            if cost_summary is not None and cost_summary.regen_total_cny <= 0 and recomputed_regen > 0:
+                cost_summary.regen_total_cny = round(recomputed_regen, 2)
+
+            await _rewrite_local_media_to_web_assets(session, sb_orm.id, clip_nodes)
+            node_video_by_id = {n.clip_id: n.preview.video_url for n in clip_nodes}
+
             return StoryboardDbResponse(
                 id=sb_orm.id,
                 plan_id=sb_orm.plan_id,
@@ -140,7 +237,7 @@ async def get_storyboard(
                         prompt=c.prompt,
                         narration_segment=c.narration_segment,
                         duration_sec=c.duration_sec,
-                        video_url=c.video_url,
+                        video_url=node_video_by_id.get(c.id, c.video_url),
                         status=c.status,
                         r_metadata=c.r_metadata,
                     )
@@ -189,6 +286,58 @@ async def get_storyboard(
         )
 
     raise HTTPException(status_code=404, detail=f"storyboard for plan_id={plan_id} not found")
+
+
+@router.get("/{plan_id}/events", response_model=list[ClipReviewEventResponse])
+async def get_storyboard_events(plan_id: str) -> list[ClipReviewEventResponse]:
+    """Return real ClipReviewEvent timeline rows associated with a storyboard."""
+    async with get_session_factory()() as session:
+        sb_orm = (
+            await session.execute(
+                select(StoryboardORM)
+                .where(or_(StoryboardORM.plan_id == plan_id, StoryboardORM.id == plan_id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if sb_orm is None:
+            return []
+
+        conditions = [GenerationSessionORM.locked_storyboard_id == sb_orm.id]
+        if sb_orm.plan_id:
+            conditions.append(GenerationSessionORM.plan_id == sb_orm.plan_id)
+        meta = sb_orm.storyboard_metadata or {}
+        conv_id = meta.get("conversation_id") if isinstance(meta, dict) else None
+        if conv_id:
+            conditions.append(GenerationSessionORM.chat_id == str(conv_id))
+
+        gs_rows = (
+            await session.execute(select(GenerationSessionORM.id).where(or_(*conditions)))
+        ).scalars().all()
+        if not gs_rows:
+            return []
+
+        ev_rows = (
+            await session.execute(
+                select(ClipReviewEventORM)
+                .where(ClipReviewEventORM.session_id.in_(list(gs_rows)))
+                .order_by(ClipReviewEventORM.id.asc())
+            )
+        ).scalars().all()
+
+    return [
+        ClipReviewEventResponse(
+            id=int(e.id),
+            session_id=e.session_id,
+            stage=e.stage,
+            decision=e.decision,
+            clip_index=e.clip_index,
+            comment=e.comment or "",
+            hints=list(e.hints) if isinstance(e.hints, list) else None,
+            event_metadata=e.event_metadata if isinstance(e.event_metadata, dict) else None,
+            created_at=e.created_at.isoformat() if e.created_at else "",
+        )
+        for e in ev_rows
+    ]
 
 
 @router.post("/{plan_id}/preview", response_model=StoryboardPreviewResponse)

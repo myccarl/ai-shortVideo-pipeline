@@ -1,0 +1,28 @@
+const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+export function parseIsoDate(iso: string | null | undefined): Date | null {
+  if (!iso || typeof iso !== "string") return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+
+  const normalized = trimmed.replace(" ", "T");
+  const candidate = TZ_SUFFIX_RE.test(normalized) ? normalized : `${normalized}Z`;
+  const parsed = new Date(candidate);
+  if (Number.isNaN(parsed.getTime())) {
+    const fallback = new Date(trimmed);
+    return Number.isNaN(fallback.getTime()) ? null : fallback;
+  }
+  return parsed;
+}
+
+export function formatTime(
+  iso: string | null | undefined,
+  options: { includeDate?: boolean } = {},
+): string {
+  const date = parseIsoDate(iso);
+  if (!date) return "";
+  if (options.includeDate) {
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
+  return date.toLocaleTimeString("zh-CN", { hour12: false });
+}

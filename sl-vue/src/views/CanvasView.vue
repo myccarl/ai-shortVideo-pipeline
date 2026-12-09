@@ -94,17 +94,17 @@ async function handleRegenerateCompleted(result: unknown): Promise<void> {
   <div class="flex flex-col h-[calc(100vh-3.5rem)]">
     <CostSummaryBar :summary="sbStore.costSummary" :storyboard-title="sbStore.title" />
 
-    <div class="flex items-center gap-2 px-6 py-2 bg-stone-50 border-b border-stone-200 text-sm">
-      <router-link :to="{ name: 'grid', params: { storyboardId } }" class="px-3 py-1 rounded text-stone-600 hover:bg-white">
+    <div class="flex items-center gap-2 px-6 py-2 bg-slate-900/90 border-b border-slate-800 text-sm">
+      <router-link :to="{ name: 'grid', params: { storyboardId } }" class="px-3 py-1 rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100">
         网格视图
       </router-link>
-      <span class="px-3 py-1 rounded bg-white border border-brand-300 text-brand-700 font-medium">画布视图</span>
+      <span class="px-3 py-1 rounded bg-indigo-600/20 border border-indigo-500/50 text-indigo-200 font-medium">画布视图</span>
     </div>
 
     <div class="flex-1 flex overflow-hidden">
-      <div class="flex-1 bg-canvas-bg relative">
-        <div v-if="sbStore.loading" class="absolute inset-0 flex items-center justify-center text-stone-500">加载中...</div>
-        <div v-else-if="sbStore.error" class="absolute inset-0 flex items-center justify-center text-canvas-dirty">
+      <div class="flex-1 bg-slate-950 relative">
+        <div v-if="sbStore.loading" class="absolute inset-0 flex items-center justify-center text-slate-400">加载中...</div>
+        <div v-else-if="sbStore.error" class="absolute inset-0 flex items-center justify-center text-rose-400">
           错误：{{ sbStore.error }}
         </div>
         <VueFlow

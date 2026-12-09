@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { ClipNodeData } from "@/types/clip_node";
+import { formatClipStatus } from "@/types/web";
 
 const HINT_LABELS: Array<{ key: string; label: string; group: string }> = [
   { key: "closer_shot", label: "人物近", group: "镜头" },
@@ -18,13 +19,21 @@ const HINT_LABELS: Array<{ key: string; label: string; group: string }> = [
   { key: "different_scene", label: "换场景", group: "高级" },
 ];
 
-const props = defineProps<{ clip: ClipNodeData }>();
+const props = withDefaults(
+  defineProps<{
+    clip: ClipNodeData;
+    theme?: "light" | "dark";
+  }>(),
+  { theme: "light" },
+);
+
 const emit = defineEmits<{
   (event: "continue"): void;
   (event: "regenerate", payload: { hints: string[]; customNote: string }): void;
   (event: "cancel"): void;
 }>();
 
+const isDark = computed(() => props.theme === "dark");
 const selectedHints = ref<Set<string>>(new Set());
 const customNote = ref("");
 const mode = ref<"idle" | "regen">("idle");
@@ -57,30 +66,48 @@ function submitRegen(): void {
 </script>
 
 <template>
-  <div class="border border-stone-200 rounded-lg p-4 bg-white">
+  <div
+    :class="[
+      'border rounded-xl p-4',
+      isDark ? 'bg-slate-900/90 border-slate-800 text-slate-100' : 'bg-white border-stone-200 text-stone-800',
+    ]"
+  >
     <div class="flex items-center justify-between mb-3">
-      <h3 class="text-sm font-semibold text-stone-800">审核操作</h3>
-      <span class="text-xs text-stone-400">clip {{ props.clip.seq }} · {{ props.clip.review.status }}</span>
+      <h3 :class="['text-sm font-semibold', isDark ? 'text-slate-100' : 'text-stone-800']">审核操作</h3>
+      <span :class="['text-xs', isDark ? 'text-slate-400' : 'text-stone-400']">
+        镜头 {{ props.clip.seq }} · {{ formatClipStatus(props.clip.review.status) }}
+      </span>
     </div>
 
     <div v-if="mode === 'idle'" class="flex gap-2">
       <button
         :disabled="!props.clip.ops.can_continue"
-        class="flex-1 px-3 py-2 bg-emerald-600 text-white text-sm rounded hover:bg-emerald-700 disabled:bg-stone-300 disabled:cursor-not-allowed"
+        :class="[
+          'flex-1 px-3 py-2 bg-emerald-600 text-white text-sm rounded-lg hover:bg-emerald-500 transition-colors disabled:cursor-not-allowed',
+          isDark ? 'disabled:bg-slate-800 disabled:text-slate-500' : 'disabled:bg-stone-300',
+        ]"
         @click="emit('continue')"
       >
         1.继续
       </button>
       <button
         :disabled="!props.clip.ops.can_regenerate"
-        class="flex-1 px-3 py-2 bg-amber-600 text-white text-sm rounded hover:bg-amber-700 disabled:bg-stone-300 disabled:cursor-not-allowed"
+        :class="[
+          'flex-1 px-3 py-2 bg-amber-600 text-white text-sm rounded-lg hover:bg-amber-500 transition-colors disabled:cursor-not-allowed',
+          isDark ? 'disabled:bg-slate-800 disabled:text-slate-500' : 'disabled:bg-stone-300',
+        ]"
         @click="mode = 'regen'"
       >
         2.重新生成
       </button>
       <button
         :disabled="!props.clip.ops.can_cancel"
-        class="flex-1 px-3 py-2 bg-stone-600 text-white text-sm rounded hover:bg-stone-700 disabled:bg-stone-300 disabled:cursor-not-allowed"
+        :class="[
+          'flex-1 px-3 py-2 text-white text-sm rounded-lg transition-colors disabled:cursor-not-allowed',
+          isDark
+            ? 'bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500'
+            : 'bg-stone-600 hover:bg-stone-700 disabled:bg-stone-300',
+        ]"
         @click="emit('cancel')"
       >
         3.取消
@@ -89,16 +116,18 @@ function submitRegen(): void {
 
     <div v-else class="space-y-3">
       <div v-for="[group, items] in groups" :key="group">
-        <div class="text-xs text-stone-500 mb-1">{{ group }}</div>
+        <div :class="['text-xs mb-1', isDark ? 'text-slate-400' : 'text-stone-500']">{{ group }}</div>
         <div class="flex flex-wrap gap-1.5">
           <button
             v-for="hint in items"
             :key="hint.key"
             :class="[
-              'px-2 py-1 text-xs border rounded transition-colors',
+              'px-2.5 py-1 text-xs border rounded-lg transition-colors',
               selectedHints.has(hint.key)
-                ? 'bg-brand-500 text-white border-brand-500'
-                : 'bg-white text-stone-700 border-stone-300 hover:border-brand-400',
+                ? 'bg-indigo-600 text-white border-indigo-500'
+                : isDark
+                  ? 'bg-slate-950/80 text-slate-300 border-slate-700 hover:border-indigo-400'
+                  : 'bg-white text-stone-700 border-stone-300 hover:border-brand-400',
             ]"
             @click="toggleHint(hint.key)"
           >
@@ -108,20 +137,36 @@ function submitRegen(): void {
       </div>
 
       <div>
-        <div class="text-xs text-stone-500 mb-1">自由备注（可选）</div>
+        <div :class="['text-xs mb-1', isDark ? 'text-slate-400' : 'text-stone-500']">自由备注（可选）</div>
         <input
           v-model="customNote"
           type="text"
           placeholder="例：换成办公室场景"
-          class="w-full border border-stone-300 rounded px-2 py-1 text-sm focus:outline-none focus:border-brand-500"
+          :class="[
+            'w-full border rounded-lg px-3 py-1.5 text-sm focus:outline-none',
+            isDark
+              ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-indigo-500'
+              : 'bg-white border-stone-300 text-stone-800 focus:border-brand-500',
+          ]"
         />
       </div>
 
       <div class="flex gap-2">
-        <button class="flex-1 px-3 py-2 bg-brand-600 text-white text-sm rounded hover:bg-brand-700" @click="submitRegen">
+        <button
+          class="flex-1 px-3 py-2 bg-indigo-600 text-white text-sm rounded-lg hover:bg-indigo-500 transition-colors"
+          @click="submitRegen"
+        >
           提交重生（{{ selectedHints.size }} hints{{ customNote ? " + 备注" : "" }}）
         </button>
-        <button class="px-3 py-2 bg-stone-200 text-stone-700 text-sm rounded hover:bg-stone-300" @click="mode = 'idle'">
+        <button
+          :class="[
+            'px-3 py-2 text-sm rounded-lg transition-colors',
+            isDark
+              ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              : 'bg-stone-200 text-stone-700 hover:bg-stone-300',
+          ]"
+          @click="mode = 'idle'"
+        >
           返回
         </button>
       </div>

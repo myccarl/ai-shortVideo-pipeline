@@ -3,6 +3,25 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router"
 const routes: RouteRecordRaw[] = [
   {
     path: "/",
+    name: "projects",
+    component: () => import("@/views/ProjectListView.vue"),
+    meta: { workbench: true },
+  },
+  {
+    path: "/projects/new",
+    name: "project-new",
+    component: () => import("@/views/NewProjectView.vue"),
+    meta: { workbench: true },
+  },
+  {
+    path: "/projects/:id",
+    name: "workbench",
+    component: () => import("@/views/WorkbenchView.vue"),
+    props: true,
+    meta: { workbench: true },
+  },
+  {
+    path: "/tools",
     name: "home",
     component: () => import("@/views/HomeView.vue"),
   },

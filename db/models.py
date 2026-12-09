@@ -539,3 +539,77 @@ class FailRecord(Base):
     suggestion: Mapped[str] = mapped_column(Text, default="")
     event_metadata: Mapped[Optional[dict]] = mapped_column("metadata", JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConversationState(Base):
+    """Per-conversation persistent generation state (replaces in-memory session/globals)."""
+
+    __tablename__ = "conversation_states"
+
+    conversation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    style_name: Mapped[str] = mapped_column(String(64), default="hot_news_commentary")
+    character_key: Mapped[str] = mapped_column(String(64), default="")
+    skill_id: Mapped[str] = mapped_column(String(64), default="")
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WebProject(Base):
+    """Round W: Web workbench project tracking generation lifecycle."""
+
+    __tablename__ = "web_projects"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    title: Mapped[str] = mapped_column(Text, default="")
+    theme: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(32), default="vertical")
+    status: Mapped[str] = mapped_column(String(32), default="draft", index=True)
+    conversation_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    storyboard_id: Mapped[Optional[str]] = mapped_column(String(16), index=True)
+    last_video_id: Mapped[Optional[str]] = mapped_column(String(16))
+    cover_path: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    events: Mapped[list["WebProjectEvent"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+    assets: Mapped[list["WebAsset"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class WebProjectEvent(Base):
+    """Round W: Persistent event log for Web project SSE stream & replay."""
+
+    __tablename__ = "web_project_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("web_projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    project: Mapped["WebProject"] = relationship(back_populates="events")
+
+
+class WebAsset(Base):
+    """Round W: Opaque asset registry mapping asset_id -> relative path under output_dir."""
+
+    __tablename__ = "web_assets"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    project_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("web_projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), default="video")
+    title: Mapped[str] = mapped_column(Text, default="")
+    rel_path: Mapped[str] = mapped_column(Text, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(64), default="application/octet-stream")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    project: Mapped["WebProject"] = relationship(back_populates="assets")

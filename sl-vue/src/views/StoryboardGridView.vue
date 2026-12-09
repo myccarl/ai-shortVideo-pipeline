@@ -22,34 +22,36 @@ function openClip(clipId: string): void {
 </script>
 
 <template>
-  <div>
+  <div class="max-w-7xl mx-auto">
     <div class="flex items-center justify-between mb-6">
       <div>
-        <h2 class="text-xl font-semibold">{{ store.title || storyboardId }}</h2>
-        <p class="text-sm text-stone-500 mt-1">{{ store.clipNodes.length }} 段</p>
+        <h2 class="text-xl font-semibold text-slate-100">{{ store.title || storyboardId }}</h2>
+        <p class="text-sm text-slate-400 mt-1">{{ store.clipNodes.length }} 段</p>
         <div class="flex items-center gap-2 mt-3 mb-4 text-sm">
-          <span class="px-3 py-1 rounded bg-white border border-brand-300 text-brand-700 font-medium">网格视图</span>
+          <span class="px-3 py-1 rounded bg-indigo-600/20 border border-indigo-500/50 text-indigo-200 font-medium">
+            网格视图
+          </span>
           <router-link
             :to="{ name: 'canvas', params: { storyboardId } }"
-            class="px-3 py-1 rounded text-stone-600 hover:bg-stone-100 border border-transparent"
+            class="px-3 py-1 rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100 border border-transparent"
           >
             画布视图
           </router-link>
         </div>
       </div>
       <div v-if="store.costSummary" class="text-right">
-        <div class="text-xs text-stone-500">累计成本</div>
-        <div class="text-lg font-semibold text-stone-800">¥{{ store.costSummary.session_total_cny.toFixed(2) }}</div>
-        <div class="text-xs text-stone-400">
-          重生 ¥{{ store.costSummary.regen_total_cny.toFixed(2) }} · 预计继续 ¥{{
+        <div class="text-xs text-slate-400">累计成本</div>
+        <div class="text-lg font-semibold text-slate-100">¥{{ store.costSummary.session_total_cny.toFixed(2) }}</div>
+        <div class="text-xs text-slate-400">
+          重生 <span class="text-amber-400">¥{{ store.costSummary.regen_total_cny.toFixed(2) }}</span> · 预计继续 ¥{{
             store.costSummary.est_remaining_cny.toFixed(2)
           }}
         </div>
       </div>
     </div>
 
-    <div v-if="store.loading" class="text-stone-500">加载中...</div>
-    <div v-else-if="store.error" class="text-canvas-dirty">错误：{{ store.error }}</div>
+    <div v-if="store.loading" class="text-slate-400">加载中...</div>
+    <div v-else-if="store.error" class="text-rose-400">错误：{{ store.error }}</div>
     <div v-else-if="store.clipNodes.length" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
       <ClipCard
         v-for="clip in store.clipNodes"
@@ -60,11 +62,11 @@ function openClip(clipId: string): void {
         @select="openClip"
       />
     </div>
-    <div v-else class="text-stone-500">这个 storyboard 没有 clip 数据。</div>
+    <div v-else class="text-slate-400">这个 storyboard 没有 clip 数据。</div>
 
     <div
       v-if="store.costSummary?.warnings.length"
-      class="mt-6 p-3 bg-amber-50 border border-amber-300 rounded text-sm text-amber-700"
+      class="mt-6 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-sm text-amber-300"
     >
       <div class="font-medium mb-1">成本警告</div>
       <ul class="list-disc list-inside">

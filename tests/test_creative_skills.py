@@ -79,41 +79,53 @@ def test_webhook_help_mentions_skill_commands():
     assert "Skill 电影" in HELP_TEXT
 
 
+class _OfflineTestSessionFactory:
+    """Prevents unit tests from touching any local development PostgreSQL."""
+
+    def __call__(self):
+        raise RuntimeError("offline unit test session factory")
+
+
 def test_webhook_skill_command_switches_session(monkeypatch):
     import asyncio
     import api.webhooks as webhooks
+    from services.generation.notifier import RecordingNotifier
+    from services.generation.state import ConversationStateStore
 
-    monkeypatch.setattr(webhooks, "send_text", _noop_send_text)
-    monkeypatch.setattr(webhooks, "_current_style", "hot_news_commentary")
-    monkeypatch.setattr(webhooks, "_current_skill", "")
-    webhooks._session_store.pop("chat-p5", None)
+    store = ConversationStateStore(session_factory=_OfflineTestSessionFactory())
+    monkeypatch.setattr(webhooks, "_notifier", RecordingNotifier())
+    monkeypatch.setattr(webhooks, "_state_store", store)
     bg = _FakeBackgroundTasks()
 
     handled = asyncio.run(webhooks._handle_light_command("chat-p5", "Skill 电影", bg))
 
-    session = webhooks._get_session("chat-p5")
+    state = asyncio.run(store.get("chat-p5"))
     assert handled is True
-    assert session["current_skill"] == "cinematic_narrative"
-    assert session["style_name"] == "emotional_story"
+    assert state.skill_id == "cinematic_narrative"
+    assert state.style_name == "emotional_story"
     assert bg.tasks
 
 
 def test_dispatch_chain_keeps_active_skill_for_vertical_command(monkeypatch):
     import asyncio
     import api.webhooks as webhooks
+    from services.generation.state import ConversationStateStore
 
     calls = []
 
     async def fake_run_vertical(cid, theme, style, vertical_key):
         calls.append((cid, theme, style.name, vertical_key))
 
+    store = ConversationStateStore(session_factory=_OfflineTestSessionFactory())
     monkeypatch.setattr(webhooks, "_run_vertical", fake_run_vertical)
-    monkeypatch.setattr(webhooks, "_current_style", "hot_news_commentary")
-    monkeypatch.setattr(webhooks, "_current_skill", "")
-    webhooks._session_store["chat-p5-dispatch"] = {
-        "current_skill": "cinematic_narrative",
-        "style_name": "emotional_story",
-    }
+    monkeypatch.setattr(webhooks, "_state_store", store)
+    asyncio.run(
+        store.save(
+            "chat-p5-dispatch",
+            skill_id="cinematic_narrative",
+            style_name="emotional_story",
+        )
+    )
 
     asyncio.run(webhooks._dispatch_chain("chat-p5-dispatch", "解说 谷歌大会"))
 

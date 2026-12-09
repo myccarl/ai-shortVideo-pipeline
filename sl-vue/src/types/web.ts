@@ -1,0 +1,221 @@
+export type WebProjectStatus =
+  | "scripting"
+  | "planned"
+  | "storyboard_ready"
+  | "generating"
+  | "reviewing"
+  | "postprod"
+  | "completed"
+  | "cancelled"
+  | "failed"
+  | "interrupted";
+
+export interface StyleOption {
+  value: string;
+  label: string;
+  description: string;
+  aspect_ratio?: string;
+}
+
+export interface CharacterOption {
+  value: string;
+  label: string;
+  description: string;
+  has_ref?: boolean;
+}
+
+export interface SkillOption {
+  value: string;
+  label: string;
+  description: string;
+  default_style?: string;
+  default_intensity?: string;
+}
+
+export interface ModeOption {
+  value: "vertical" | "creative" | "reference" | "baogai" | "rewrite";
+  label: string;
+}
+
+export interface WebOptionsResponse {
+  styles: StyleOption[];
+  characters: CharacterOption[];
+  skills: SkillOption[];
+  modes: ModeOption[];
+}
+
+export interface WebProjectSummary {
+  id: string;
+  title: string;
+  theme: string;
+  mode: string;
+  status: WebProjectStatus;
+  conversation_id: string;
+  storyboard_id: string | null;
+  last_video_id: string | null;
+  cover_asset_id: string;
+  cover_url: string;
+  error: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebPlanClip {
+  clip_no: number;
+  duration_sec: number;
+  scene_summary: string;
+  narration_segment: string;
+}
+
+export interface WebPlan {
+  choice: number;
+  angle: string;
+  total_duration_sec: number;
+  clip_count: number;
+  quality: string;
+  quality_reason: string;
+  narration_summary: string;
+  estimated_cost_cny: number;
+  clips: WebPlanClip[];
+}
+
+export interface WebShot {
+  index: number;
+  clip_no: number;
+  clip_id: string;
+  narration_segment: string;
+  narration_limit: number;
+  scene_summary: string;
+  image_prompt: string;
+  kling_prompt: string;
+  duration_sec: number;
+  status: string;
+  regen_count: number;
+  dirty_reason: string;
+  editable: boolean;
+  preview_asset_id: string;
+  preview_url: string;
+  estimated_cost_cny: number;
+}
+
+export interface WebFinalVideo {
+  video_id: string;
+  asset_id: string;
+  url: string;
+  download_url: string;
+  cover_asset_id: string;
+  cover_url: string;
+  title: string;
+  tags: string[];
+  quality_score: number | null;
+  final_score: number | null;
+  pending_score: boolean;
+}
+
+export interface WebProjectEvent {
+  id: number;
+  project_id: string;
+  type: "message" | "file" | "progress" | "status" | string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WebProjectDetail extends WebProjectSummary {
+  preferences: {
+    style_name: string;
+    character_key: string;
+    skill_id: string;
+  };
+  plans: WebPlan[];
+  selected_choice: number | null;
+  shots: WebShot[];
+  current_review_index: number | null;
+  final_video: WebFinalVideo | null;
+  cost: {
+    estimated_total_cny: number;
+    spent_cny: number;
+  };
+  events: WebProjectEvent[];
+}
+
+export interface CreateProjectPayload {
+  theme: string;
+  mode: ModeOption["value"];
+  style_name?: string | null;
+  character?: string | null;
+  skill?: string | null;
+}
+
+export interface UpdateShotPayload {
+  narration?: string;
+  visual_prompt?: string;
+  duration_sec?: number;
+}
+
+export interface ReviewClipPayload {
+  action: "continue" | "regenerate" | "cancel";
+  note?: string;
+  hints?: string[];
+}
+
+export interface ScoreResponse {
+  project_id: string;
+  score: number;
+  memory_written: boolean;
+  memory_id: string | null;
+  message: string;
+}
+
+export const STATUS_LABELS: Record<WebProjectStatus, string> = {
+  scripting: "写稿中",
+  planned: "待选方案",
+  storyboard_ready: "分镜就绪",
+  generating: "生成中",
+  reviewing: "待审核",
+  postprod: "后期合成",
+  completed: "已完成",
+  cancelled: "已取消",
+  failed: "失败",
+  interrupted: "已中断",
+};
+
+export const STATUS_BADGE_CLASSES: Record<WebProjectStatus, string> = {
+  scripting: "bg-sky-500/20 text-sky-300 border-sky-500/30",
+  planned: "bg-violet-500/20 text-violet-300 border-violet-500/30",
+  storyboard_ready: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+  generating: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+  reviewing: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+  postprod: "bg-cyan-500/20 text-cyan-300 border-cyan-500/30",
+  completed: "bg-emerald-600/25 text-emerald-200 border-emerald-500/40",
+  cancelled: "bg-slate-600/30 text-slate-300 border-slate-500/40",
+  failed: "bg-rose-500/20 text-rose-300 border-rose-500/30",
+  interrupted: "bg-orange-500/20 text-orange-300 border-orange-500/40",
+};
+
+export type ClipStatus =
+  | "pending"
+  | "in_progress"
+  | "waiting_review"
+  | "generated"
+  | "dirty"
+  | "locked"
+  | "done"
+  | "cancelled"
+  | "failed";
+
+export const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
+  pending: "待生成",
+  in_progress: "生成中",
+  waiting_review: "待审核",
+  generated: "待审核",
+  dirty: "需重审",
+  locked: "已通过",
+  done: "已通过",
+  cancelled: "已取消",
+  failed: "失败",
+};
+
+export function formatClipStatus(status: string | null | undefined): string {
+  if (!status) return CLIP_STATUS_LABELS.pending;
+  return CLIP_STATUS_LABELS[status as ClipStatus] ?? status;
+}

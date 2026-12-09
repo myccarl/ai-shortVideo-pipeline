@@ -7,7 +7,7 @@ const noPadding = computed(() => route.name === "canvas");
 </script>
 
 <template>
-  <main :class="['flex-1 overflow-auto', noPadding ? '' : 'p-6']">
+  <main :class="['flex-1 overflow-auto bg-slate-950 text-slate-100', noPadding ? '' : 'p-5 md:p-6']">
     <slot />
   </main>
 </template>
