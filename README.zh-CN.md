@@ -119,7 +119,9 @@ alembic upgrade head
 
 # 2. 启动后端 FastAPI（本地联调可加 WEB_FAKE_PIPELINE=1 开启假管线模式，无需外部 API Key）
 WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --host 0.0.0.0 --port 8000 --reload
-# 可选：暴露到局域网/公网时请设置 WEB_ACCESS_TOKEN=<自定义令牌>；本机留空则为无鉴权开发模式
+# 安全说明：未设置 WEB_ACCESS_TOKEN 时仅放行本机回环地址（127.0.0.1 / ::1），非本机访问一律返回 401。
+# 局域网/生产环境部署时请在服务端设置 WEB_ACCESS_TOKEN，并在页面右上角「访问令牌」按钮中输入（仅存于浏览器 localStorage）。
+# 切勿在生产构建中配置 VITE_WEB_ACCESS_TOKEN（Vite 会将 VITE_* 变量打入前端 JS 产物，该变量仅供本机开发使用）。
 
 # 3. 新开终端启动前端 Vue 3 工作台
 cd sl-vue

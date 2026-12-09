@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -78,7 +79,36 @@ def _build_orchestrator(project_id: str) -> GenerationOrchestrator:
 # ── Authentication ────────────────────────────────────────────────────────────
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    cleaned = host.strip().lower()
+    if cleaned in ("localhost", "testclient"):
+        return True
+    try:
+        ip = ipaddress.ip_address(cleaned)
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            return ip.ipv4_mapped.is_loopback
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_request(request: Request) -> bool:
+    client_host = request.client.host if request.client else ""
+    if not _is_loopback_host(client_host):
+        return False
+    # If forwarded through a local reverse proxy, ensure the originating client is also loopback
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first_hop = xff.split(",")[0].strip()
+        if not _is_loopback_host(first_hop):
+            return False
+    return True
+
+
 def _check_web_token(
+    request: Request,
     *,
     authorization: str | None = None,
     query_token: str | None = None,
@@ -87,9 +117,14 @@ def _check_web_token(
     global _AUTH_WARNED
     expected = os.environ.get("WEB_ACCESS_TOKEN", "").strip()
     if not expected:
+        if not _is_loopback_request(request):
+            raise HTTPException(
+                status_code=401,
+                detail="未设置 WEB_ACCESS_TOKEN 时仅放行本机回环地址（127.0.0.1 / ::1）的请求，请在服务端配置 WEB_ACCESS_TOKEN 并使用访问令牌登录",
+            )
         if not _AUTH_WARNED:
             log.warning(
-                "[web_api] WEB_ACCESS_TOKEN 未设置，当前为无鉴权本机开发模式；生产环境请务必设置 WEB_ACCESS_TOKEN"
+                "[web_api] WEB_ACCESS_TOKEN 未设置，当前仅放行本机回环地址（127.0.0.1/::1）；非本机访问将被 401 拒绝，生产环境请设置 WEB_ACCESS_TOKEN"
             )
             _AUTH_WARNED = True
         return
@@ -105,16 +140,19 @@ def _check_web_token(
 
 
 async def require_web_auth(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> None:
-    _check_web_token(authorization=authorization, allow_query_token=False)
+    _check_web_token(request, authorization=authorization, allow_query_token=False)
 
 
 async def require_web_auth_with_query(
+    request: Request,
     authorization: str | None = Header(default=None),
     token: str | None = Query(default=None),
 ) -> None:
     _check_web_token(
+        request,
         authorization=authorization,
         query_token=token,
         allow_query_token=True,

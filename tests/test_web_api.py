@@ -616,6 +616,34 @@ async def test_web_auth_and_asset_path_traversal(web_env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_unauth_mode_only_allows_loopback(web_env, monkeypatch):
+    """When WEB_ACCESS_TOKEN is unset, only 127.0.0.1 / ::1 loopback requests are allowed."""
+    app: FastAPI = web_env["app"]
+    monkeypatch.delenv("WEB_ACCESS_TOKEN", raising=False)
+
+    # Loopback IPv4 & IPv6 allowed
+    for host in ("127.0.0.1", "::1"):
+        transport = httpx.ASGITransport(app=app, client=(host, 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            resp = await c.get("/api/v1/web/options")
+            assert resp.status_code == 200
+
+    # Non-loopback remote IP rejected with 401 and clear reason
+    remote_transport = httpx.ASGITransport(app=app, client=("192.168.1.88", 54321))
+    async with httpx.AsyncClient(transport=remote_transport, base_url="http://testserver") as c:
+        resp = await c.get("/api/v1/web/options")
+        assert resp.status_code == 401
+        assert "WEB_ACCESS_TOKEN" in resp.json()["detail"]
+
+    # Reverse-proxied non-loopback via X-Forwarded-For also rejected
+    loopback_transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=loopback_transport, base_url="http://testserver") as c:
+        resp = await c.get("/api/v1/web/options", headers={"X-Forwarded-For": "203.0.113.10"})
+        assert resp.status_code == 401
+        assert "WEB_ACCESS_TOKEN" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_shared_concurrency_gate_returns_409(web_env):
     """Holding the shared generation semaphore causes Web mutation endpoints to return 409."""
     client: httpx.AsyncClient = web_env["client"]
