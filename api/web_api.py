@@ -27,7 +27,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
 import db.connection as db_connection
-from db.models import Clip, GenerationSession, VideoRecord, WebAsset, WebProject, WebProjectEvent
+from db.models import (
+    Clip,
+    GenerationSession,
+    Storyboard,
+    VideoRecord,
+    WebAsset,
+    WebProject,
+    WebProjectEvent,
+)
 from layers.L2_creative.character_manager import list_characters
 from layers.L2_creative.creative_skills import list_creative_skills
 from layers.L2_creative.schemas import get_narration_char_limit
@@ -279,7 +287,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             )
         ).scalars().all()
         clips_db: list[Clip] = []
+        sb_row: Storyboard | None = None
         if proj.storyboard_id:
+            sb_row = await db_sess.get(Storyboard, proj.storyboard_id)
             clips_db = list(
                 (
                     await db_sess.execute(
@@ -412,6 +422,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         2,
     )
 
+    sb_meta = (sb_row.storyboard_metadata if sb_row and isinstance(sb_row.storyboard_metadata, dict) else {})
+    quality_report = sb_meta.get("quality_report") or payload.get("last_quality_report")
+
     final_video = None
     if final_video_asset_id or proj.last_video_id or proj.status == "completed":
         final_video = {
@@ -430,6 +443,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "quality_score": video_rec.quality_score if video_rec else None,
             "final_score": gs_row.final_score if gs_row else None,
             "pending_score": bool(payload.get("pending_final_score_session_id")),
+            "quality_report": quality_report,
         }
 
     base = _project_summary_dict(proj, cover_asset_id=cover_asset_id)

@@ -1,18 +1,29 @@
 """Local fake pipeline mode (WEB_FAKE_PIPELINE=1) for zero-cost browser & E2E verification.
 
-Replaces external LLM / Kling / TTS / BGM calls with deterministic local fakes and
-uses ffmpeg to synthesize real, browser-playable MP4 clips, PNG frames, and JPG covers.
+Replaces external paid APIs (LLM / Kling / TTS / VL-critic) with deterministic local fakes
+while running the REAL post-production pipeline end-to-end:
+- real ``concat_with_transitions`` (xfade + acrossfade)
+- real licensed BGM + SFX lookup from ``assets/*/manifest.json``
+- real ``mixer.mix_simple`` (BGM fade in/out + sidechaincompress ducking + 2-pass loudnorm)
+- real ``av_sync`` check & loudness measurement
+- real ``burn_captions_from_word_timestamps`` synced with synthesized speech-like TTS
+- real ``first_frame_strategy`` (visible ``FRESH`` / ``CHAIN`` badge burned onto each clip)
+
 NEVER enable in production; startup logs a prominent WARNING when active.
 """
 from __future__ import annotations
 
+import array
 import asyncio
+import hashlib
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+import tempfile
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -24,13 +35,12 @@ import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rhythm_engine as rhythm_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import layers.L4_audio.bgm as bgm_mod
-import layers.L4_audio.mixer as mixer_mod
 import layers.L4_audio.sfx as sfx_mod
 import layers.L4_audio.voiceover as voiceover_mod
 import layers.L5_postprod.av_sync as av_sync_mod
+import layers.L5_postprod.captions as captions_mod
 import layers.L5_postprod.cover as cover_mod
 import layers.L5_postprod.editor as editor_mod
-import layers.L5_postprod.rhythm_editor as rhythm_editor_mod
 import layers.L7_optimization.critic_engine as critic_mod
 import layers.L7_optimization.quality_gate as quality_mod
 from layers.L2_creative.hook_engine import HookResult, HookVariant
@@ -38,9 +48,8 @@ from layers.L2_creative.prompt_director.anchors import StoryAnchors
 from layers.L2_creative.rhythm_engine import AttentionPoint, RhythmPlan
 from layers.L3_visual.providers.base import VideoResult
 from layers.L4_audio.bgm import BGMMatch
-from layers.L4_audio.sfx import SFXPlan
-from layers.L5_postprod.av_sync import AvSyncReport
-from layers.L5_postprod.rhythm_editor import RhythmEditResult
+from layers.L4_audio.sfx import SFXItem, SFXPlan
+from layers.L4_audio.voiceover import TTSResult, WordTimestamp
 from layers.L7_optimization.critic_engine import VLCriticScore
 from layers.L7_optimization.quality_gate import QualityScore
 
@@ -49,18 +58,18 @@ log = logging.getLogger(__name__)
 _INSTALLED = False
 _ORIGINALS: list[tuple[Any, str, Any]] = []
 
+# High-contrast distinct clip backdrops so transitions (xfade) are unmistakable
 _PALETTE = [
-    "0x1e293b",  # slate-800
-    "0x1e3a5f",  # deep blue
-    "0x312e81",  # indigo-900
-    "0x134e4a",  # teal-900
+    "0x1d4ed8",  # royal blue
+    "0x0f766e",  # deep teal
+    "0x7c2d12",  # warm terracotta
+    "0x581c87",  # deep purple
+    "0x3f6212",  # olive green
 ]
 
-
-@dataclass
-class _FakeTTSResult:
-    audio_path: Path
-    duration_ms: int
+_STRONG_PUNCT = set("。！？!?")
+_SOFT_PUNCT = set("，、；：,;")
+_ALL_PUNCT = _STRONG_PUNCT | _SOFT_PUNCT | set("“”\"'‘’（）()《》【】[]·—…")
 
 
 def is_fake_pipeline_enabled() -> bool:
@@ -76,14 +85,100 @@ def _ffmpeg_bin() -> str | None:
     return shutil.which("ffmpeg")
 
 
+def _detect_font_path() -> str | None:
+    for candidate in (
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _render_clip_badge_png(
+    output_png: str,
+    *,
+    width: int = 540,
+    height: int = 960,
+    clip_title: str,
+    first_frame_source: str,
+    scene_hint: str = "",
+) -> bool:
+    """Render a crisp upper-safe-zone RGBA badge overlay using Pillow (works without drawtext)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return False
+
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    font_path = _detect_font_path()
+    if font_path:
+        font_title = ImageFont.truetype(font_path, 38)
+        font_badge = ImageFont.truetype(font_path, 22)
+        font_sub = ImageFont.truetype(font_path, 18)
+    else:
+        font_title = ImageFont.load_default()
+        font_badge = ImageFont.load_default()
+        font_sub = ImageFont.load_default()
+
+    # Upper-center card (y=130..370) leaves bottom subtitle safe zone (y=640..840) completely clear
+    card_left, card_top, card_right, card_bottom = 36, 130, width - 36, 370
+    draw.rounded_rectangle(
+        [card_left, card_top, card_right, card_bottom],
+        radius=20,
+        fill=(15, 23, 42, 205),
+        outline=(148, 163, 184, 150),
+        width=2,
+    )
+
+    # Line 1: Clip number & duration
+    tbox = draw.textbbox((0, 0), clip_title, font=font_title)
+    tw = tbox[2] - tbox[0]
+    draw.text(((width - tw) // 2, card_top + 28), clip_title, font=font_title, fill=(248, 250, 252, 255))
+
+    # Line 2: First-frame strategy pill (FRESH vs CHAIN)
+    is_chain = first_frame_source.lower() == "chain"
+    pill_text = "首帧: CHAIN · 沿用尾帧" if is_chain else "首帧: FRESH · 文生图"
+    pill_fill = (217, 119, 6, 235) if is_chain else (5, 150, 105, 235)
+    pbox = draw.textbbox((0, 0), pill_text, font=font_badge)
+    pw, ph = pbox[2] - pbox[0], pbox[3] - pbox[1]
+    px = (width - pw) // 2
+    py = card_top + 102
+    draw.rounded_rectangle(
+        [px - 18, py - 10, px + pw + 18, py + ph + 10],
+        radius=16,
+        fill=pill_fill,
+    )
+    draw.text((px, py), pill_text, font=font_badge, fill=(255, 255, 255, 255))
+
+    # Line 3: Scene hint
+    clean_scene = (scene_hint or "").strip()
+    if len(clean_scene) > 22:
+        clean_scene = clean_scene[:21] + "…"
+    if clean_scene:
+        sbox = draw.textbbox((0, 0), clean_scene, font=font_sub)
+        sw = sbox[2] - sbox[0]
+        draw.text(((width - sw) // 2, card_top + 174), clean_scene, font=font_sub, fill=(203, 213, 225, 240))
+
+    canvas.save(output_png, "PNG")
+    return True
+
+
 def _synthesize_color_video(
     output_path: str,
     *,
     duration_sec: int,
     label: str,
     color_hex: str,
+    first_frame_source: str = "fresh",
+    scene_hint: str = "",
 ) -> None:
-    """Create a real playable 9:16 H.264/AAC MP4 using ffmpeg (solid color + optional text)."""
+    """Create a real playable 9:16 H.264/AAC MP4 with visible clip & first-frame strategy badge."""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     ffmpeg = _ffmpeg_bin()
     if not ffmpeg:
@@ -91,161 +186,241 @@ def _synthesize_color_video(
         return
 
     dur = max(1, min(15, int(duration_sec or 5)))
-    safe_label = (
-        label.replace("\\", "")
-        .replace(":", " ")
-        .replace("'", "")
-        .replace("%", "")
-        .strip()[:40]
-    )
-
-    # Try drawtext first; fall back to pure color video if drawtext/font is unavailable
-    vf_with_text = (
-        f"drawtext=text='{safe_label}':fontcolor=white:fontsize=36:"
-        "x=(w-text_w)/2:y=(h-text_h)/2"
-    )
-    base_args = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c={color_hex}:s=540x960:r=24:d={dur}",
-        "-f",
-        "lavfi",
-        "-i",
-        f"sine=frequency=440:sample_rate=44100:duration={dur}",
-    ]
-    encode_args = [
-        "-af",
-        "volume=0.02",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "64k",
-        "-shortest",
-        "-movflags",
-        "+faststart",
-        output_path,
-    ]
-    res = subprocess.run(
-        base_args + ["-vf", vf_with_text] + encode_args,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if res.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-        res2 = subprocess.run(
-            base_args + encode_args,
-            capture_output=True,
-            text=True,
-            timeout=30,
+    with tempfile.TemporaryDirectory() as td:
+        badge_png = os.path.join(td, "badge.png")
+        has_badge = _render_clip_badge_png(
+            badge_png,
+            clip_title=label,
+            first_frame_source=first_frame_source,
+            scene_hint=scene_hint,
         )
+        encode_args = [
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "96k",
+            "-ar", "44100",
+            "-ac", "2",
+            "-shortest",
+            "-movflags", "+faststart",
+            output_path,
+        ]
+        if has_badge:
+            cmd = [
+                ffmpeg, "-y",
+                "-f", "lavfi", "-i", f"color=c={color_hex}:s=540x960:r=24:d={dur}",
+                "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur}",
+                "-i", badge_png,
+                "-filter_complex", "[0:v][2:v]overlay=0:0:format=auto[v]",
+                "-map", "[v]",
+                "-map", "1:a",
+                *encode_args,
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if res.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+                return
+
+        # Fallback: plain color video with silent audio track
+        cmd_plain = [
+            ffmpeg, "-y",
+            "-f", "lavfi", "-i", f"color=c={color_hex}:s=540x960:r=24:d={dur}",
+            "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur}",
+            "-map", "0:v",
+            "-map", "1:a",
+            *encode_args,
+        ]
+        res2 = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=30)
         if res2.returncode != 0:
             raise RuntimeError(f"fake ffmpeg video synthesis failed: {res2.stderr[-200:]}")
 
 
-def _synthesize_image(output_path: str, *, color_hex: str, label: str = "COVER") -> None:
+def _synthesize_image(
+    output_path: str,
+    *,
+    color_hex: str,
+    label: str = "COVER",
+    first_frame_source: str = "fresh",
+    scene_hint: str = "",
+) -> None:
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    try:
+        from PIL import Image
+
+        rgb_int = int(color_hex.replace("0x", ""), 16)
+        bg_rgb = ((rgb_int >> 16) & 255, (rgb_int >> 8) & 255, rgb_int & 255)
+        base = Image.new("RGBA", (540, 960), (*bg_rgb, 255))
+        with tempfile.TemporaryDirectory() as td:
+            badge_png = os.path.join(td, "badge.png")
+            if _render_clip_badge_png(
+                badge_png,
+                clip_title=label,
+                first_frame_source=first_frame_source,
+                scene_hint=scene_hint,
+            ):
+                overlay = Image.open(badge_png).convert("RGBA")
+                base = Image.alpha_composite(base, overlay)
+        out_ext = Path(output_path).suffix.lower()
+        if out_ext in (".jpg", ".jpeg"):
+            base.convert("RGB").save(output_path, "JPEG", quality=88)
+        else:
+            base.convert("RGB").save(output_path, "PNG")
+        return
+    except Exception:
+        pass
+
     ffmpeg = _ffmpeg_bin()
     if not ffmpeg:
         Path(output_path).write_bytes(b"\xff\xd8\xff\xe0fake-jpg-data")
         return
-    safe_label = label.replace(":", " ").replace("'", "").replace("%", "").strip()[:30]
-    cmd_text = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c={color_hex}:s=540x960:d=0.1",
-        "-vf",
-        f"drawtext=text='{safe_label}':fontcolor=white:fontsize=42:x=(w-text_w)/2:y=(h-text_h)/2",
-        "-frames:v",
-        "1",
+    cmd_plain = [
+        ffmpeg, "-y",
+        "-f", "lavfi", "-i", f"color=c={color_hex}:s=540x960:d=0.1",
+        "-frames:v", "1",
         output_path,
     ]
-    res = subprocess.run(cmd_text, capture_output=True, text=True, timeout=15)
-    if res.returncode != 0 or not os.path.isfile(output_path):
-        cmd_plain = [
-            ffmpeg,
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c={color_hex}:s=540x960:d=0.1",
-            "-frames:v",
-            "1",
-            output_path,
-        ]
-        subprocess.run(cmd_plain, capture_output=True, text=True, timeout=15, check=True)
+    subprocess.run(cmd_plain, capture_output=True, text=True, timeout=15, check=True)
 
 
-def _synthesize_audio(output_path: str, *, duration_sec: int = 10) -> None:
+def _synthesize_speech_like_tts(
+    text: str,
+    output_path: str,
+    *,
+    target_duration_sec: float | None = None,
+) -> tuple[int, list[WordTimestamp]]:
+    """Synthesize speech-like per-character audio with silence pauses + exact word timestamps.
+
+    Each spoken character becomes a pitched harmonic burst with smooth attack/release envelope,
+    while punctuation & lead-in/out become pure silence so BGM ducking (sidechaincompress) is
+    clearly audible and captions stay synced within a few milliseconds.
+    """
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    clean_text = captions_mod.to_simplified_zh(str(text or "").strip())
+    if not clean_text:
+        clean_text = "这是一段示例解说旁白。"
+
+    # Build tokens: spoken char (plus immediately attached trailing punctuation) + pause units
+    tokens: list[dict[str, Any]] = []
+    for ch in clean_text:
+        if ch.isspace():
+            if tokens:
+                tokens[-1]["pause_units"] = max(tokens[-1]["pause_units"], 0.4)
+            continue
+        if ch in _ALL_PUNCT:
+            if tokens:
+                tokens[-1]["word"] += ch
+                if ch in _STRONG_PUNCT:
+                    tokens[-1]["pause_units"] = max(tokens[-1]["pause_units"], 2.8)
+                elif ch in _SOFT_PUNCT:
+                    tokens[-1]["pause_units"] = max(tokens[-1]["pause_units"], 1.5)
+            continue
+        tokens.append({"word": ch, "speak_units": 1.0, "pause_units": 0.16})
+
+    if not tokens:
+        tokens = [{"word": "旁", "speak_units": 1.0, "pause_units": 0.2}]
+
+    lead_in_sec = 0.45
+    tail_out_sec = 0.45
+    total_units = sum(t["speak_units"] + t["pause_units"] for t in tokens)
+
+    if target_duration_sec and target_duration_sec > 1.8:
+        usable = max(1.0, float(target_duration_sec) - lead_in_sec - tail_out_sec - 0.08)
+        unit_sec = max(0.08, min(0.36, usable / max(total_units, 1e-6)))
+    else:
+        unit_sec = 0.22
+
+    sample_rate = 44100
+    samples = array.array("h")
+
+    def _append_silence(sec: float) -> None:
+        n = max(0, int(round(sec * sample_rate)))
+        if n > 0:
+            samples.extend([0] * (n * 2))
+
+    def _append_syllable(ch: str, sec: float) -> None:
+        n = max(1, int(round(sec * sample_rate)))
+        # Deterministic pleasant formant-like pitch per character (185..275 Hz)
+        digest = hashlib.md5(ch.encode("utf-8")).digest()
+        base_f0 = 185.0 + (digest[0] % 90)
+        end_f0 = base_f0 * (0.94 + (digest[1] % 13) * 0.01)
+        attack = max(1, int(n * 0.12))
+        release = max(1, int(n * 0.18))
+        two_pi = 2.0 * math.pi
+        phase = 0.0
+        amp_scale = 0.48 * 32767.0
+        for i in range(n):
+            frac = i / n
+            f0 = base_f0 + (end_f0 - base_f0) * frac
+            phase += two_pi * f0 / sample_rate
+            if i < attack:
+                env = 0.5 * (1.0 - math.cos(math.pi * i / attack))
+            elif i > n - release:
+                rem = max(0, n - i)
+                env = 0.5 * (1.0 - math.cos(math.pi * rem / release))
+            else:
+                env = 1.0
+            # Multi-harmonic speech-like timbre (fundamental + 2nd + 3rd + subtle 4th formant)
+            wave_val = (
+                0.56 * math.sin(phase)
+                + 0.26 * math.sin(2.0 * phase + 0.3)
+                + 0.13 * math.sin(3.0 * phase + 0.7)
+                + 0.05 * math.sin(4.0 * phase)
+            )
+            pcm = int(max(-32767, min(32767, wave_val * env * amp_scale)))
+            samples.append(pcm)
+            samples.append(pcm)
+
+    _append_silence(lead_in_sec)
+    cursor_sec = lead_in_sec
+    word_timestamps: list[WordTimestamp] = []
+
+    for tok in tokens:
+        speak_sec = tok["speak_units"] * unit_sec
+        pause_sec = tok["pause_units"] * unit_sec
+        start_ms = int(round(cursor_sec * 1000))
+        _append_syllable(tok["word"][0], speak_sec)
+        cursor_sec += speak_sec
+        end_ms = int(round(cursor_sec * 1000))
+        word_timestamps.append(WordTimestamp(word=tok["word"], start_ms=start_ms, end_ms=end_ms))
+        _append_silence(pause_sec)
+        cursor_sec += pause_sec
+
+    # Pad tail so total duration matches target cleanly (letting BGM swell back before fade-out)
+    remaining_tail = tail_out_sec
+    if target_duration_sec and target_duration_sec > cursor_sec + 0.15:
+        remaining_tail = min(1.2, float(target_duration_sec) - cursor_sec - 0.05)
+    _append_silence(max(0.25, remaining_tail))
+    total_ms = int(round((len(samples) / 2.0 / sample_rate) * 1000.0))
+
     ffmpeg = _ffmpeg_bin()
     if not ffmpeg:
         Path(output_path).write_bytes(b"ID3fake-mp3-data")
-        return
-    dur = max(1, min(60, int(duration_sec or 10)))
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"anullsrc=r=44100:cl=stereo:d={dur}",
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "64k",
-        output_path,
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-    if res.returncode != 0:
-        Path(output_path).write_bytes(b"ID3fake-mp3-data")
+        return total_ms, word_timestamps
 
+    with tempfile.TemporaryDirectory() as td:
+        wav_path = os.path.join(td, "tts.wav")
+        with wave.open(wav_path, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(samples.tobytes())
 
-def _concat_videos(clip_paths: list[str], output_path: str) -> str:
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    if len(clip_paths) == 1:
-        shutil.copyfile(clip_paths[0], output_path)
-        return output_path
-    ffmpeg = _ffmpeg_bin()
-    if not ffmpeg:
-        shutil.copyfile(clip_paths[0], output_path)
-        return output_path
+        res = subprocess.run(
+            [
+                ffmpeg, "-y",
+                "-i", wav_path,
+                "-c:a", "libmp3lame",
+                "-b:a", "128k",
+                output_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if res.returncode != 0 or not os.path.isfile(output_path):
+            raise RuntimeError(f"fake TTS mp3 encode failed: {res.stderr[-200:]}")
 
-    list_file = os.path.join(os.path.dirname(output_path), "concat_list.txt")
-    with open(list_file, "w", encoding="utf-8") as f:
-        for p in clip_paths:
-            escaped = os.path.abspath(p).replace("'", "'\\''")
-            f.write(f"file '{escaped}'\n")
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        list_file,
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        output_path,
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    if res.returncode != 0 or not os.path.isfile(output_path):
-        shutil.copyfile(clip_paths[0], output_path)
-    return output_path
+    return total_ms, word_timestamps
 
 
 def _extract_theme_from_review(review: str) -> str:
@@ -256,7 +431,7 @@ def _extract_theme_from_review(review: str) -> str:
 
 
 def install_fake_pipeline(*, force: bool = False) -> bool:
-    """Install local fake implementations across LLM / Kling / TTS / postprod modules."""
+    """Install local fakes for paid external APIs while running real post-production."""
     global _INSTALLED
     if _INSTALLED:
         return True
@@ -265,8 +440,8 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
 
     log.warning(
         "\n========================================================================\n"
-        "[WEB_FAKE_PIPELINE=1] 假管线模式已启用！LLM/可灵/TTS/BGM 均为本地模拟，"
-        "视频与封面由 ffmpeg 现场合成。严禁在生产环境开启！\n"
+        "[WEB_FAKE_PIPELINE=1] 假管线模式已启用！LLM/可灵/TTS 为本地模拟，"
+        "但转场、BGM/SFX 混音、ducking、loudnorm 与字幕均走真实后期管线。严禁在生产环境开启！\n"
         "========================================================================"
     )
 
@@ -278,6 +453,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
 
     async def _fake_evaluate(review: str) -> dict[str, Any]:
         topic = _extract_theme_from_review(review)
+        short_topic = topic[:10]
         return {
             "plans": [
                 {
@@ -285,19 +461,23 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
                     "angle": f"{topic}·快节奏核心拆解",
                     "total_duration_sec": 10,
                     "quality": "standard",
-                    "quality_reason": "标准短视频解说节奏",
+                    "quality_reason": "标准短视频解说节奏（跨场景切换）",
                     "clips": [
                         {
                             "clip_no": 1,
                             "duration_sec": 5,
-                            "scene_summary": f"开场镜头：城市霓虹聚焦「{topic}」核心悬念",
-                            "narration_segment": f"3秒看懂{topic}为什么突然火出圈。",
+                            "scene_id": "city_night",
+                            "location": "城市霓虹天台",
+                            "scene_summary": f"开场镜头：城市霓虹聚焦「{short_topic}」核心悬念",
+                            "narration_segment": f"三秒看懂，{short_topic}为何突然火出圈。",
                             "reason": "强钩子开场",
                         },
                         {
                             "clip_no": 2,
                             "duration_sec": 5,
-                            "scene_summary": f"收尾镜头：工作室创作者演示「{topic}」落地效果",
+                            "scene_id": "studio_desk",
+                            "location": "创作者工作室",
+                            "scene_summary": f"收尾镜头：工作室创作者演示「{short_topic}」落地效果",
                             "narration_segment": "掌握这个思路，普通人也能快速上手。",
                             "reason": "明确行动结论",
                         },
@@ -305,61 +485,73 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
                 },
                 {
                     "script_index": 2,
-                    "angle": f"{topic}·深度趋势洞察",
+                    "angle": f"{topic}·深度趋势洞察（换场景+同场景连镜）",
                     "total_duration_sec": 15,
                     "quality": "standard",
-                    "quality_reason": "三段式结构适合知识与观点类内容",
+                    "quality_reason": "三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧",
                     "clips": [
                         {
                             "clip_no": 1,
                             "duration_sec": 5,
-                            "scene_summary": "数据大屏特写展示行业拐点",
-                            "narration_segment": f"很多人以为{topic}只是短期风口。",
+                            "scene_id": "data_room",
+                            "location": "数据大屏演播室",
+                            "scene_summary": "数据大屏演播室特写，展示行业关键拐点",
+                            "narration_segment": f"很多人以为，{short_topic}只是短期风口。",
                             "reason": "制造反差",
                         },
                         {
                             "clip_no": 2,
                             "duration_sec": 5,
-                            "scene_summary": "实验室与日常工作台交替切镜",
-                            "narration_segment": "但真正的变化已经发生在底层流程里。",
-                            "reason": "中段展开",
+                            "scene_id": "studio_desk",
+                            "location": "创作者工作台",
+                            "scene_summary": "切换到创作者工作台近景，拆解日常流程变化",
+                            "narration_segment": "但真正的变化，已经发生在底层流程里。",
+                            "reason": "换场景展开（fresh）",
                         },
                         {
                             "clip_no": 3,
                             "duration_sec": 5,
-                            "scene_summary": "日出城市全景缓慢拉远",
+                            "scene_id": "studio_desk",
+                            "location": "创作者工作台",
+                            "scene_summary": "创作者工作台延续镜头缓缓拉远，定格成果",
                             "narration_segment": "越早建立工作流，越能拿到先发红利。",
-                            "reason": "价值升华",
+                            "reason": "同场景承接尾帧（chain）",
                         },
                     ],
                 },
             ]
         }
 
-    async def _fake_visual(selected: str, style, character=None) -> str:
+    async def _fake_visual(selected: str, style, character=None, plan_clips=None) -> str:
+        clips = list(plan_clips or [])
+        if not clips:
+            clips = [
+                {"clip_no": 1, "scene_summary": "night skyline with soft indigo neon reflections", "narration_segment": "核心拆解"},
+                {"clip_no": 2, "scene_summary": "creator desk in moody studio with warm rim lighting", "narration_segment": "实操落地"},
+            ]
+        cam_cycle = [
+            {"type": "push_in", "config": {"horizontal": 0, "vertical": 0, "zoom": 5}},
+            {"type": "pan_right", "config": {"horizontal": 4, "vertical": 0, "zoom": 0}},
+            {"type": "pull_out", "config": {"horizontal": 0, "vertical": 0, "zoom": -4}},
+        ]
+        shots = []
+        for idx, c in enumerate(clips, start=1):
+            c_no = int(c.get("clip_no") or idx)
+            scene = str(c.get("scene_summary") or f"scene {c_no}")
+            narr = str(c.get("narration_segment") or f"镜头{c_no}")
+            shots.append(
+                {
+                    "shot_no": c_no,
+                    "image_prompt": f"cinematic shot {c_no}: {scene}, soft rim lighting, vertical 9:16 editorial",
+                    "kling_prompt": f"smooth camera movement across shot {c_no}: {scene}",
+                    "camera_control": cam_cycle[(c_no - 1) % len(cam_cycle)],
+                    "narration_segment": narr,
+                }
+            )
         return json.dumps(
             {
-                "shots": [
-                    {
-                        "shot_no": 1,
-                        "image_prompt": "cinematic night skyline with soft indigo neon reflections",
-                        "kling_prompt": "smooth slow push in across glowing skyline",
-                        "camera_control": {"type": "push_in", "config": {"horizontal": 0, "vertical": 0, "zoom": 5}},
-                    },
-                    {
-                        "shot_no": 2,
-                        "image_prompt": "creator desk in moody studio with warm rim lighting",
-                        "kling_prompt": "gentle horizontal pan across modern studio workspace",
-                        "camera_control": {"type": "pan_right", "config": {"horizontal": 4, "vertical": 0, "zoom": 0}},
-                    },
-                    {
-                        "shot_no": 3,
-                        "image_prompt": "sunrise over futuristic glass cityscape wide aerial view",
-                        "kling_prompt": "slow cinematic pull out over sunlit skyline",
-                        "camera_control": {"type": "pull_out", "config": {"horizontal": 0, "vertical": 0, "zoom": -4}},
-                    },
-                ],
-                "captions": ["核心拆解", "实操落地"],
+                "shots": shots,
+                "captions": [s["narration_segment"][:14] for s in shots],
                 "tags": ["AI工作台", "短视频", "效率工具"],
             },
             ensure_ascii=False,
@@ -385,9 +577,13 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         )
 
     async def _fake_rhythm(narration: str, total_sec: float, style_name: str) -> RhythmPlan:
+        cue_t = max(1.0, min(float(total_sec or 10.0) - 1.5, 4.7))
         return RhythmPlan(
-            total_duration_sec=total_sec,
-            attention_points=[AttentionPoint(3.0, "cut", 4, "镜头切换", "")],
+            total_duration_sec=float(total_sec or 10.0),
+            attention_points=[
+                AttentionPoint(cue_t, "sfx", 4, "转场划过音效", ""),
+                AttentionPoint(max(0.8, cue_t - 2.0), "cut", 3, "镜头切换", ""),
+            ],
             density_score=2.2,
         )
 
@@ -410,15 +606,20 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     ) -> VideoResult:
         idx = max(1, int(clip_no or 1))
         color = _PALETTE[(idx - 1) % len(_PALETTE)]
-        label = f"CLIP {idx} ({duration_sec}s)"
+        ff_source = "chain" if first_frame_path else "fresh"
+        label = f"CLIP #{idx} ({duration_sec}s)"
         if "user revision:" in image_prompt:
-            label = f"CLIP {idx} REGEN ({duration_sec}s)"
+            label = f"CLIP #{idx} REGEN ({duration_sec}s)"
+        scene_hint = image_prompt.split(":", 1)[1].split(",", 1)[0].strip() if ":" in image_prompt else image_prompt[:22]
+
         await asyncio.to_thread(
             _synthesize_color_video,
             output_path,
             duration_sec=int(duration_sec or 5),
             label=label,
             color_hex=color,
+            first_frame_source=ff_source,
+            scene_hint=scene_hint,
         )
         first_frame_out = os.path.join(os.path.dirname(output_path), f"clip_{idx:02d}_first_frame.png")
         if not os.path.isfile(first_frame_out):
@@ -427,60 +628,94 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
                 first_frame_out,
                 color_hex=color,
                 label=label,
+                first_frame_source=ff_source,
+                scene_hint=scene_hint,
             )
         return VideoResult(
             url="",
             local_path=output_path,
             duration_sec=float(duration_sec or 5),
             model="fake-ffmpeg-v1",
+            first_frame_source=ff_source,
         )
 
-    def _fake_extract_last_frame(video_path: str, output_path: str) -> str:
-        _synthesize_image(output_path, color_hex=_PALETTE[0], label="TAIL")
-        return output_path
-
-    async def _fake_tts(text: str, output_path: str, voice: str = "narrator_male", **kwargs):
-        dur_sec = max(5, min(30, round(len(text) / 6.0) or 10))
-        await asyncio.to_thread(_synthesize_audio, output_path, duration_sec=dur_sec)
-        return _FakeTTSResult(audio_path=Path(output_path), duration_ms=dur_sec * 1000)
+    async def _fake_tts(text: str, output_path: str, voice: str = "narrator_male", **kwargs) -> TTSResult:
+        # Pace synthesized voiceover to match the concatenated video duration in output_dir if present
+        target_dur: float | None = None
+        sibling_final = Path(output_path).parent / "final.mp4"
+        if sibling_final.is_file():
+            probed = av_sync_mod.probe_video_duration(sibling_final)
+            if probed > 1.5:
+                target_dur = probed
+        duration_ms, word_ts = await asyncio.to_thread(
+            _synthesize_speech_like_tts,
+            text,
+            output_path,
+            target_duration_sec=target_dur,
+        )
+        return TTSResult(
+            audio_path=Path(output_path),
+            duration_ms=duration_ms,
+            voice_type=voice,
+            text=text,
+            word_timestamps=word_ts,
+            timestamp_source="tts",
+        )
 
     async def _fake_sfx(scene: str, video_duration_sec: float = 10) -> SFXPlan:
-        return SFXPlan(scene_desc=scene, items=[])
+        dur = max(3.0, float(video_duration_sec or 10.0))
+        items: list[SFXItem] = []
+        whoosh = sfx_mod._resolve_sfx_file("whoosh")
+        if whoosh:
+            items.append(
+                SFXItem(
+                    category="whoosh",
+                    name="开场转场音",
+                    timestamp_sec=0.35,
+                    duration_sec=1.0,
+                    file_path=whoosh,
+                )
+            )
+        impact = sfx_mod._resolve_sfx_file("impact")
+        if impact and dur >= 6.0:
+            items.append(
+                SFXItem(
+                    category="impact",
+                    name="重点强调音",
+                    timestamp_sec=round(min(dur - 1.5, dur * 0.55), 2),
+                    duration_sec=1.0,
+                    file_path=impact,
+                )
+            )
+        return SFXPlan(scene_desc=scene, items=items)
 
     async def _fake_bgm(script_text: str) -> BGMMatch:
+        bgm_file, is_fb = bgm_mod._pick_bgm_file_with_status("cyberpunk")
         return BGMMatch(
             mood="cyberpunk",
             mood_name="赛博/科技",
-            file_path=None,
-            confidence=0.9,
-            reason="假管线模拟 BGM",
-            volume_ratio=0.25,
-        )
-
-    async def _fake_mix(video_path: str, output_path: str, **kwargs) -> str:
-        shutil.copyfile(video_path, output_path)
-        return output_path
-
-    def _fake_av_sync(video_path, voiceover_path, mixed_path, corrected_output_path) -> AvSyncReport:
-        return AvSyncReport(
-            video_sec=10.0,
-            voiceover_sec=9.9,
-            final_sec=10.0,
-            drift_sec=-0.1,
-            severity="pass",
-            correction_applied="none",
+            file_path=bgm_file,
+            confidence=0.95,
+            reason="假管线本地授权配乐匹配",
+            volume_ratio=0.35,
+            is_fallback=is_fb,
         )
 
     async def _fake_cover(video_path: str, output_path: str, title: str = "", frame_sec: float = 1.0) -> str:
-        await asyncio.to_thread(_synthesize_image, output_path, color_hex="0x312e81", label="FINAL COVER")
+        await asyncio.to_thread(
+            _synthesize_image,
+            output_path,
+            color_hex="0x312e81",
+            label="FINAL COVER",
+            first_frame_source="fresh",
+            scene_hint=title[:22],
+        )
         return output_path
 
     async def _fake_compress(input_path: str, output_path: str, preset: str = "douyin") -> str:
+        # Preserve already-encoded H.264 + -14 LUFS loudnorm audio cleanly without slow re-encode
         shutil.copyfile(input_path, output_path)
         return output_path
-
-    async def _fake_apply_rhythm(input_path: str, output_path: str, rhythm_plan) -> RhythmEditResult:
-        return RhythmEditResult(output_path=input_path, sfx_cues=[])
 
     async def _fake_quality(**kwargs) -> QualityScore:
         return QualityScore(
@@ -516,16 +751,12 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     _patch(rhythm_mod, "annotate_rhythm", _fake_rhythm)
     _patch(anchors_mod, "extract_anchors_from_first_clip", _fake_anchors)
     _patch(i2v_mod, "generate_clip", _fake_generate_clip)
-    _patch(i2v_mod, "extract_last_frame", _fake_extract_last_frame)
-    _patch(i2v_mod, "concat_clips", _concat_videos)
     _patch(voiceover_mod, "synthesize_with_fallback", _fake_tts)
+    _patch(voiceover_mod, "whisper_fallback_timestamps", lambda *a, **k: asyncio.sleep(0, result=[]))
     _patch(sfx_mod, "analyze_scene_sfx", _fake_sfx)
     _patch(bgm_mod, "analyze_mood", _fake_bgm)
-    _patch(mixer_mod, "mix_simple", _fake_mix)
-    _patch(av_sync_mod, "check_and_correct_av_sync", _fake_av_sync)
     _patch(cover_mod, "generate_cover", _fake_cover)
     _patch(editor_mod, "compress", _fake_compress)
-    _patch(rhythm_editor_mod, "apply_rhythm", _fake_apply_rhythm)
     _patch(quality_mod, "score_content", _fake_quality)
     _patch(critic_mod, "score_video_with_vl", _fake_vl_critic)
     _patch(dreaming_scheduler, "append_approved_memory", lambda proposal, path=None: None)

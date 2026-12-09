@@ -63,6 +63,7 @@ from services.generation.formatting import (
 )
 from services.generation.notifier import Notifier, RoutedNotifier
 from services.generation.persistence import GenerationPersistence
+from services.generation.quality import QualityReport
 from services.generation.state import (
     DEFAULT_STYLE,
     ConversationData,
@@ -1019,35 +1020,51 @@ class GenerationOrchestrator:
         except Exception as exc:
             log.warning("[端到端] 节奏标注失败，跳过: %s", exc)
 
-        # 步骤 1：生成视觉提示词
+        # 步骤 1：生成视觉提示词（传入完整多段方案，逐段匹配，缺失仅补单段）
         clips_spec = plan.get("clips", [])
         fallback_scene = clips_spec[0].get("scene_summary", operator) if clips_spec else operator
+        prepare_qr = QualityReport()
 
         vi: dict[str, Any] = {}
         try:
-            log.info("[端到端] 步骤1: lobster_visual (角色=%s)", character.display_name if character else "无")
-            selected_script = f"方案{choice_idx}：{operator}，场景：{fallback_scene}"
-            visual_raw = await chains.lobster_visual(selected_script, style, character=character)
+            import inspect
+
+            log.info("[端到端] 步骤1: lobster_visual (角色=%s 段数=%d)", character.display_name if character else "无", len(clips_spec))
+            selected_script = chains.format_plan_for_visual(plan, choice_idx=choice_idx)
+            vis_sig = inspect.signature(chains.lobster_visual)
+            if "plan_clips" in vis_sig.parameters:
+                visual_raw = await chains.lobster_visual(
+                    selected_script, style, character=character, plan_clips=clips_spec
+                )
+            else:
+                visual_raw = await chains.lobster_visual(selected_script, style, character=character)
             vi = parse_json_object(visual_raw)
-            log.info("[端到端] lobster_visual 解析结果 keys=%s, captions=%s", list(vi.keys()), vi.get("captions"))
-            if not vi.get("image_prompt"):
+            log.info("[端到端] lobster_visual 解析结果 keys=%s, shots=%d", list(vi.keys()), len(vi.get("shots") or []))
+            if not vi.get("shots") and not vi.get("image_prompt"):
                 items = parse_json_array(visual_raw)
                 if items:
                     vi = items[0]
         except Exception as exc:
-            log.warning("[端到端] lobster_visual 失败，使用 fallback: %s", exc)
+            log.warning("[端到端] lobster_visual 失败，按各段场景补默认模板: %s", exc)
+            prepare_qr.warn(
+                "VISUAL_PROMPT_FALLBACK",
+                "视觉提示词生成失败，已按各段场景描述补默认模板",
+                {"error": str(exc)[:200]},
+            )
 
-        image_prompt = vi.get("image_prompt", "")
-        kling_prompt = vi.get("kling_prompt", "")
         shot_map = shot_map_from_visual(vi)
         template_shot_map = shot_template_map(style.name)
+        image_prompt = vi.get("image_prompt", "") or (
+            f"{fallback_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else fallback_scene
+        )
+        kling_prompt = vi.get("kling_prompt", "") or fallback_scene
 
-        if not image_prompt:
-            image_prompt = f"{fallback_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else fallback_scene
-            log.info("[端到端] image_prompt fallback: %s", image_prompt[:80])
-        if not kling_prompt:
-            kling_prompt = fallback_scene
-            log.info("[端到端] kling_prompt fallback: %s", kling_prompt[:80])
+        if clips_spec and len(shot_map) != len(clips_spec) and vi:
+            prepare_qr.warn(
+                "VISUAL_PROMPT_COUNT_MISMATCH",
+                f"视觉链返回 {len(shot_map)} 段，与方案 {len(clips_spec)} 段不一致，仅对缺失段补默认模板",
+                {"expected": len(clips_spec), "actual": len(shot_map)},
+            )
 
         captions = vi.get("captions", [])
         if not captions:
@@ -1061,14 +1078,30 @@ class GenerationOrchestrator:
             plan_duration_sec,
         )
 
-        # 步骤 2：组装 clips
+        # 步骤 2：组装 clips（缺失提示词仅按本段 scene_summary 补模板，不整体回退）
         enriched_clips = []
-        for clip in clips_spec:
-            clip_no = int(clip["clip_no"])
+        for idx_c, clip in enumerate(clips_spec, start=1):
+            clip_no = int(clip.get("clip_no") or idx_c)
             shot = shot_map.get(clip_no, {})
-            clip_scene = clip.get("scene_summary", "")
-            clip_image_prompt = shot.get("image_prompt") or clip.get("image_prompt") or image_prompt or clip_scene
-            clip_kling_prompt = shot.get("kling_prompt") or clip.get("kling_prompt") or kling_prompt or clip_scene
+            clip_scene = str(clip.get("scene_summary") or "").strip() or f"{operator} 第{clip_no}段"
+            raw_img = str(shot.get("image_prompt") or clip.get("image_prompt") or "").strip()
+            raw_kling = str(shot.get("kling_prompt") or clip.get("kling_prompt") or "").strip()
+            if not raw_img:
+                raw_img = f"{clip_scene}, {style.image_prompt_suffix}" if style.image_prompt_suffix else clip_scene
+                if vi:
+                    prepare_qr.warn(
+                        "VISUAL_PROMPT_PARTIAL_FALLBACK",
+                        f"第 {clip_no} 段缺少 image_prompt，已按本段场景补默认模板",
+                        {"clip_no": clip_no, "field": "image_prompt"},
+                    )
+            if not raw_kling:
+                raw_kling = clip_scene
+                if vi:
+                    prepare_qr.warn(
+                        "VISUAL_PROMPT_PARTIAL_FALLBACK",
+                        f"第 {clip_no} 段缺少 kling_prompt，已按本段场景补默认模板",
+                        {"clip_no": clip_no, "field": "kling_prompt"},
+                    )
             template_shot = template_shot_map.get(clip_no, {})
             clip_camera_control = normalize_camera_control(
                 shot.get("camera_control")
@@ -1081,8 +1114,10 @@ class GenerationOrchestrator:
                     "duration_sec": clip.get("duration_sec", 5),
                     "narration_segment": clip.get("narration_segment", ""),
                     "scene_summary": clip_scene,
-                    "image_prompt": safe_visual_prompt(clip_image_prompt, fallback=clip_scene),
-                    "kling_prompt": safe_visual_prompt(clip_kling_prompt, fallback=clip_scene),
+                    "scene_id": str(clip.get("scene_id") or "").strip(),
+                    "location": str(clip.get("location") or "").strip(),
+                    "image_prompt": safe_visual_prompt(raw_img, fallback=clip_scene),
+                    "kling_prompt": safe_visual_prompt(raw_kling, fallback=clip_scene),
                     "camera_control": clip_camera_control,
                     "quality": plan.get("quality", "standard"),
                     "status": "pending",
@@ -1226,6 +1261,7 @@ class GenerationOrchestrator:
             "voice_key": voice_key,
             "character_ref_path": character_ref_path,
             "prev_tail_frame": None,
+            "quality_report": prepare_qr.to_dict(),
         }
         await self.state_store.save(conversation_id, prepared_storyboard=review_state)
         await self.notifier.emit_progress(
@@ -1379,8 +1415,18 @@ class GenerationOrchestrator:
         character_ref_path = review.get("character_ref_path")
         total_clips = int(review.get("total_clips", len(enriched_clips)))
 
+        ff_strategy = str(getattr(settings_mod.get_settings(), "first_frame_strategy", "auto") or "auto")
         for idx in range(start_index, total_clips):
             clip = enriched_clips[idx]
+            prev_clip = enriched_clips[idx - 1] if idx > 0 else None
+            ff_source, chosen_first_frame = i2v_mod.decide_first_frame_source(
+                ff_strategy,
+                clip_index=idx,
+                current_clip=clip,
+                prev_clip=prev_clip,
+                prev_tail_frame=prev_tail_frame,
+            )
+            clip["first_frame_source"] = ff_source
             clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
             started_at = time.monotonic()
@@ -1392,7 +1438,7 @@ class GenerationOrchestrator:
                 duration_sec=clip["duration_sec"],
                 quality=clip["quality"],
                 character_ref_path=character_ref_path,
-                first_frame_path=prev_tail_frame,
+                first_frame_path=chosen_first_frame,
                 camera_control=clip.get("camera_control"),
                 storyboard_id=review.get("storyboard_id")
                 or (review.get("plan") or {}).get("plan_id")
@@ -1400,22 +1446,44 @@ class GenerationOrchestrator:
                 clip_no=clip.get("clip_no"),
             )
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            qr = QualityReport.from_dict(review.get("quality_report"))
+            if getattr(video_result, "clip_score", None) is not None:
+                scores = dict(qr.metrics.get("clip_consistency_scores") or {})
+                scores[f"clip_{clip['clip_no']}"] = round(float(video_result.clip_score), 3)
+                qr.metric("clip_consistency_scores", scores)
             if getattr(video_result, "clip_warning", ""):
                 await self.notifier.send_text(conversation_id, video_result.clip_warning)
+                qr.warn(
+                    "CONSISTENCY_LOW",
+                    f"第 {clip['clip_no']} 段关键帧一致性分低于阈值（{getattr(video_result, 'clip_score', '?')}）",
+                    {"clip_no": clip["clip_no"], "score": getattr(video_result, "clip_score", None)},
+                )
+            if getattr(video_result, "artifact_warning", ""):
+                qr.warn(
+                    "TEXT_ARTIFACT",
+                    f"第 {clip['clip_no']} 段重试后仍检测到疑似文字/水印伪影",
+                    {"clip_no": clip["clip_no"], "reason": video_result.artifact_warning[:200]},
+                )
+            review["quality_report"] = qr.to_dict()
+
             if out_path not in clip_paths:
                 clip_paths.append(out_path)
             clip_narration = (clip.get("narration_segment") or "").strip()
             narration_chars = len(clip_narration)
             est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
-            clip_cost = cost_mod.estimate_clip_cost(
+            extra_attempts = int(getattr(video_result, "extra_attempts", 0) or 0)
+            unit_cost = cost_mod.estimate_clip_cost(
                 model="kling-v2-5-turbo",
                 duration_sec=clip["duration_sec"],
                 quality=clip.get("quality", "standard"),
                 narration_char_count=narration_chars,
             )
+            clip_cost = round(unit_cost * (1 + extra_attempts), 4) if extra_attempts else unit_cost
+            if extra_attempts:
+                clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
             default_first_frame = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}_first_frame.png")
-            first_frame_ref = prev_tail_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
+            first_frame_ref = chosen_first_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
             clip["status"] = ClipStatus.WAITING_REVIEW.value
             persisted_clip_id = await self.persistence.upsert_clip_generated(
                 review.get("storyboard_id"),
@@ -1627,6 +1695,13 @@ class GenerationOrchestrator:
         except Exception as exc:
             review["prev_tail_frame"] = None
             log.warning("[visual_review] tail frame extraction failed: %s", exc)
+            qr = QualityReport.from_dict(review.get("quality_report"))
+            qr.warn(
+                "TAIL_FRAME_FAILED",
+                f"第 {current_clip['clip_no']} 段抽尾帧失败，下一段将回退为重新文生图首帧",
+                {"clip_no": current_clip["clip_no"], "error": str(exc)[:200]},
+            )
+            review["quality_report"] = qr.to_dict()
 
         await self.persistence.update_clip_state(
             storyboard_id,
@@ -1674,17 +1749,49 @@ class GenerationOrchestrator:
         rhythm_density = float(review.get("rhythm_density", 0.0) or 0.0)
         voice_key = review.get("voice_key") or chains.get_voice_for_style(style_name)
         style = get_template(style_name)
+        quality_report = QualityReport.from_dict(review.get("quality_report"))
+        quality_report.metric("total_clips", total_clips)
+        quality_report.metric("succeeded_clips", len(clip_paths))
 
         final_path = os.path.join(output_dir, "final.mp4")
+        cfg_settings = settings_mod.get_settings()
+        transition_type = getattr(style, "transition_type", None) or cfg_settings.default_transition_type
+        transition_dur = (
+            getattr(style, "transition_duration_sec", None)
+            if getattr(style, "transition_duration_sec", None) is not None
+            else cfg_settings.default_transition_duration_sec
+        )
+        effective_video_duration_sec = plan_duration_sec
         if len(clip_paths) == 1:
             final_path = clip_paths[0]
         else:
+            transitions = [
+                {"type": transition_type, "duration_sec": float(transition_dur)}
+                for _ in range(len(clip_paths) - 1)
+            ]
             try:
-                i2v_mod.concat_clips(clip_paths, final_path)
-            except Exception as exc:
-                log.error("[visual_review] concat failed: %s", exc)
-                final_path = clip_paths[0]
-                await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
+                final_path, effective_video_duration_sec = await asyncio.to_thread(
+                    i2v_mod.concat_with_transitions,
+                    clip_paths,
+                    transitions,
+                    final_path,
+                )
+                quality_report.metric("transition_type", f"{transition_type} ({float(transition_dur):.2f}s)")
+                quality_report.metric("video_duration_after_transitions_sec", effective_video_duration_sec)
+            except Exception as xfade_exc:
+                log.warning("[visual_review] xfade concat failed, falling back to concat_clips: %s", xfade_exc)
+                quality_report.warn(
+                    "TRANSITION_FALLBACK",
+                    f"转场拼接失败（{transition_type}），已退回硬切拼接",
+                    {"transition": transition_type, "error": str(xfade_exc)[:200]},
+                )
+                try:
+                    i2v_mod.concat_clips(clip_paths, final_path)
+                except Exception as exc:
+                    log.error("[visual_review] concat failed: %s", exc)
+                    quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})
+                    final_path = clip_paths[0]
+                    await self.notifier.send_text(conversation_id, "拼接失败，先用第一段继续后期。")
 
         await self.notifier.send_text(conversation_id, "视觉片段已全部确认，开始配音、字幕和最终成片...")
         await self.notifier.emit_progress(conversation_id, "postprod", 75, "开始音频与后期处理")
@@ -1698,18 +1805,54 @@ class GenerationOrchestrator:
                     text=narration_text, output_path=vo_out, voice=voice_key
                 )
                 voiceover_path = vo_out
+                if getattr(voiceover_result, "duration_ms", 0):
+                    quality_report.metric("voiceover_sec", round(voiceover_result.duration_ms / 1000.0, 2))
             except Exception as exc:
                 await self.record_failure(conversation_id, stage="final", exc=exc, error_code="TTS_TIMEOUT")
                 log.warning("[visual_review] TTS failed: %s", exc)
+                quality_report.warn("TTS_FAILED", "AI 配音生成失败，成片将无旁白", {"error": str(exc)[:200]})
 
         sfx_items = []
         try:
             sfx_plan = await sfx_mod.analyze_scene_sfx(
-                fallback_scene, video_duration_sec=plan.get("total_duration_sec", 10)
+                fallback_scene,
+                video_duration_sec=effective_video_duration_sec or plan.get("total_duration_sec", 10),
             )
-            sfx_items = sfx_plan.items
+            sfx_items = list(sfx_plan.items)
         except Exception as exc:
             log.warning("[visual_review] sfx failed: %s", exc)
+            quality_report.warn("SFX_FAILED", "音效分析失败，已跳过音效", {"error": str(exc)[:200]})
+
+        # Extract rhythm SFX cues BEFORE mixing so they are actually mixed into the audio track
+        if rhythm_plan:
+            try:
+                from layers.L5_postprod.rhythm_editor import extract_sfx_cues
+
+                for cue in extract_sfx_cues(rhythm_plan):
+                    sfx_type = cue["sfx_type"]
+                    sfx_items.append(
+                        sfx_mod.SFXItem(
+                            category=sfx_type,
+                            name=sfx_type,
+                            timestamp_sec=float(cue["timestamp_sec"]),
+                            duration_sec=1.2,
+                            file_path=sfx_mod._resolve_sfx_file(sfx_type),
+                        )
+                    )
+            except Exception as exc:
+                log.warning("[visual_review] rhythm sfx cue extraction failed: %s", exc)
+
+        missing_sfx = [
+            getattr(it, "category", "") or getattr(it, "name", "")
+            for it in sfx_items
+            if not getattr(it, "file_path", None)
+        ]
+        if missing_sfx:
+            quality_report.warn(
+                "SFX_MISSING",
+                f"缺少音效素材（{', '.join(missing_sfx[:4])}），对应音效已跳过",
+                {"missing_types": missing_sfx},
+            )
 
         bgm_path = None
         bgm_volume = 0.3
@@ -1720,8 +1863,24 @@ class GenerationOrchestrator:
             if bgm_match.file_path:
                 bgm_path = str(bgm_match.file_path)
                 bgm_volume = bgm_match.volume_ratio
+                if getattr(bgm_match, "is_fallback", False):
+                    quality_report.warn(
+                        "BGM_FALLBACK",
+                        f"未精确匹配到「{bgm_name or bgm_match.mood}」配乐，已使用兜底配乐",
+                        {"mood": bgm_match.mood},
+                    )
+            else:
+                quality_report.warn(
+                    "BGM_MISSING",
+                    f"未找到可用配乐素材（情绪：{bgm_name or bgm_match.mood}），成片无 BGM",
+                    {"mood": bgm_match.mood},
+                )
         except Exception as exc:
             log.warning("[visual_review] bgm failed: %s", exc)
+            quality_report.warn("BGM_MISSING", "配乐匹配失败，成片无 BGM", {"error": str(exc)[:200]})
+
+        if bgm_name:
+            quality_report.metric("bgm_mood", bgm_name)
 
         mixed_path = final_path
         if voiceover_path or bgm_path or sfx_items:
@@ -1738,6 +1897,7 @@ class GenerationOrchestrator:
                 mixed_path = mixed_out
             except Exception as exc:
                 log.warning("[visual_review] mix failed: %s", exc)
+                quality_report.warn("AUDIO_MIX_FAILED", "音轨混音失败，已保留原视频音轨", {"error": str(exc)[:200]})
 
         av_sync_report: AvSyncReport | None = None
         if mixed_path != final_path and voiceover_path:
@@ -1749,8 +1909,15 @@ class GenerationOrchestrator:
                     mixed_path=mixed_path,
                     corrected_output_path=corrected_out,
                 )
+                quality_report.metric("duration_sec", round(float(av_sync_report.final_sec or 0), 2))
+                quality_report.metric("av_drift_sec", round(float(av_sync_report.drift_sec or 0), 2))
                 if av_sync_report.correction_applied not in ("none", "no_voiceover"):
                     mixed_path = corrected_out
+                    quality_report.warn(
+                        "AV_DRIFT_RESCUED",
+                        f"音画漂移 {av_sync_report.drift_sec:+.2f}s，已自动校准（{av_sync_report.correction_applied}）",
+                        {"drift_sec": av_sync_report.drift_sec, "correction": av_sync_report.correction_applied},
+                    )
                 await self.notifier.send_text(
                     conversation_id, "音画同步：" + format_av_sync_summary(av_sync_report)
                 )
@@ -1769,6 +1936,11 @@ class GenerationOrchestrator:
                 )
                 if rescued_path:
                     mixed_path = rescued_path
+                    quality_report.warn(
+                        "AV_DRIFT_RESCUED",
+                        f"音画漂移过大（{drift_err.report.drift_sec:+.2f}s），已通过自动救援修复",
+                        {"drift_sec": drift_err.report.drift_sec},
+                    )
                 else:
                     await self.record_failure(
                         conversation_id,
@@ -1788,40 +1960,86 @@ class GenerationOrchestrator:
                     return None
             except Exception as av_err:
                 log.warning("[端到端] av_sync 检查失败但不阻断: %s", av_err)
+                quality_report.warn("AV_SYNC_CHECK_FAILED", "音画同步检查异常，已跳过自动校准", {"error": str(av_err)[:200]})
 
         captioned_path = mixed_path
         if bool(settings_mod.get_settings().enable_burn_captions):
             try:
                 cap_out = os.path.join(output_dir, "captioned.mp4")
-                if timed_captions or narration_text:
+                caption_style = getattr(style, "caption_style", "military") or "military"
+                word_ts = list(getattr(voiceover_result, "word_timestamps", None) or [])
+                ts_src = str(getattr(voiceover_result, "timestamp_source", "") or "")
+                caption_source = (
+                    "whisper_timestamps"
+                    if ts_src == "whisper"
+                    else ("tts_timestamps" if word_ts else "")
+                )
+
+                # Priority 2: run Whisper alignment if synthesize_with_fallback didn't already attempt it
+                if (
+                    not word_ts
+                    and ts_src != "none"
+                    and voiceover_path
+                    and os.path.isfile(voiceover_path)
+                    and os.path.getsize(voiceover_path) > 512
+                ):
+                    try:
+                        whisper_ts = await voiceover_mod.whisper_fallback_timestamps(voiceover_path)
+                        if whisper_ts:
+                            word_ts = list(whisper_ts)
+                            caption_source = "whisper_timestamps"
+                    except Exception as w_exc:
+                        log.warning("[端到端] Whisper 对齐失败: %s", w_exc)
+
+                if word_ts:
+                    await captions_mod.burn_captions_from_word_timestamps(
+                        video_path=mixed_path,
+                        output_path=cap_out,
+                        word_timestamps=word_ts,
+                        chars_per_line=14,
+                        style=caption_style,
+                    )
+                    cap_items = captions_mod.group_words_to_caption_items(word_ts, chars_per_line=14)
+                    quality_report.metric("caption_count", len(cap_items))
+                    quality_report.metric("caption_source", caption_source)
+                elif narration_text:
+                    # Priority 3: char-weighted fallback from narration ONLY + explicit warning
                     voiceover_duration_sec = (
                         getattr(voiceover_result, "duration_ms", 0) / 1000.0
                         if voiceover_result
                         else 0.0
                     )
-                    caption_duration_sec = voiceover_duration_sec or plan_duration_sec
-                    timed_captions = rebuild_timed_captions_from_narration(
-                        clips_spec,
+                    caption_duration_sec = (
+                        (float(av_sync_report.final_sec) if av_sync_report and av_sync_report.final_sec else 0.0)
+                        or effective_video_duration_sec
+                        or voiceover_duration_sec
+                        or plan_duration_sec
+                    )
+                    weighted_items = captions_mod.build_weighted_caption_items(
                         narration_text,
                         caption_duration_sec,
+                        max_chars_per_line=14,
                     )
-                    log.info(
-                        "[端到端] 字幕统一基于 narration 重建: %d items（plan-based=%s）",
-                        len(timed_captions),
-                        bool(build_timed_captions_from_plan(clips_spec)),
+                    quality_report.warn(
+                        "CAPTION_TIMESTAMPS_FALLBACK",
+                        "TTS 与 Whisper 均未返回字级时间戳，已退回按字数加权分配字幕时间轴",
+                        {"caption_count": len(weighted_items)},
                     )
-                    if timed_captions:
+                    if weighted_items:
                         await captions_mod.burn_captions(
                             video_path=mixed_path,
                             output_path=cap_out,
-                            captions=timed_captions,
-                            style=getattr(style, "caption_style", "military") or "military",
+                            captions=weighted_items,
+                            style=caption_style,
                         )
-                    else:
-                        log.warning("[端到端] 无可用字幕文本，跳过字幕烧录")
+                        quality_report.metric("caption_count", len(weighted_items))
+                        quality_report.metric("caption_source", "weighted_fallback")
+                else:
+                    log.warning("[端到端] 无可用旁白文本，跳过字幕烧录")
                 captioned_path = cap_out if os.path.exists(cap_out) else mixed_path
             except Exception as exc:
                 log.warning("[visual_review] caption failed: %s", exc)
+                quality_report.warn("CAPTION_BURN_FAILED", "字幕烧录失败，成片不含烧录字幕", {"error": str(exc)[:200]})
         else:
             log.info("[visual_review] caption burn disabled; keeping mixed video without burned subtitles")
 
@@ -1832,6 +2050,7 @@ class GenerationOrchestrator:
             cover_path = cover_out
         except Exception as exc:
             log.warning("[visual_review] cover failed: %s", exc)
+            quality_report.warn("COVER_FAILED", "封面生成失败", {"error": str(exc)[:200]})
 
         final_output = captioned_path
         try:
@@ -1840,21 +2059,20 @@ class GenerationOrchestrator:
             final_output = comp_out
         except Exception as exc:
             log.warning("[visual_review] compress failed: %s", exc)
+            quality_report.warn("COMPRESS_FAILED", "成片压缩失败，已使用未压缩版本", {"error": str(exc)[:200]})
 
-        if rhythm_plan:
-            try:
-                from layers.L5_postprod.rhythm_editor import apply_rhythm
-
-                rhythm_out = os.path.join(output_dir, "rhythmed.mp4")
-                rhythm_edit_result = await apply_rhythm(final_output, rhythm_out, rhythm_plan)
-                if rhythm_edit_result.output_path != final_output and os.path.exists(
-                    rhythm_edit_result.output_path
-                ):
-                    final_output = rhythm_edit_result.output_path
-            except Exception as exc:
-                log.warning("[visual_review] rhythm failed: %s", exc)
+        # Measure final output loudness (EBU R128) for quality report metrics
+        try:
+            loud = await asyncio.to_thread(mixer_mod.measure_loudness, final_output)
+            if "integrated_lufs" in loud:
+                quality_report.metric("loudness_lufs", loud["integrated_lufs"])
+            if "true_peak_db" in loud:
+                quality_report.metric("true_peak_db", loud["true_peak_db"])
+        except Exception as exc:
+            log.debug("[visual_review] measure_loudness skipped: %s", exc)
 
         file_size_mb = os.path.getsize(final_output) / 1024 / 1024
+        quality_report.metric("file_size_mb", round(file_size_mb, 2))
         q_score = None
         try:
             from layers.L7_optimization.quality_gate import format_quality_report, score_content
@@ -1942,7 +2160,22 @@ class GenerationOrchestrator:
             summary_parts.append(f"BGM: {bgm_name}")
         if cover_path:
             summary_parts.append("已生成封面")
-        await self.notifier.send_text(conversation_id, "。".join(summary_parts) + "。")
+        if q_score is not None:
+            quality_report.metric("content_quality_score", round(float(q_score.total), 1))
+        if vl_score is not None and getattr(vl_score, "valid", True):
+            quality_report.metric("vl_critic_score", round(float(vl_score.total), 1))
+
+        qr_dict = quality_report.to_dict()
+        degrade_line = quality_report.format_summary_line()
+        summary_msg = "。".join(summary_parts) + "。"
+        if degrade_line:
+            summary_msg += f"\n⚠️ {degrade_line}"
+        await self.notifier.send_text(conversation_id, summary_msg)
+
+        await self.persistence.update_storyboard_metadata(
+            review.get("storyboard_id"),
+            {"quality_report": qr_dict},
+        )
 
         await self.state_store.pop_keys(
             conversation_id, "pending_visual_clip_review", "pending_visual_review"
@@ -1955,6 +2188,7 @@ class GenerationOrchestrator:
             last_cover_path=cover_path,
             last_plan_id="",
             last_video_id=video_id,
+            last_quality_report=qr_dict,
         )
         await self._notify_video_ready(conversation_id)
         await self.persistence.update_storyboard_status(review.get("storyboard_id"), "completed")
@@ -1982,6 +2216,7 @@ class GenerationOrchestrator:
             "cover_path": cover_path,
             "title": title,
             "tags": tags if isinstance(tags, list) else [],
+            "quality_report": qr_dict,
         }
 
     # ── Auto-run helper (batch / scheduled jobs) ─────────────────────────────
@@ -1995,12 +2230,13 @@ class GenerationOrchestrator:
         choice_idx: int = 1,
         source: str = "auto",
         job_id: str | None = None,
+        max_clip_retries: int = 2,
     ) -> dict[str, Any]:
-        """Run an automated/worker job using an isolated state key.
+        """Run an automated/worker job end-to-end without pausing for human clip review.
 
         Outbound notifications still go to ``conversation_id``, while state reads/writes
-        are scoped to ``{conversation_id}#job:{job_tag}`` with empty character/skill so
-        worker jobs never pollute the user's interactive session or each other.
+        are scoped to ``{conversation_id}#job:{job_tag}`` with empty character/skill and
+        always cleaned up in ``finally`` (both on success and failure).
         """
         job_tag = (job_id or uuid.uuid4().hex[:12]).strip()[:32]
         prefix_limit = 128 - len("#job:") - len(job_tag)
@@ -2012,27 +2248,99 @@ class GenerationOrchestrator:
             persistence=self.persistence,
             session_chat_id=conversation_id,
         )
-        await self.state_store.save(
-            state_conv_id,
-            style_name=style_name,
-            character_key="",
-            skill_id="",
-        )
-        await scoped.notifier.send_text(state_conv_id, f"自动任务启动（{source}）：{theme}")
-        await scoped.start_script(
-            state_conv_id,
-            "vertical",
-            theme,
-            style_name=style_name,
-            vertical_key=style_name,
-        )
-        await scoped.confirm_plan(state_conv_id, choice=choice_idx)
-        state = await self.state_store.get(state_conv_id)
-        return {
-            "theme": theme,
-            "style_name": style_name,
-            "choice_idx": choice_idx,
-            "source": source,
-            "state_conversation_id": state_conv_id,
-            "last_video_id": state.get("last_video_id", ""),
-        }
+        try:
+            await self.state_store.save(
+                state_conv_id,
+                style_name=style_name,
+                character_key="",
+                skill_id="",
+            )
+            await scoped.notifier.send_text(state_conv_id, f"自动任务启动（{source}）：{theme}")
+            evaluation = await scoped.start_script(
+                state_conv_id,
+                "vertical",
+                theme,
+                style_name=style_name,
+                vertical_key=style_name,
+            )
+            if not evaluation or not evaluation.get("plans"):
+                raise RuntimeError("自动任务未获得可用方案")
+
+            review = await scoped.prepare_storyboard(state_conv_id, choice=choice_idx)
+            if not review:
+                raise RuntimeError(f"自动任务准备分镜失败（choice={choice_idx}）")
+
+            enriched_clips = review.get("enriched_clips") or []
+            total_clips = int(review.get("total_clips", len(enriched_clips)))
+            storyboard_id = review.get("storyboard_id")
+            await scoped.notifier.send_text(
+                state_conv_id,
+                f"开始自动生成视频（{total_clips} 段，跳过人工逐段审核）...",
+            )
+
+            # Generate every clip sequentially with bounded retries, auto-locking each clip
+            for idx in range(total_clips):
+                last_exc: Exception | None = None
+                for attempt in range(max(1, int(max_clip_retries)) + 1):
+                    try:
+                        await scoped.generate_next_clip(state_conv_id, review, start_index=idx)
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        log.warning(
+                            "[auto_job] clip %d/%d failed (attempt %d): %s",
+                            idx + 1,
+                            total_clips,
+                            attempt + 1,
+                            exc,
+                        )
+                if last_exc is not None:
+                    raise last_exc
+
+                st_after = await self.state_store.get(state_conv_id)
+                review = st_after.payload.get("pending_visual_clip_review") or review
+                cur_clip = review["enriched_clips"][idx]
+                cur_clip["status"] = ClipStatus.LOCKED.value
+                cur_clip["locked_at"] = datetime.now().isoformat(timespec="seconds")
+                cur_path = review.get("current_clip_path") or ""
+
+                if idx + 1 < total_clips:
+                    try:
+                        tail_out = os.path.join(review["output_dir"], f"tail_{cur_clip['clip_no']:02d}.png")
+                        if cur_path:
+                            i2v_mod.extract_last_frame(cur_path, tail_out)
+                            review["prev_tail_frame"] = tail_out
+                    except Exception as exc:
+                        review["prev_tail_frame"] = None
+                        qr = QualityReport.from_dict(review.get("quality_report"))
+                        qr.warn(
+                            "TAIL_FRAME_FAILED",
+                            f"自动任务第 {cur_clip['clip_no']} 段抽尾帧失败，下一段将重新文生图首帧",
+                            {"clip_no": cur_clip["clip_no"], "error": str(exc)[:200]},
+                        )
+                        review["quality_report"] = qr.to_dict()
+
+                await scoped.persistence.update_clip_state(
+                    storyboard_id,
+                    clip_no=int(cur_clip["clip_no"]),
+                    clip_id=cur_clip.get("clip_id"),
+                    status=ClipStatus.LOCKED.value,
+                    tail_frame_url=review.get("prev_tail_frame") or "",
+                )
+                await self.state_store.save(state_conv_id, pending_visual_clip_review=review)
+
+            final_res = await scoped.finalize(state_conv_id, review) or {}
+            state = await self.state_store.get(state_conv_id)
+            return {
+                "theme": theme,
+                "style_name": style_name,
+                "choice_idx": choice_idx,
+                "source": source,
+                "state_conversation_id": state_conv_id,
+                "last_video_id": final_res.get("video_id") or state.get("last_video_id", ""),
+                "video_path": final_res.get("video_path") or state.get("last_video_path", ""),
+                "quality_report": final_res.get("quality_report") or state.get("last_quality_report"),
+            }
+        finally:
+            await self.state_store.delete(state_conv_id)

@@ -122,9 +122,8 @@ async def generate_native_audio_video(
     if request.image_path and os.path.isfile(request.image_path):
         with open(request.image_path, "rb") as f:
             payload["image"] = base64.b64encode(f.read()).decode()
-    if request.character_ref_path and os.path.isfile(request.character_ref_path):
-        with open(request.character_ref_path, "rb") as f:
-            payload["character_ref"] = base64.b64encode(f.read()).decode()
+    if request.character_ref_path:
+        log.debug("[Kling3] skip unsupported top-level character_ref field; use T2I first frame or custom elements")
 
     log.info(
         "[Kling3] submit model=%s duration=%ds aspect=%s native_audio=%s narration=%d chars prompt=%s...",

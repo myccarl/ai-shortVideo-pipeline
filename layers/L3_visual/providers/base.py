@@ -26,6 +26,9 @@ class VideoResult:
     clip_score: float | None = None
     clip_passed: bool = True
     clip_warning: str = ""
+    extra_attempts: int = 0
+    artifact_warning: str = ""
+    first_frame_source: str = ""
 
 
 class ImageProvider(ABC):

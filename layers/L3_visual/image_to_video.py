@@ -39,9 +39,66 @@ _VIDEO_ARTIFACT_SAMPLE_FPS = 1
 _VIDEO_ARTIFACT_MAX_SEC = 8
 _VIDEO_ARTIFACT_MAX_FRAMES = 6
 _VIDEO_ARTIFACT_MIN_FRAME_HITS = 2
-_TEXT_ARTIFACT_GUARD_BLOCKING = False
+_TEXT_ARTIFACT_GUARD_BLOCKING = True
 _PROMPT_MAX_LEN = 2400
 _SINGLE_FRAME_BLOCK_TYPES = {"readable_text", "logo", "watermark", "subtitle"}
+_SCENE_SIMILARITY_THRESHOLD = 0.35
+
+
+def _text_bigrams(text: str) -> set[str]:
+    cleaned = "".join(ch for ch in str(text or "").lower() if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+    if len(cleaned) < 2:
+        return {cleaned} if cleaned else set()
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _scene_similarity(scene_a: str, scene_b: str) -> float:
+    ga = _text_bigrams(scene_a)
+    gb = _text_bigrams(scene_b)
+    if not ga or not gb:
+        return 0.0
+    return len(ga & gb) / max(1, len(ga | gb))
+
+
+def is_same_scene(prev_clip: dict | None, current_clip: dict | None) -> bool:
+    """Determine whether two consecutive clips share the same scene.
+
+    Priority:
+      1. Explicit `scene_id` or `location` field when present on either clip.
+      2. Bigram Jaccard similarity of `scene_summary` (>= 0.35 means same scene).
+    """
+    if not prev_clip or not current_clip:
+        return False
+    prev_id = str(prev_clip.get("scene_id") or prev_clip.get("location") or "").strip().lower()
+    curr_id = str(current_clip.get("scene_id") or current_clip.get("location") or "").strip().lower()
+    if prev_id or curr_id:
+        return bool(prev_id and curr_id and prev_id == curr_id)
+    prev_summary = str(prev_clip.get("scene_summary") or "").strip()
+    curr_summary = str(current_clip.get("scene_summary") or "").strip()
+    if not prev_summary or not curr_summary:
+        return True
+    return _scene_similarity(prev_summary, curr_summary) >= _SCENE_SIMILARITY_THRESHOLD
+
+
+def decide_first_frame_source(
+    strategy: str | None,
+    *,
+    clip_index: int,
+    current_clip: dict,
+    prev_clip: dict | None,
+    prev_tail_frame: str | None,
+) -> tuple[str, str | None]:
+    """Decide whether clip uses a freshly generated first frame ('fresh') or chained tail frame ('chain')."""
+    mode = (strategy or "auto").strip().lower()
+    has_tail = bool(prev_tail_frame and os.path.isfile(prev_tail_frame))
+    if clip_index <= 0 or not has_tail or mode == "fresh":
+        return "fresh", None
+    if mode == "chain":
+        return "chain", prev_tail_frame
+    # Default: auto — chain only when staying in the same scene; fresh T2I on scene change
+    if is_same_scene(prev_clip, current_clip):
+        return "chain", prev_tail_frame
+    return "fresh", None
 
 
 async def image_to_video(
@@ -172,6 +229,11 @@ async def generate_clip(
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
     """
+    cfg = get_settings()
+    blocking = bool(getattr(cfg, "text_artifact_guard_blocking", _TEXT_ARTIFACT_GUARD_BLOCKING))
+    max_video_attempts = max(1, int(getattr(cfg, "text_artifact_max_retries", _VIDEO_ARTIFACT_MAX_ATTEMPTS)))
+    max_consistency_retries = max(0, int(getattr(cfg, "consistency_max_auto_retries", 1)))
+
     work_dir = os.path.dirname(output_path) or "."
     os.makedirs(work_dir, exist_ok=True)
 
@@ -183,13 +245,16 @@ async def generate_clip(
     first_frame_clip_score: float | None = None
     first_frame_clip_passed = True
     first_frame_clip_warning = ""
+    extra_attempts = 0
+    last_result: VideoResult | None = None
 
-    for clip_attempt in range(_VIDEO_ARTIFACT_MAX_ATTEMPTS):
+    for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
         kling_prompt_for_attempt = safe_kling_prompt
         chained_first_frame = first_frame_path
 
         if clip_attempt:
+            extra_attempts += 1
             image_prompt_for_attempt = _stronger_textless_prompt(safe_image_prompt)
             kling_prompt_for_attempt = _stronger_textless_prompt(safe_kling_prompt)
             chained_first_frame = None
@@ -207,7 +272,11 @@ async def generate_clip(
                 generated_first_frame_path,
                 bool(character_ref_path),
             )
-            for frame_attempt in range(2):
+            max_frame_attempts = max(2, 1 + max_consistency_retries)
+            consistency_retries_used = 0
+            best_score = -1.0
+            best_frame_backup = os.path.join(work_dir, f"{base_name}_first_frame_best.png")
+            for frame_attempt in range(max_frame_attempts):
                 attempt_prompt = image_prompt_for_attempt
                 if frame_attempt:
                     attempt_prompt = _stronger_textless_prompt(image_prompt_for_attempt)
@@ -223,20 +292,64 @@ async def generate_clip(
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed
                 first_frame_clip_warning = image_result.clip_warning
+
+                if (
+                    image_result.clip_score is not None
+                    and image_result.clip_score > best_score
+                    and os.path.isfile(generated_first_frame_path)
+                ):
+                    import shutil as _shutil
+
+                    best_score = image_result.clip_score
+                    _shutil.copy2(generated_first_frame_path, best_frame_backup)
+
                 report = await asyncio.to_thread(inspect_text_artifacts, generated_first_frame_path)
-                if not report.has_artifacts:
-                    break
-                log.warning(
-                    "[pipeline] first frame text artifact advisory, retry=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s",
-                    frame_attempt + 1,
-                    _TEXT_ARTIFACT_GUARD_BLOCKING,
-                    getattr(report, "artifact_type", "unknown"),
-                    float(getattr(report, "confidence", 1.0)),
-                    getattr(report, "evidence", ""),
-                    report.reason,
+                has_art = bool(report.has_artifacts)
+                if has_art:
+                    log.warning(
+                        "[pipeline] first frame text artifact advisory, retry=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s",
+                        frame_attempt + 1,
+                        blocking,
+                        getattr(report, "artifact_type", "unknown"),
+                        float(getattr(report, "confidence", 1.0)),
+                        getattr(report, "evidence", ""),
+                        report.reason,
+                    )
+
+                needs_consistency_retry = (
+                    not first_frame_clip_passed
+                    and consistency_retries_used < max_consistency_retries
                 )
-                if not _TEXT_ARTIFACT_GUARD_BLOCKING:
-                    break
+                needs_artifact_retry = has_art and blocking and (frame_attempt + 1 < max_frame_attempts)
+                if needs_consistency_retry:
+                    consistency_retries_used += 1
+                    extra_attempts += 1
+                    log.warning(
+                        "[pipeline] first frame CLIP consistency low (score=%s), auto-retrying (%d/%d)",
+                        first_frame_clip_score,
+                        consistency_retries_used,
+                        max_consistency_retries,
+                    )
+                    continue
+                if needs_artifact_retry:
+                    extra_attempts += 1
+                    continue
+                break
+
+            if (
+                not first_frame_clip_passed
+                and os.path.isfile(best_frame_backup)
+                and best_score > (first_frame_clip_score if first_frame_clip_score is not None else -1.0)
+            ):
+                import shutil as _shutil
+
+                _shutil.copy2(best_frame_backup, generated_first_frame_path)
+                first_frame_clip_score = best_score
+            if os.path.isfile(best_frame_backup):
+                try:
+                    os.unlink(best_frame_backup)
+                except OSError:
+                    pass
             image_path_for_video = generated_first_frame_path
 
         log.info("[pipeline] step2 image-to-video duration=%ds -> %s", duration_sec, output_path)
@@ -253,6 +366,9 @@ async def generate_clip(
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
+        result.extra_attempts = extra_attempts
+        result.first_frame_source = "chain" if chained_first_frame else "fresh"
+        last_result = result
 
         artifact_report = await asyncio.to_thread(_inspect_video_text_artifacts, output_path)
         if not artifact_report:
@@ -262,18 +378,23 @@ async def generate_clip(
         log.warning(
             "[pipeline] sampled video text artifact advisory, clip attempt=%d blocking=%s type=%s confidence=%.2f evidence=%s reason=%s frame=%s",
             clip_attempt + 1,
-            _TEXT_ARTIFACT_GUARD_BLOCKING,
+            blocking,
             getattr(artifact_report, "artifact_type", "unknown"),
             float(getattr(artifact_report, "confidence", 1.0)),
             getattr(artifact_report, "evidence", ""),
             artifact_report.reason,
             getattr(artifact_report, "frame_path", ""),
         )
-        if not _TEXT_ARTIFACT_GUARD_BLOCKING:
+        result.artifact_warning = f"检测到疑似文字/水印伪影（{getattr(artifact_report, 'artifact_type', 'unknown')}）：{artifact_report.reason}"
+        if not blocking:
             return result
 
+    if last_result is not None:
+        last_result.extra_attempts = extra_attempts
+        return last_result
+
     raise RuntimeError(
-        f"video text artifact guard failed after {_VIDEO_ARTIFACT_MAX_ATTEMPTS} attempts: "
+        f"video text artifact guard failed after {max_video_attempts} attempts: "
         f"{last_report.reason if last_report else 'unknown artifact'}"
     )
 
@@ -462,6 +583,219 @@ def extract_last_frame(video_path: str, output_path: str) -> str:
         log.warning("[抽尾帧] strategy=sseof_legacy 失败: %s", exc)
 
     raise RuntimeError(f"抽末帧失败或文件为空: {output_path}")
+
+
+SUPPORTED_XFADE_TRANSITIONS = {
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "dissolve",
+    "wipeleft",
+    "wiperight",
+    "wipeup",
+    "wipedown",
+    "slideleft",
+    "slideright",
+    "smoothleft",
+    "smoothright",
+    "circleopen",
+    "circleclose",
+    "cut",
+}
+
+
+def _probe_clip_info(video_path: str) -> dict:
+    """Probe duration, width, height, and audio presence via ffprobe."""
+    import json as _json
+
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height:format=duration",
+            "-of",
+            "json",
+            video_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = _json.loads(proc.stdout or "{}")
+    duration = float((data.get("format") or {}).get("duration") or 0.0)
+    width = 0
+    height = 0
+    has_audio = False
+    for st in data.get("streams") or []:
+        if st.get("codec_type") == "video" and width == 0:
+            width = int(st.get("width") or 0)
+            height = int(st.get("height") or 0)
+        elif st.get("codec_type") == "audio":
+            has_audio = True
+    if duration <= 0 or width <= 0 or height <= 0:
+        raise RuntimeError(f"无法读取有效视频流参数: {video_path}")
+    # Ensure even dimensions for yuv420p H.264
+    width = max(2, width - (width % 2))
+    height = max(2, height - (height % 2))
+    return {"duration": duration, "width": width, "height": height, "has_audio": has_audio}
+
+
+def _normalize_transition(spec: Any, default_type: str = "fade", default_dur: float = 0.3) -> tuple[str, float]:
+    if isinstance(spec, str):
+        t = spec.strip().lower() or default_type
+        d = 0.0 if t == "cut" else default_dur
+    elif isinstance(spec, dict):
+        t = str(spec.get("type") or default_type).strip().lower()
+        d = 0.0 if t == "cut" else float(spec.get("duration_sec", default_dur))
+    else:
+        t = str(getattr(spec, "type", default_type) or default_type).strip().lower()
+        d = 0.0 if t == "cut" else float(getattr(spec, "duration_sec", default_dur))
+    if t not in SUPPORTED_XFADE_TRANSITIONS:
+        t = "fade"
+    return t, max(0.0, d)
+
+
+def compute_total_duration_after_transitions(
+    clip_durations: list[float],
+    transitions: list[Any] | None = None,
+    *,
+    default_type: str = "fade",
+    default_dur: float = 0.3,
+) -> float:
+    """Calculate total duration = sum(clip_durations) - sum(effective transition overlaps)."""
+    if not clip_durations:
+        return 0.0
+    if len(clip_durations) == 1:
+        return round(float(clip_durations[0]), 3)
+
+    total = float(clip_durations[0])
+    trans_list = list(transitions or [])
+    for idx in range(1, len(clip_durations)):
+        raw = trans_list[idx - 1] if idx - 1 < len(trans_list) else {"type": default_type, "duration_sec": default_dur}
+        t_type, t_dur = _normalize_transition(raw, default_type=default_type, default_dur=default_dur)
+        if t_type == "cut" or t_dur <= 0:
+            total += float(clip_durations[idx])
+        else:
+            clamped = min(t_dur, float(clip_durations[idx - 1]) * 0.4, float(clip_durations[idx]) * 0.4)
+            total = total + float(clip_durations[idx]) - clamped
+    return round(max(0.1, total), 3)
+
+
+def concat_with_transitions(
+    clip_paths: list[str],
+    transitions: list[Any] | None,
+    output_path: str,
+    *,
+    target_fps: int = 24,
+    default_type: str = "fade",
+    default_dur: float = 0.3,
+) -> tuple[str, float]:
+    """Concatenate clips with unified encoding and xfade/acrossfade transitions.
+
+    Returns:
+        (abs_output_path, actual_duration_sec)
+    """
+    if not clip_paths:
+        raise ValueError("clip_paths cannot be empty")
+    abs_paths = [os.path.abspath(p) for p in clip_paths]
+    abs_output = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(abs_output) or ".", exist_ok=True)
+
+    infos = [_probe_clip_info(p) for p in abs_paths]
+    if len(abs_paths) == 1:
+        import shutil as _shutil
+
+        if abs_paths[0] != abs_output:
+            _shutil.copy2(abs_paths[0], abs_output)
+        return abs_output, round(infos[0]["duration"], 3)
+
+    target_w = infos[0]["width"]
+    target_h = infos[0]["height"]
+    all_have_audio = all(info["has_audio"] for info in infos)
+    n = len(abs_paths)
+
+    parsed_trans: list[tuple[str, float]] = []
+    trans_list = list(transitions or [])
+    for idx in range(n - 1):
+        raw = trans_list[idx] if idx < len(trans_list) else {"type": default_type, "duration_sec": default_dur}
+        t_type, t_dur = _normalize_transition(raw, default_type=default_type, default_dur=default_dur)
+        if t_type != "cut" and t_dur > 0:
+            t_dur = round(min(t_dur, infos[idx]["duration"] * 0.4, infos[idx + 1]["duration"] * 0.4), 3)
+        else:
+            t_dur = 0.0
+        parsed_trans.append((t_type, t_dur))
+
+    input_args: list[str] = []
+    for p in abs_paths:
+        input_args.extend(["-i", p])
+
+    filter_parts: list[str] = []
+    for idx in range(n):
+        filter_parts.append(
+            f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"fps={target_fps},format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[v{idx}]"
+        )
+        if all_have_audio:
+            filter_parts.append(
+                f"[{idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{idx}]"
+            )
+
+    all_cut = all(t_type == "cut" or t_dur <= 0 for t_type, t_dur in parsed_trans)
+    if all_cut:
+        v_inputs = "".join(f"[v{i}]" for i in range(n))
+        if all_have_audio:
+            a_inputs = "".join(f"[a{i}]" for i in range(n))
+            filter_parts.append(f"{v_inputs}concat=n={n}:v=1:a=0[vout]")
+            filter_parts.append(f"{a_inputs}concat=n={n}:v=0:a=1[aout]")
+        else:
+            filter_parts.append(f"{v_inputs}concat=n={n}:v=1:a=0[vout]")
+    else:
+        cur_v = "[v0]"
+        cur_a = "[a0]"
+        cum_dur = infos[0]["duration"]
+        for idx in range(1, n):
+            t_type, t_dur = parsed_trans[idx - 1]
+            # For mixed cut inside xfade chain, use minimal 0.04s fade or true xfade
+            eff_type = "fade" if t_type == "cut" else t_type
+            eff_dur = max(0.04, t_dur) if t_type == "cut" else t_dur
+            offset = max(0.0, round(cum_dur - eff_dur, 3))
+            next_v = f"[vx{idx}]" if idx < n - 1 else "[vout]"
+            filter_parts.append(
+                f"{cur_v}[v{idx}]xfade=transition={eff_type}:duration={eff_dur:.3f}:offset={offset:.3f}{next_v}"
+            )
+            cur_v = next_v
+            if all_have_audio:
+                next_a = f"[ax{idx}]" if idx < n - 1 else "[aout]"
+                filter_parts.append(
+                    f"{cur_a}[a{idx}]acrossfade=d={eff_dur:.3f}:c1=tri:c2=tri{next_a}"
+                )
+                cur_a = next_a
+            cum_dur = cum_dur + infos[idx]["duration"] - eff_dur
+
+    cmd = [
+        "ffmpeg", "-y",
+        *input_args,
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]",
+    ]
+    if all_have_audio:
+        cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "44100"])
+    else:
+        cmd.append("-an")
+    cmd.extend([
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        abs_output,
+    ])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"xfade 转场拼接失败: {(proc.stderr or '')[-400:]}")
+
+    final_info = _probe_clip_info(abs_output)
+    return abs_output, round(final_info["duration"], 3)
 
 
 def concat_clips(clip_paths: list[str], output_path: str) -> str:

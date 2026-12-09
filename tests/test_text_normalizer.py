@@ -78,8 +78,9 @@ def test_burn_captions_from_word_timestamps_retunes_to_video_duration(monkeypatc
     seen = {}
 
     monkeypatch.setattr(captions, "_probe_media_duration_ms", lambda _path: 600)
+    monkeypatch.setattr(captions, "_ffmpeg_has_filter", lambda _name: True)
 
-    def fake_build_ass_content(word_timestamps, chars_per_line=12):
+    def fake_build_ass_content(word_timestamps, chars_per_line=12, style="military"):
         seen["times"] = [(w.start_ms, w.end_ms) for w in word_timestamps]
         return "[Script Info]\n"
 

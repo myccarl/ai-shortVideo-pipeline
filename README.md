@@ -195,6 +195,29 @@ myAiVideos/
 docker compose exec -T orchestrator pytest tests/ -q
 ```
 
+### End-to-End Smoke Test (`scripts/smoke_real_e2e.py`)
+
+> ⚠️ **WARNING — Real API Costs**: Running `scripts/smoke_real_e2e.py` without `--fake` invokes real commercial LLM, Kling video generation, and TTS APIs and **incurs real API charges**. Always pass `--max-cost` (in CNY); the script refuses to run if the estimated cost exceeds the cap.
+
+```bash
+# Real API smoke run (headless, bypasses Feishu & Web; capped at ¥5.00, 2 clips)
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --style hot_news_commentary \
+  --clips 2 \
+  --max-cost 5
+
+# Zero-cost local fake-pipeline dry run (still executes real ffmpeg xfade/mixer/loudnorm/captions)
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --clips 3 \
+  --choice 2 \
+  --max-cost 5 \
+  --fake
+```
+
+Outputs the final MP4 along with `quality_report.json` and `quality_report.md` (metrics + any degradation warnings) in the same output folder.
+
 ### After Python code changes
 
 ```bash

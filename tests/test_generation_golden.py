@@ -644,7 +644,10 @@ def _expected_finalize_tail(chat_id: str) -> list[dict[str, Any]]:
         {
             "kind": "text",
             "chat_id": chat_id,
-            "text": "视频生成完成（0.0MB，2/2 段成功）。视频ID：<VIDEO_ID>。已添加 AI 配音。BGM: 赛博/科技。已生成封面。",
+            "text": (
+                "视频生成完成（0.0MB，2/2 段成功）。视频ID：<VIDEO_ID>。已添加 AI 配音。BGM: 赛博/科技。已生成封面。\n"
+                "⚠️ 本次成片有 1 项降级：TRANSITION_FALLBACK（转场拼接失败（fade），已退回硬切拼接）"
+            ),
         },
         {
             "kind": "text",
@@ -697,7 +700,9 @@ async def test_golden_flow_happy_path_to_final_video(golden_harness):
     assert len(golden_harness["generate_clip_calls"]) == 2
     assert golden_harness["generate_clip_calls"][0]["clip_no"] == 1
     assert golden_harness["generate_clip_calls"][1]["clip_no"] == 2
-    assert golden_harness["generate_clip_calls"][1]["first_frame_path"] is not None
+    # Round 1 Step 6: default first_frame_strategy="auto" starts fresh T2I when scene changes
+    # ("深夜城市霓虹屏幕闪烁" -> "创作者在工作室剪辑画面") instead of chaining the previous tail frame.
+    assert golden_harness["generate_clip_calls"][1]["first_frame_path"] is None
 
 
 @pytest.mark.asyncio

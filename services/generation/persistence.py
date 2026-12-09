@@ -392,6 +392,29 @@ class GenerationPersistence:
 
         await self._run_bounded(_op(), op_name="update_storyboard_anchors", default=None)
 
+    async def update_storyboard_metadata(
+        self,
+        storyboard_id: str | None,
+        patch: dict[str, Any],
+    ) -> None:
+        """Merge a dict patch into Storyboard.storyboard_metadata (non-blocking)."""
+        if not storyboard_id or not patch:
+            return
+
+        async def _op() -> None:
+            async with self._factory()() as db_sess:
+                sb = await db_sess.get(Storyboard, storyboard_id)
+                if sb is None:
+                    return
+                merged = dict(sb.storyboard_metadata or {})
+                merged.update(patch)
+                sb.storyboard_metadata = merged
+                await db_sess.commit()
+
+        await self._run_bounded(
+            _op(), op_name=f"update_storyboard_metadata(sb={storyboard_id})", default=None
+        )
+
     async def update_storyboard_status(
         self,
         storyboard_id: str | None,

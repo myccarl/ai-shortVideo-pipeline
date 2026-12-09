@@ -192,6 +192,29 @@ myAiVideos/
 docker compose exec -T orchestrator pytest tests/ -q
 ```
 
+### 真实端到端冒烟脚本（`scripts/smoke_real_e2e.py`）
+
+> ⚠️ **费用提示：会产生真实 API 费用！** 不带 `--fake` 运行该脚本会直接调用真实的 LLM、可灵视频生成与语音合成 API 并产生费用。务必设置 `--max-cost`（人民币上限），预估成本超过上限时脚本会直接拒绝运行。
+
+```bash
+# 真实 API 端到端冒烟（不经过飞书和 Web，直接调用 orchestrator；限制 2 段、预算上限 ¥5）
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --style hot_news_commentary \
+  --clips 2 \
+  --max-cost 5
+
+# 零成本本地假管线演练（不调付费 API，但仍真实走完转场、混音、响度与字幕流程）
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --clips 3 \
+  --choice 2 \
+  --max-cost 5 \
+  --fake
+```
+
+运行完成后，会在成片同目录输出最终 MP4 以及 `quality_report.json`、`quality_report.md`（包含响度、字幕、转场等指标与所有降级告警）。
+
 ### 修改 Python 代码后
 
 ```bash

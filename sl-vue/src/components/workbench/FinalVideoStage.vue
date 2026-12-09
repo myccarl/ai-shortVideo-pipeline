@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { WebFinalVideo } from "@/types/web";
 
@@ -22,6 +22,33 @@ watch(
 );
 
 const scores = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+const METRIC_LABELS: Record<string, string> = {
+  duration_sec: "成片时长 (s)",
+  voiceover_sec: "配音时长 (s)",
+  av_drift_sec: "音画漂移 (s)",
+  loudness_lufs: "整体响度 (LUFS)",
+  true_peak_db: "真峰值 (dBTP)",
+  caption_count: "字幕条数",
+  file_size_mb: "文件体积 (MB)",
+  total_clips: "总片段数",
+  succeeded_clips: "成功片段数",
+  content_quality_score: "内容评分",
+  vl_critic_score: "视觉评审分",
+  transition_type: "转场效果",
+  bgm_mood: "配乐情绪",
+};
+
+const qualityReport = computed(() => props.finalVideo.quality_report ?? null);
+
+const metricEntries = computed(() => {
+  const m = qualityReport.value?.metrics ?? {};
+  return Object.entries(m).map(([key, val]) => ({
+    key,
+    label: METRIC_LABELS[key] ?? key,
+    value: typeof val === "object" ? JSON.stringify(val) : String(val),
+  }));
+});
 </script>
 
 <template>
@@ -52,7 +79,7 @@ const scores = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
       </div>
     </div>
 
-    <!-- Metadata + cover + 1-10 rating -->
+    <!-- Metadata + quality report + cover + 1-10 rating -->
     <div class="xl:col-span-6 space-y-4">
       <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
         <div class="flex items-start justify-between gap-3">
@@ -87,6 +114,54 @@ const scores = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
             alt="成片封面"
             class="max-h-56 rounded-lg border border-slate-700 object-cover"
           />
+        </div>
+      </div>
+
+      <!-- Quality report card -->
+      <div
+        v-if="qualityReport"
+        data-testid="quality-report-card"
+        class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-100">质量报告</h3>
+          <span
+            v-if="qualityReport.warnings.length === 0"
+            class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs"
+          >
+            无降级项
+          </span>
+          <span
+            v-else
+            class="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs"
+          >
+            {{ qualityReport.warnings.length }} 项降级告警
+          </span>
+        </div>
+
+        <div v-if="metricEntries.length" class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div
+            v-for="item in metricEntries"
+            :key="item.key"
+            class="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2"
+          >
+            <div class="text-[11px] text-slate-400 truncate">{{ item.label }}</div>
+            <div class="text-sm font-mono font-semibold text-slate-100 mt-0.5 truncate">{{ item.value }}</div>
+          </div>
+        </div>
+
+        <div v-if="qualityReport.warnings.length" class="space-y-1.5">
+          <div class="text-xs text-amber-300 font-medium">降级明细</div>
+          <div
+            v-for="(w, idx) in qualityReport.warnings"
+            :key="`${w.code}-${idx}`"
+            class="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs text-amber-200 flex items-start gap-2"
+          >
+            <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 shrink-0">
+              {{ w.code }}
+            </span>
+            <span class="leading-relaxed">{{ w.message }}</span>
+          </div>
         </div>
       </div>
 

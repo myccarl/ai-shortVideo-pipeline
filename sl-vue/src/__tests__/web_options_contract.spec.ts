@@ -59,9 +59,8 @@ describe("NewProjectView /options contract", () => {
       expect(opt.text().trim()).toBe(optionsFixture.skills[idx].label);
     }
 
-    // Default style is pre-selected with its description visible
-    expect((styleSelect.element as HTMLSelectElement).value).toBe(optionsFixture.styles[0].value);
-    expect(wrapper.text()).toContain(optionsFixture.styles[0].description);
+    // Default style stays empty ("默认风格") so backend default applies unless user picks one
+    expect((styleSelect.element as HTMLSelectElement).value).toBe("");
 
     // Select specific style, character, and skill -> descriptions appear and submit sends exact values
     await styleSelect.setValue("hot_news_commentary");

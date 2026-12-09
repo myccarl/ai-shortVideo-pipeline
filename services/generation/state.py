@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -370,10 +371,12 @@ class ConversationStateStore:
 
         async def _del() -> None:
             async with self._factory()() as db_sess:
-                row = await db_sess.get(ConversationStateORM, conversation_id)
-                if row is not None:
-                    await db_sess.delete(row)
-                    await db_sess.commit()
+                await db_sess.execute(
+                    sa_delete(ConversationStateORM).where(
+                        ConversationStateORM.conversation_id == conversation_id
+                    )
+                )
+                await db_sess.commit()
 
         try:
             await asyncio.wait_for(_del(), timeout=self._db_timeout_sec)
