@@ -70,3 +70,23 @@
 2. **多进程 / 多 Worker 部署下的 SSE 广播与并发闸门**：当前 `InProcessEventBroadcaster` 与 `asyncio.Semaphore(1)` 均为单进程实现（已预留 `EventBroadcaster` Protocol 抽象），后续多实例水平扩展时可替换为 Redis Pub/Sub 与分布式锁。
 3. **成片质量与后期管线优化（BGM / 字幕烧录 / xfade 转场 / 角色参考图）**：按任务书边界本轮未改动，留待第 1 轮专项优化。
 4. **旧测试集基线 13 条既有失败**（`test_image_to_video_tail.py` 等）：属于 `main` 基线遗留，与第 0 轮及第 W 轮改动无关。
+
+---
+
+## 六、返修记录（对照验收清单第 1–8 条）
+
+| 序号 | 提交 | 返修内容与验证 |
+| --- | --- | --- |
+| 1 | `9d8b753` | 对齐前端 [web.ts](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/types/web.ts) 与 [NewProjectView.vue](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/views/NewProjectView.vue) 到后端 `/options` 的 `{value, label, description}` 结构并在下拉框下方展示选项说明；核查其余 `/api/v1/web/*` 接口字段均一致；新增真实 JSON fixture [web_options_fixture.json](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/fixtures/web_options_fixture.json) 与前后端契约测试（`test_options_response_contract`、`web_options_contract.spec.ts`） |
+| 2 | `6653cd3` | 抽出公共 [time.ts](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/utils/time.ts)（`parseIsoDate` / `formatTime`），正确兼容带时区偏移（`+00:00` / `+08:00`）、带 `Z` 与无时区 ISO 字符串，统一接入 `MessageFeed.vue`、`ProjectListView.vue`、`SessionTimeline.vue` 并补齐单测 [time_utils.spec.ts](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/__tests__/time_utils.spec.ts) |
+| 3 | `d7f2a21` | 将 [WorkbenchView.vue](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/views/WorkbenchView.vue) 中的 `sseController` 改为 `shallowRef`，并将 `open` 状态文案统一为「已连接」；新增 [workbench_sse_status.spec.ts](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/__tests__/workbench_sse_status.spec.ts) 断言触发 `EventSource.onopen` 后界面立即显示「已连接」 |
+| 4 | `20aece1` | 新增后端片段状态枚举 [clip_status.py](file:///Users/Admin/Projects/ai-shortVideo-pipeline/services/generation/clip_status.py)，在 `orchestrator.py` 生成开始与生成待审时分别更新 `Clip` 与会话状态为 `in_progress` / `waiting_review`；前端 `CLIP_STATUS_LABELS`、`ClipReviewStage.vue`、`StatusBadge.vue`、`ReviewOpsPanel.vue` 统一映射为中文（待生成 / 生成中 / 待审核 / 需重审 / 已通过 / 已取消 / 失败），并新增前后端枚举 1:1 一致性测试 `test_clip_status_enum_matches_frontend` |
+| 5 | `6e63c36` | 统一旧画布 / 网格 / 详情视图及侧栏为暗色主题；`api/storyboard_api.py` 将本地缩略图/视频路径重写为 `/api/v1/web/assets/{asset_id}`（`ClipCard.vue` 增加视频首帧兜底防破图）；`persistence.py` 与 `storyboard_api.py` 补齐 `cost_breakdown.regen_total` 重生成费用；新增只读接口 `GET /api/v1/storyboards/{plan_id}/events` 并接入 `useEventsStore` 展示真实 `ClipReviewEvent` 审核轨迹 |
+| 6 | `2cb0be8` | 在 [web_notifier.py](file:///Users/Admin/Projects/ai-shortVideo-pipeline/services/generation/web_notifier.py) 的 `_sanitize_text_for_web`（覆盖 `send_text` / `send_long` / `send_file` caption）将飞书专用操作提示适配为网页版指引，保持 `orchestrator.py` 飞书文案与 `tests/test_generation_golden.py` 零改动，并在 `test_web_api.py` 断言网页响应中不含飞书专用提示词 |
+| 7 | `f193e75` | 为 [ReviewOpsPanel.vue](file:///Users/Admin/Projects/ai-shortVideo-pipeline/sl-vue/src/components/clip/ReviewOpsPanel.vue) 新增 `theme="dark"` 暗色变体（默认保留 `light` 兼容旧调用），在 `ClipReviewStage.vue` 与 `ClipDetailView.vue` 中启用并补齐单测 |
+| 8 | `ef051b4` | 加固 [web_api.py](file:///Users/Admin/Projects/ai-shortVideo-pipeline/api/web_api.py)：未配置 `WEB_ACCESS_TOKEN` 时仅放行本机回环地址（`127.0.0.1` / `::1`，同时校验 `X-Forwarded-For` 首跳），非回环请求一律返回 `401` 并给出明确中文提示；在 `sl-vue/.env.example`、`README.md`、`README.zh-CN.md` 中明确标注 `VITE_WEB_ACCESS_TOKEN` 仅限本机开发，生产环境应通过页面右上角「访问令牌」按钮存于浏览器本地 |
+
+### 返修后全量验证结果
+
+- **后端全量测试**：`APP_LOG_DIR=/tmp/myaivideos_logs .venv/bin/python -m pytest -q` — **844 passed, 13 failed（全部为基线既有失败，零新增回归）, 1 skipped**；`tests/test_generation_golden.py` 4/4 通过且零修改。
+- **前端校验与构建**：`cd sl-vue && npm run type-check && npm test && npm run build` — `vue-tsc --noEmit` 零错误，**8 个测试文件、29 条用例全通过**，`vite build` 正常产出 `dist/`。
