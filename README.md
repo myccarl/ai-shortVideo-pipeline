@@ -218,6 +218,17 @@ python scripts/smoke_real_e2e.py \
 
 Outputs the final MP4 along with `quality_report.json` and `quality_report.md` (metrics + any degradation warnings) in the same output folder.
 
+### Video model A/B comparison (`scripts/ab_providers.py`)
+
+> ⚠️ **WARNING — Real API Costs**: without `--fake` this calls several paid video models. `--max-cost` is required and the run is refused when the estimate exceeds it.
+
+Same storyboard, first frames, character references, voiceover and post-production; only the video model changes. Outputs one video per model, `ab_report.md`, and a blind-rating page `ab_compare.html`.
+
+```bash
+python scripts/ab_providers.py --fake --storyboard scripts/ab_storyboards/sample_3clips.json \
+  --providers kling,kling3,kling4_flash,atlascloud --max-cost 50
+```
+
 ### After Python code changes
 
 ```bash

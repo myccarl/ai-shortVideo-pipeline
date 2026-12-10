@@ -104,6 +104,27 @@ describe("NewProjectView /options contract", () => {
       style_name: "hot_news_commentary",
       character: "su_wan",
       skill: "douyin_viral",
+      video_provider: null,
     });
+  });
+
+  it("lists video models from /options with capability chips and sends the chosen one", async () => {
+    const wrapper = mount(NewProjectView);
+    await flushPromises();
+    const select = wrapper.find('[data-testid="provider-select"]');
+    expect(select.exists()).toBe(true);
+    const labels = select.findAll("option").map((o) => o.text());
+    expect(labels.some((t) => t.includes("可灵 4.0 Flash"))).toBe(true);
+    await select.setValue("kling4_flash");
+    const caps = wrapper.find('[data-testid="provider-caps"]').text();
+    expect(caps).toContain("3–20s");
+    expect(caps).toContain("角色参考图 ≤ 9 张");
+    expect(caps).toContain("未配置密钥");
+    await wrapper.find("textarea").setValue("模型选择测试");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(webApi.createProject).toHaveBeenCalledWith(
+      expect.objectContaining({ theme: "模型选择测试", video_provider: "kling4_flash" }),
+    );
   });
 });

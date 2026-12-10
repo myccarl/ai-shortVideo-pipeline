@@ -1,7 +1,11 @@
 import axios from "axios";
 import client from "./client";
 import type {
+  CharacterAssetItem,
+  CharacterLibraryResponse,
+  CostEstimateResponse,
   CreateProjectPayload,
+  TurnaroundResponse,
   ReviewClipPayload,
   ScoreResponse,
   UpdateShotPayload,
@@ -180,6 +184,80 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
   const resp = await client.post<ScoreResponse>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/score`,
     { score },
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+// ── Round 2 ──
+
+export async function fetchProjectEstimate(projectId: string): Promise<CostEstimateResponse> {
+  const resp = await client.get<CostEstimateResponse>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/estimate`,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function fetchCharacterLibrary(): Promise<CharacterLibraryResponse> {
+  const resp = await client.get<CharacterLibraryResponse>("/api/v1/web/characters", {
+    headers: authHeaders(),
+  });
+  return resp.data;
+}
+
+export async function uploadCharacterAsset(
+  key: string,
+  view: string,
+  file: File,
+): Promise<CharacterAssetItem> {
+  const dataUrl: string = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
+    reader.readAsDataURL(file);
+  });
+  const resp = await client.post<CharacterAssetItem>(
+    `/api/v1/web/characters/${encodeURIComponent(key)}/assets`,
+    { view, filename: file.name, data_base64: dataUrl },
+    { headers: authHeaders(), timeout: 60_000 },
+  );
+  return resp.data;
+}
+
+export async function patchCharacterAsset(
+  assetId: string,
+  patch: { enabled?: boolean; view?: string },
+): Promise<CharacterAssetItem> {
+  const resp = await client.patch<CharacterAssetItem>(
+    `/api/v1/web/character-assets/${encodeURIComponent(assetId)}`,
+    patch,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function requestTurnaround(
+  key: string,
+  views: string[],
+  confirm: boolean,
+): Promise<TurnaroundResponse> {
+  const resp = await client.post<TurnaroundResponse>(
+    `/api/v1/web/characters/${encodeURIComponent(key)}/turnaround`,
+    { views, confirm },
+    { headers: authHeaders(), timeout: 300_000 },
+  );
+  return resp.data;
+}
+
+export async function adoptTurnaroundCandidate(
+  key: string,
+  candidate: string,
+  view: string,
+): Promise<CharacterAssetItem> {
+  const resp = await client.post<CharacterAssetItem>(
+    `/api/v1/web/characters/${encodeURIComponent(key)}/candidates/adopt`,
+    { candidate, view },
     { headers: authHeaders() },
   );
   return resp.data;

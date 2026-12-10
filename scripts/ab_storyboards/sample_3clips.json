@@ -1,0 +1,32 @@
+{
+  "title": "深夜加班后的三个坏习惯",
+  "style": "hot_news_commentary",
+  "character": "su_wan",
+  "aspect_ratio": "9:16",
+  "clips": [
+    {
+      "clip_no": 1,
+      "duration_sec": 5,
+      "scene_summary": "深夜办公室，女主角揉着眼睛盯着电脑屏幕",
+      "image_prompt": "late night office, a young woman rubbing her eyes in front of a glowing monitor, cool blue light, cinematic, shallow depth of field",
+      "kling_prompt": "the woman slowly rubs her eyes and leans back, monitor light flickers, slow push-in",
+      "narration_segment": "加班到深夜，你是不是也习惯这样硬撑？"
+    },
+    {
+      "clip_no": 2,
+      "duration_sec": 7,
+      "scene_summary": "便利店门口，女主角拿着奶茶和炸鸡",
+      "image_prompt": "convenience store entrance at night, the same young woman holding bubble tea and fried chicken, neon reflections on wet pavement",
+      "kling_prompt": "she takes a sip of bubble tea while walking out, neon reflections ripple, handheld follow shot",
+      "narration_segment": "第一个坏习惯：用高糖夜宵奖励自己，第二天反而更累。"
+    },
+    {
+      "clip_no": 3,
+      "duration_sec": 6,
+      "scene_summary": "卧室床上，女主角刷手机，屏幕光照在脸上",
+      "image_prompt": "dark bedroom, the same young woman lying in bed scrolling her phone, screen light on her face, warm lamp off",
+      "kling_prompt": "she keeps scrolling, then puts the phone down and closes her eyes, gentle slow zoom out",
+      "narration_segment": "第二个坏习惯：睡前刷手机，越刷越清醒。"
+    }
+  ]
+}

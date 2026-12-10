@@ -1,12 +1,43 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { computed, reactive, watch } from "vue";
+import { shotNarrationLimit } from "@/types/web";
 import type { UpdateShotPayload, WebShot } from "@/types/web";
 
-const props = defineProps<{
-  shots: WebShot[];
-  submitting: boolean;
-  canStartGeneration: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    shots: WebShot[];
+    submitting: boolean;
+    canStartGeneration: boolean;
+    /** Round 2：当前视频模型允许的时长（秒） */
+    durations?: number[];
+    charsPerSec?: number;
+    providerLabel?: string;
+    estimatedTotal?: number | null;
+    budget?: number;
+    overBudget?: boolean;
+    priceVerified?: boolean;
+  }>(),
+  {
+    durations: () => [5, 10],
+    charsPerSec: 8.2,
+    providerLabel: "",
+    estimatedTotal: null,
+    budget: 0,
+    overBudget: false,
+    priceVerified: true,
+  },
+);
+
+const legacyToggle = computed(() => {
+  const d = [...props.durations].sort((a, b) => a - b);
+  return d.length === 2 && d[0] === 5 && d[1] === 10;
+});
+
+function snapDuration(sec: number): number {
+  const allowed = props.durations.length ? props.durations : [5, 10];
+  if (allowed.includes(sec)) return sec;
+  return allowed.reduce((best, d) => (Math.abs(d - sec) < Math.abs(best - sec) ? d : best), allowed[0]);
+}
 
 const emit = defineEmits<{
   (event: "save-shot", index: number, payload: UpdateShotPayload): void;
@@ -26,7 +57,7 @@ function syncDrafts(shots: WebShot[]): void {
     drafts[s.index] = {
       narration: s.narration_segment || "",
       visual_prompt: s.kling_prompt || s.image_prompt || s.scene_summary || "",
-      duration_sec: s.duration_sec === 10 ? 10 : 5,
+      duration_sec: snapDuration(s.duration_sec),
     };
   }
 }
@@ -34,7 +65,7 @@ function syncDrafts(shots: WebShot[]): void {
 watch(() => props.shots, syncDrafts, { immediate: true, deep: true });
 
 function charLimitFor(durationSec: number): number {
-  return durationSec === 10 ? 82 : 40;
+  return shotNarrationLimit(durationSec, props.charsPerSec);
 }
 
 function charCount(text: string): number {
@@ -54,7 +85,7 @@ function isDirty(shot: WebShot): boolean {
   return (
     d.narration !== (shot.narration_segment || "") ||
     d.visual_prompt !== origVisual ||
-    d.duration_sec !== (shot.duration_sec === 10 ? 10 : 5)
+    d.duration_sec !== snapDuration(shot.duration_sec)
   );
 }
 
@@ -79,12 +110,27 @@ function anyOverLimit(): boolean {
       <div>
         <h2 class="text-base font-semibold text-slate-100">分镜编辑（共 {{ shots.length }} 段）</h2>
         <p class="text-xs text-slate-400 mt-0.5">
-          可逐段调整口播台词、画面提示词与时长（5 秒 ≤ 40 字，10 秒 ≤ 82 字），保存后开始逐段生成。
+          <template v-if="legacyToggle">
+            可逐段调整口播台词、画面提示词与时长（5 秒 ≤ 40 字，10 秒 ≤ 82 字），保存后开始逐段生成。
+          </template>
+          <template v-else>
+            {{ providerLabel ? `当前模型：${providerLabel}，` : "" }}镜头时长可选
+            {{ Math.min(...durations) }}–{{ Math.max(...durations) }} 秒，口播字数上限约每秒
+            {{ charsPerSec }} 字，保存后开始逐段生成。
+          </template>
+        </p>
+        <p v-if="estimatedTotal !== null" data-testid="estimate-banner" class="text-xs mt-1.5">
+          <span class="text-slate-300">预估总费用 ¥{{ estimatedTotal.toFixed(2) }}</span>
+          <span v-if="budget > 0" class="text-slate-400"> / 预算 ¥{{ budget.toFixed(2) }}</span>
+          <span v-if="!priceVerified" class="text-amber-400">（单价为估算，以账单为准）</span>
+          <span v-if="overBudget" class="block text-rose-400 font-medium">
+            预估已超出项目预算，无法开始生成：请减少镜头、缩短时长或换更便宜的模型。
+          </span>
         </p>
       </div>
       <button
         v-if="canStartGeneration"
-        :disabled="submitting || anyOverLimit()"
+        :disabled="submitting || anyOverLimit() || overBudget"
         class="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-sm font-medium transition-colors shadow-lg shadow-indigo-950/50"
         @click="emit('start-generation')"
       >
@@ -114,7 +160,16 @@ function anyOverLimit(): boolean {
 
           <div class="flex items-center gap-2">
             <span class="text-xs text-slate-400">时长：</span>
-            <div class="inline-flex rounded-lg border border-slate-700 overflow-hidden text-xs">
+            <select
+              v-if="!legacyToggle && drafts[shot.index]"
+              v-model.number="drafts[shot.index].duration_sec"
+              :disabled="!shot.editable"
+              data-testid="duration-select"
+              class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+            >
+              <option v-for="d in durations" :key="d" :value="d">{{ d }} 秒</option>
+            </select>
+            <div v-else class="inline-flex rounded-lg border border-slate-700 overflow-hidden text-xs">
               <button
                 type="button"
                 :disabled="!shot.editable"
@@ -178,7 +233,7 @@ function anyOverLimit(): boolean {
             <p v-if="isOverLimit(shot.index)" class="text-xs text-rose-400 mt-1">
               超出 {{ drafts[shot.index].duration_sec }} 秒镜头口播字数上限（{{
                 charLimitFor(drafts[shot.index].duration_sec)
-              }} 字），请精简或切换为 10 秒。
+              }} 字），请精简{{ legacyToggle ? "或切换为 10 秒" : "或加长镜头时长" }}。
             </p>
           </div>
 

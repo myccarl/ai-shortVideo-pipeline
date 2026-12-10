@@ -37,17 +37,69 @@ const METRIC_LABELS: Record<string, string> = {
   vl_critic_score: "视觉评审分",
   transition_type: "转场效果",
   bgm_mood: "配乐情绪",
+  caption_source: "字幕时间来源",
+  video_duration_after_transitions_sec: "转场后视频时长 (s)",
+  native_ambience: "原生环境声",
+  estimated_cost_cny: "预估费用 (¥)",
 };
+
+const VALUE_LABELS: Record<string, string> = {
+  tts_timestamps: "配音逐字时间戳",
+  whisper: "语音识别对齐",
+  char_weighted: "按字数估算",
+};
+
+// 结构化指标单独成表，不放进数字卡片
+const STRUCTURED_METRICS = new Set(["clip_providers", "first_frame_candidates", "clip_consistency_scores"]);
+
+interface ClipProviderRow {
+  clip: string;
+  provider: string;
+  model: string;
+  duration_sec: number;
+  ref_images: number;
+  native_audio: boolean;
+  cost_cny: number;
+  candidates: string;
+  consistency: string;
+}
+
+const clipRows = computed<ClipProviderRow[]>(() => {
+  const m = (qualityReport.value?.metrics ?? {}) as Record<string, unknown>;
+  const providers = (m.clip_providers ?? {}) as Record<string, Record<string, unknown>>;
+  const cands = (m.first_frame_candidates ?? {}) as Record<string, { score: number | null; picked: boolean }[]>;
+  const consistency = (m.clip_consistency_scores ?? {}) as Record<string, number>;
+  return Object.keys(providers)
+    .sort((a, b) => Number(a.split("_")[1]) - Number(b.split("_")[1]))
+    .map((key) => {
+      const p = providers[key] ?? {};
+      const list = cands[key] ?? [];
+      const picked = list.find((c) => c.picked);
+      return {
+        clip: key.replace("clip_", "#"),
+        provider: String(p.provider ?? ""),
+        model: String(p.model ?? ""),
+        duration_sec: Number(p.duration_sec ?? 0),
+        ref_images: Number(p.ref_images ?? 0),
+        native_audio: Boolean(p.native_audio),
+        cost_cny: Number(p.cost_cny ?? 0),
+        candidates: list.length ? `${list.length} 选 1（${picked?.score ?? "-"}）` : "—",
+        consistency: consistency[key] != null ? String(consistency[key]) : "—",
+      };
+    });
+});
 
 const qualityReport = computed(() => props.finalVideo.quality_report ?? null);
 
 const metricEntries = computed(() => {
   const m = qualityReport.value?.metrics ?? {};
-  return Object.entries(m).map(([key, val]) => ({
-    key,
-    label: METRIC_LABELS[key] ?? key,
-    value: typeof val === "object" ? JSON.stringify(val) : String(val),
-  }));
+  return Object.entries(m)
+    .filter(([key]) => !STRUCTURED_METRICS.has(key))
+    .map(([key, val]) => ({
+      key,
+      label: METRIC_LABELS[key] ?? key,
+      value: typeof val === "object" ? JSON.stringify(val) : VALUE_LABELS[String(val)] ?? String(val),
+    }));
 });
 </script>
 
@@ -147,6 +199,36 @@ const metricEntries = computed(() => {
           >
             <div class="text-[11px] text-slate-400 truncate">{{ item.label }}</div>
             <div class="text-sm font-mono font-semibold text-slate-100 mt-0.5 truncate">{{ item.value }}</div>
+          </div>
+        </div>
+
+        <div v-if="clipRows.length" class="space-y-1.5" data-testid="clip-provider-table">
+          <div class="text-xs text-slate-300 font-medium">逐段生成明细</div>
+          <div class="overflow-x-auto rounded-lg border border-slate-800">
+            <table class="w-full text-[11px] text-slate-300">
+              <thead class="bg-slate-950/80 text-slate-400">
+                <tr>
+                  <th class="px-2 py-1.5 text-left font-medium">镜头</th>
+                  <th class="px-2 py-1.5 text-left font-medium">模型</th>
+                  <th class="px-2 py-1.5 text-right font-medium">时长</th>
+                  <th class="px-2 py-1.5 text-right font-medium">参考图</th>
+                  <th class="px-2 py-1.5 text-left font-medium">首帧候选</th>
+                  <th class="px-2 py-1.5 text-center font-medium">原生音频</th>
+                  <th class="px-2 py-1.5 text-right font-medium">费用</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in clipRows" :key="row.clip" class="border-t border-slate-800">
+                  <td class="px-2 py-1.5 font-mono">{{ row.clip }}</td>
+                  <td class="px-2 py-1.5" :title="row.model">{{ row.provider }}</td>
+                  <td class="px-2 py-1.5 text-right font-mono">{{ row.duration_sec }}s</td>
+                  <td class="px-2 py-1.5 text-right font-mono">{{ row.ref_images }}</td>
+                  <td class="px-2 py-1.5">{{ row.candidates }}</td>
+                  <td class="px-2 py-1.5 text-center">{{ row.native_audio ? "有" : "—" }}</td>
+                  <td class="px-2 py-1.5 text-right font-mono">¥{{ row.cost_cny.toFixed(2) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 

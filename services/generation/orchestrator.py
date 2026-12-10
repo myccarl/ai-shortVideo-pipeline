@@ -31,6 +31,8 @@ import layers.L2_creative.character_manager as char_mgr
 import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
+import services.generation.cost as gen_cost
+from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
 import layers.L4_audio.cost_estimator as cost_mod
@@ -49,7 +51,7 @@ from layers.L2_creative.creative_skills import get_creative_skill
 from layers.L2_creative.prompt_director.anchors import StoryAnchors
 from layers.L2_creative.rating_service import ScoreOutcome
 from layers.L2_creative.review_command import ReviewCommand, parse_review_command
-from layers.L2_creative.schemas import get_narration_char_limit
+from layers.L2_creative.schemas import get_shot_narration_char_limit
 from layers.L2_creative.style_engine import StyleTemplate, get_template
 from layers.L3_visual.prompt_safety import sanitize_visual_prompt
 from layers.L5_postprod.av_sync import AVDriftTooLargeError, AvSyncReport
@@ -919,6 +921,34 @@ class GenerationOrchestrator:
 
     # ── Stage 2: Confirm plan, prepare editable storyboard, and start generation ─
 
+    @staticmethod
+    def _resolve_video_provider(session: dict[str, Any]) -> str:
+        """Project-level video model (Round 2); falls back to settings.visual_video_provider."""
+        default = video_registry.default_provider_name()
+        name = str((session or {}).get("video_provider") or "").strip().lower() or default
+        try:
+            video_registry.get_capabilities(name)
+        except KeyError:
+            log.warning("[端到端] 未知视频模型 %s，改用默认 %s", name, default)
+            return default
+        return name
+
+    @staticmethod
+    async def _character_ref_images(character: Any, video_provider: str) -> list[str]:
+        """Pick multi-angle reference images for providers that accept them (Round 2 Step 4)."""
+        if not character:
+            return []
+        max_n = video_registry.get_capabilities(video_provider).max_ref_images
+        if max_n <= 0:
+            return []
+        from services.characters import assets as char_assets
+
+        try:
+            return await char_assets.select_ref_images(character, max_n)
+        except Exception as exc:  # noqa: BLE001 - reference images are best-effort
+            log.warning("[端到端] 读取角色参考图失败，只用首帧：%s", exc)
+            return []
+
     async def prepare_storyboard(
         self,
         conversation_id: str,
@@ -1148,9 +1178,13 @@ class GenerationOrchestrator:
             ]
 
         cfg = settings_mod.get_settings()
+        video_provider = self._resolve_video_provider(session)
+        provider_caps = video_registry.get_capabilities(video_provider)
         if not cfg.use_legacy_av_pipeline:
             try:
-                clip_plans = visual_planner_mod.plan_clip_durations(enriched_clips)
+                clip_plans = visual_planner_mod.plan_clip_durations(
+                    enriched_clips, allowed_durations=provider_caps.durations
+                )
                 for idx, plan_item in enumerate(clip_plans):
                     if idx < len(enriched_clips):
                         enriched_clips[idx]["duration_sec"] = plan_item.target_video_sec
@@ -1166,6 +1200,10 @@ class GenerationOrchestrator:
                 log.warning("[端到端] P3 时长规划失败，走旧路径: %s", exc)
         else:
             log.info("[端到端] use_legacy_av_pipeline=True，跳过 P3 时长规划")
+        for clip in enriched_clips:
+            allowed = video_registry.clamp_duration(video_provider, clip.get("duration_sec", 5))
+            if int(clip.get("duration_sec") or 0) != allowed:
+                clip["duration_sec"] = allowed
 
         anchors = StoryAnchors()
         try:
@@ -1233,6 +1271,7 @@ class GenerationOrchestrator:
 
         total_clips = len(enriched_clips)
         voice_key = character.key if character else chains.get_voice_for_style(style_name)
+        ref_image_paths = await self._character_ref_images(character, video_provider)
         review_state = {
             "choice_idx": choice_idx,
             "generation_session_id": gs_id,
@@ -1260,6 +1299,10 @@ class GenerationOrchestrator:
             "anchors": anchors.model_dump(mode="json"),
             "voice_key": voice_key,
             "character_ref_path": character_ref_path,
+            "ref_image_paths": ref_image_paths,
+            "character_key": character.key if character else None,
+            "video_provider": video_provider,
+            "cost_estimate": gen_cost.estimate_plan_cost(enriched_clips, video_provider).to_dict(),
             "prev_tail_frame": None,
             "quality_report": prepare_qr.to_dict(),
         }
@@ -1306,15 +1349,22 @@ class GenerationOrchestrator:
             raise ValueError(f"第 {index + 1} 镜已开始生成或已锁定，无法直接修改分镜")
 
         target_duration = int(duration_sec) if duration_sec is not None else int(clip.get("duration_sec", 5))
-        if duration_sec is not None and target_duration not in (5, 10):
-            raise ValueError("镜头时长仅支持 5 秒或 10 秒")
+        video_provider = review.get("video_provider") or video_registry.default_provider_name()
+        allowed_durations = video_registry.get_capabilities(video_provider).durations
+        if duration_sec is not None and target_duration not in allowed_durations:
+            lo, hi = min(allowed_durations), max(allowed_durations)
+            if tuple(sorted(allowed_durations)) == (5, 10):
+                raise ValueError("镜头时长仅支持 5 秒或 10 秒")
+            raise ValueError(f"当前视频模型的镜头时长范围是 {lo}–{hi} 秒")
 
         target_narration = (
             narration.strip()
             if narration is not None
             else str(clip.get("narration_segment") or "").strip()
         )
-        char_limit = get_narration_char_limit(float(target_duration))
+        char_limit = get_shot_narration_char_limit(
+            float(target_duration), settings_mod.get_settings().narration_chars_per_sec
+        )
         if len(target_narration) > char_limit:
             raise ValueError(
                 f"旁白字数（{len(target_narration)} 字）超过 {target_duration}s 片段上限 {char_limit} 字，请精简后再保存"
@@ -1351,6 +1401,7 @@ class GenerationOrchestrator:
             review["narration_text"],
             total_duration,
         )
+        review["cost_estimate"] = gen_cost.estimate_plan_cost(enriched_clips, video_provider).to_dict()
 
         await self.state_store.save(conversation_id, **{review_key: review})
         await self.persistence.update_clip_state(
@@ -1377,6 +1428,18 @@ class GenerationOrchestrator:
             raise ValueError("没有待生成的分镜，请先选择方案")
 
         total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
+        estimate = gen_cost.estimate_plan_cost(
+            review.get("enriched_clips") or [], review.get("video_provider")
+        )
+        review["cost_estimate"] = estimate.to_dict()
+        try:
+            gen_cost.check_budget(estimate.total)
+        except gen_cost.BudgetExceeded as exc:
+            await self.notifier.send_text(
+                conversation_id,
+                f"⛔ {exc}，已停止生成。请减少镜头、缩短时长、换更便宜的模型，或调高 PROJECT_BUDGET_CNY。",
+            )
+            raise
         await self.notifier.send_text(
             conversation_id, f"开始生成视频（{total_clips} 段，预计 3-10 分钟）..."
         )
@@ -1429,6 +1492,32 @@ class GenerationOrchestrator:
             clip["first_frame_source"] = ff_source
             clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
+            # Round 2：项目选了非默认模型 / 有多参考图时才传新参数（默认路径的调用参数保持不变）
+            video_provider = review.get("video_provider") or video_registry.default_provider_name()
+            extra_clip_kwargs: dict[str, Any] = {}
+            if video_provider != video_registry.default_provider_name():
+                extra_clip_kwargs["provider"] = video_provider
+            if review.get("ref_image_paths"):
+                extra_clip_kwargs["ref_image_paths"] = list(review["ref_image_paths"])
+            spent_so_far = float(review.get("spent_cny") or 0.0)
+            clip_estimate = gen_cost.estimate_clip_cost(
+                video_provider,
+                clip["duration_sec"],
+                narration_chars=len(str(clip.get("narration_segment") or "")),
+                fresh_first_frame=ff_source == "fresh",
+            ).total
+            try:
+                gen_cost.check_budget(clip_estimate, spent=spent_so_far)
+            except gen_cost.BudgetExceeded as exc:
+                clip["status"] = ClipStatus.PENDING.value
+                review.update(current_index=max(0, idx - 1), clip_paths=clip_paths)
+                await self.state_store.save(conversation_id, pending_visual_clip_review=review)
+                await self.notifier.send_text(
+                    conversation_id,
+                    f"⛔ 已花费 ¥{spent_so_far:.2f}，生成第 {idx + 1} 段（约 ¥{clip_estimate:.2f}）会超过项目预算 "
+                    f"¥{exc.budget:.2f}，已暂停。调高 PROJECT_BUDGET_CNY 后回复「1.继续」接着生成。",
+                )
+                return
             started_at = time.monotonic()
             video_result = await i2v_mod.generate_clip(
                 image_prompt=clip["image_prompt"],
@@ -1444,9 +1533,34 @@ class GenerationOrchestrator:
                 or (review.get("plan") or {}).get("plan_id")
                 or review.get("generation_session_id"),
                 clip_no=clip.get("clip_no"),
+                **extra_clip_kwargs,
             )
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             qr = QualityReport.from_dict(review.get("quality_report"))
+            for code, message in list(getattr(video_result, "provider_warnings", None) or []):
+                qr.warn(code, f"第 {clip['clip_no']} 段：{message}", {"clip_no": clip["clip_no"]})
+            used_provider = getattr(video_result, "provider", "") or video_provider
+            if used_provider:
+                clip_meta = dict(qr.metrics.get("clip_providers") or {})
+                clip_meta[f"clip_{clip['clip_no']}"] = {
+                    "provider": used_provider,
+                    "model": getattr(video_result, "model", ""),
+                    "duration_sec": getattr(video_result, "duration_sec", clip["duration_sec"]),
+                    "ref_images": int(getattr(video_result, "ref_images_used", 0) or 0),
+                    "native_audio": bool(getattr(video_result, "has_audio", False)),
+                    "cost_cny": round(float(getattr(video_result, "cost_cny", 0) or 0), 2),
+                }
+                qr.metric("clip_providers", clip_meta)
+            video_cands = list(getattr(video_result, "video_candidates", None) or [])
+            if video_cands:
+                vmeta = dict(qr.metrics.get("video_candidates") or {})
+                vmeta[f"clip_{clip['clip_no']}"] = video_cands
+                qr.metric("video_candidates", vmeta)
+            candidates = list(getattr(video_result, "first_frame_candidates", None) or [])
+            if candidates:
+                cand_meta = dict(qr.metrics.get("first_frame_candidates") or {})
+                cand_meta[f"clip_{clip['clip_no']}"] = candidates
+                qr.metric("first_frame_candidates", cand_meta)
             if getattr(video_result, "clip_score", None) is not None:
                 scores = dict(qr.metrics.get("clip_consistency_scores") or {})
                 scores[f"clip_{clip['clip_no']}"] = round(float(video_result.clip_score), 3)
@@ -1472,13 +1586,33 @@ class GenerationOrchestrator:
             narration_chars = len(clip_narration)
             est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
             extra_attempts = int(getattr(video_result, "extra_attempts", 0) or 0)
-            unit_cost = cost_mod.estimate_clip_cost(
-                model="kling-v2-5-turbo",
-                duration_sec=clip["duration_sec"],
-                quality=clip.get("quality", "standard"),
-                narration_char_count=narration_chars,
-            )
+            if used_provider == gen_cost.LEGACY_PROVIDER:
+                unit_cost = cost_mod.estimate_clip_cost(
+                    model="kling-v2-5-turbo",
+                    duration_sec=clip["duration_sec"],
+                    quality=clip.get("quality", "standard"),
+                    narration_char_count=narration_chars,
+                )
+            else:
+                unit_cost = gen_cost.estimate_clip_cost(
+                    used_provider,
+                    clip["duration_sec"],
+                    narration_chars=narration_chars,
+                    fresh_first_frame=ff_source == "fresh",
+                ).total
             clip_cost = round(unit_cost * (1 + extra_attempts), 4) if extra_attempts else unit_cost
+            # 预算累计统一按官方单价估算（飞书消息里默认模型的费用数字仍用旧估算，保持不变）
+            budget_unit = (
+                gen_cost.estimate_clip_cost(
+                    used_provider,
+                    clip["duration_sec"],
+                    narration_chars=narration_chars,
+                    fresh_first_frame=ff_source == "fresh",
+                ).total
+                if used_provider == gen_cost.LEGACY_PROVIDER
+                else unit_cost
+            )
+            review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
@@ -1515,11 +1649,14 @@ class GenerationOrchestrator:
             await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             locked_count = sum(1 for c in enriched_clips if c.get("status") == "locked")
             pending_count = total_clips - locked_count
-            cumulative_cost = cost_mod.estimate_clips_total_cost(
-                enriched_clips[: idx + 1],
-                model="kling-v2-5-turbo",
-                quality=clip.get("quality", "standard"),
-            )
+            if used_provider == gen_cost.LEGACY_PROVIDER:
+                cumulative_cost = cost_mod.estimate_clips_total_cost(
+                    enriched_clips[: idx + 1],
+                    model="kling-v2-5-turbo",
+                    quality=clip.get("quality", "standard"),
+                )
+            else:
+                cumulative_cost = float(review["spent_cny"])
             caption = (
                 f"片段 {idx + 1}/{total_clips} 已生成（🔒 锁定 {locked_count} / ⏳ 待审 {pending_count}）\n"
                 f"━━━━━━━━━━━━━━\n"
@@ -1883,9 +2020,22 @@ class GenerationOrchestrator:
             quality_report.metric("bgm_mood", bgm_name)
 
         mixed_path = final_path
+        keep_ambience = bool(getattr(settings_mod.get_settings(), "keep_native_ambience", False))
+        native_audio_clips = [
+            k for k, v in (quality_report.metrics.get("clip_providers") or {}).items()
+            if isinstance(v, dict) and v.get("native_audio")
+        ]
+        if keep_ambience and native_audio_clips:
+            quality_report.metric("native_ambience", f"保留 {len(native_audio_clips)} 段模型原生环境声")
         if voiceover_path or bgm_path or sfx_items:
             try:
                 mixed_out = os.path.join(output_dir, "mixed.mp4")
+                mix_extra: dict[str, Any] = {}
+                if keep_ambience and native_audio_clips:
+                    mix_extra = {
+                        "keep_original_audio": True,
+                        "original_volume": float(settings_mod.get_settings().native_ambience_volume),
+                    }
                 await mixer_mod.mix_simple(
                     video_path=final_path,
                     output_path=mixed_out,
@@ -1893,6 +2043,7 @@ class GenerationOrchestrator:
                     bgm_path=bgm_path,
                     bgm_volume=bgm_volume,
                     sfx_items=sfx_items,
+                    **mix_extra,
                 )
                 mixed_path = mixed_out
             except Exception as exc:

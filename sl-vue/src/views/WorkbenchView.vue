@@ -41,6 +41,7 @@ async function initProject(projectId: string): Promise<void> {
 }
 
 onMounted(() => {
+  void store.loadOptions();
   void initProject(props.id);
 });
 
@@ -317,6 +318,13 @@ async function handleSubmitScore(score: number): Promise<void> {
           :shots="project.shots"
           :submitting="store.submitting"
           :can-start-generation="true"
+          :durations="project.video?.durations || [5, 10]"
+          :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
+          :provider-label="project.video?.label || ''"
+          :estimated-total="project.cost?.estimated_total_cny ?? null"
+          :budget="project.cost?.budget_cny || 0"
+          :over-budget="!!project.cost?.over_budget"
+          :price-verified="project.cost?.price_verified !== false"
           @save-shot="handleSaveShot"
           @start-generation="handleStartGeneration"
         />

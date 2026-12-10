@@ -27,12 +27,39 @@ class Settings(BaseSettings):
     kling_video_model: str = "kling-v2-5-turbo"
     kling_cost_5s: float = 1.20
     kling_cost_10s: float = 2.40
-    # Phase P P11: Kling 3.0 native audio PoC. Default keeps the stitched i2v path.
-    visual_generation_mode: str = "stitched_i2v"  # "stitched_i2v" | "kling3_native_audio"
-    kling3_base_url: str = ""    # Empty means reuse kling_base_url.
-    kling3_access_key: str = ""  # Empty means reuse kling_access_key.
-    kling3_secret_key: str = ""  # Empty means reuse kling_secret_key.
-    kling3_model: str = "kling-v3.0"
+    # ── Round 2：可灵新版 API（Kling 3.0 / 4.0 Flash），2026-12-10 按官方文档核实 ──
+    # 新版接口只支持 API Key（Bearer）鉴权；旧 AK/SK 仅适用于旧版 /v1/videos/image2video。
+    kling_api_key: str = ""
+    # 官方文档域名为 https://api-singapore.klingai.com（适用于境外服务器）；国内域名未在文档中核实。
+    kling_api_base_url: str = "https://api-singapore.klingai.com"
+    kling30_resolution: str = "720p"        # 720p | 1080p | 4k
+    kling30_native_audio: bool = False      # True → settings.audio="native"（单价更高）
+
+    # ── Round 2：视频模型能力层 ──
+    video_provider_fallback: str = ""       # 主模型失败后依次尝试，如 "kling,atlascloud"
+    usd_cny_rate: float = 7.2               # 美元计价模型换算人民币
+    # 单价（美元/秒，720p）。kling30/kling40_flash 为官方定价页核实值；其余为估算，需按账单校准。
+    kling25_usd_per_sec: float = 0.042
+    kling30_usd_per_sec: float = 0.084
+    kling30_audio_usd_per_sec: float = 0.126
+    kling40_flash_usd_per_sec: float = 0.094
+    atlascloud_usd_per_sec: float = 0.081   # 官方页面数字互相矛盾（$0.022～$0.1），未核实
+    muapi_cny_per_sec: float = 0.6          # 未核实
+    uberllm_cny_per_sec: float = 0.6        # 未核实
+    image_cost_cny: float = 0.2             # 单张文生图估算（首帧候选、三视图）
+    tts_cost_cny_per_char: float = 0.0005
+    vl_critic_cost_cny: float = 0.25
+    # 首帧候选数（>1 时一次出多张并用 pick_best_candidate 选优；每多一张多一次文生图费用）
+    first_frame_candidates: int = 1
+    # 视频级候选数（>1 时每个镜头生成多条视频取最优；费用成倍，默认关闭）
+    video_candidates: int = 1
+    # 单项目预算上限（元），0 表示不限制
+    project_budget_cny: float = 0.0
+    # 旁白每秒字数上限（5s≈40 字、10s≈82 字 → 约 8.2 字/秒）
+    narration_chars_per_sec: float = 8.2
+    # 保留视频模型生成的原生环境声/音效，混在旁白和 BGM 下面（默认去掉）
+    keep_native_ambience: bool = False
+    native_ambience_volume: float = 0.35
 
     # Langfuse end-to-end observability.
     langfuse_public_key: str = ""
