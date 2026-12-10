@@ -18,7 +18,9 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
+    JSON,
     Numeric,
     String,
     Text,
@@ -570,6 +572,7 @@ class WebProject(Base):
     last_video_id: Mapped[Optional[str]] = mapped_column(String(16))
     cover_path: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
+    video_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)  # Round 2
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -613,3 +616,25 @@ class WebAsset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     project: Mapped["WebProject"] = relationship(back_populates="assets")
+
+
+class CharacterAsset(Base):
+    """Round 2: multi-angle reference image for a character (characters.yaml key)."""
+
+    __tablename__ = "character_assets"
+    __table_args__ = (
+        Index("ux_character_assets_key_path", "character_key", "path", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    character_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # front | three_quarter | side | back | half_body | full_body | expression
+    view: Mapped[str] = mapped_column(String(32), default="front")
+    # absolute path, or relative to the characters.yaml directory
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), default="upload")  # upload | generated | yaml
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # cache of provider-side subject ids, e.g. {"kling": "163"}, to avoid re-creating elements
+    provider_element_ids: Mapped[dict] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -44,6 +44,8 @@ class MixConfig:
     bgm: AudioTrack | None = None
     sfx_tracks: list[AudioTrack] = field(default_factory=list)
     keep_original_audio: bool = False
+    # Round 2：保留视频模型原生环境声时的音量（会和 BGM 一样被人声压低）
+    original_volume: float = 1.0
     total_duration_sec: float | None = None
     ducking_enabled: bool | None = None
     ducking_threshold: float | None = None
@@ -114,12 +116,10 @@ def _build_filter_complex(
     has_vo = bool(config.voiceover and config.voiceover.file_path.exists())
     has_bgm = bool(config.bgm and config.bgm.file_path and config.bgm.file_path.exists())
     use_ducking = bool(has_vo and has_bgm and params["ducking_enabled"])
-
-    if config.keep_original_audio:
-        filter_parts.append("[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[orig]")
-        mix_inputs.append("[orig]")
+    duck_orig = bool(config.keep_original_audio and has_vo and params["ducking_enabled"])
 
     vo_sidechain_label = ""
+    orig_sidechain_label = ""
     if has_vo and config.voiceover:
         input_args.extend(["-i", str(config.voiceover.file_path)])
         vol = config.voiceover.volume
@@ -128,13 +128,37 @@ def _build_filter_complex(
         if delay > 0:
             chain.append(f"adelay={delay}|{delay}")
         chain.append(f"volume={vol}")
-        if use_ducking:
+        if use_ducking and duck_orig:
+            filter_parts.append(f"[{input_idx}:a]{','.join(chain)},asplit=3[vo][vo_sc][vo_sc2]")
+            vo_sidechain_label = "[vo_sc]"
+            orig_sidechain_label = "[vo_sc2]"
+        elif use_ducking:
             filter_parts.append(f"[{input_idx}:a]{','.join(chain)},asplit=2[vo][vo_sc]")
             vo_sidechain_label = "[vo_sc]"
+        elif duck_orig:
+            filter_parts.append(f"[{input_idx}:a]{','.join(chain)},asplit=2[vo][vo_sc2]")
+            orig_sidechain_label = "[vo_sc2]"
         else:
             filter_parts.append(f"[{input_idx}:a]{','.join(chain)}[vo]")
         mix_inputs.append("[vo]")
         input_idx += 1
+
+    if config.keep_original_audio:
+        ovol = max(0.0, float(config.original_volume))
+        orig_chain = f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={ovol}"
+        if orig_sidechain_label:
+            th = max(0.001, min(1.0, float(params["ducking_threshold"])))
+            ratio = max(1.0, min(20.0, float(params["ducking_ratio"])))
+            att = max(0.01, float(params["ducking_attack_ms"]))
+            rel = max(1.0, float(params["ducking_release_ms"]))
+            filter_parts.append(f"{orig_chain}[orig_pre]")
+            filter_parts.append(
+                f"[orig_pre]{orig_sidechain_label}sidechaincompress="
+                f"threshold={th}:ratio={ratio}:attack={att}:release={rel}:makeup=1[orig]"
+            )
+        else:
+            filter_parts.append(f"{orig_chain}[orig]")
+        mix_inputs.append("[orig]")
 
     if has_bgm and config.bgm:
         if config.bgm.loop:
@@ -350,8 +374,14 @@ async def mix_simple(
     bgm_path: Path | str | None = None,
     bgm_volume: float = 0.3,
     sfx_items: list[SFXItem] | None = None,
+    keep_original_audio: bool = False,
+    original_volume: float = 0.35,
 ) -> Path:
-    """简化接口：一步完成混音（含 ducking + fade + loudnorm）。"""
+    """简化接口：一步完成混音（含 ducking + fade + loudnorm）。
+
+    keep_original_audio=True 时保留视频自带音轨（视频模型生成的环境声/音效），
+    以 original_volume 混在旁白和 BGM 下面，并同样被人声压低。
+    """
     video_path = Path(video_path)
     output_path = Path(output_path)
 
@@ -383,6 +413,8 @@ async def mix_simple(
         voiceover=vo_track,
         bgm=bgm_track,
         sfx_tracks=sfx_tracks,
+        keep_original_audio=keep_original_audio,
+        original_volume=original_volume,
     )
 
     return await mix(config)

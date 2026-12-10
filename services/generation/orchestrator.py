@@ -2004,9 +2004,22 @@ class GenerationOrchestrator:
             quality_report.metric("bgm_mood", bgm_name)
 
         mixed_path = final_path
+        keep_ambience = bool(getattr(settings_mod.get_settings(), "keep_native_ambience", False))
+        native_audio_clips = [
+            k for k, v in (quality_report.metrics.get("clip_providers") or {}).items()
+            if isinstance(v, dict) and v.get("native_audio")
+        ]
+        if keep_ambience and native_audio_clips:
+            quality_report.metric("native_ambience", f"保留 {len(native_audio_clips)} 段模型原生环境声")
         if voiceover_path or bgm_path or sfx_items:
             try:
                 mixed_out = os.path.join(output_dir, "mixed.mp4")
+                mix_extra: dict[str, Any] = {}
+                if keep_ambience and native_audio_clips:
+                    mix_extra = {
+                        "keep_original_audio": True,
+                        "original_volume": float(settings_mod.get_settings().native_ambience_volume),
+                    }
                 await mixer_mod.mix_simple(
                     video_path=final_path,
                     output_path=mixed_out,
@@ -2014,6 +2027,7 @@ class GenerationOrchestrator:
                     bgm_path=bgm_path,
                     bgm_volume=bgm_volume,
                     sfx_items=sfx_items,
+                    **mix_extra,
                 )
                 mixed_path = mixed_out
             except Exception as exc:

@@ -93,7 +93,7 @@ def get_shot_narration_char_limit(duration_sec: float, chars_per_sec: float = 8.
         return 40
     if d == 10:
         return 82
-    return max(1, int(d * float(chars_per_sec)))
+    return max(1, int(d * float(chars_per_sec) + 1e-6))  # 15×8.2 浮点误差为 122.999…
 
 
 class SceneShot(BaseModel):

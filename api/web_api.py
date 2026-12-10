@@ -38,9 +38,13 @@ from db.models import (
 )
 from layers.L2_creative.character_manager import list_characters
 from layers.L2_creative.creative_skills import list_creative_skills
-from layers.L2_creative.schemas import get_narration_char_limit
+from layers.L2_creative.schemas import get_narration_char_limit, get_shot_narration_char_limit
 from layers.L2_creative.style_engine import get_template, list_template_names, load_all_templates
 from layers.L4_audio.cost_estimator import estimate_clip_cost, estimate_clips_total_cost
+import services.generation.cost as gen_cost
+from config.settings import get_settings as _get_settings
+from layers.L3_visual.providers import registry as video_registry
+from services.characters import assets as char_assets
 from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
 from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.persistence import GenerationPersistence
@@ -176,6 +180,7 @@ class CreateProjectRequest(BaseModel):
     style_name: str | None = None
     character: str | None = None
     skill: str | None = None
+    video_provider: str | None = None
 
 
 class UpdateShotRequest(BaseModel):
@@ -341,6 +346,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     current_index = review.get("current_index") if (review and is_active_review) else None
 
     clip_db_by_seq = {c.seq: c for c in clips_db}
+    project_provider = _project_provider(proj, payload, review)
+    chars_per_sec = float(_get_settings().narration_chars_per_sec)
     shots: list[dict[str, Any]] = []
     if review and isinstance(review.get("enriched_clips"), list):
         output_dir = str(review.get("output_dir") or "")
@@ -360,12 +367,12 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     preview_asset = await register_project_asset(
                         proj.id, cand_path, title=preview_title, kind="video"
                     )
-            clip_cost = estimate_clip_cost(
-                model="kling-v2-5-turbo",
-                duration_sec=dur,
+            clip_cost = gen_cost.estimate_clip_cost(
+                project_provider,
+                dur,
+                narration_chars=len(narr.strip()),
                 quality=str(clip.get("quality") or "standard"),
-                narration_char_count=len(narr.strip()),
-            )
+            ).total
             db_row = clip_db_by_seq.get(clip_no)
             shots.append(
                 {
@@ -373,7 +380,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "clip_no": clip_no,
                     "clip_id": clip.get("clip_id") or (db_row.id if db_row else ""),
                     "narration_segment": narr,
-                    "narration_limit": get_narration_char_limit(float(dur)),
+                    "narration_limit": get_shot_narration_char_limit(float(dur), chars_per_sec),
                     "scene_summary": str(clip.get("scene_summary") or ""),
                     "image_prompt": str(clip.get("image_prompt") or ""),
                     "kling_prompt": str(clip.get("kling_prompt") or ""),
@@ -413,7 +420,11 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             )
 
     est_total = round(sum(s["estimated_cost_cny"] for s in shots), 2)
-    spent_cny = round(
+    if review and review.get("spent_cny") is not None and project_provider != gen_cost.LEGACY_PROVIDER:
+        spent_override: float | None = round(float(review.get("spent_cny") or 0.0), 2)
+    else:
+        spent_override = None
+    spent_cny = spent_override if spent_override is not None else round(
         sum(
             s["estimated_cost_cny"] * (1 + s["regen_count"])
             for s in shots
@@ -462,6 +473,16 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "cost": {
                 "estimated_total_cny": est_total,
                 "spent_cny": spent_cny,
+                "budget_cny": float(_get_settings().project_budget_cny or 0),
+                "over_budget": bool(
+                    float(_get_settings().project_budget_cny or 0) > 0
+                    and est_total > float(_get_settings().project_budget_cny or 0)
+                ),
+                "price_verified": _provider_dict(project_provider).get("price_verified", False),
+            },
+            "video": {
+                **_provider_dict(project_provider),
+                "ref_images": len((review or {}).get("ref_image_paths") or []),
             },
             "events": [
                 {
@@ -487,6 +508,27 @@ async def _load_project_or_404(project_id: str) -> WebProject:
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
+
+
+def _project_provider(proj: WebProject, payload: dict[str, Any], review: dict[str, Any] | None) -> str:
+    for cand in ((review or {}).get("video_provider"), payload.get("video_provider"), getattr(proj, "video_provider", None)):
+        name = str(cand or "").strip().lower()
+        if name:
+            try:
+                video_registry.get_capabilities(name)
+                return name
+            except KeyError:
+                continue
+    return video_registry.default_provider_name()
+
+
+def _provider_dict(name: str) -> dict[str, Any]:
+    try:
+        d = video_registry.get_capabilities(name).to_dict()
+    except KeyError:
+        return {"name": name}
+    d["available"] = video_registry.is_available(name)
+    return d
 
 
 @router.get("/options", dependencies=[Depends(require_web_auth)])
@@ -525,11 +567,17 @@ async def get_options() -> dict[str, Any]:
         for s in list_creative_skills()
     ]
 
+    include_fake = bool(os.getenv("WEB_FAKE_PIPELINE"))
+    providers = [_provider_dict(c.name) for c in video_registry.list_providers(include_fake=include_fake)]
     return {
         "styles": styles,
         "characters": characters,
         "skills": skills,
         "modes": _SCRIPT_MODES,
+        "video_providers": providers,
+        "default_video_provider": video_registry.default_provider_name(),
+        "narration_chars_per_sec": float(_get_settings().narration_chars_per_sec),
+        "budget_cny": float(_get_settings().project_budget_cny or 0),
     }
 
 
@@ -541,6 +589,13 @@ async def create_project(
     sem = get_generation_semaphore()
     if sem.locked():
         raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+    video_provider = (body.video_provider or "").strip().lower() or None
+    if video_provider:
+        try:
+            video_registry.get_capabilities(video_provider)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     project_id = uuid.uuid4().hex[:16].upper()
     conv_id = f"web:{project_id}"
@@ -554,12 +609,15 @@ async def create_project(
             mode=body.mode,
             status="scripting",
             conversation_id=conv_id,
+            video_provider=video_provider,
         )
         db_sess.add(proj)
         await db_sess.commit()
         await db_sess.refresh(proj)
 
     orch = _build_orchestrator(project_id)
+    if video_provider:
+        await _get_state_store().save(conv_id, video_provider=video_provider)
     if body.skill:
         await orch.set_skill(conv_id, body.skill)
     if body.style_name:
@@ -709,8 +767,16 @@ async def start_project_generation(
         raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
 
     state = await _get_state_store().get(proj.conversation_id)
-    if not state.payload.get("prepared_storyboard"):
+    prepared = state.payload.get("prepared_storyboard")
+    if not prepared:
         raise HTTPException(status_code=400, detail="没有待生成的分镜，请先选择方案")
+    estimate = gen_cost.estimate_plan_cost(
+        prepared.get("enriched_clips") or [], prepared.get("video_provider")
+    )
+    try:
+        gen_cost.check_budget(estimate.total)
+    except gen_cost.BudgetExceeded as exc:
+        raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
 
     await update_project_fields(project_id, status="generating", error="")
     orch = _build_orchestrator(project_id)
@@ -1064,3 +1130,215 @@ async def get_asset(
         media_type=asset.mime_type or "application/octet-stream",
         headers=headers,
     )
+
+
+# ── Round 2: cost estimate & character asset library ────────────────────────
+
+
+@router.get("/projects/{project_id}/estimate", dependencies=[Depends(require_web_auth)])
+async def get_project_estimate(project_id: str) -> dict[str, Any]:
+    """Per-shot cost estimate of the prepared / in-progress storyboard."""
+    proj = await _load_project_or_404(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+    if not review:
+        raise HTTPException(status_code=400, detail="还没有分镜，无法预估费用")
+    provider = _project_provider(proj, payload, review)
+    est = gen_cost.estimate_plan_cost(review.get("enriched_clips") or [], provider)
+    out = est.to_dict()
+    out["video"] = _provider_dict(provider)
+    out["spent_cny"] = round(float(review.get("spent_cny") or 0.0), 2)
+    return out
+
+
+class CharacterAssetUpload(BaseModel):
+    view: str = Field(default="front")
+    filename: str = Field(..., min_length=1, max_length=200)
+    data_base64: str = Field(..., min_length=10)
+
+
+class CharacterAssetPatch(BaseModel):
+    enabled: bool | None = None
+    view: str | None = None
+
+
+class TurnaroundRequest(BaseModel):
+    views: list[str] = Field(default_factory=lambda: ["front", "three_quarter", "side"])
+    confirm: bool = False
+
+
+class AdoptCandidateRequest(BaseModel):
+    candidate: str = Field(..., min_length=1, max_length=200)
+    view: str = "front"
+
+
+def _character_or_404(key: str):
+    from layers.L2_creative.character_manager import get_character
+
+    char = get_character(key)
+    if char is None:
+        raise HTTPException(status_code=404, detail=f"角色 '{key}' 不存在")
+    return char
+
+
+def _asset_public(a: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in a.items() if k != "path"}
+    if not str(a.get("id", "")).startswith("yaml:"):
+        out["url"] = f"/api/v1/web/character-assets/{a['id']}/file"
+    return out
+
+
+@router.get("/characters", dependencies=[Depends(require_web_auth)])
+async def list_character_library() -> dict[str, Any]:
+    items = []
+    for c in list_characters():
+        try:
+            await char_assets.sync_from_yaml(c)
+            assets = await char_assets.list_assets(c.key)
+            db_ok = True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[web_api] character assets unavailable: %s", exc)
+            assets, db_ok = char_assets.yaml_assets(c), False
+        items.append({
+            "key": c.key,
+            "display_name": c.display_name,
+            "description": (c.description or "").strip(),
+            "assets": [_asset_public(a) for a in assets],
+            "enabled_count": sum(1 for a in assets if a.get("enabled", True)),
+            "db_available": db_ok,
+        })
+    return {
+        "characters": items,
+        "views": [{"value": v, "label": char_assets.VIEW_LABELS[v]} for v in char_assets.VIEWS],
+        "image_cost_cny": float(_get_settings().image_cost_cny),
+    }
+
+
+@router.post("/characters/{key}/assets", status_code=201, dependencies=[Depends(require_web_auth)])
+async def upload_character_asset(key: str, body: CharacterAssetUpload) -> dict[str, Any]:
+    import base64
+    import binascii
+
+    _character_or_404(key)
+    raw = body.data_base64.split(",", 1)[-1]
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="图片数据不是合法的 base64")
+    try:
+        asset = await char_assets.save_upload(key, body.view, body.filename, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _asset_public(asset)
+
+
+@router.patch("/character-assets/{asset_id}", dependencies=[Depends(require_web_auth)])
+async def patch_character_asset(asset_id: str, body: CharacterAssetPatch) -> dict[str, Any]:
+    try:
+        asset = await char_assets.update_asset(asset_id, enabled=body.enabled, view=body.view)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if asset is None:
+        raise HTTPException(status_code=404, detail="参考图不存在")
+    return _asset_public(asset)
+
+
+def _safe_image_response(path: Path):
+    from fastapi.responses import FileResponse
+
+    if not path.is_file() or path.suffix.lower() not in char_assets.ALLOWED_EXTS:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=600"})
+
+
+@router.get("/character-assets/{asset_id}/file", dependencies=[Depends(require_web_auth_with_query)])
+async def get_character_asset_file(asset_id: str):
+    if not asset_id.isalnum():
+        raise HTTPException(status_code=400, detail="非法资产标识")
+    asset = await char_assets.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="参考图不存在")
+    # only files registered in the table are served (no user-supplied paths)
+    return _safe_image_response(char_assets.resolve_path(asset["path"]))
+
+
+_TURNAROUND_PROMPTS = {
+    "front": "front view, facing the camera, neutral expression, full head and shoulders",
+    "three_quarter": "three-quarter view, head turned 45 degrees, head and shoulders",
+    "side": "side profile view, head and shoulders",
+    "half_body": "half-body portrait, waist up, natural pose",
+    "full_body": "full-body shot, standing, head to toe",
+    "back": "back view, from behind",
+    "expression": "close-up, smiling expression",
+}
+
+
+def _candidate_dir(key: str) -> Path:
+    d = char_assets.upload_dir(key) / "candidates"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@router.post("/characters/{key}/turnaround", dependencies=[Depends(require_web_auth)])
+async def generate_turnaround(key: str, body: TurnaroundRequest) -> dict[str, Any]:
+    """Generate candidate reference views. Without ``confirm`` only the cost estimate is returned."""
+    char = _character_or_404(key)
+    views = [v for v in body.views if v in _TURNAROUND_PROMPTS][:7]
+    if not views:
+        raise HTTPException(status_code=400, detail="请至少选择一个视角")
+    estimate = round(len(views) * float(_get_settings().image_cost_cny), 2)
+    if not body.confirm:
+        return {"confirm_required": True, "views": views, "estimated_cost_cny": estimate}
+
+    from layers.L3_visual.text_to_image import generate_image
+
+    ref = char.best_ref_path()
+    out_dir = _candidate_dir(key)
+    candidates = []
+    for view in views:
+        name = f"{view}_{uuid.uuid4().hex[:8]}.png"
+        prompt = (
+            f"{char.visual_tags}. {_TURNAROUND_PROMPTS[view]}. character reference sheet, "
+            "plain light grey background, soft studio lighting, no text"
+        )
+        try:
+            await generate_image(
+                prompt=prompt,
+                output_path=str(out_dir / name),
+                aspect_ratio="3:4",
+                character_ref_path=str(ref) if ref else None,
+            )
+            candidates.append({
+                "view": view,
+                "candidate": name,
+                "url": f"/api/v1/web/characters/{key}/candidates/{name}",
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[web_api] turnaround %s/%s failed: %s", key, view, exc)
+            candidates.append({"view": view, "candidate": "", "error": str(exc)[:200]})
+    return {"confirm_required": False, "estimated_cost_cny": estimate, "candidates": candidates}
+
+
+def _candidate_path(key: str, name: str) -> Path:
+    if not re.fullmatch(r"[a-z_]+_[0-9a-f]{8}\.png", name or ""):
+        raise HTTPException(status_code=400, detail="非法候选文件名")
+    return _candidate_dir(key) / name
+
+
+@router.get("/characters/{key}/candidates/{name}", dependencies=[Depends(require_web_auth_with_query)])
+async def get_turnaround_candidate(key: str, name: str):
+    _character_or_404(key)
+    return _safe_image_response(_candidate_path(key, name))
+
+
+@router.post("/characters/{key}/candidates/adopt", status_code=201, dependencies=[Depends(require_web_auth)])
+async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> dict[str, Any]:
+    _character_or_404(key)
+    path = _candidate_path(key, body.candidate)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="候选图不存在")
+    try:
+        asset = await char_assets.register_generated(key, body.view, str(path))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _asset_public(asset)

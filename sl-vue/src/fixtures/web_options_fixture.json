@@ -70,5 +70,72 @@
       "value": "rewrite",
       "label": "换角度改写"
     }
-  ]
+  ],
+  "video_providers": [
+    {
+      "name": "kling",
+      "label": "可灵 2.5 Turbo（旧版接口）",
+      "model": "kling-v2-5-turbo",
+      "durations": [
+        5,
+        10
+      ],
+      "max_ref_images": 0,
+      "native_audio": "none",
+      "multi_shot": false,
+      "camera_control": true,
+      "verified": true,
+      "price_verified": false,
+      "doc_url": "https://kling.ai/document-api/api/video/2-5-turbo",
+      "notes": "现有生产路径；AK/SK 鉴权；单价沿用 cost_estimator 估算值（官方定价页 720p 为 $0.042/s，需按账单校准）",
+      "experimental": false,
+      "fake": false,
+      "min_duration": 5,
+      "max_duration": 10,
+      "cost_cny_per_sec": 0.1,
+      "available": true
+    },
+    {
+      "name": "kling4_flash",
+      "label": "可灵 4.0 Flash（Omni）",
+      "model": "kling-4.0-flash",
+      "durations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "max_ref_images": 9,
+      "native_audio": "always",
+      "multi_shot": false,
+      "camera_control": false,
+      "verified": true,
+      "price_verified": true,
+      "doc_url": "https://kling.ai/document-api/api/video/4-0-flash/video-omni",
+      "notes": "首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
+      "experimental": false,
+      "fake": false,
+      "min_duration": 3,
+      "max_duration": 20,
+      "cost_cny_per_sec": 0.6768,
+      "available": false
+    }
+  ],
+  "default_video_provider": "kling",
+  "narration_chars_per_sec": 8.2,
+  "budget_cny": 0.0
 }

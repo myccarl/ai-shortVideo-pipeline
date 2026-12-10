@@ -46,6 +46,8 @@ import layers.L7_optimization.quality_gate as quality_mod
 from layers.L2_creative.hook_engine import HookResult, HookVariant
 from layers.L2_creative.prompt_director.anchors import StoryAnchors
 from layers.L2_creative.rhythm_engine import AttentionPoint, RhythmPlan
+from config.settings import get_settings
+from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.providers.base import VideoResult
 from layers.L4_audio.bgm import BGMMatch
 from layers.L4_audio.sfx import SFXItem, SFXPlan
@@ -177,15 +179,24 @@ def _synthesize_color_video(
     color_hex: str,
     first_frame_source: str = "fresh",
     scene_hint: str = "",
+    ambience: bool = False,
 ) -> None:
-    """Create a real playable 9:16 H.264/AAC MP4 with visible clip & first-frame strategy badge."""
+    """Create a real playable 9:16 H.264/AAC MP4 with visible clip & first-frame strategy badge.
+
+    ambience=True gives the clip a quiet pink-noise bed, standing in for a video model's native audio.
+    """
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     ffmpeg = _ffmpeg_bin()
     if not ffmpeg:
         Path(output_path).write_bytes(b"\x00\x00\x00\x18ftypmp42fake-mp4-data" * 32)
         return
 
-    dur = max(1, min(15, int(duration_sec or 5)))
+    dur = max(1, min(30, int(duration_sec or 5)))
+    audio_src = (
+        f"anoisesrc=color=pink:amplitude=0.08:r=44100:d={dur}"
+        if ambience
+        else f"anullsrc=r=44100:cl=stereo:d={dur}"
+    )
     with tempfile.TemporaryDirectory() as td:
         badge_png = os.path.join(td, "badge.png")
         has_badge = _render_clip_badge_png(
@@ -210,7 +221,7 @@ def _synthesize_color_video(
             cmd = [
                 ffmpeg, "-y",
                 "-f", "lavfi", "-i", f"color=c={color_hex}:s=540x960:r=24:d={dur}",
-                "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur}",
+                "-f", "lavfi", "-i", audio_src,
                 "-i", badge_png,
                 "-filter_complex", "[0:v][2:v]overlay=0:0:format=auto[v]",
                 "-map", "[v]",
@@ -603,41 +614,63 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         camera_control: dict | None = None,
         storyboard_id: str | None = None,
         clip_no: int | None = None,
+        provider: str | None = None,
+        ref_image_paths: list[str] | None = None,
     ) -> VideoResult:
+        """Round 2: fake first frame(s) locally, then go through the real provider registry.
+
+        Every registered provider keeps its real capabilities (durations, reference-image
+        limit, native audio, unit price); only the video synthesis is faked, so duration
+        clamping, fallback, cost and candidate selection behave exactly as in production.
+        """
         idx = max(1, int(clip_no or 1))
         color = _PALETTE[(idx - 1) % len(_PALETTE)]
         ff_source = "chain" if first_frame_path else "fresh"
-        label = f"CLIP #{idx} ({duration_sec}s)"
-        if "user revision:" in image_prompt:
-            label = f"CLIP #{idx} REGEN ({duration_sec}s)"
+        regen = "user revision:" in image_prompt
         scene_hint = image_prompt.split(":", 1)[1].split(",", 1)[0].strip() if ":" in image_prompt else image_prompt[:22]
+        out_dir = os.path.dirname(output_path)
+        first_frame_out = os.path.join(out_dir, f"clip_{idx:02d}_first_frame.png")
 
-        await asyncio.to_thread(
-            _synthesize_color_video,
-            output_path,
-            duration_sec=int(duration_sec or 5),
-            label=label,
-            color_hex=color,
-            first_frame_source=ff_source,
-            scene_hint=scene_hint,
-        )
-        first_frame_out = os.path.join(os.path.dirname(output_path), f"clip_{idx:02d}_first_frame.png")
-        if not os.path.isfile(first_frame_out):
+        candidates: list[dict] = []
+        n_cand = max(1, int(getattr(get_settings(), "first_frame_candidates", 1) or 1))
+        if ff_source == "fresh" and n_cand > 1:
+            # deterministic fake scores: candidate k scores 0.55 + 0.1*((idx+k) % n)
+            for k in range(n_cand):
+                cand = os.path.join(out_dir, f"clip_{idx:02d}_first_frame_cand{k + 1}.png")
+                await asyncio.to_thread(
+                    _synthesize_image, cand, color_hex=color, label=f"CLIP #{idx} 候选 {k + 1}",
+                    first_frame_source=ff_source, scene_hint=scene_hint,
+                )
+                candidates.append({"path": cand, "artifact": False, "score": round(0.55 + 0.1 * ((idx + k) % n_cand), 3), "picked": False})
+            best = max(candidates, key=lambda c: c["score"])
+            best["picked"] = True
+            shutil.copy2(best["path"], first_frame_out)
+        elif not os.path.isfile(first_frame_out):
             await asyncio.to_thread(
-                _synthesize_image,
-                first_frame_out,
-                color_hex=color,
-                label=label,
-                first_frame_source=ff_source,
-                scene_hint=scene_hint,
+                _synthesize_image, first_frame_out, color_hex=color, label=f"CLIP #{idx}",
+                first_frame_source=ff_source, scene_hint=scene_hint,
             )
-        return VideoResult(
-            url="",
-            local_path=output_path,
-            duration_sec=float(duration_sec or 5),
-            model="fake-ffmpeg-v1",
-            first_frame_source=ff_source,
+        picked_k = next((i + 1 for i, c in enumerate(candidates) if c["picked"]), 0)
+
+        fake_ctx = {
+            "idx": idx, "color": color, "ff_source": ff_source, "scene_hint": scene_hint,
+            "regen": regen, "candidate": f"{picked_k}/{n_cand}" if candidates else "",
+        }
+        _FAKE_CLIP_CTX.update(fake_ctx)
+        result = await video_registry.generate_video(
+            image_path=first_frame_path or first_frame_out,
+            prompt=kling_prompt,
+            output_path=output_path,
+            duration_sec=duration_sec,
+            aspect_ratio=getattr(style, "aspect_ratio", "9:16"),
+            quality=quality,
+            ref_image_paths=list(ref_image_paths or []),
+            camera_control=camera_control,
+            provider=provider,
         )
+        result.first_frame_source = ff_source
+        result.first_frame_candidates = candidates
+        return result
 
     async def _fake_tts(text: str, output_path: str, voice: str = "narrator_male", **kwargs) -> TTSResult:
         # Pace synthesized voiceover to match the concatenated video duration in output_dir if present
@@ -751,6 +784,10 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     _patch(rhythm_mod, "annotate_rhythm", _fake_rhythm)
     _patch(anchors_mod, "extract_anchors_from_first_clip", _fake_anchors)
     _patch(i2v_mod, "generate_clip", _fake_generate_clip)
+    video_registry._ensure_builtin()
+    for _name, _entry in list(video_registry._REGISTRY.items()):
+        _patch(_entry, "fn", _make_fake_provider(_name))
+        _patch(_entry, "available_fn", lambda: True)
     _patch(voiceover_mod, "synthesize_with_fallback", _fake_tts)
     _patch(voiceover_mod, "whisper_fallback_timestamps", lambda *a, **k: asyncio.sleep(0, result=[]))
     _patch(sfx_mod, "analyze_scene_sfx", _fake_sfx)
@@ -763,6 +800,49 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
 
     _INSTALLED = True
     return True
+
+
+_FAKE_CLIP_CTX: dict[str, Any] = {}
+
+
+def _make_fake_provider(name: str):
+    """Fake video for one registered provider, labelled with what the registry actually sent."""
+
+    async def fn(**kw: Any) -> VideoResult:
+        caps = video_registry.get_capabilities(name)
+        ctx = dict(_FAKE_CLIP_CTX)
+        idx = int(ctx.get("idx") or 1)
+        dur = int(kw.get("duration_sec") or 5)
+        refs = list(kw.get("ref_image_paths") or [])
+        native = caps.native_audio == "always" or (
+            caps.native_audio == "optional" and bool(getattr(get_settings(), "kling30_native_audio", False)) and name == "kling3"
+        )
+        label = f"CLIP #{idx}{' REGEN' if ctx.get('regen') else ''} · {dur}s"
+        hint_parts = [caps.label, f"参考图 {len(refs)}"]
+        if ctx.get("candidate"):
+            hint_parts.append(f"候选 {ctx['candidate']}")
+        if native:
+            hint_parts.append("原生音频")
+        await asyncio.to_thread(
+            _synthesize_color_video,
+            kw["output_path"],
+            duration_sec=dur,
+            label=label,
+            color_hex=str(ctx.get("color") or _PALETTE[0]),
+            first_frame_source=str(ctx.get("ff_source") or "fresh"),
+            scene_hint=" · ".join(hint_parts),
+            ambience=native,
+        )
+        return VideoResult(
+            url="",
+            local_path=kw["output_path"],
+            duration_sec=float(dur),
+            model=f"fake:{caps.model}",
+            has_audio=native,
+            ref_images_used=len(refs),
+        )
+
+    return fn
 
 
 def uninstall_fake_pipeline() -> None:
