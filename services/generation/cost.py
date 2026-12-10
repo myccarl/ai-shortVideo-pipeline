@@ -1,16 +1,15 @@
 """Round 2 Step 7: one place to estimate generation cost and enforce the project budget.
 
-The default provider ("kling", legacy v2.5 turbo) keeps using the historical
-``layers.L4_audio.cost_estimator`` numbers so existing Feishu captions do not change.
-Every other provider is priced from the registry (unit price × clamped duration)
-plus first-frame text-to-image calls and TTS characters.
+Every provider is priced from the registry (official unit price × clamped duration)
+plus first-frame text-to-image calls, TTS characters and the VL critic.
+The per-clip cost line in Feishu messages for the default provider still uses the
+historical ``layers.L4_audio.cost_estimator`` (see orchestrator), so it does not change.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-import layers.L4_audio.cost_estimator as legacy_cost
 from config.settings import get_settings
 from layers.L3_visual.providers import registry
 
@@ -76,18 +75,6 @@ def estimate_clip_cost(
     dur = registry.clamp_duration(name, duration_sec)
     video_n = _candidates("video_candidates")
     frame_n = _candidates("first_frame_candidates") if fresh_first_frame else 0
-    if name == LEGACY_PROVIDER:
-        base = legacy_cost.estimate_clip_cost(
-            model="kling-v2-5-turbo",
-            duration_sec=dur,
-            quality=quality,
-            narration_char_count=narration_chars,
-        )
-        # legacy number already contains one video + one first frame + TTS
-        extra_frames = max(0, frame_n - 1) * float(cfg.image_cost_cny)
-        extra_videos = max(0, video_n - 1) * float(registry.estimate_cost(name, dur))
-        total = round(base + extra_frames + extra_videos, 2)
-        return ClipCost(clip_no, name, dur, video=round(total - extra_frames, 2), first_frames=round(extra_frames, 2), tts=0.0, total=total)
     video = registry.estimate_cost(name, dur) * video_n
     frames = float(cfg.image_cost_cny) * frame_n
     tts = float(cfg.tts_cost_cny_per_char) * max(0, narration_chars)

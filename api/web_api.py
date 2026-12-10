@@ -420,7 +420,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             )
 
     est_total = round(sum(s["estimated_cost_cny"] for s in shots), 2)
-    if review and review.get("spent_cny") is not None and project_provider != gen_cost.LEGACY_PROVIDER:
+    if review and review.get("spent_cny") is not None:
         spent_override: float | None = round(float(review.get("spent_cny") or 0.0), 2)
     else:
         spent_override = None

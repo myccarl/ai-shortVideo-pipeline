@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     video_provider_fallback: str = ""       # 主模型失败后依次尝试，如 "kling,atlascloud"
     usd_cny_rate: float = 7.2               # 美元计价模型换算人民币
     # 单价（美元/秒，720p）。kling30/kling40_flash 为官方定价页核实值；其余为估算，需按账单校准。
+    kling25_usd_per_sec: float = 0.042
     kling30_usd_per_sec: float = 0.084
     kling30_audio_usd_per_sec: float = 0.126
     kling40_flash_usd_per_sec: float = 0.094

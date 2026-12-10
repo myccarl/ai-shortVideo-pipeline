@@ -1601,7 +1601,18 @@ class GenerationOrchestrator:
                     fresh_first_frame=ff_source == "fresh",
                 ).total
             clip_cost = round(unit_cost * (1 + extra_attempts), 4) if extra_attempts else unit_cost
-            review["spent_cny"] = round(spent_so_far + float(clip_cost), 4)
+            # 预算累计统一按官方单价估算（飞书消息里默认模型的费用数字仍用旧估算，保持不变）
+            budget_unit = (
+                gen_cost.estimate_clip_cost(
+                    used_provider,
+                    clip["duration_sec"],
+                    narration_chars=narration_chars,
+                    fresh_first_frame=ff_source == "fresh",
+                ).total
+                if used_provider == gen_cost.LEGACY_PROVIDER
+                else unit_cost
+            )
+            review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 

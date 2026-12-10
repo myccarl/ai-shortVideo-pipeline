@@ -221,10 +221,9 @@ def _kling30_cost(d: int) -> float:
 
 
 def _kling_legacy_cost(d: int) -> float:
-    # 与 layers.L4_audio.cost_estimator 保持一致（飞书片段消息里的费用沿用这套数）
-    from layers.L4_audio.cost_estimator import _KLING_PRICE_PER_SEC
-
-    return float(_KLING_PRICE_PER_SEC["kling-v2-5-turbo"]["standard"]) * d
+    # 官方定价页：Kling 2.5 Turbo 720p $0.042/s。飞书片段消息里的费用仍用旧的 cost_estimator，不受影响。
+    cfg = get_settings()
+    return float(cfg.kling25_usd_per_sec) * float(cfg.usd_cny_rate) * d
 
 
 def _cny_per_sec(attr: str) -> Callable[[int], float]:
@@ -277,9 +276,9 @@ def _ensure_builtin() -> None:
             durations=(5, 10),
             camera_control=True,
             verified=True,
-            price_verified=False,
+            price_verified=True,
             doc_url="https://kling.ai/document-api/api/video/2-5-turbo",
-            notes="现有生产路径；AK/SK 鉴权；单价沿用 cost_estimator 估算值（官方定价页 720p 为 $0.042/s，需按账单校准）",
+            notes="现有生产路径；AK/SK 鉴权；单价按官方定价页 720p $0.042/s（飞书片段消息里的费用仍是旧估算）",
         ),
         _kling_legacy,
         _kling_legacy_cost,
