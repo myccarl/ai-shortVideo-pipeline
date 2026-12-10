@@ -290,3 +290,21 @@ async def test_generate_clip_first_frame_and_video_candidates_pick_best(tmp_path
     assert res.video_candidates[1]["picked"] is True
     assert res.cost_cny == 2.0  # both video candidates are paid for
     assert res.extra_attempts >= 2
+
+
+@pytest.mark.asyncio
+async def test_turnaround_confirm_and_adopt_on_fake_pipeline(web_env):
+    client: httpx.AsyncClient = web_env["client"]
+    gen = await client.post("/api/v1/web/characters/lin_yue/turnaround", json={"views": ["front", "side"], "confirm": True})
+    assert gen.status_code == 200, gen.text
+    cands = gen.json()["candidates"]
+    assert [c["view"] for c in cands] == ["front", "side"] and all(c["candidate"] for c in cands)
+    img = await client.get(cands[0]["url"])
+    assert img.status_code == 200
+    adopted = await client.post(
+        "/api/v1/web/characters/lin_yue/candidates/adopt", json={"candidate": cands[1]["candidate"], "view": "side"}
+    )
+    assert adopted.status_code == 201 and adopted.json()["source"] == "generated"
+    lib = (await client.get("/api/v1/web/characters")).json()
+    lin = next(c for c in lib["characters"] if c["key"] == "lin_yue")
+    assert any(a["source"] == "generated" for a in lin["assets"])

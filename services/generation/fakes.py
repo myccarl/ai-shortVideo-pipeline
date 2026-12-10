@@ -34,6 +34,7 @@ import layers.L2_creative.hook_engine as hook_mod
 import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rhythm_engine as rhythm_mod
 import layers.L3_visual.image_to_video as i2v_mod
+import layers.L3_visual.text_to_image as t2i_mod
 import layers.L4_audio.bgm as bgm_mod
 import layers.L4_audio.sfx as sfx_mod
 import layers.L4_audio.voiceover as voiceover_mod
@@ -48,7 +49,7 @@ from layers.L2_creative.prompt_director.anchors import StoryAnchors
 from layers.L2_creative.rhythm_engine import AttentionPoint, RhythmPlan
 from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ImageResult, VideoResult
 from layers.L4_audio.bgm import BGMMatch
 from layers.L4_audio.sfx import SFXItem, SFXPlan
 from layers.L4_audio.voiceover import TTSResult, WordTimestamp
@@ -783,6 +784,17 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     _patch(hook_mod, "generate_hook_variants", _fake_hooks)
     _patch(rhythm_mod, "annotate_rhythm", _fake_rhythm)
     _patch(anchors_mod, "extract_anchors_from_first_clip", _fake_anchors)
+    async def _fake_generate_image(prompt: str, output_path: str, **kwargs) -> ImageResult:
+        # 角色三视图等直接调用文生图的地方，假管线下也不能花钱
+        h = int(hashlib.md5(prompt.encode("utf-8")).hexdigest()[:6], 16)
+        await asyncio.to_thread(
+            _synthesize_image, output_path, color_hex=_PALETTE[h % len(_PALETTE)],
+            label="FAKE IMAGE", scene_hint=prompt[:24],
+        )
+        return ImageResult(url="", local_path=output_path, model="fake-image")
+
+    _patch(t2i_mod, "generate_image", _fake_generate_image)
+    _patch(i2v_mod, "generate_image", _fake_generate_image)
     _patch(i2v_mod, "generate_clip", _fake_generate_clip)
     video_registry._ensure_builtin()
     for _name, _entry in list(video_registry._REGISTRY.items()):
@@ -818,11 +830,12 @@ def _make_fake_provider(name: str):
             caps.native_audio == "optional" and bool(getattr(get_settings(), "kling30_native_audio", False)) and name == "kling3"
         )
         label = f"CLIP #{idx}{' REGEN' if ctx.get('regen') else ''} · {dur}s"
-        hint_parts = [caps.label, f"参考图 {len(refs)}"]
+        # 徽章一行放不下长名字，用 provider 短名
+        hint_parts = [name, f"参考{len(refs)}"]
         if ctx.get("candidate"):
-            hint_parts.append(f"候选 {ctx['candidate']}")
+            hint_parts.append(f"候选{ctx['candidate']}")
         if native:
-            hint_parts.append("原生音频")
+            hint_parts.append("音频")
         await asyncio.to_thread(
             _synthesize_color_video,
             kw["output_path"],
