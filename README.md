@@ -149,6 +149,7 @@ Core environment variables (full list in `.env.example`):
 | `ATLASCLOUD_API_KEY` | Optional Atlas Cloud Media API backend when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `atlascloud` |
 | `MUAPI_API_KEY` | Optional MuAPI [Seedance 2 image-to-video API](https://muapi.ai/seedance-2) backend when `VISUAL_VIDEO_PROVIDER` is `muapi` |
 | `UBERLLM_API_KEY` | Optional [MartLLM](https://martllm.com/docs/media) backend (image and video models on one key) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `uberllm` |
+| `OPENROUTER_API_KEY` | Optional [OpenRouter](https://openrouter.ai) backend (image `/api/v1/images` and video `/api/v1/videos`) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `openrouter` |
 | `VOLCENGINE_TTS_*` or `MINIMAX_TTS_*` | Speech synthesis |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Tracing (optional) |
 | `GATEWAY_AUTH_JWT_SECRET` | JWT signing key for Java gateway (≥ 32 bytes) |
