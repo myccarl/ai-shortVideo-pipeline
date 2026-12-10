@@ -12,6 +12,7 @@ const mode = ref<ModeOption["value"]>("vertical");
 const styleName = ref("");
 const character = ref("");
 const skill = ref("");
+const videoProvider = ref("");
 
 const EXAMPLE_THEMES = [
   "为什么很多人越自律越焦虑",
@@ -28,6 +29,18 @@ const selectedCharacter = computed(
 const selectedSkill = computed(
   () => store.options?.skills.find((sk) => sk.value === skill.value) ?? null,
 );
+const providers = computed(() => store.options?.video_providers ?? []);
+const defaultProviderName = computed(() => store.options?.default_video_provider ?? "kling");
+const selectedProvider = computed(() => {
+  const name = videoProvider.value || defaultProviderName.value;
+  return providers.value.find((p) => p.name === name) ?? null;
+});
+const AUDIO_LABEL: Record<string, string> = { none: "无原生音频", optional: "可选原生音频", always: "自带原生音频" };
+
+function durationText(p: { min_duration: number; max_duration: number; durations: number[] }): string {
+  if (p.durations.length <= 3) return p.durations.map((d) => `${d}s`).join(" / ");
+  return `${p.min_duration}–${p.max_duration}s`;
+}
 
 onMounted(async () => {
   store.clearFeedback();
@@ -43,6 +56,7 @@ async function handleSubmit(): Promise<void> {
     style_name: styleName.value || null,
     character: character.value || null,
     skill: skill.value || null,
+    video_provider: videoProvider.value || null,
   });
   if (created) {
     await router.push({ name: "workbench", params: { id: created.id } });
@@ -194,6 +208,44 @@ async function handleSubmit(): Promise<void> {
             {{ selectedSkill.description }}
           </p>
         </div>
+      </div>
+
+      <!-- Video model (Round 2) -->
+      <div v-if="providers.length" class="space-y-1.5">
+        <label for="select-provider" class="block text-xs font-medium text-slate-300">视频模型</label>
+        <select
+          id="select-provider"
+          v-model="videoProvider"
+          data-testid="provider-select"
+          class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+        >
+          <option value="">默认（{{ providers.find((p) => p.name === defaultProviderName)?.label || defaultProviderName }}）</option>
+          <option v-for="p in providers" :key="p.name" :value="p.name">
+            {{ p.label }} · 约 ¥{{ p.cost_cny_per_sec.toFixed(2) }}/秒{{ p.available ? "" : "（未配置密钥）" }}
+          </option>
+        </select>
+        <div
+          v-if="selectedProvider"
+          data-testid="provider-caps"
+          class="flex flex-wrap gap-1.5 text-[11px] pt-1"
+        >
+          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">时长 {{ durationText(selectedProvider) }}</span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+            {{ selectedProvider.max_ref_images > 0 ? `角色参考图 ≤ ${selectedProvider.max_ref_images} 张` : "单张首帧" }}
+          </span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">{{ AUDIO_LABEL[selectedProvider.native_audio] }}</span>
+          <span
+            :class="[
+              'px-2 py-0.5 rounded-full',
+              selectedProvider.price_verified ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300',
+            ]"
+          >
+            {{ selectedProvider.price_verified ? "单价已按官方核实" : "单价为估算" }}
+          </span>
+          <span v-if="!selectedProvider.verified" class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300">接口未核实</span>
+          <span v-if="!selectedProvider.available" class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300">未配置密钥，生成会失败或回退</span>
+        </div>
+        <p v-if="selectedProvider?.notes" class="text-[11px] text-slate-500 leading-relaxed">{{ selectedProvider.notes }}</p>
       </div>
 
       <div class="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">

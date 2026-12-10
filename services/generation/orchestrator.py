@@ -1551,6 +1551,11 @@ class GenerationOrchestrator:
                     "cost_cny": round(float(getattr(video_result, "cost_cny", 0) or 0), 2),
                 }
                 qr.metric("clip_providers", clip_meta)
+            video_cands = list(getattr(video_result, "video_candidates", None) or [])
+            if video_cands:
+                vmeta = dict(qr.metrics.get("video_candidates") or {})
+                vmeta[f"clip_{clip['clip_no']}"] = video_cands
+                qr.metric("video_candidates", vmeta)
             candidates = list(getattr(video_result, "first_frame_candidates", None) or [])
             if candidates:
                 cand_meta = dict(qr.metrics.get("first_frame_candidates") or {})

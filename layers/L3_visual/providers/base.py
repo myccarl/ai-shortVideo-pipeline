@@ -39,6 +39,8 @@ class VideoResult:
     provider_warnings: list = field(default_factory=list)
     # first-frame candidate scores (Round 2 Step 5): [{"path":..., "score":0.31, "picked":True}]
     first_frame_candidates: list = field(default_factory=list)
+    # video candidates (Round 2 Step 5, VIDEO_CANDIDATES>1): [{"path":..., "score":0.4, "picked":True}]
+    video_candidates: list = field(default_factory=list)
 
 
 class ImageProvider(ABC):

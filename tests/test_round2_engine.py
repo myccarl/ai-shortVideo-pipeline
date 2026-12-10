@@ -234,3 +234,59 @@ async def test_character_library_upload_toggle_and_serve(web_env):
     assert quote.status_code == 200 and quote.json()["confirm_required"] is True
     assert quote.json()["estimated_cost_cny"] == round(2 * get_settings().image_cost_cny, 2)
     assert json.dumps(lib, ensure_ascii=False).count(str(web_env["output_dir"])) == 0
+
+
+@pytest.mark.anyio
+async def test_generate_clip_first_frame_and_video_candidates_pick_best(tmp_path, monkeypatch):
+    import layers.L3_visual.image_to_video as pipeline
+    from layers.L2_creative.style_engine import get_template
+    from layers.L3_visual import validators
+    from layers.L3_visual.providers.base import ImageResult, VideoResult
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "first_frame_candidates", 3)
+    monkeypatch.setattr(cfg, "video_candidates", 2)
+    images: list[str] = []
+    videos: list[str] = []
+
+    async def fake_generate_image(**kw):
+        images.append(kw["output_path"])
+        Path(kw["output_path"]).write_bytes(f"img{len(images)}".encode())
+        return ImageResult(url="", local_path=kw["output_path"], model="fake")
+
+    async def fake_image_to_video(**kw):
+        videos.append(kw["output_path"])
+        color = "red" if len(videos) == 1 else "blue"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=64x64:d=1",
+                        "-pix_fmt", "yuv420p", kw["output_path"]], check=True)
+        return VideoResult(url="", local_path=kw["output_path"], model="fake", provider="t", cost_cny=1.0)
+
+    def fake_score(path, prompt, ref=None):
+        p = str(path)
+        if p.endswith("_cand2.png"):
+            s = 0.9  # second first-frame candidate wins
+        elif p.endswith("_v2_mid.png"):
+            s = 0.8  # second video candidate wins
+        else:
+            s = 0.3
+        return validators.ValidationScore(image_path=p, composite_score=s)
+
+    monkeypatch.setattr(pipeline, "generate_image", fake_generate_image)
+    monkeypatch.setattr(pipeline, "image_to_video", fake_image_to_video)
+    monkeypatch.setattr(pipeline, "inspect_text_artifacts", lambda path: type("R", (), {"has_artifacts": False, "reason": ""})())
+    monkeypatch.setattr(pipeline, "_inspect_video_text_artifacts", lambda path: None)
+    monkeypatch.setattr(validators, "composite_score", fake_score)
+
+    out = tmp_path / "clip_01.mp4"
+    res = await pipeline.generate_clip(
+        image_prompt="a quiet library", kling_prompt="slow push in", output_path=str(out),
+        style=get_template("hot_news_commentary"), clip_no=1,
+    )
+    assert len(images) == 3
+    picked = [c for c in res.first_frame_candidates if c["picked"]]
+    assert len(picked) == 1 and picked[0]["path"].endswith("_cand2.png")
+    assert (tmp_path / "clip_01_first_frame.png").read_bytes() == b"img2"
+    assert len(videos) == 2 and len(res.video_candidates) == 2
+    assert res.video_candidates[1]["picked"] is True
+    assert res.cost_cny == 2.0  # both video candidates are paid for
+    assert res.extra_attempts >= 2

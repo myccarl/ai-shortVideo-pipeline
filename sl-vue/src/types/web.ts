@@ -37,11 +37,44 @@ export interface ModeOption {
   label: string;
 }
 
+/** Round 2：视频模型能力（后端 layers/L3_visual/providers/registry.py） */
+export interface VideoProviderOption {
+  name: string;
+  label: string;
+  model: string;
+  durations: number[];
+  min_duration: number;
+  max_duration: number;
+  max_ref_images: number;
+  native_audio: "none" | "optional" | "always";
+  multi_shot: boolean;
+  camera_control: boolean;
+  verified: boolean;
+  price_verified: boolean;
+  doc_url: string;
+  notes: string;
+  experimental: boolean;
+  fake: boolean;
+  cost_cny_per_sec: number;
+  available: boolean;
+}
+
 export interface WebOptionsResponse {
   styles: StyleOption[];
   characters: CharacterOption[];
   skills: SkillOption[];
   modes: ModeOption[];
+  video_providers: VideoProviderOption[];
+  default_video_provider: string;
+  narration_chars_per_sec: number;
+  budget_cny: number;
+}
+
+/** 分镜旁白字数上限：5s/10s 保持 40/82 字，其余按每秒字数线性（与后端 get_shot_narration_char_limit 一致） */
+export function shotNarrationLimit(durationSec: number, charsPerSec = 8.2): number {
+  if (durationSec === 5) return 40;
+  if (durationSec === 10) return 82;
+  return Math.max(1, Math.floor(durationSec * charsPerSec + 1e-6));
 }
 
 export interface WebProjectSummary {
@@ -147,8 +180,75 @@ export interface WebProjectDetail extends WebProjectSummary {
   cost: {
     estimated_total_cny: number;
     spent_cny: number;
+    budget_cny?: number;
+    over_budget?: boolean;
+    price_verified?: boolean;
   };
+  video?: VideoProviderOption & { ref_images: number };
   events: WebProjectEvent[];
+}
+
+export interface ClipCostItem {
+  clip_no: number;
+  provider: string;
+  duration_sec: number;
+  video: number;
+  first_frames: number;
+  tts: number;
+  total: number;
+}
+
+export interface CostEstimateResponse {
+  provider: string;
+  clips: ClipCostItem[];
+  postprod: number;
+  total: number;
+  budget: number;
+  over_budget: boolean;
+  price_verified: boolean;
+  spent_cny: number;
+  video: VideoProviderOption;
+}
+
+export interface CharacterAssetItem {
+  id: string;
+  character_key: string;
+  view: string;
+  view_label?: string;
+  source: "upload" | "generated" | "yaml" | string;
+  enabled: boolean;
+  exists?: boolean;
+  url?: string;
+  created_at?: string | null;
+}
+
+export interface CharacterLibraryItem {
+  key: string;
+  display_name: string;
+  description: string;
+  assets: CharacterAssetItem[];
+  enabled_count: number;
+  db_available: boolean;
+}
+
+export interface CharacterLibraryResponse {
+  characters: CharacterLibraryItem[];
+  views: { value: string; label: string }[];
+  image_cost_cny: number;
+}
+
+export interface TurnaroundCandidate {
+  view: string;
+  candidate: string;
+  url?: string;
+  error?: string;
+}
+
+export interface TurnaroundResponse {
+  confirm_required: boolean;
+  views?: string[];
+  estimated_cost_cny: number;
+  candidates?: TurnaroundCandidate[];
 }
 
 export interface CreateProjectPayload {
@@ -157,6 +257,7 @@ export interface CreateProjectPayload {
   style_name?: string | null;
   character?: string | null;
   skill?: string | null;
+  video_provider?: string | null;
 }
 
 export interface UpdateShotPayload {

@@ -235,6 +235,80 @@ async def _first_frame_from_candidates(
     return records
 
 
+def _middle_frame(video_path: str, out_png: str) -> str | None:
+    try:
+        dur = _probe_clip_info(video_path).get("duration") or 2.0
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", f"{float(dur) / 2:.2f}", "-i", video_path, "-frames:v", "1", out_png],
+            check=True, capture_output=True, timeout=30,
+        )
+        return out_png if os.path.isfile(out_png) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _best_of_video_candidates(
+    first: VideoResult,
+    n: int,
+    *,
+    image_path: str,
+    prompt: str,
+    score_prompt: str,
+    output_path: str,
+    duration_sec: int,
+    aspect_ratio: str,
+    quality: str,
+    character_ref_path: str | None,
+    camera_control: dict | None,
+    i2v_kwargs: dict,
+) -> VideoResult:
+    """VIDEO_CANDIDATES>1: generate n videos from the same first frame, keep the best-scoring one.
+
+    Score = validators.composite_score on the middle frame (prompt consistency + face similarity).
+    Every candidate's cost is added to the kept result.
+    """
+    from layers.L3_visual import validators
+
+    base, ext = os.path.splitext(output_path)
+    first_copy = f"{base}_v1{ext}"
+    import shutil as _shutil
+
+    _shutil.copy2(output_path, first_copy)
+    entries: list[tuple[str, VideoResult]] = [(first_copy, first)]
+    for k in range(2, n + 1):
+        cand_out = f"{base}_v{k}{ext}"
+        try:
+            r = await image_to_video(
+                image_path=image_path, prompt=prompt, output_path=cand_out, duration_sec=duration_sec,
+                aspect_ratio=aspect_ratio, quality=quality, character_ref_path=character_ref_path,
+                camera_control=camera_control, **i2v_kwargs,
+            )
+            entries.append((cand_out, r))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[video-candidates] 候选 %d 生成失败：%s", k, exc)
+    records = []
+    for path, r in entries:
+        frame = await asyncio.to_thread(_middle_frame, path, f"{os.path.splitext(path)[0]}_mid.png")
+        score = 0.0
+        if frame:
+            try:
+                vs = await asyncio.to_thread(validators.composite_score, frame, score_prompt, character_ref_path)
+                score = round(float(vs.composite_score), 3)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[video-candidates] 打分失败：%s", exc)
+        records.append({"path": path, "score": score, "picked": False, "provider": r.provider})
+    best_i = max(range(len(records)), key=lambda i: records[i]["score"])
+    records[best_i]["picked"] = True
+    best_path, best = entries[best_i]
+    _shutil.copy2(best_path, output_path)
+    best.local_path = output_path
+    best.cost_cny = round(sum(float(r.cost_cny or 0) for _, r in entries), 4)
+    best.video_candidates = records
+    best.first_frame_candidates = first.first_frame_candidates
+    log.info("[video-candidates] %d 选 1：第 %d 条 score=%s", len(entries), best_i + 1, records[best_i]["score"])
+    return best
+
+
 @observe(name="image_to_video", as_type="generation")
 async def generate_clip(
     image_prompt: str,
@@ -415,6 +489,22 @@ async def generate_clip(
         )
         if candidate_records:
             result.first_frame_candidates = candidate_records
+        n_video = max(1, int(getattr(cfg, "video_candidates", 1) or 1))
+        if n_video > 1 and clip_attempt == 0:
+            result = await _best_of_video_candidates(
+                result,
+                n_video,
+                image_path=image_path_for_video,
+                prompt=kling_prompt_for_attempt,
+                score_prompt=image_prompt_for_attempt,
+                output_path=output_path,
+                duration_sec=duration_sec,
+                aspect_ratio=style.aspect_ratio,
+                quality=quality,
+                character_ref_path=character_ref_path,
+                camera_control=camera_control,
+                i2v_kwargs=i2v_kwargs,
+            )
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
