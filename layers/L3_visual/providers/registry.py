@@ -1,0 +1,365 @@
+"""Round 2: pluggable video-model capability layer.
+
+Every image-to-video backend registers a ``ProviderCapabilities`` record and an
+async generate function. Callers (``image_to_video.image_to_video`` and the A/B
+script) go through :func:`generate_video`, which
+
+1. picks the provider (explicit name → settings.visual_video_provider),
+2. clamps the requested duration to what the provider accepts
+   (warning ``DURATION_ADJUSTED``),
+3. trims reference images to the provider's limit,
+4. walks the fallback chain (settings.video_provider_fallback) on failure
+   (warning ``PROVIDER_FALLBACK``),
+5. stamps provider / cost / audio / refs onto the ``VideoResult``.
+
+Capabilities marked ``verified=True`` were checked against official docs on
+2026-12-10 (see docs/round2_report.md). ``price_verified=False`` means the unit
+price is an estimate that must be calibrated against real bills.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import asdict, dataclass, field
+from typing import Any, Awaitable, Callable
+
+from config.settings import get_settings
+from layers.L3_visual.providers.base import VideoResult
+
+log = logging.getLogger(__name__)
+
+GenerateFn = Callable[..., Awaitable[VideoResult]]
+
+
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    name: str
+    label: str
+    model: str
+    durations: tuple[int, ...]
+    max_ref_images: int = 0          # extra reference images besides the first frame
+    native_audio: str = "none"       # none | optional | always
+    multi_shot: bool = False
+    camera_control: bool = False
+    verified: bool = False           # request schema checked against official docs
+    price_verified: bool = False
+    doc_url: str = ""
+    notes: str = ""
+    experimental: bool = False
+    fake: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["durations"] = list(self.durations)
+        d["min_duration"] = min(self.durations)
+        d["max_duration"] = max(self.durations)
+        d["cost_cny_per_sec"] = round(cost_per_sec(self.name), 4)
+        return d
+
+
+@dataclass
+class _Entry:
+    caps: ProviderCapabilities
+    fn: GenerateFn
+    cost_fn: Callable[[int], float]  # duration_sec -> CNY
+    available_fn: Callable[[], bool] = field(default=lambda: True)
+
+
+_REGISTRY: dict[str, _Entry] = {}
+
+
+def register(
+    caps: ProviderCapabilities,
+    fn: GenerateFn,
+    cost_fn: Callable[[int], float],
+    available_fn: Callable[[], bool] | None = None,
+) -> None:
+    _REGISTRY[caps.name] = _Entry(caps=caps, fn=fn, cost_fn=cost_fn, available_fn=available_fn or (lambda: True))
+
+
+def unregister(name: str) -> None:
+    _REGISTRY.pop(name, None)
+
+
+def get_capabilities(name: str | None = None) -> ProviderCapabilities:
+    return _entry(name).caps
+
+
+def list_providers(include_fake: bool = False) -> list[ProviderCapabilities]:
+    _ensure_builtin()
+    return [e.caps for e in _REGISTRY.values() if include_fake or not e.caps.fake]
+
+
+def is_available(name: str) -> bool:
+    _ensure_builtin()
+    e = _REGISTRY.get(name)
+    return bool(e and e.available_fn())
+
+
+def default_provider_name() -> str:
+    return (getattr(get_settings(), "visual_video_provider", "") or "kling").strip().lower()
+
+
+def _entry(name: str | None) -> _Entry:
+    _ensure_builtin()
+    key = (name or default_provider_name()).strip().lower()
+    if key not in _REGISTRY:
+        raise KeyError(f"未知视频模型 provider: {key}（可选：{', '.join(sorted(_REGISTRY))}）")
+    return _REGISTRY[key]
+
+
+def clamp_duration(name: str | None, duration_sec: float | int) -> int:
+    """Nearest allowed duration (ties go to the longer one so narration still fits)."""
+    allowed = sorted(_entry(name).caps.durations)
+    try:
+        d = float(duration_sec)
+    except (TypeError, ValueError):
+        d = 5.0
+    return min(allowed, key=lambda v: (abs(v - d), -v))
+
+
+def cost_per_sec(name: str | None) -> float:
+    entry = _entry(name)
+    return entry.cost_fn(10) / 10.0
+
+
+def estimate_cost(name: str | None, duration_sec: float | int) -> float:
+    entry = _entry(name)
+    return round(entry.cost_fn(clamp_duration(name, duration_sec)), 4)
+
+
+def fallback_chain(primary: str | None = None) -> list[str]:
+    first = (primary or default_provider_name()).strip().lower()
+    raw = str(getattr(get_settings(), "video_provider_fallback", "") or "")
+    chain = [first]
+    for part in raw.split(","):
+        p = part.strip().lower()
+        if p and p not in chain:
+            chain.append(p)
+    return chain
+
+
+async def generate_video(
+    *,
+    image_path: str,
+    prompt: str,
+    output_path: str,
+    duration_sec: int = 5,
+    aspect_ratio: str = "9:16",
+    quality: str = "standard",
+    ref_image_paths: list[str] | None = None,
+    camera_control: dict | None = None,
+    provider: str | None = None,
+) -> VideoResult:
+    chain = fallback_chain(provider)
+    warnings: list[tuple[str, str]] = []
+    last_exc: Exception | None = None
+    for idx, name in enumerate(chain):
+        try:
+            entry = _entry(name)
+        except KeyError as exc:
+            warnings.append(("PROVIDER_UNKNOWN", str(exc)))
+            last_exc = exc
+            continue
+        caps = entry.caps
+        dur = clamp_duration(name, duration_sec)
+        if dur != int(round(float(duration_sec or 0))):
+            warnings.append((
+                "DURATION_ADJUSTED",
+                f"{caps.label} 不支持 {duration_sec}s，已改为 {dur}s",
+            ))
+        refs = [p for p in (ref_image_paths or []) if p][: caps.max_ref_images]
+        cam = camera_control if caps.camera_control else None
+        try:
+            result = await entry.fn(
+                image_path=image_path,
+                prompt=prompt,
+                output_path=output_path,
+                duration_sec=dur,
+                aspect_ratio=aspect_ratio,
+                quality=quality,
+                ref_image_paths=refs,
+                camera_control=cam,
+            )
+        except Exception as exc:  # noqa: BLE001 - every provider failure goes to the next one
+            last_exc = exc
+            log.warning("[registry] provider=%s 失败：%s", name, exc)
+            if idx + 1 < len(chain):
+                warnings.append((
+                    "PROVIDER_FALLBACK",
+                    f"{caps.label} 生成失败（{str(exc)[:120]}），改用 {chain[idx + 1]}",
+                ))
+            continue
+        result.provider = name
+        result.requested_duration_sec = int(round(float(duration_sec or 0)))
+        if not result.cost_cny:
+            result.cost_cny = round(entry.cost_fn(dur), 4)
+        if not result.ref_images_used:
+            result.ref_images_used = len(refs)
+        if caps.native_audio == "always":
+            result.has_audio = True
+        result.provider_warnings = list(result.provider_warnings or []) + warnings
+        return result
+    raise RuntimeError(f"所有视频模型都失败了（{' → '.join(chain)}）：{last_exc}") from last_exc
+
+
+# ── built-in providers ──────────────────────────────────────────────────────
+
+_BUILTIN_DONE = False
+
+
+def _usd(rate_attr: str) -> Callable[[int], float]:
+    def fn(d: int) -> float:
+        cfg = get_settings()
+        return float(getattr(cfg, rate_attr)) * float(cfg.usd_cny_rate) * d
+    return fn
+
+
+def _kling30_cost(d: int) -> float:
+    cfg = get_settings()
+    rate = cfg.kling30_audio_usd_per_sec if cfg.kling30_native_audio else cfg.kling30_usd_per_sec
+    return float(rate) * float(cfg.usd_cny_rate) * d
+
+
+def _kling_legacy_cost(d: int) -> float:
+    # 与 layers.L4_audio.cost_estimator 保持一致（飞书片段消息里的费用沿用这套数）
+    from layers.L4_audio.cost_estimator import _KLING_PRICE_PER_SEC
+
+    return float(_KLING_PRICE_PER_SEC["kling-v2-5-turbo"]["standard"]) * d
+
+
+def _cny_per_sec(attr: str) -> Callable[[int], float]:
+    def fn(d: int) -> float:
+        return float(getattr(get_settings(), attr)) * d
+    return fn
+
+
+def _legacy_adapter(get_fn: Callable[[], Callable[..., Awaitable[VideoResult]]]) -> GenerateFn:
+    """Wrap old provider functions that take character_ref_path instead of ref_image_paths.
+
+    The function is looked up at call time so tests can monkeypatch the provider module.
+    """
+
+    async def wrapped(**kw: Any) -> VideoResult:
+        refs = kw.pop("ref_image_paths", None) or []
+        kw["character_ref_path"] = refs[0] if refs else None
+        return await get_fn()(**kw)
+
+    return wrapped
+
+
+def _has(attr: str) -> Callable[[], bool]:
+    return lambda: bool(str(getattr(get_settings(), attr, "") or "").strip())
+
+
+def _ensure_builtin() -> None:
+    global _BUILTIN_DONE
+    if _BUILTIN_DONE:
+        return
+    _BUILTIN_DONE = True
+
+    from layers.L3_visual.providers import atlascloud, kling3, kling_v3, muapi, uberllm
+
+    async def _kling_legacy(**kw: Any) -> VideoResult:
+        kw.pop("ref_image_paths", None)
+        return await kling_v3.image_to_video(character_ref_path=None, **kw)
+
+    async def _kling30(**kw: Any) -> VideoResult:
+        return await kling3.kling30_image_to_video(**kw)
+
+    async def _kling40_flash(**kw: Any) -> VideoResult:
+        return await kling3.kling40_flash_image_to_video(**kw)
+
+    register(
+        ProviderCapabilities(
+            name="kling",
+            label="可灵 2.5 Turbo（旧版接口）",
+            model="kling-v2-5-turbo",
+            durations=(5, 10),
+            camera_control=True,
+            verified=True,
+            price_verified=False,
+            doc_url="https://kling.ai/document-api/api/video/2-5-turbo",
+            notes="现有生产路径；AK/SK 鉴权；单价沿用 cost_estimator 估算值（官方定价页 720p 为 $0.042/s，需按账单校准）",
+        ),
+        _kling_legacy,
+        _kling_legacy_cost,
+        _has("kling_access_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="kling3",
+            label="可灵 3.0",
+            model="kling-3.0",
+            durations=kling3.KLING30_DURATIONS,
+            native_audio="optional",
+            multi_shot=True,
+            verified=True,
+            price_verified=True,
+            doc_url="https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
+            notes="新版接口，API Key 鉴权；多镜头本轮未启用；多参考需 Element（未接入）",
+        ),
+        _kling30,
+        _kling30_cost,
+        _has("kling_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="kling4_flash",
+            label="可灵 4.0 Flash（Omni）",
+            model="kling-4.0-flash",
+            durations=kling3.KLING40_FLASH_DURATIONS,
+            max_ref_images=kling3.KLING40_FLASH_MAX_IMAGES - 1,
+            native_audio="always",
+            verified=True,
+            price_verified=True,
+            doc_url="https://kling.ai/document-api/api/video/4-0-flash/video-omni",
+            notes="首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
+        ),
+        _kling40_flash,
+        _usd("kling40_flash_usd_per_sec"),
+        _has("kling_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="atlascloud",
+            label="Seedance 2.0 Fast（Atlas Cloud）",
+            model="bytedance/seedance-2.0-fast/image-to-video",
+            durations=tuple(range(4, 16)),
+            native_audio="optional",
+            verified=True,
+            price_verified=False,
+            doc_url="https://www.atlascloud.ai/docs/more-models/bytedance/seedance-2.0-image-to-video/generateVideo",
+            notes="i2v 只接受首帧/尾帧；多参考图需走 reference-to-video（不带首帧，未接入）",
+        ),
+        _legacy_adapter(lambda: atlascloud.image_to_video),
+        _usd("atlascloud_usd_per_sec"),
+        _has("atlascloud_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="muapi",
+            label="Seedance 2.0（MuAPI 中转）",
+            model="seedance-2-image-to-video-fast",
+            durations=tuple(range(4, 16)),
+            native_audio="optional",
+            verified=False,
+            notes="中转商文档未核实",
+        ),
+        _legacy_adapter(lambda: muapi.image_to_video),
+        _cny_per_sec("muapi_cny_per_sec"),
+        _has("muapi_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="uberllm",
+            label="Seedance 2.0（UberLLM 中转）",
+            model="bytedance/seedance-2-0-fast-image-to-video",
+            durations=(5, 10),
+            native_audio="optional",
+            verified=False,
+            notes="中转商文档未核实；实际时长档位以接口 options 为准",
+        ),
+        _legacy_adapter(lambda: uberllm.image_to_video),
+        _cny_per_sec("uberllm_cny_per_sec"),
+        _has("uberllm_api_key"),
+    )

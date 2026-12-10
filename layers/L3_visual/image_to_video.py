@@ -16,19 +16,7 @@ from layers.L3_visual.prompt_safety import (
     sanitize_visual_prompt,
 )
 from layers.L3_visual.providers.base import VideoResult
-from layers.L3_visual.providers.atlascloud import (
-    image_to_video as _atlascloud_image_to_video,
-    is_atlascloud_provider,
-)
-from layers.L3_visual.providers.muapi import (
-    image_to_video as _muapi_image_to_video,
-    is_muapi_provider,
-)
-from layers.L3_visual.providers.uberllm import (
-    image_to_video as _uberllm_image_to_video,
-    is_uberllm_provider,
-)
-from layers.L3_visual.providers.kling_v3 import image_to_video as _kling_image_to_video
+from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.text_artifact_guard import inspect_text_artifacts
 from layers.L3_visual.text_to_image import generate_image
 
@@ -110,52 +98,27 @@ async def image_to_video(
     quality: str = "standard",
     character_ref_path: str | None = None,
     camera_control: dict | None = None,
+    ref_image_paths: list[str] | None = None,
+    provider: str | None = None,
 ) -> VideoResult:
-    """Route image-to-video generation to the configured visual backend."""
-    cfg = get_settings()
-    provider = getattr(cfg, "visual_video_provider", "kling")
-    if is_muapi_provider(provider):
-        return await _muapi_image_to_video(
-            image_path=image_path,
-            prompt=prompt,
-            output_path=output_path,
-            duration_sec=duration_sec,
-            aspect_ratio=aspect_ratio,
-            quality=quality,
-            character_ref_path=character_ref_path,
-            camera_control=camera_control,
-        )
-    if is_atlascloud_provider(provider):
-        return await _atlascloud_image_to_video(
-            image_path=image_path,
-            prompt=prompt,
-            output_path=output_path,
-            duration_sec=duration_sec,
-            aspect_ratio=aspect_ratio,
-            quality=quality,
-            character_ref_path=character_ref_path,
-            camera_control=camera_control,
-        )
-    if is_uberllm_provider(provider):
-        return await _uberllm_image_to_video(
-            image_path=image_path,
-            prompt=prompt,
-            output_path=output_path,
-            duration_sec=duration_sec,
-            aspect_ratio=aspect_ratio,
-            quality=quality,
-            character_ref_path=character_ref_path,
-            camera_control=camera_control,
-        )
-    return await _kling_image_to_video(
+    """Route image-to-video generation through the provider registry (Round 2).
+
+    ``provider`` overrides settings.visual_video_provider; the registry clamps the
+    duration, trims reference images and walks the fallback chain.
+    """
+    refs = list(ref_image_paths or [])
+    if not refs and character_ref_path:
+        refs = [character_ref_path]
+    return await video_registry.generate_video(
         image_path=image_path,
         prompt=prompt,
         output_path=output_path,
         duration_sec=duration_sec,
         aspect_ratio=aspect_ratio,
         quality=quality,
-        character_ref_path=character_ref_path,
+        ref_image_paths=refs,
         camera_control=camera_control,
+        provider=provider,
     )
 
 
@@ -212,6 +175,66 @@ def _inspect_video_text_artifacts(
     return None
 
 
+async def _first_frame_from_candidates(
+    n: int,
+    *,
+    prompt: str,
+    target_path: str,
+    style: StyleTemplate,
+    character_ref_path: str | None,
+    storyboard_id: str | None,
+    clip_no: int | None,
+    blocking: bool,
+) -> list[dict]:
+    """Round 2 Step 5: generate ``n`` first frames, drop text-artifact ones, keep the best.
+
+    Losing candidates stay on disk (``*_cand{k}.png``) so the Web UI can show them.
+    Scoring uses validators.pick_best_candidate (prompt consistency + face similarity to
+    the character reference). Returns one record per candidate for the quality report.
+    """
+    from layers.L3_visual import validators
+
+    base, _ = os.path.splitext(target_path)
+    records: list[dict] = []
+    for k in range(n):
+        cand_path = f"{base}_cand{k + 1}.png"
+        try:
+            await generate_image(
+                prompt=prompt,
+                output_path=cand_path,
+                negative_prompt=style.get_negative_prompt(TEXTLESS_NEGATIVE_PROMPT),
+                aspect_ratio=style.aspect_ratio,
+                character_ref_path=character_ref_path,
+                storyboard_id=storyboard_id,
+                clip_no=clip_no,
+            )
+        except Exception as exc:  # noqa: BLE001 - one failed candidate is not fatal
+            log.warning("[candidates] 候选 %d 生成失败：%s", k + 1, exc)
+            continue
+        report = await asyncio.to_thread(inspect_text_artifacts, cand_path)
+        records.append({"path": cand_path, "artifact": bool(report.has_artifacts), "score": None, "picked": False})
+    if not records:
+        raise RuntimeError("首帧候选全部生成失败")
+
+    pool = [r for r in records if not (blocking and r["artifact"])] or records
+    scored = []
+    for r in pool:
+        try:
+            vs = await asyncio.to_thread(validators.composite_score, r["path"], prompt, character_ref_path)
+            r["score"] = round(float(vs.composite_score), 3)
+        except Exception as exc:  # noqa: BLE001 - scoring is advisory
+            log.warning("[candidates] 打分失败 %s：%s", r["path"], exc)
+            r["score"] = 0.0
+        scored.append(r)
+    best = max(scored, key=lambda r: r["score"] or 0.0)
+    best["picked"] = True
+    import shutil as _shutil
+
+    _shutil.copy2(best["path"], target_path)
+    log.info("[candidates] %d 选 1：%s score=%s", len(records), os.path.basename(best["path"]), best["score"])
+    return records
+
+
 @observe(name="image_to_video", as_type="generation")
 async def generate_clip(
     image_prompt: str,
@@ -225,9 +248,15 @@ async def generate_clip(
     camera_control: dict | None = None,
     storyboard_id: str | None = None,
     clip_no: int | None = None,
+    provider: str | None = None,
+    ref_image_paths: list[str] | None = None,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
+
+    Round 2: ``provider`` picks the video model (default settings.visual_video_provider),
+    ``ref_image_paths`` are extra character references for models that accept them,
+    settings.first_frame_candidates > 1 generates several first frames and keeps the best.
     """
     cfg = get_settings()
     blocking = bool(getattr(cfg, "text_artifact_guard_blocking", _TEXT_ARTIFACT_GUARD_BLOCKING))
@@ -247,6 +276,8 @@ async def generate_clip(
     first_frame_clip_warning = ""
     extra_attempts = 0
     last_result: VideoResult | None = None
+    n_candidates = max(1, int(getattr(cfg, "first_frame_candidates", 1) or 1))
+    candidate_records: list[dict] = []
 
     for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
@@ -273,6 +304,19 @@ async def generate_clip(
                 bool(character_ref_path),
             )
             max_frame_attempts = max(2, 1 + max_consistency_retries)
+            if n_candidates > 1:
+                candidate_records = await _first_frame_from_candidates(
+                    n_candidates,
+                    prompt=image_prompt_for_attempt,
+                    target_path=generated_first_frame_path,
+                    style=style,
+                    character_ref_path=character_ref_path,
+                    storyboard_id=storyboard_id,
+                    clip_no=clip_no,
+                    blocking=blocking,
+                )
+                extra_attempts += n_candidates - 1
+                max_frame_attempts = 0  # candidates replace the single-shot retry loop
             consistency_retries_used = 0
             best_score = -1.0
             best_frame_backup = os.path.join(work_dir, f"{base_name}_first_frame_best.png")
@@ -353,6 +397,11 @@ async def generate_clip(
             image_path_for_video = generated_first_frame_path
 
         log.info("[pipeline] step2 image-to-video duration=%ds -> %s", duration_sec, output_path)
+        i2v_kwargs: dict = {}
+        if provider:
+            i2v_kwargs["provider"] = provider
+        if ref_image_paths:
+            i2v_kwargs["ref_image_paths"] = list(ref_image_paths)
         result = await image_to_video(
             image_path=image_path_for_video,
             prompt=kling_prompt_for_attempt,
@@ -362,7 +411,10 @@ async def generate_clip(
             quality=quality,
             character_ref_path=character_ref_path,
             camera_control=camera_control,
+            **i2v_kwargs,
         )
+        if candidate_records:
+            result.first_frame_candidates = candidate_records
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
