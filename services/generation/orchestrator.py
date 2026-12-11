@@ -1613,6 +1613,7 @@ class GenerationOrchestrator:
                 else unit_cost
             )
             review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
+            self._archive_clip_version(clip, out_path, output_dir, clip_cost)
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
@@ -1698,6 +1699,51 @@ class GenerationOrchestrator:
             review_cmd.raw_note,
             hints=review_cmd.hints,
         )
+
+    @staticmethod
+    def _archive_clip_version(clip: dict[str, Any], out_path: str, output_dir: str, cost: float) -> None:
+        """Round W2: keep every generated take as clip_XX_vN.mp4 so regenerating never loses the old one."""
+        versions = list(clip.get("versions") or [])
+        n = len(versions) + 1
+        vpath = os.path.join(output_dir, f"clip_{int(clip['clip_no']):02d}_v{n}.mp4")
+        try:
+            shutil.copy2(out_path, vpath)
+        except OSError as exc:
+            log.warning("[versions] 保存第 %s 段 v%d 失败：%s", clip.get("clip_no"), n, exc)
+            return
+        versions.append(
+            {
+                "n": n,
+                "path": vpath,
+                "note": "初版" if n == 1 else str(clip.get("dirty_reason") or "重新生成"),
+                "hints": list(clip.get("last_hints") or []),
+                "cost_cny": round(float(cost or 0), 2),
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+            }
+        )
+        clip["versions"] = versions
+        clip["current_version"] = n
+
+    async def select_clip_version(self, conversation_id: str, index: int, version: int) -> dict[str, Any]:
+        """Round W2: switch the clip under review back to an earlier take (no API cost)."""
+        state = await self.state_store.get(conversation_id)
+        review = state.payload.get("pending_visual_clip_review")
+        if not review:
+            raise ValueError("当前没有待审核的片段")
+        current_index = int(review.get("current_index", 0))
+        if index != current_index:
+            raise ValueError(f"只能切换正在审核的第 {current_index + 1} 段的版本")
+        clip = review["enriched_clips"][index]
+        target = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == int(version)), None)
+        if not target or not os.path.isfile(target["path"]):
+            raise ValueError(f"第 {clip['clip_no']} 段没有 v{version}")
+        current_path = review.get("current_clip_path")
+        if current_path:
+            shutil.copy2(target["path"], current_path)
+        clip["current_version"] = int(version)
+        await self.state_store.save(conversation_id, pending_visual_clip_review=review)
+        await self.notifier.send_text(conversation_id, f"第 {clip['clip_no']} 段已切换到 v{version}（{target['note']}）。")
+        return dict(clip)
 
     async def review_clip(
         self,

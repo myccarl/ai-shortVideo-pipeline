@@ -374,8 +374,33 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                 quality=str(clip.get("quality") or "standard"),
             ).total
             db_row = clip_db_by_seq.get(clip_no)
+            versions_out: list[dict[str, Any]] = []
+            for v in clip.get("versions") or []:
+                vpath = str(v.get("path") or "")
+                if not vpath or not os.path.isfile(vpath):
+                    continue
+                vtitle = os.path.basename(vpath)
+                vasset = asset_by_title.get(vtitle)
+                if vasset is None:
+                    vasset = await register_project_asset(proj.id, vpath, title=vtitle, kind="video")
+                    if vasset is not None:
+                        asset_by_title[vtitle] = vasset
+                if vasset is None:
+                    continue
+                versions_out.append(
+                    {
+                        "n": int(v.get("n") or len(versions_out) + 1),
+                        "note": str(v.get("note") or ""),
+                        "hints": list(v.get("hints") or []),
+                        "cost_cny": float(v.get("cost_cny") or 0),
+                        "created_at": str(v.get("created_at") or ""),
+                        "url": f"/api/v1/web/assets/{vasset.id}",
+                    }
+                )
             shots.append(
                 {
+                    "versions": versions_out,
+                    "current_version": int(clip.get("current_version") or len(versions_out) or 0),
                     "index": idx,
                     "clip_no": clip_no,
                     "clip_id": clip.get("clip_id") or (db_row.id if db_row else ""),
@@ -842,6 +867,14 @@ async def review_project_clip(
         next_status = "generating"
 
     await update_project_fields(project_id, status=next_status, error="")
+    user_text = {
+        "regenerate": f"@镜头{index + 1} {note}",
+        "continue": f"@镜头{index + 1} 用这版",
+        "cancel": "取消后续生成",
+    }[body.action]
+    await append_project_event(
+        project_id, "user", {"text": user_text, "clip_index": index, "action": body.action, "hints": body.hints}
+    )
     orch = _build_orchestrator(project_id)
 
     async def _review_bg() -> None:
@@ -1342,3 +1375,21 @@ async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> d
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _asset_public(asset)
+
+
+@router.post(
+    "/projects/{project_id}/clips/{index}/versions/{version}/select",
+    dependencies=[Depends(require_web_auth)],
+)
+async def select_clip_version(project_id: str, index: int, version: int) -> dict[str, Any]:
+    """Round W2: switch the clip under review to an earlier take (free, no regeneration)."""
+    proj = await _load_project_or_404(project_id)
+    if get_generation_semaphore().locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    orch = _build_orchestrator(project_id)
+    try:
+        await orch.select_clip_version(proj.conversation_id, index, version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    refreshed = await _load_project_or_404(project_id)
+    return await _build_project_detail(refreshed)
