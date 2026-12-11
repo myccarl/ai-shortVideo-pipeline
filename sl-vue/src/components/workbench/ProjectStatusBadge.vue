@@ -8,7 +8,7 @@ const label = computed(() => STATUS_LABELS[props.status as WebProjectStatus] ?? 
 const classes = computed(
   () =>
     STATUS_BADGE_CLASSES[props.status as WebProjectStatus] ??
-    "bg-slate-700/40 text-slate-300 border-slate-600/40",
+    "bg-neutral-100 text-neutral-600 border-neutral-200",
 );
 </script>
 

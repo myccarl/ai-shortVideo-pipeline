@@ -68,14 +68,14 @@ async function handleSubmit(): Promise<void> {
   <div class="max-w-3xl mx-auto space-y-6">
     <div class="flex items-center justify-between">
       <div>
-        <h1 class="text-2xl font-bold text-slate-100">新建视频项目</h1>
-        <p class="text-sm text-slate-400 mt-1">
+        <h1 class="text-2xl font-bold text-neutral-900">新建视频项目</h1>
+        <p class="text-sm text-neutral-500 mt-1">
           填写选题与创作偏好，系统将自动生成多个脚本方案供你挑选。
         </p>
       </div>
       <button
         type="button"
-        class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs border border-slate-700"
+        class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs border border-neutral-200"
         @click="router.push({ name: 'projects' })"
       >
         返回列表
@@ -84,33 +84,33 @@ async function handleSubmit(): Promise<void> {
 
     <div
       v-if="store.error"
-      class="rounded-xl bg-amber-500/10 border border-amber-500/40 px-4 py-3 text-sm text-amber-200"
+      class="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-700"
     >
       {{ store.error }}
     </div>
 
     <form
-      class="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-6"
+      class="bg-white border border-neutral-200 rounded-2xl p-6 space-y-6"
       @submit.prevent="handleSubmit"
     >
       <!-- Theme -->
       <div class="space-y-2">
-        <label class="block text-sm font-medium text-slate-200">选题 / 主题 *</label>
+        <label class="block text-sm font-medium text-neutral-800">选题 / 主题 *</label>
         <textarea
           v-model="theme"
           rows="3"
           required
           maxlength="2000"
           placeholder="例：为什么越自律的人越容易陷入内耗？或粘贴参考文案内容..."
-          class="w-full rounded-xl bg-slate-950/90 border border-slate-700 focus:border-indigo-500 px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
+          class="w-full rounded-xl bg-white border border-neutral-200 focus:border-[#0b57d0] px-4 py-3 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none"
         />
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
-          <span class="text-slate-500">示例：</span>
+          <span class="text-neutral-400">示例：</span>
           <button
             v-for="sample in EXAMPLE_THEMES"
             :key="sample"
             type="button"
-            class="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors"
+            class="px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 border border-neutral-200 transition-colors"
             @click="theme = sample"
           >
             {{ sample }}
@@ -120,7 +120,7 @@ async function handleSubmit(): Promise<void> {
 
       <!-- Mode -->
       <div class="space-y-2">
-        <label class="block text-sm font-medium text-slate-200">写稿模式</label>
+        <label class="block text-sm font-medium text-neutral-800">写稿模式</label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label
             v-for="m in store.options?.modes || []"
@@ -128,11 +128,11 @@ async function handleSubmit(): Promise<void> {
             :class="[
               'flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-sm cursor-pointer transition-colors',
               mode === m.value
-                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-100'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700',
+                ? 'bg-blue-50 border-[#0b57d0] text-[#0b57d0]'
+                : 'bg-white border-neutral-200 text-neutral-700 hover:border-neutral-200',
             ]"
           >
-            <input v-model="mode" type="radio" :value="m.value" class="accent-indigo-500" />
+            <input v-model="mode" type="radio" :value="m.value" class="accent-[#0b57d0]" />
             <span>{{ m.label }}</span>
           </label>
         </div>
@@ -141,12 +141,12 @@ async function handleSubmit(): Promise<void> {
       <!-- Style / Character / Skill -->
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div class="space-y-1.5">
-          <label for="select-style" class="block text-xs font-medium text-slate-300">视频风格</label>
+          <label for="select-style" class="block text-xs font-medium text-neutral-700">视频风格</label>
           <select
             id="select-style"
             v-model="styleName"
             data-testid="style-select"
-            class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+            class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
           >
             <option value="">默认风格</option>
             <option
@@ -158,18 +158,18 @@ async function handleSubmit(): Promise<void> {
               {{ st.label }}
             </option>
           </select>
-          <p v-if="selectedStyle?.description" class="text-[11px] text-slate-400 leading-relaxed">
+          <p v-if="selectedStyle?.description" class="text-[11px] text-neutral-500 leading-relaxed">
             {{ selectedStyle.description }}
           </p>
         </div>
 
         <div class="space-y-1.5">
-          <label for="select-character" class="block text-xs font-medium text-slate-300">固定主角（可选）</label>
+          <label for="select-character" class="block text-xs font-medium text-neutral-700">固定主角（可选）</label>
           <select
             id="select-character"
             v-model="character"
             data-testid="character-select"
-            class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+            class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
           >
             <option value="">不指定角色</option>
             <option
@@ -181,18 +181,18 @@ async function handleSubmit(): Promise<void> {
               {{ c.label }}
             </option>
           </select>
-          <p v-if="selectedCharacter?.description" class="text-[11px] text-slate-400 leading-relaxed">
+          <p v-if="selectedCharacter?.description" class="text-[11px] text-neutral-500 leading-relaxed">
             {{ selectedCharacter.description }}
           </p>
         </div>
 
         <div class="space-y-1.5">
-          <label for="select-skill" class="block text-xs font-medium text-slate-300">创作技能包（可选）</label>
+          <label for="select-skill" class="block text-xs font-medium text-neutral-700">创作技能包（可选）</label>
           <select
             id="select-skill"
             v-model="skill"
             data-testid="skill-select"
-            class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+            class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
           >
             <option value="">默认通用</option>
             <option
@@ -204,7 +204,7 @@ async function handleSubmit(): Promise<void> {
               {{ sk.label }}
             </option>
           </select>
-          <p v-if="selectedSkill?.description" class="text-[11px] text-slate-400 leading-relaxed">
+          <p v-if="selectedSkill?.description" class="text-[11px] text-neutral-500 leading-relaxed">
             {{ selectedSkill.description }}
           </p>
         </div>
@@ -212,12 +212,12 @@ async function handleSubmit(): Promise<void> {
 
       <!-- Video model (Round 2) -->
       <div v-if="providers.length" class="space-y-1.5">
-        <label for="select-provider" class="block text-xs font-medium text-slate-300">视频模型</label>
+        <label for="select-provider" class="block text-xs font-medium text-neutral-700">视频模型</label>
         <select
           id="select-provider"
           v-model="videoProvider"
           data-testid="provider-select"
-          class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+          class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
         >
           <option value="">默认（{{ providers.find((p) => p.name === defaultProviderName)?.label || defaultProviderName }}）</option>
           <option v-for="p in providers" :key="p.name" :value="p.name">
@@ -229,29 +229,29 @@ async function handleSubmit(): Promise<void> {
           data-testid="provider-caps"
           class="flex flex-wrap gap-1.5 text-[11px] pt-1"
         >
-          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">时长 {{ durationText(selectedProvider) }}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+          <span class="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">时长 {{ durationText(selectedProvider) }}</span>
+          <span class="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">
             {{ selectedProvider.max_ref_images > 0 ? `角色参考图 ≤ ${selectedProvider.max_ref_images} 张` : "单张首帧" }}
           </span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">{{ AUDIO_LABEL[selectedProvider.native_audio] }}</span>
+          <span class="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">{{ AUDIO_LABEL[selectedProvider.native_audio] }}</span>
           <span
             :class="[
               'px-2 py-0.5 rounded-full',
-              selectedProvider.price_verified ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300',
+              selectedProvider.price_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700',
             ]"
           >
             {{ selectedProvider.price_verified ? "单价已按官方核实" : "单价为估算" }}
           </span>
-          <span v-if="!selectedProvider.verified" class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300">接口未核实</span>
-          <span v-if="!selectedProvider.available" class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300">未配置密钥，生成会失败或回退</span>
+          <span v-if="!selectedProvider.verified" class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">接口未核实</span>
+          <span v-if="!selectedProvider.available" class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700">未配置密钥，生成会失败或回退</span>
         </div>
-        <p v-if="selectedProvider?.notes" class="text-[11px] text-slate-500 leading-relaxed">{{ selectedProvider.notes }}</p>
+        <p v-if="selectedProvider?.notes" class="text-[11px] text-neutral-400 leading-relaxed">{{ selectedProvider.notes }}</p>
       </div>
 
-      <div class="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+      <div class="flex items-center justify-end gap-3 pt-2 border-t border-neutral-200">
         <button
           type="button"
-          class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm"
+          class="px-4 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-sm"
           @click="router.push({ name: 'projects' })"
         >
           取消
@@ -259,7 +259,7 @@ async function handleSubmit(): Promise<void> {
         <button
           type="submit"
           :disabled="store.submitting || !theme.trim()"
-          class="px-6 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-sm font-medium transition-colors shadow-lg shadow-indigo-950/50"
+          class="px-6 py-2.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-neutral-200 disabled:text-neutral-400 text-white text-sm font-medium transition-colors shadow-lg shadow-blue-100"
         >
           {{ store.submitting ? "正在提交..." : "开始写稿" }}
         </button>

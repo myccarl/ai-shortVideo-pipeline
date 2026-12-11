@@ -1,0 +1,329 @@
+<script setup lang="ts">
+// W2 工作台右栏：对话 / 版本历史 / 报告 三个页签 + 底部输入框（说一句话改镜头，花钱前先报价确认）
+import { computed, nextTick, ref, watch } from "vue";
+import { STATUS_LABELS, type UpdateShotPayload, type WebProjectDetail, type WebProjectStatus } from "@/types/web";
+import { QUICK_HINTS, type StudioSelection, type StudioShot } from "./studioTypes";
+
+const props = defineProps<{
+  project: WebProjectDetail;
+  shots: StudioShot[];
+  selected: StudioSelection;
+  previewVersion: Record<number, number>;
+  submitting: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: "select", v: StudioSelection): void;
+  (e: "regenerate", index: number, note: string): void;
+  (e: "save-shot", index: number, payload: UpdateShotPayload): void;
+  (e: "pick-version", index: number, n: number): void;
+  (e: "score", score: number): void;
+}>();
+
+type Tab = "chat" | "history" | "report";
+const tab = ref<Tab>("chat");
+const draft = ref("");
+const thread = ref<HTMLElement | null>(null);
+
+const shot = computed(() => (typeof props.selected === "number" ? props.shots.find((s) => s.index === props.selected) ?? null : null));
+const status = computed(() => props.project.status);
+const report = computed(() => props.project.final_video?.quality_report ?? null);
+const tabs = computed(() => [
+  { k: "chat" as Tab, l: "✦ 对话" },
+  { k: "history" as Tab, l: "⧉ 版本历史" },
+  ...(report.value || props.project.final_video ? [{ k: "report" as Tab, l: "▤ 报告" }] : []),
+]);
+
+// ── 对话：后端事件 + 本地提示 / 报价卡 ──
+interface ChatItem {
+  key: string;
+  kind: "user" | "bot" | "system" | "media" | "confirm";
+  text: string;
+  url?: string;
+  shotIndex?: number;
+  cost?: number;
+  ts: number;
+  /** 报价卡对应的那条本地用户消息；确认后由后端回显，本地这条删掉避免重复 */
+  userKey?: string;
+}
+const local = ref<ChatItem[]>([]);
+let localSeq = 0;
+
+const items = computed<ChatItem[]>(() => {
+  const out: ChatItem[] = [];
+  let lastStatus = "";
+  for (const ev of props.project.events) {
+    const p = ev.payload as Record<string, unknown>;
+    const ts = Date.parse(ev.created_at) || 0;
+    if (ev.type === "user") out.push({ key: `e${ev.id}`, kind: "user", text: String(p.text ?? ""), ts });
+    else if (ev.type === "message") out.push({ key: `e${ev.id}`, kind: "bot", text: String(p.text ?? ""), ts });
+    else if (ev.type === "file" && String(p.kind ?? "") === "video")
+      out.push({ key: `e${ev.id}`, kind: "media", text: String(p.caption || p.title || "视频"), url: String(p.url ?? ""), ts });
+    else if (ev.type === "status") {
+      const st = String(p.status ?? "");
+      if (st && st !== lastStatus) out.push({ key: `e${ev.id}`, kind: "system", text: STATUS_LABELS[st as WebProjectStatus] ?? st, ts });
+      lastStatus = st;
+    }
+  }
+  // 本地提示 / 报价卡按发生时间插进后端消息里（稳定排序，同一时刻保持原顺序）
+  return [...out, ...local.value].map((m, i) => ({ m, i })).sort((a, b) => a.m.ts - b.m.ts || a.i - b.i).map((x) => x.m);
+});
+
+watch(
+  () => items.value.length,
+  async () => {
+    await nextTick();
+    thread.value?.scrollTo({ top: thread.value.scrollHeight, behavior: "smooth" });
+  },
+);
+
+// 后端的长消息（方案全文等）默认折叠
+const expanded = ref<Set<string>>(new Set());
+const LONG = 140;
+function shown(m: ChatItem): string {
+  return m.text.length > LONG && !expanded.value.has(m.key) ? `${m.text.slice(0, LONG)}…` : m.text;
+}
+function toggle(key: string): void {
+  const next = new Set(expanded.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expanded.value = next;
+}
+
+function say(text: string): void {
+  local.value.push({ key: `l${localSeq++}`, kind: "bot", text, ts: Date.now() });
+}
+
+// ── 输入框 ──
+const target = computed(() => (props.selected === "final" ? null : shot.value));
+const placeholder = computed(() => {
+  if (status.value === "storyboard_ready") return target.value ? `给镜头 ${target.value.no} 补充画面要求…` : "先在左边选一个镜头";
+  if (status.value === "reviewing") return target.value?.isReviewing ? `镜头 ${target.value.no} 要怎么改？例如：光线暗一点` : "选中正在审核的镜头来修改";
+  if (["generating", "postprod", "scripting"].includes(status.value)) return "正在生成，稍等…";
+  if (status.value === "planned") return "先在中间选一个方案";
+  return "成片已完成";
+});
+const canType = computed(() => ["storyboard_ready", "reviewing", "completed"].includes(status.value));
+
+function submit(): void {
+  const text = draft.value.trim();
+  if (!text) return;
+  draft.value = "";
+  tab.value = "chat";
+  const t = target.value;
+  const userKey = `l${localSeq++}`;
+  local.value.push({ key: userKey, kind: "user", text: t ? `@镜头${t.no} ${text}` : text, ts: Date.now() });
+
+  if (status.value === "storyboard_ready") {
+    if (!t) return say("先在左边选中一个镜头，我再把这句话补进它的画面描述。");
+    const base = t.raw.kling_prompt || t.raw.image_prompt || t.scene;
+    emit("save-shot", t.index, { visual_prompt: `${base}，${text}` });
+    return say(`已把「${text}」补进镜头 ${t.no} 的画面描述，还没花钱，开始生成时才会用上。`);
+  }
+  if (status.value === "reviewing") {
+    if (!t) return say("请先选中一个镜头。");
+    if (!t.isReviewing) {
+      return say(
+        t.status === "locked"
+          ? `镜头 ${t.no} 已经锁定。目前只能修改正在审核的镜头（第 ${(props.project.current_review_index ?? 0) + 1} 段），锁定后单独重拍会在后续版本支持。`
+          : `镜头 ${t.no} 还没生成，轮到它时再改。`,
+      );
+    }
+    local.value.push({ key: `l${localSeq++}`, kind: "confirm", text, shotIndex: t.index, cost: t.raw.estimated_cost_cny, ts: Date.now(), userKey });
+    return;
+  }
+  if (status.value === "completed") {
+    say("成片已经完成。成片后再单独改某个镜头、重新合成，会在后续版本支持；现在可以在「报告」里打分。");
+  }
+}
+
+function confirm(item: ChatItem): void {
+  local.value = local.value.filter((x) => x !== item && x.key !== item.userKey);
+  if (item.shotIndex == null) return;
+  emit("regenerate", item.shotIndex, item.text);
+  say(`好的，正在按「${item.text}」重拍镜头 ${props.shots.find((s) => s.index === item.shotIndex)?.no}，旧版本会保留。`);
+}
+
+function cancel(item: ChatItem): void {
+  local.value = local.value.filter((x) => x !== item);
+  say("已取消，没有花钱。");
+}
+
+function addHint(h: string): void {
+  draft.value = draft.value ? `${draft.value.replace(/[，,\s]+$/, "")}，${h}` : h;
+}
+
+// ── 报告 ──
+const METRIC_LABELS: Record<string, string> = {
+  duration_sec: "成片时长 (s)",
+  voiceover_sec: "配音时长 (s)",
+  av_drift_sec: "音画漂移 (s)",
+  loudness_lufs: "整体响度 (LUFS)",
+  true_peak_db: "真峰值 (dBTP)",
+  caption_count: "字幕条数",
+  file_size_mb: "文件体积 (MB)",
+  total_clips: "总片段数",
+  succeeded_clips: "成功片段数",
+  content_quality_score: "内容评分",
+  vl_critic_score: "视觉评审分",
+  transition_type: "转场效果",
+  bgm_mood: "配乐情绪",
+  caption_source: "字幕时间来源",
+  video_duration_after_transitions_sec: "转场后视频时长 (s)",
+  native_ambience: "原生环境声",
+  estimated_cost_cny: "预估费用 (¥)",
+};
+const VALUE_LABELS: Record<string, string> = { tts_timestamps: "配音逐字时间戳", whisper: "语音识别对齐", char_weighted: "按字数估算" };
+const STRUCTURED = new Set(["clip_providers", "first_frame_candidates", "clip_consistency_scores", "video_candidates"]);
+const metrics = computed(() =>
+  Object.entries(report.value?.metrics ?? {})
+    .filter(([k]) => !STRUCTURED.has(k))
+    .map(([k, v]) => ({ k, label: METRIC_LABELS[k] ?? k, value: typeof v === "object" ? JSON.stringify(v) : VALUE_LABELS[String(v)] ?? String(v) })),
+);
+const clipRows = computed(() => {
+  const providers = (report.value?.metrics?.clip_providers ?? {}) as Record<string, Record<string, unknown>>;
+  return Object.keys(providers)
+    .sort((a, b) => Number(a.split("_")[1]) - Number(b.split("_")[1]))
+    .map((k) => {
+      const v = providers[k] ?? {};
+      return { clip: k.replace("clip_", "#"), provider: String(v.provider ?? ""), duration_sec: Number(v.duration_sec ?? 0), cost_cny: Number(v.cost_cny ?? 0) };
+    });
+});
+const score = ref<number>(props.project.final_video?.final_score ?? 8);
+</script>
+
+<template>
+  <aside class="border-l border-black/[0.07] flex flex-col min-h-0 bg-white" data-testid="studio-side-panel">
+    <div class="h-14 shrink-0 flex items-center gap-1 px-3 border-b border-black/[0.06]">
+      <button
+        v-for="t in tabs"
+        :key="t.k"
+        type="button"
+        :class="['px-3 py-1.5 rounded-full text-xs', tab === t.k ? 'bg-black/[0.05] font-medium text-neutral-900' : 'text-neutral-500 hover:text-neutral-800']"
+        @click="tab = t.k"
+      >
+        {{ t.l }}
+      </button>
+    </div>
+
+    <!-- 对话 -->
+    <div v-if="tab === 'chat'" ref="thread" class="flex-1 overflow-y-auto px-4 py-4 space-y-3" data-testid="studio-chat">
+      <template v-for="m in items" :key="m.key">
+        <div v-if="m.kind === 'user'" class="flex justify-end">
+          <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-[#e9eef6]">{{ m.text }}</div>
+        </div>
+        <div v-else-if="m.kind === 'system'" class="flex justify-center">
+          <span class="px-2.5 py-0.5 rounded-full bg-neutral-100 text-[11px] text-neutral-500">{{ m.text }}</span>
+        </div>
+        <div v-else-if="m.kind === 'media'" class="rounded-xl border border-neutral-200 p-2 text-xs text-neutral-600">🎬 {{ m.text }}</div>
+        <div v-else-if="m.kind === 'confirm'" class="rounded-xl border border-neutral-200 px-3 py-2.5 shadow-sm" data-testid="confirm-card">
+          <div class="text-xs font-medium">重拍镜头 {{ shots.find((s) => s.index === m.shotIndex)?.no }}：「{{ m.text }}」</div>
+          <div class="text-[11px] text-neutral-500 mt-0.5">{{ project.video?.label || "当前模型" }} · 约 ¥{{ (m.cost ?? 0).toFixed(2) }} · 旧版本会保留</div>
+          <div class="flex gap-2 mt-2">
+            <button type="button" :disabled="submitting" class="px-3 py-1 rounded-full bg-[#0b57d0] text-white text-xs" @click="confirm(m)">生成</button>
+            <button type="button" class="px-2.5 py-1 rounded-full text-xs hover:bg-black/5" @click="cancel(m)">取消</button>
+          </div>
+        </div>
+        <div v-else class="text-[13px] leading-6 text-neutral-800 whitespace-pre-line">
+          <span class="text-[11px] mr-1 text-neutral-400">✦</span>{{ shown(m) }}
+          <button v-if="m.text.length > LONG" type="button" class="text-[11px] text-[#0b57d0] ml-1" @click="toggle(m.key)">
+            {{ expanded.has(m.key) ? "收起" : "展开" }}
+          </button>
+        </div>
+      </template>
+      <div v-if="!items.length" class="text-xs text-neutral-400 text-center py-10">这里会显示生成过程和你的修改意见</div>
+    </div>
+
+    <!-- 版本历史 -->
+    <div v-else-if="tab === 'history'" class="flex-1 overflow-y-auto px-4 py-4 space-y-3" data-testid="studio-history">
+      <template v-if="shot">
+        <div class="text-xs text-neutral-500">镜头 {{ shot.no }} · {{ shot.versions.length }} 个版本</div>
+        <button
+          v-for="v in [...shot.versions].reverse()"
+          :key="v.n"
+          type="button"
+          :class="['w-full text-left rounded-xl border p-3 transition-colors', (previewVersion[shot.index] ?? shot.currentVersion) === v.n ? 'border-[#0b57d0] bg-blue-50/40' : 'border-neutral-200 hover:bg-neutral-50']"
+          @click="emit('pick-version', shot.index, v.n)"
+        >
+          <div class="text-xs flex justify-between">
+            <span class="font-medium">v{{ v.n }}</span>
+            <span v-if="v.n === shot.currentVersion" class="text-[#0b57d0]">{{ shot.status === "locked" ? "已锁定" : "当前" }}</span>
+          </div>
+          <div class="text-[12px] text-neutral-700 mt-0.5">「{{ v.note }}」</div>
+          <div class="text-[11px] text-neutral-400 mt-0.5">{{ v.createdAt.replace("T", " ") }}<span v-if="v.costCny"> · ¥{{ v.costCny.toFixed(2) }}</span></div>
+        </button>
+        <div v-if="!shot.versions.length" class="text-xs text-neutral-400">还没有生成过。</div>
+        <div v-if="shot.isReviewing" class="pt-2">
+          <div class="text-[11px] text-neutral-500 mb-1.5">快速修改（点一下加进输入框）</div>
+          <div class="flex flex-wrap gap-1.5">
+            <button v-for="h in QUICK_HINTS" :key="h" type="button" class="px-2.5 py-1 rounded-full border border-neutral-200 text-[11px] hover:bg-neutral-50" @click="addHint(h)">{{ h }}</button>
+          </div>
+        </div>
+      </template>
+      <div v-else class="text-xs text-neutral-400">选中一个镜头查看它的版本历史。</div>
+    </div>
+
+    <!-- 报告 -->
+    <div v-else class="flex-1 overflow-y-auto px-4 py-4 space-y-4" data-testid="studio-report">
+      <template v-if="report">
+        <div class="flex items-center gap-2 text-xs">
+          <span class="font-medium">质量报告</span>
+          <span :class="['px-2 py-0.5 rounded-full', report.warnings.length ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700']">
+            {{ report.warnings.length ? `${report.warnings.length} 项降级` : "无降级项" }}
+          </span>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <div v-for="m in metrics" :key="m.k" class="rounded-lg bg-neutral-50 px-2.5 py-1.5">
+            <div class="text-[10px] text-neutral-500 truncate">{{ m.label }}</div>
+            <div class="text-[13px] font-mono font-medium truncate">{{ m.value }}</div>
+          </div>
+        </div>
+        <div v-if="clipRows.length" class="rounded-lg border border-neutral-200 overflow-hidden">
+          <table class="w-full text-[11px]">
+            <thead class="bg-neutral-50 text-neutral-500"><tr><th class="px-2 py-1 text-left font-normal">镜头</th><th class="px-2 py-1 text-left font-normal">模型</th><th class="px-2 py-1 text-right font-normal">时长</th><th class="px-2 py-1 text-right font-normal">费用</th></tr></thead>
+            <tbody>
+              <tr v-for="r in clipRows" :key="r.clip" class="border-t border-neutral-100">
+                <td class="px-2 py-1 font-mono">{{ r.clip }}</td>
+                <td class="px-2 py-1">{{ r.provider }}</td>
+                <td class="px-2 py-1 text-right font-mono">{{ r.duration_sec }}s</td>
+                <td class="px-2 py-1 text-right font-mono">¥{{ Number(r.cost_cny ?? 0).toFixed(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-for="(w, i) in report.warnings" :key="i" class="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+          <span class="font-mono">{{ w.code }}</span> {{ w.message }}
+        </div>
+      </template>
+      <div v-if="project.final_video" class="pt-2 border-t border-neutral-100">
+        <div class="text-xs font-medium mb-2">给这条成片打分</div>
+        <div class="flex flex-wrap gap-1">
+          <button v-for="n in 10" :key="n" type="button" :class="['w-7 h-7 rounded-full text-xs', score === n ? 'bg-[#0b57d0] text-white' : 'bg-neutral-100 hover:bg-neutral-200']" @click="score = n">{{ n }}</button>
+        </div>
+        <button type="button" :disabled="submitting" class="mt-2 px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-50" @click="emit('score', score)">
+          {{ project.final_video.final_score ? `已评 ${project.final_video.final_score} 分，重新提交` : `提交 ${score} 分` }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 输入框 -->
+    <form class="m-3 rounded-[22px] border border-neutral-200 p-2.5 shadow-[0_4px_24px_rgba(0,0,0,0.06)]" data-testid="studio-composer" @submit.prevent="submit">
+      <div class="flex gap-1 mb-1">
+        <span class="px-2 py-0.5 rounded-full text-[11px] bg-blue-50 text-[#0b57d0]">{{ target ? `@镜头${target.no}` : "@整片" }}</span>
+      </div>
+      <textarea
+        v-model="draft"
+        rows="2"
+        :disabled="!canType"
+        :placeholder="placeholder"
+        class="w-full resize-none bg-transparent outline-none text-[13px] px-1 placeholder:text-neutral-400 disabled:cursor-not-allowed"
+        @keydown.enter.exact.prevent="submit"
+      />
+      <div class="flex items-center gap-1.5 text-[11px] text-neutral-600">
+        <span class="rounded-full px-2 py-1 bg-black/[0.04]">{{ project.video?.label || "默认模型" }}</span>
+        <span v-if="target" class="rounded-full px-2 py-1 bg-black/[0.04]">{{ target.duration }}s</span>
+        <button type="submit" :disabled="!canType || !draft.trim()" class="ml-auto w-8 h-8 rounded-full bg-[#0b57d0] text-white font-bold disabled:opacity-30">↑</button>
+      </div>
+    </form>
+  </aside>
+</template>

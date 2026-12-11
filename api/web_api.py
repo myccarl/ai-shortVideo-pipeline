@@ -224,7 +224,7 @@ def _project_summary_dict(
     }
 
 
-def _format_plans(evaluation: dict[str, Any] | None) -> list[dict[str, Any]]:
+def _format_plans(evaluation: dict[str, Any] | None, provider: str | None = None) -> list[dict[str, Any]]:
     if not isinstance(evaluation, dict):
         return []
     raw_plans = evaluation.get("plans") or []
@@ -238,10 +238,12 @@ def _format_plans(evaluation: dict[str, Any] | None) -> list[dict[str, Any]]:
             for c in clips
             if isinstance(c, dict) and str(c.get("narration_segment") or "").strip()
         ]
-        est_cost = estimate_clips_total_cost(
-            [c for c in clips if isinstance(c, dict)],
-            quality=str(plan.get("quality") or "standard"),
-        )
+        plan_clips = [c for c in clips if isinstance(c, dict)]
+        if provider:
+            # W2：按项目选的视频模型估算（方案卡片上的费用和分镜页一致）
+            est_cost = gen_cost.estimate_plan_cost(plan_clips, provider).total
+        else:
+            est_cost = estimate_clips_total_cost(plan_clips, quality=str(plan.get("quality") or "standard"))
         out.append(
             {
                 "choice": idx,
@@ -490,7 +492,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                 "character_key": state.character_key,
                 "skill_id": state.skill_id,
             },
-            "plans": _format_plans(payload.get("evaluation")),
+            "plans": _format_plans(payload.get("evaluation"), project_provider),
             "selected_choice": int(review["choice_idx"]) if review and review.get("choice_idx") else None,
             "shots": shots,
             "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,

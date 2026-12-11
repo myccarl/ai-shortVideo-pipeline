@@ -112,7 +112,19 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
+export interface WebShotVersion {
+  n: number;
+  note: string;
+  hints: string[];
+  cost_cny: number;
+  created_at: string;
+  url: string;
+}
+
 export interface WebShot {
+  /** Round W2：每次生成都保留的版本（v1 = 初版） */
+  versions?: WebShotVersion[];
+  current_version?: number;
   index: number;
   clip_no: number;
   clip_id: string;
@@ -294,16 +306,16 @@ export const STATUS_LABELS: Record<WebProjectStatus, string> = {
 };
 
 export const STATUS_BADGE_CLASSES: Record<WebProjectStatus, string> = {
-  scripting: "bg-sky-500/20 text-sky-300 border-sky-500/30",
-  planned: "bg-violet-500/20 text-violet-300 border-violet-500/30",
-  storyboard_ready: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
-  generating: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-  reviewing: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-  postprod: "bg-cyan-500/20 text-cyan-300 border-cyan-500/30",
-  completed: "bg-emerald-600/25 text-emerald-200 border-emerald-500/40",
-  cancelled: "bg-slate-600/30 text-slate-300 border-slate-500/40",
-  failed: "bg-rose-500/20 text-rose-300 border-rose-500/30",
-  interrupted: "bg-orange-500/20 text-orange-300 border-orange-500/40",
+  scripting: "bg-sky-50 text-sky-700 border-sky-200",
+  planned: "bg-violet-50 text-violet-700 border-violet-200",
+  storyboard_ready: "bg-blue-50 text-blue-700 border-blue-200",
+  generating: "bg-amber-50 text-amber-700 border-amber-200",
+  reviewing: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  postprod: "bg-cyan-50 text-cyan-700 border-cyan-200",
+  completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  cancelled: "bg-neutral-100 text-neutral-600 border-neutral-200",
+  failed: "bg-rose-50 text-rose-700 border-rose-200",
+  interrupted: "bg-orange-50 text-orange-700 border-orange-200",
 };
 
 export type ClipStatus =
