@@ -189,6 +189,21 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
   return resp.data;
 }
 
+// ── Round W2 ──
+
+export async function selectClipVersion(
+  projectId: string,
+  index: number,
+  version: number,
+): Promise<WebProjectDetail> {
+  const resp = await client.post<WebProjectDetail>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/versions/${version}/select`,
+    {},
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
 // ── Round 2 ──
 
 export async function fetchProjectEstimate(projectId: string): Promise<CostEstimateResponse> {

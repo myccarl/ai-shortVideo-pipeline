@@ -126,59 +126,59 @@ function toggleView(key: string, v: string): void {
 <template>
   <div class="max-w-6xl mx-auto space-y-5">
     <div>
-      <h1 class="text-2xl font-bold text-slate-100">角色资产库</h1>
-      <p class="text-sm text-slate-400 mt-1">
+      <h1 class="text-2xl font-bold text-neutral-900">角色资产库</h1>
+      <p class="text-sm text-neutral-500 mt-1">
         为固定主角准备多角度参考图。支持多参考图的视频模型（如可灵 4.0 Flash）会按「正面 → 3/4 侧 → 侧面 → 半身」的顺序带上启用的图，保持跨镜头一致。
       </p>
     </div>
 
-    <div v-if="error" class="rounded-xl bg-amber-500/10 border border-amber-500/40 px-4 py-3 text-sm text-amber-200">{{ error }}</div>
-    <div v-if="notice" class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-2 text-xs text-emerald-200">{{ notice }}</div>
+    <div v-if="error" class="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-700">{{ error }}</div>
+    <div v-if="notice" class="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2 text-xs text-emerald-700">{{ notice }}</div>
 
-    <div v-if="loading && !lib" class="text-sm text-slate-400">加载中...</div>
+    <div v-if="loading && !lib" class="text-sm text-neutral-500">加载中...</div>
 
     <div v-if="lib" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      <aside class="lg:col-span-3 bg-slate-900/90 border border-slate-800 rounded-xl p-2 space-y-1">
+      <aside class="lg:col-span-3 bg-white border border-neutral-200 rounded-xl p-2 space-y-1">
         <button
           v-for="c in lib.characters"
           :key="c.key"
           type="button"
           :class="[
             'w-full text-left px-3 py-2 rounded-lg text-sm transition-colors',
-            activeKey === c.key ? 'bg-indigo-600/25 text-indigo-100' : 'text-slate-300 hover:bg-slate-800',
+            activeKey === c.key ? 'bg-[#0b57d0]/25 text-[#0b57d0]' : 'text-neutral-700 hover:bg-neutral-100',
           ]"
           @click="activeKey = c.key"
         >
           <div class="font-medium">{{ c.display_name }}</div>
-          <div class="text-[11px] text-slate-400">已启用 {{ c.enabled_count }} 张参考图</div>
+          <div class="text-[11px] text-neutral-500">已启用 {{ c.enabled_count }} 张参考图</div>
         </button>
       </aside>
 
       <section v-if="active" class="lg:col-span-9 space-y-4">
-        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-base font-semibold text-slate-100">{{ active.display_name }} · 参考图</h2>
-            <span v-if="!active.db_available" class="text-[11px] text-amber-300">数据库不可用，仅显示 characters.yaml 中的图，暂不能上传</span>
+            <h2 class="text-base font-semibold text-neutral-900">{{ active.display_name }} · 参考图</h2>
+            <span v-if="!active.db_available" class="text-[11px] text-amber-700">数据库不可用，仅显示 characters.yaml 中的图，暂不能上传</span>
           </div>
-          <p class="text-xs text-slate-400 leading-relaxed">{{ active.description }}</p>
+          <p class="text-xs text-neutral-500 leading-relaxed">{{ active.description }}</p>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3" data-testid="asset-grid">
             <div
               v-for="a in active.assets"
               :key="a.id"
-              :class="['rounded-lg border overflow-hidden bg-slate-950', a.enabled ? 'border-slate-700' : 'border-slate-800 opacity-50']"
+              :class="['rounded-lg border overflow-hidden bg-white', a.enabled ? 'border-neutral-200' : 'border-neutral-200 opacity-50']"
             >
-              <div class="aspect-[3/4] bg-slate-900 flex items-center justify-center">
+              <div class="aspect-[3/4] bg-white flex items-center justify-center">
                 <img v-if="a.url" :src="buildAuthorizedAssetUrl(a.url)" :alt="a.view_label || a.view" class="w-full h-full object-cover" />
-                <span v-else class="text-[11px] text-slate-500 px-2 text-center">characters.yaml</span>
+                <span v-else class="text-[11px] text-neutral-400 px-2 text-center">characters.yaml</span>
               </div>
               <div class="px-2 py-1.5 flex items-center justify-between gap-1 text-[11px]">
-                <span class="text-slate-300">{{ a.view_label || viewLabel(a.view) }}<span class="text-slate-500"> · {{ a.source === "generated" ? "生成" : a.source === "yaml" ? "预置" : "上传" }}</span></span>
+                <span class="text-neutral-700">{{ a.view_label || viewLabel(a.view) }}<span class="text-neutral-400"> · {{ a.source === "generated" ? "生成" : a.source === "yaml" ? "预置" : "上传" }}</span></span>
                 <button
                   v-if="!String(a.id).startsWith('yaml:')"
                   type="button"
                   :disabled="busy === a.id"
-                  class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  class="px-1.5 py-0.5 rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800"
                   @click="toggle(a.id, !a.enabled)"
                 >
                   {{ a.enabled ? "停用" : "启用" }}
@@ -187,21 +187,21 @@ function toggleView(key: string, v: string): void {
             </div>
           </div>
 
-          <div v-if="active.db_available" class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800 text-xs">
-            <span class="text-slate-400">上传新参考图：</span>
-            <select v-model="uploadView[active.key]" class="rounded bg-slate-800 border border-slate-700 px-2 py-1 text-slate-100">
+          <div v-if="active.db_available" class="flex flex-wrap items-center gap-2 pt-2 border-t border-neutral-200 text-xs">
+            <span class="text-neutral-500">上传新参考图：</span>
+            <select v-model="uploadView[active.key]" class="rounded bg-neutral-100 border border-neutral-200 px-2 py-1 text-neutral-900">
               <option v-for="v in lib.views" :key="v.value" :value="v.value">{{ v.label }}</option>
             </select>
-            <label class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer">
+            <label class="px-3 py-1 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white cursor-pointer">
               {{ busy === "upload" ? "上传中..." : "选择图片" }}
               <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" data-testid="asset-upload" @change="onUpload(active.key, $event)" />
             </label>
-            <span class="text-slate-500">PNG / JPG / WEBP，≤ 15MB；请勿上传真人照片或无授权图片</span>
+            <span class="text-neutral-400">PNG / JPG / WEBP，≤ 15MB；请勿上传真人照片或无授权图片</span>
           </div>
         </div>
 
-        <div v-if="active.db_available" class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-semibold text-slate-100">一键生成多视角（文生图，按次计费）</h3>
+        <div v-if="active.db_available" class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
+          <h3 class="text-sm font-semibold text-neutral-900">一键生成多视角（文生图，按次计费）</h3>
           <div class="flex flex-wrap gap-1.5 text-xs">
             <button
               v-for="v in lib.views"
@@ -210,8 +210,8 @@ function toggleView(key: string, v: string): void {
               :class="[
                 'px-2.5 py-1 rounded-full border',
                 (turnaroundViews[active.key] || []).includes(v.value)
-                  ? 'bg-indigo-600/25 border-indigo-500 text-indigo-100'
-                  : 'bg-slate-950 border-slate-700 text-slate-300',
+                  ? 'bg-[#0b57d0]/25 border-[#0b57d0] text-[#0b57d0]'
+                  : 'bg-white border-neutral-200 text-neutral-700',
               ]"
               @click="toggleView(active.key, v.value)"
             >
@@ -222,17 +222,17 @@ function toggleView(key: string, v: string): void {
             <button
               type="button"
               :disabled="busy !== '' || !(turnaroundViews[active.key] || []).length"
-              class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-50"
+              class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-900 border border-neutral-200 disabled:opacity-50"
               @click="askQuote(active.key)"
             >
               先看报价
             </button>
             <template v-if="quote[active.key] != null">
-              <span class="text-slate-300" data-testid="turnaround-quote">将生成 {{ (turnaroundViews[active.key] || []).length }} 张，预计 ¥{{ quote[active.key]!.toFixed(2) }}</span>
+              <span class="text-neutral-700" data-testid="turnaround-quote">将生成 {{ (turnaroundViews[active.key] || []).length }} 张，预计 ¥{{ quote[active.key]!.toFixed(2) }}</span>
               <button
                 type="button"
                 :disabled="busy !== ''"
-                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
+                class="px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white disabled:opacity-50"
                 @click="confirmTurnaround(active.key)"
               >
                 {{ busy === "turnaround" ? "生成中（约 1 分钟）..." : "确认生成" }}
@@ -240,13 +240,13 @@ function toggleView(key: string, v: string): void {
             </template>
           </div>
           <div v-if="(candidates[active.key] || []).length" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-            <div v-for="c in candidates[active.key]" :key="c.candidate || c.view" class="rounded-lg border border-slate-700 bg-slate-950 overflow-hidden">
-              <div class="aspect-[3/4] bg-slate-900 flex items-center justify-center">
+            <div v-for="c in candidates[active.key]" :key="c.candidate || c.view" class="rounded-lg border border-neutral-200 bg-white overflow-hidden">
+              <div class="aspect-[3/4] bg-white flex items-center justify-center">
                 <img v-if="c.url" :src="buildAuthorizedAssetUrl(c.url)" :alt="c.view" class="w-full h-full object-cover" />
-                <span v-else class="text-[11px] text-rose-300 px-2 text-center">生成失败：{{ c.error }}</span>
+                <span v-else class="text-[11px] text-rose-700 px-2 text-center">生成失败：{{ c.error }}</span>
               </div>
               <div class="px-2 py-1.5 flex items-center justify-between text-[11px]">
-                <span class="text-slate-300">{{ viewLabel(c.view) }}</span>
+                <span class="text-neutral-700">{{ viewLabel(c.view) }}</span>
                 <button
                   v-if="c.candidate"
                   type="button"

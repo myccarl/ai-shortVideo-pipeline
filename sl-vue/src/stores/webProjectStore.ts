@@ -12,6 +12,7 @@ import {
   selectProjectPlan,
   startProjectGeneration,
   updateProjectShot,
+  selectClipVersion,
 } from "@/api/webApi";
 import type {
   CreateProjectPayload,
@@ -205,6 +206,21 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  async function selectVersion(index: number, version: number): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    try {
+      currentProject.value = await selectClipVersion(currentProject.value.id, index, version);
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "切换版本失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   async function resume(): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
@@ -327,6 +343,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     saveShot,
     startGenerate,
     reviewClip,
+    selectVersion,
     resume,
     submitScore,
     applyEvent,

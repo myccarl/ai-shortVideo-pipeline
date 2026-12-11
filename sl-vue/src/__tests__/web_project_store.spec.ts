@@ -2,7 +2,9 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewOpsPanel from "@/components/clip/ReviewOpsPanel.vue";
-import StoryboardEditor from "@/components/workbench/StoryboardEditor.vue";
+import StudioCenter from "@/components/studio/StudioCenter.vue";
+import StudioSidePanel from "@/components/studio/StudioSidePanel.vue";
+import { toStudioShots } from "@/components/studio/studioTypes";
 import { MOCK_STORYBOARD } from "@/fixtures/storyboard_mock";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import { CLIP_STATUS_LABELS, formatClipStatus, type WebProjectDetail, type WebShot } from "@/types/web";
@@ -18,6 +20,8 @@ vi.mock("@/api/webApi", () => ({
   reviewProjectClip: vi.fn(),
   resumeProject: vi.fn(),
   scoreProject: vi.fn(),
+  selectClipVersion: vi.fn(),
+  buildAuthorizedAssetUrl: vi.fn((url: string) => url),
   extractApiError: vi.fn((err: unknown, fallback = "error") =>
     err instanceof Error ? err.message : fallback,
   ),
@@ -164,41 +168,105 @@ describe("useWebProjectStore", () => {
   });
 });
 
-describe("StoryboardEditor", () => {
-  it("enforces P2 narration char limit (40 for 5s, 82 for 10s) and emits valid edits", async () => {
-    const wrapper = mount(StoryboardEditor, {
+describe("StudioCenter 分镜编辑（W2）", () => {
+  function mountCenter(project: WebProjectDetail) {
+    return mount(StudioCenter, {
       props: {
-        shots: [makeShot()],
+        project,
+        shots: toStudioShots(project),
+        selected: 0,
+        previewVersion: {},
+        finalUrl: "",
         submitting: false,
-        canStartGeneration: true,
+        progressPercent: 0,
+        progressMessage: "",
+        connectionState: "open",
+        charsPerSec: 8.2,
       },
     });
+  }
 
+  it("enforces narration char limit (40 for 5s, 82 for 10s) and saves the shot", async () => {
+    const wrapper = mountCenter(makeProject());
     const textareas = wrapper.findAll("textarea");
     expect(textareas).toHaveLength(2);
 
-    // Type > 40 Chinese chars into 5s shot
     await textareas[0].setValue("这是一段故意超过四十个字长度上限的口播文案用来验证前端实时字数提示和保存拦截是否生效哈哈");
-    expect(wrapper.text()).toContain("超出 5 秒镜头口播字数上限");
+    expect(wrapper.text()).toMatch(/\d+ \/ 40 字/);
+    const saveBtn = () => wrapper.findAll("button").find((b) => b.text().includes("保存这个镜头"));
+    expect(saveBtn()?.attributes("disabled")).toBeDefined();
 
-    // Start generation button should be disabled when over limit
-    const startBtn = wrapper.findAll("button").find((b) => b.text().includes("开始逐段生成"));
-    expect(startBtn?.attributes("disabled")).toBeDefined();
-
-    // Switch shot to 10s -> limit becomes 82 -> valid!
-    const btn10s = wrapper.findAll("button").find((b) => b.text().trim() === "10秒");
-    await btn10s?.trigger("click");
-    expect(wrapper.text()).not.toContain("超出");
-
-    // Save button now enabled and emits save-shot
-    const saveBtn = wrapper.findAll("button").find((b) => b.text().includes("保存本段修改"));
-    expect(saveBtn?.attributes("disabled")).toBeUndefined();
-    await saveBtn?.trigger("click");
+    await wrapper.get('[data-testid="duration-select"]').setValue("10");
+    expect(wrapper.text()).toMatch(/\d+ \/ 82 字/);
+    expect(saveBtn()?.attributes("disabled")).toBeUndefined();
+    await saveBtn()?.trigger("click");
 
     const emitted = wrapper.emitted("save-shot");
-    expect(emitted).toBeTruthy();
     expect(emitted?.[0]?.[0]).toBe(0);
     expect(emitted?.[0]?.[1]).toMatchObject({ duration_sec: 10 });
+  });
+
+  it("asks for confirmation with the estimate before starting generation", async () => {
+    const wrapper = mountCenter(makeProject());
+    const start = wrapper.findAll("button").find((b) => b.text() === "开始生成");
+    await start?.trigger("click");
+    expect(wrapper.emitted("start-generation")).toBeFalsy();
+    const confirm = wrapper.findAll("button").find((b) => b.text().includes("确认生成"));
+    expect(confirm?.text()).toContain("¥1.22");
+    await confirm?.trigger("click");
+    expect(wrapper.emitted("start-generation")).toHaveLength(1);
+  });
+
+  it("shows versions and the use-this-version button for the clip under review", async () => {
+    const project = makeProject({
+      status: "reviewing",
+      current_review_index: 0,
+      shots: [
+        makeShot({
+          status: "waiting_review",
+          current_version: 2,
+          versions: [
+            { n: 1, note: "初版", hints: [], cost_cny: 0.6, created_at: "", url: "/v1.mp4" },
+            { n: 2, note: "暗一点", hints: [], cost_cny: 0.6, created_at: "", url: "/v2.mp4" },
+          ],
+        }),
+      ],
+    });
+    const wrapper = mountCenter(project);
+    const strip = wrapper.get('[data-testid="version-strip"]');
+    expect(strip.text()).toContain("v1 · 初版");
+    expect(strip.text()).toContain("v2 · 暗一点");
+    await strip.findAll("button")[0].trigger("click");
+    expect(wrapper.emitted("pick-version")?.[0]).toEqual([0, 1]);
+    await wrapper.get('[data-testid="use-this-version"]').trigger("click");
+    expect(wrapper.emitted("continue")?.[0]).toEqual([0]);
+  });
+});
+
+describe("StudioSidePanel 对话改片（W2）", () => {
+  it("quotes the cost before regenerating, and only for the clip under review", async () => {
+    const project = makeProject({
+      status: "reviewing",
+      current_review_index: 1,
+      shots: [makeShot({ status: "locked" }), makeShot({ index: 1, clip_no: 2, status: "waiting_review", estimated_cost_cny: 2.5 })],
+    });
+    const shots = toStudioShots(project);
+    const wrapper = mount(StudioSidePanel, { props: { project, shots, selected: 1, previewVersion: {}, submitting: false } });
+
+    await wrapper.get("textarea").setValue("光线暗一点");
+    await wrapper.get('[data-testid="studio-composer"]').trigger("submit");
+    const card = wrapper.get('[data-testid="confirm-card"]');
+    expect(card.text()).toContain("¥2.50");
+    expect(wrapper.emitted("regenerate")).toBeFalsy();
+    await card.findAll("button").find((b) => b.text() === "生成")?.trigger("click");
+    expect(wrapper.emitted("regenerate")?.[0]).toEqual([1, "光线暗一点"]);
+
+    // locked clip: explains instead of spending
+    await wrapper.setProps({ selected: 0 });
+    await wrapper.get("textarea").setValue("换个场景");
+    await wrapper.get('[data-testid="studio-composer"]').trigger("submit");
+    expect(wrapper.emitted("regenerate")).toHaveLength(1);
+    expect(wrapper.text()).toContain("已经锁定");
   });
 });
 
