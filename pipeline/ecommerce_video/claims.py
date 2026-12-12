@@ -1,0 +1,119 @@
+"""卖点校验：脚本写完后，逐镜头核对口播 / 贴字是否都能在商品标题和详情里找到依据。
+
+两层：
+1. 大模型核对：找出无依据的说法，只用有依据的卖点改写该镜头（字数相近、口语化）；
+   上身场景（lifestyle）的英文画面描述同时改成与口播一致的场景。
+2. 规则兜底：结尾引导不出现「左下角 / 右下角」等与画面按钮不一致的方位词，统一指向下方小黄车。
+
+核对失败不阻断出片，只在报告里记一条告警。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+
+from core.parsers import parse_json_object
+from integrations.llm_client import call_deepseek
+from pipeline.ecommerce_video.compliance import sanitize
+from pipeline.ecommerce_video.models import ProductInput, ProductScript
+
+log = logging.getLogger(__name__)
+
+_SYSTEM = (
+    "你是严格的电商广告审核员兼文案编辑。只输出 JSON。\n"
+    "你的任务：检查带货视频每个镜头的口播和贴字，凡是商品标题和商品详情里找不到依据的功效、材质、性能、"
+    "体感、适用人群、身材修饰等说法，都算「无依据」。常识性的场景描述（如『爬山』『通勤』）只要详情里"
+    "提到了相关用途就算有依据。不要放过任何一条无依据卖点，也不要误伤有依据的内容。"
+)
+
+_USER = """\
+【商品标题】{title}
+【商品详情】{details}
+【价格】{price}
+【结尾引导语】{cta}
+
+【分镜】（JSON 数组，按顺序）
+{shots}
+
+请逐镜头检查并输出 JSON：
+{{
+  "shots": [
+    {{
+      "index": 镜头序号,
+      "unsupported": ["该镜头里无依据的说法原文片段，没有则为空数组"],
+      "narration": "改写后的口播：只保留有依据的卖点，删掉或替换无依据的说法，不新增卖点；字数与原文相近（±30%），口语化短句；没有问题就原样返回",
+      "onscreen_text": "改写后的贴字（≤10 字，同样只能用有依据的卖点）",
+      "scene_prompt": "仅 lifestyle 镜头填写：英文，描述与口播一致的人物和场景（如口播说通勤就写城市街道），全身、自然光；其他镜头留空"
+    }}
+  ]
+}}
+结尾一镜的口播要引导到「{cta}」，不要出现『左下角』『右下角』等方位词。镜头数量和顺序保持不变。"""
+
+_DIRECTION = re.compile(r"(左下角|右下角|左下方|右下方|左下|右下)")
+
+
+def fix_cta_direction(text: str) -> str:
+    """规则兜底：结尾方位词统一成「下方」，和画面上的「点击下方小黄车 ↓」按钮一致。"""
+    return _DIRECTION.sub("下方", text)
+
+
+def apply_review(script: ProductScript, data: dict) -> list[str]:
+    """把核对结果写回分镜。返回无依据说法列表（用于报告）。口播有改动的镜头会清空配音，等待重配。"""
+    removed: list[str] = []
+    by_index = {}
+    for item in (data or {}).get("shots") or []:
+        try:
+            by_index[int(item.get("index"))] = item
+        except (TypeError, ValueError):
+            continue
+    for shot in script.shots:
+        item = by_index.get(shot.index)
+        if not item:
+            continue
+        bad = [str(x).strip() for x in (item.get("unsupported") or []) if str(x).strip()]
+        if bad:
+            new_narr, _ = sanitize(str(item.get("narration") or "").strip())
+            if new_narr and new_narr != shot.narration:
+                shot.narration = new_narr
+                shot.audio_path, shot.audio_duration_ms, shot.word_timestamps = "", 0, []
+            onscreen, _ = sanitize(str(item.get("onscreen_text") or "").strip())
+            if onscreen:
+                shot.onscreen_text = onscreen[:10]
+            removed += [f"镜头{shot.index + 1}：{b}" for b in bad]
+        scene = str(item.get("scene_prompt") or "").strip()
+        if shot.type == "lifestyle" and scene and not shot.clip_path:
+            shot.scene_prompt = scene  # 画面还没生成时才改，避免已付费的镜头和描述对不上
+    last = script.shots[-1] if script.shots else None
+    if last is not None:
+        fixed = fix_cta_direction(last.narration)
+        if fixed != last.narration:
+            last.narration = fixed
+            last.audio_path, last.audio_duration_ms, last.word_timestamps = "", 0, []
+            removed.append("结尾：方位词改为「下方」")
+    return removed
+
+
+async def review_claims(script: ProductScript, product: ProductInput) -> list[str]:
+    """逐镜头校验卖点，原地改写分镜，返回被删改的无依据说法。失败时只做规则兜底。"""
+    shots = [
+        {"index": s.index, "type": s.type, "narration": s.narration, "onscreen_text": s.onscreen_text,
+         "scene_prompt": s.scene_prompt if s.type == "lifestyle" else ""}
+        for s in script.shots
+    ]
+    prompt = _USER.format(
+        title=product.title,
+        details=product.details.strip() or "（无）",
+        price=f"{product.price_note}{product.price}" if product.price else "未提供",
+        cta=product.cta_text or "点击下方小黄车",
+        shots=json.dumps(shots, ensure_ascii=False, indent=1),
+    )
+    try:
+        raw = await call_deepseek(_SYSTEM, prompt, temperature=0.2)
+        data = parse_json_object(raw) or {}
+    except Exception as e:  # noqa: BLE001
+        log.warning("[电商] 卖点校验调用失败，只做规则兜底：%s", e)
+        data = {}
+    removed = apply_review(script, data)
+    log.info("[电商] 卖点校验：删改 %d 处%s", len(removed), f"（{'；'.join(removed)}）" if removed else "")
+    return removed

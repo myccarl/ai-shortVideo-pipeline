@@ -19,6 +19,7 @@ from pipeline.ecommerce_video import script as script_mod
 from pipeline.ecommerce_video import understand as understand_mod
 from pipeline.ecommerce_video import visual as visual_mod
 from pipeline.ecommerce_video import audio as audio_mod
+from pipeline.ecommerce_video import claims as claims_mod
 
 _ORIGINALS: list[tuple[Any, str, Any]] = []
 
@@ -121,6 +122,11 @@ def install() -> None:
     _patch(A, "analyze_image", _fake_analyze)
     _patch(understand_mod, "call_deepseek", _fake_deepseek_understand)
     _patch(script_mod, "call_deepseek", _fake_deepseek_script)
+
+    async def _fake_claims(system: str, user: str, temperature: float = 0.2) -> str:
+        return json.dumps({"shots": []})  # 假模式：不改写，只走规则兜底
+
+    _patch(claims_mod, "call_deepseek", _fake_claims)
     _patch(visual_mod, "generate_image", _fake_generate_image)
 
     async def _fake_image30(prompt: str, output_path: str, **kwargs) -> str:

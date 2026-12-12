@@ -156,3 +156,56 @@ async def test_lifestyle_uses_refs_only_video_on_kling4_flash(tmp_path, monkeypa
     assert lifestyle and all(not s["fallback"] for s in lifestyle)
     assert len(calls) == len(lifestyle)
     assert all(c["ref_image_paths"] and "@ref_1" in c["prompt"] for c in calls)
+
+
+def _script_with(narrations: list[tuple[str, str]]):
+    from pipeline.ecommerce_video.models import ProductScript, Shot
+
+    shots = [Shot(index=i, role="selling_point", type=t, narration=n, audio_path=f"a{i}.mp3", audio_duration_ms=2000,
+                  word_timestamps=[{"word": "x", "start_ms": 0, "end_ms": 100}]) for i, (t, n) in enumerate(narrations)]
+    return ProductScript(hook_title="t", shots=shots)
+
+
+def test_apply_review_rewrites_unsupported_and_clears_voice():
+    from pipeline.ecommerce_video.claims import apply_review
+
+    script = _script_with([
+        ("part", "软壳面料，耐磨抗造，拉链口袋放心装。"),
+        ("lifestyle", "周末露营坐一天也不闷。"),
+        ("cta", "到手只要89，左下角赶紧拍！"),
+    ])
+    removed = apply_review(script, {"shots": [
+        {"index": 0, "unsupported": ["耐磨抗造"], "narration": "软壳面料，侧边拉链口袋放心装。", "onscreen_text": "拉链口袋"},
+        {"index": 1, "unsupported": ["坐一天也不闷"], "narration": "周末出门露营也能穿。", "scene_prompt": "a man at a campsite, full body"},
+        {"index": 2, "unsupported": [], "narration": "到手只要89，左下角赶紧拍！"},
+    ]})
+    s0, s1, s2 = script.shots
+    assert "耐磨" not in s0.narration and s0.audio_path == "" and s0.word_timestamps == []
+    assert s1.narration == "周末出门露营也能穿。" and s1.scene_prompt == "a man at a campsite, full body"
+    assert "左下角" not in s2.narration and "下方" in s2.narration and s2.audio_path == ""
+    assert any("耐磨抗造" in r for r in removed) and any("方位词" in r for r in removed)
+
+
+def test_apply_review_keeps_clean_shots_and_paid_scenes():
+    from pipeline.ecommerce_video.claims import apply_review
+
+    script = _script_with([("lifestyle", "通勤也能穿。"), ("cta", "点下方小黄车带走。")])
+    script.shots[0].clip_path = "already_paid.mp4"
+    script.shots[0].scene_prompt = "old scene"
+    removed = apply_review(script, {"shots": [{"index": 0, "unsupported": [], "narration": "通勤也能穿。", "scene_prompt": "new scene"}]})
+    assert removed == []
+    assert script.shots[0].audio_path == "a0.mp3"  # 没改口播就不重配音
+    assert script.shots[0].scene_prompt == "old scene"  # 已付费生成的镜头不改描述
+
+
+@pytest.mark.asyncio
+async def test_review_claims_survives_llm_failure(monkeypatch):
+    from pipeline.ecommerce_video import claims
+
+    async def boom(*a, **k):
+        raise RuntimeError("network")
+
+    monkeypatch.setattr(claims, "call_deepseek", boom)
+    script = _script_with([("cta", "左下角赶紧拍")])
+    removed = await claims.review_claims(script, ProductInput(title="t", details="d", image_paths=[]))
+    assert script.shots[0].narration == "下方赶紧拍" and removed

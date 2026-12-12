@@ -16,6 +16,7 @@ from pathlib import Path
 from config.settings import get_settings
 from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video.assemble import assemble
+from pipeline.ecommerce_video.claims import review_claims
 from pipeline.ecommerce_video.audio import synthesize_shots
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, ProductScript, shot_from_dict
@@ -126,6 +127,12 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
         m.data["script"] = asdict(script)
         checkpoint(step)
 
+    # 2.5 卖点校验（电商新管线）：无依据的卖点删改、结尾方位词统一
+    if "claims" not in m.data.get("steps", []):
+        m.data["claims_removed"] = await review_claims(script, product)
+        ledger.add("llm", CostLedger.llm_cost(), "卖点校验")
+        save_script("claims")
+
     # 3. 逐镜头口播（先拿时长，再定画面长度）
     await synthesize_shots(script.shots, work_dir, ledger)
     save_script("voiceover")
@@ -159,6 +166,7 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
         "cost": ledger.summary(),
         "compliance_flags": sorted(set(profile.compliance_flags + script.compliance_flags)),
         "playbook": profile.playbook,
+        "claims_removed": m.data.get("claims_removed", []),
         "asset_warnings": profile.asset_warnings,
         "shots": [
             {"index": s.index, "role": s.role, "type": s.type, "part": s.part, "narration": s.narration,
