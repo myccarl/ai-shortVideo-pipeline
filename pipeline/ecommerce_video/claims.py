@@ -116,13 +116,18 @@ def apply_review(script: ProductScript, data: dict) -> list[str]:
     return removed
 
 
-async def review_claims(script: ProductScript, product: ProductInput) -> list[str]:
-    """逐镜头校验卖点，原地改写分镜，返回被删改的无依据说法。失败时只做规则兜底。"""
+# 校验轮数：第 1 轮删改 + 补足，第 2 轮复核补足后的句子（补足时也可能带进新的无依据说法）
+MAX_ROUNDS = 2
+
+
+async def _review_once(script: ProductScript, product: ProductInput) -> dict:
+    """调一次大模型核对当前分镜；改写偏短时带反馈重写一次。失败返回 {}。"""
     shots = [
         {"index": s.index, "type": s.type, "narration": s.narration, "onscreen_text": s.onscreen_text,
          "scene_prompt": s.scene_prompt if s.type == "lifestyle" else ""}
         for s in script.shots
     ]
+
     def build(feedback: str = "") -> str:
         return _USER.format(
             title=product.title,
@@ -135,19 +140,37 @@ async def review_claims(script: ProductScript, product: ProductInput) -> list[st
 
     data: dict = {}
     feedback = ""
-    for attempt in range(2):  # 改写偏短时带着反馈重写一次
+    for _ in range(2):
         try:
             raw = await call_deepseek(_SYSTEM, build(feedback), temperature=0.2)
             data = parse_json_object(raw) or {}
         except Exception as e:  # noqa: BLE001
             log.warning("[电商] 卖点校验调用失败，只做规则兜底：%s", e)
-            data = {}
-            break
+            return {}
         issues = too_short(script, data)
         if not issues:
             break
         feedback = "\n".join(issues)
         log.info("[电商] 卖点改写偏短，带反馈重写：%s", feedback)
-    removed = apply_review(script, data)
+    return data
+
+
+def _has_unsupported(data: dict) -> bool:
+    return any((item.get("unsupported") or []) for item in (data or {}).get("shots") or [])
+
+
+async def review_claims(script: ProductScript, product: ProductInput) -> list[str]:
+    """逐镜头校验卖点，原地改写分镜，返回被删改的无依据说法。失败时只做规则兜底。
+
+    第 1 轮删改并补足；若有改动，第 2 轮复核改写后的句子，补足时带进的新说法同样删改。
+    """
+    removed: list[str] = []
+    for round_no in range(1, MAX_ROUNDS + 1):
+        data = await _review_once(script, product)
+        if round_no > 1 and not _has_unsupported(data):
+            break
+        removed += [f"{'复核' if round_no > 1 else ''}{r}" for r in apply_review(script, data)]
+        if not _has_unsupported(data):
+            break
     log.info("[电商] 卖点校验：删改 %d 处%s", len(removed), f"（{'；'.join(removed)}）" if removed else "")
     return removed

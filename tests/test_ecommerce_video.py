@@ -223,11 +223,38 @@ async def test_review_claims_retries_when_rewrite_too_short(monkeypatch):
 
     async def fake(system, user, temperature=0.2):
         prompts.append(user)
-        return json.dumps(replies[len(prompts) - 1], ensure_ascii=False)
+        if len(prompts) <= len(replies):
+            return json.dumps(replies[len(prompts) - 1], ensure_ascii=False)
+        return json.dumps({"shots": [{"index": 0, "unsupported": []}]})  # 第 2 轮复核：没有新问题
 
     monkeypatch.setattr(claims, "call_deepseek", fake)
     script = _script_with([("fit", "直筒版型，宽松遮肉，抽绳腰头，胖瘦都能调。")])
     await claims.review_claims(script, ProductInput(title="t", details="加绒加厚，直筒版型，抽绳腰头，户外通勤", image_paths=[]))
-    assert len(prompts) == 2 and "上一次的问题" in prompts[1]
+    # 第 1 轮：偏短 → 带反馈重写；第 2 轮：复核无新问题
+    assert len(prompts) == 3 and "上一次的问题" in prompts[1] and "上一次的问题" not in prompts[2]
     assert script.shots[0].narration == "直筒版型抽绳腰头，加绒加厚户外通勤都好穿。"
     assert len(script.shots[0].narration) >= len("直筒版型，宽松遮肉，抽绳腰头，胖瘦都能调。") * claims.MIN_LENGTH_RATIO
+
+
+@pytest.mark.asyncio
+async def test_review_claims_second_round_catches_claims_added_while_filling(monkeypatch):
+    from pipeline.ecommerce_video import claims
+
+    replies = [
+        # 第 1 轮：删掉「遮肉」，但补足时带进了「不紧绷」
+        {"shots": [{"index": 0, "unsupported": ["宽松遮肉"], "narration": "直筒版型，利落不紧绷，抽绳腰头可调节。"}]},
+        # 第 2 轮复核：发现「不紧绷」也无依据，换成有依据的卖点
+        {"shots": [{"index": 0, "unsupported": ["不紧绷"], "narration": "直筒版型，加绒加厚，抽绳腰头可调节。"}]},
+    ]
+    calls: list[str] = []
+
+    async def fake(system, user, temperature=0.2):
+        calls.append(user)
+        return json.dumps(replies[min(len(calls), len(replies)) - 1], ensure_ascii=False)
+
+    monkeypatch.setattr(claims, "call_deepseek", fake)
+    script = _script_with([("fit", "直筒版型，宽松遮肉，抽绳腰头可调节。")])
+    removed = await claims.review_claims(script, ProductInput(title="t", details="加绒加厚，直筒版型，抽绳腰头", image_paths=[]))
+    assert len(calls) == 2
+    assert script.shots[0].narration == "直筒版型，加绒加厚，抽绳腰头可调节。"
+    assert any(r.startswith("复核") and "不紧绷" in r for r in removed)
