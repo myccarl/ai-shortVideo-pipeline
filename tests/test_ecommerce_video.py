@@ -126,3 +126,33 @@ def test_original_product_pipeline_untouched():
     from pipeline.product_video import models as old
 
     assert old.SHOT_TYPES == ("hero", "scene", "detail", "cta")
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="需要 ffmpeg")
+@pytest.mark.asyncio
+async def test_lifestyle_uses_refs_only_video_on_kling4_flash(tmp_path, monkeypatch):
+    from pipeline.ecommerce_video import fakes, visual
+    from pipeline.ecommerce_video.runner import run_ecom_video
+
+    monkeypatch.setattr(get_settings(), "output_dir", tmp_path)
+    img = _pants_image(tmp_path / "pants.png")
+    fakes.install()
+    calls: list[dict] = []
+    orig = visual.kling40_flash_refs_to_video
+
+    async def spy(prompt, output_path, **kw):
+        calls.append({"prompt": prompt, **kw})
+        return await orig(prompt, output_path, **kw)
+
+    monkeypatch.setattr(visual, "kling40_flash_refs_to_video", spy)
+    try:
+        report = await run_ecom_video(
+            ProductInput(title="冲锋裤男加绒直筒裤", details="加绒加厚，直筒版型，侧边拉链口袋", image_paths=[str(img)]),
+            job_id="t-refs", budget=12, provider="kling4_flash",
+        )
+    finally:
+        fakes.uninstall()
+    lifestyle = [s for s in report["shots"] if s["type"] == "lifestyle"]
+    assert lifestyle and all(not s["fallback"] for s in lifestyle)
+    assert len(calls) == len(lifestyle)
+    assert all(c["ref_image_paths"] and "@ref_1" in c["prompt"] for c in calls)

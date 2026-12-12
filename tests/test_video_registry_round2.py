@@ -240,3 +240,15 @@ def test_image30_payload_follows_official_schema(tmp_path):
     assert p["settings"] == {"result_type": "single", "n": 1, "resolution": "1k", "aspect_ratio": "9:16"}
     p2 = kling3.build_image30_payload(prompt="x", ref_image_path=None, aspect_ratio="9:16")
     assert [c["type"] for c in p2["contents"]] == ["prompt"]
+
+
+def test_kling40_flash_payload_without_first_frame_uses_refs_only(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"png")
+    p, n = kling3.build_kling40_flash_payload(
+        image_path=None, prompt="a man walking", duration_sec=4, aspect_ratio="9:16",
+        ref_image_paths=[str(ref)], ref_note="match {ids} exactly",
+    )
+    types = [c["type"] for c in p["contents"]]
+    assert types == ["prompt", "refer_image"] and n == 1
+    assert p["contents"][0]["text"].endswith("match @ref_1 exactly")

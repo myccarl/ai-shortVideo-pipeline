@@ -84,17 +84,20 @@ def build_kling30_payload(
 
 
 def build_kling40_flash_payload(
-    *, image_path: str, prompt: str, duration_sec: int, aspect_ratio: str, ref_image_paths: list[str]
+    *, image_path: str | None, prompt: str, duration_sec: int, aspect_ratio: str, ref_image_paths: list[str],
+    ref_note: str | None = None,
 ) -> tuple[dict, int]:
-    refs = [p for p in ref_image_paths if p and os.path.isfile(p)][: KLING40_FLASH_MAX_IMAGES - 1]
+    """image_path 为 None 时不带首帧：只用参考图 + 提示词生成（官方 Omni 示例即无首帧用法）。"""
+    max_refs = KLING40_FLASH_MAX_IMAGES - (1 if image_path else 0)
+    refs = [p for p in ref_image_paths if p and os.path.isfile(p)][:max_refs]
     text = prompt
     if refs:
         ids = ", ".join(f"@ref_{i + 1}" for i in range(len(refs)))
-        text = f"{prompt}\nKeep the character's face, hairstyle and outfit consistent with {ids}."
-    contents: list[dict] = [
-        {"type": "prompt", "text": text},
-        {"type": "first_frame", "url": _b64(image_path), "id": "first"},
-    ]
+        note = ref_note or "Keep the character's face, hairstyle and outfit consistent with {ids}."
+        text = f"{prompt}\n{note.format(ids=ids)}"
+    contents: list[dict] = [{"type": "prompt", "text": text}]
+    if image_path:
+        contents.append({"type": "first_frame", "url": _b64(image_path), "id": "first"})
     for i, p in enumerate(refs):
         contents.append({"type": "refer_image", "url": _b64(p), "id": f"ref_{i + 1}"})
     payload = {
@@ -240,3 +243,26 @@ async def kling_image30_generate(
                                     resolution=resolution)
     await _submit_and_wait(KLING_IMAGE30_PATH, payload, output_path, timeout_sec=300, output_type="image")
     return output_path
+
+
+async def kling40_flash_refs_to_video(
+    prompt: str,
+    output_path: str,
+    *,
+    ref_image_paths: list[str],
+    duration_sec: int = 5,
+    aspect_ratio: str = "9:16",
+    ref_note: str | None = None,
+) -> VideoResult:
+    """不带首帧，只用参考图（如商品图）+ 提示词直接生成视频（Kling 4.0 Flash Omni）。"""
+    payload, n_refs = build_kling40_flash_payload(
+        image_path=None, prompt=prompt, duration_sec=duration_sec, aspect_ratio=aspect_ratio,
+        ref_image_paths=list(ref_image_paths), ref_note=ref_note,
+    )
+    if not n_refs:
+        raise ValueError("只带参考图生成至少需要 1 张存在的参考图")
+    url, task_id, dur = await _submit_and_wait(KLING40_FLASH_PATH, payload, output_path)
+    return VideoResult(
+        url=url, local_path=output_path, duration_sec=dur or float(duration_sec), task_id=task_id,
+        model="kling-4.0-flash/720p/refs", has_audio=True, ref_images_used=n_refs,
+    )

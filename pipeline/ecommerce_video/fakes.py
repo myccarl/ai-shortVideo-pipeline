@@ -128,6 +128,12 @@ def install() -> None:
         return output_path
 
     _patch(visual_mod, "kling_image30_generate", _fake_image30)
+
+    async def _fake_refs_video(prompt: str, output_path: str, *, ref_image_paths: list[str], duration_sec: int = 5, **kw):
+        F.ken_burns(ref_image_paths[0], output_path, float(duration_sec), "pull_out")
+        return None
+
+    _patch(visual_mod, "kling40_flash_refs_to_video", _fake_refs_video)
     _patch(visual_mod, "image_to_video", _fake_image_to_video)
     _patch(visual_mod, "score_consistency", _fake_consistency)
 

@@ -12,7 +12,7 @@ from integrations.llm_client import call_glm4v_multi
 from layers.L3_visual.image_to_video import image_to_video
 from layers.L3_visual.text_to_image import generate_image
 from layers.L3_visual.providers import registry as video_registry
-from layers.L3_visual.providers.kling3 import kling_image30_generate
+from layers.L3_visual.providers.kling3 import kling40_flash_refs_to_video, kling_image30_generate
 from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video import frames as F
 from pipeline.ecommerce_video.cost import CostLedger
@@ -58,6 +58,14 @@ _LIFESTYLE_PROMPT = (
     "reference image ({appearance}): same color, same cut, same details. Natural light, vertical 9:16 composition, "
     "the garment clearly visible. No text, no watermark, no logo overlay, no stickers."
 )
+# 方案 2：上身场景不经过文生图，直接用 4.0 Flash「只带商品参考图」生成视频
+_LIFESTYLE_VIDEO_PROMPT = (
+    "Vertical 9:16 lifestyle e-commerce video, {scene}. The person wears exactly the garment from @ref_1 "
+    "({appearance}): same color, same cut, same seams, drawstring, zip pocket and logo. Natural walking movement, "
+    "handheld cinematic camera, natural light, the garment clearly visible and in focus. "
+    "No text, no subtitles, no watermark, no stickers, no other brand logos."
+)
+_LIFESTYLE_REF_NOTE = "The garment must match {ids} exactly; only the person, pose and environment may change."
 _LIFESTYLE_NEGATIVE = "text, letters, watermark, sticker, logo overlay, extra limbs, deformed clothing, different garment color"
 
 _CAMERA_CONTROL = {
@@ -194,10 +202,17 @@ class VisualProducer:
             return F.make_hero_frame(src, out)
         return str(out)
 
+    def lifestyle_refs_mode(self) -> bool:
+        """所选视频模型能「只带参考图」直接出视频时（4.0 Flash），上身场景不再经过文生图。"""
+        return self.provider == "kling4_flash"
+
     async def _lifestyle_frame(self, shot: Shot, out: Path) -> str:
         """上身场景：以商品参考图生成「模特穿着」画面，走样则退回真图竖屏。"""
         src = self._image(shot.image_index)
         box = self._analysis(shot.image_index).product_box
+        if self.lifestyle_refs_mode():
+            # 首帧只作兜底和封面用，真正画面在 make_clip 里由 4.0 Flash 直接生成
+            return A.vertical_frame(src, box, out)
         if not self.ledger.can_afford(CostLedger.image_cost()):
             shot.fallback = "budget_fit"
             return A.vertical_frame(src, box, out)
@@ -265,16 +280,26 @@ class VisualProducer:
                 cand = clips_dir / f"shot{shot.index:02d}_try{attempt}.mp4"
                 try:
                     motion = _MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])
-                    await image_to_video(
-                        image_path=shot.frame_path,
-                        prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
-                        output_path=str(cand),
-                        duration_sec=api_dur,
-                        aspect_ratio="9:16",
-                        camera_control=_CAMERA_CONTROL.get(shot.camera),
-                        provider=self.provider,
-                        ref_image_paths=[self._ref(shot.image_index)],
-                    )
+                    if shot.type == "lifestyle" and self.lifestyle_refs_mode():
+                        await kling40_flash_refs_to_video(
+                            _LIFESTYLE_VIDEO_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance),
+                            str(cand),
+                            ref_image_paths=[self._ref(shot.image_index)],
+                            duration_sec=api_dur,
+                            aspect_ratio="9:16",
+                            ref_note=_LIFESTYLE_REF_NOTE,
+                        )
+                    else:
+                        await image_to_video(
+                            image_path=shot.frame_path,
+                            prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
+                            output_path=str(cand),
+                            duration_sec=api_dur,
+                            aspect_ratio="9:16",
+                            camera_control=_CAMERA_CONTROL.get(shot.camera),
+                            provider=self.provider,
+                            ref_image_paths=[self._ref(shot.image_index)],
+                        )
                 except Exception as e:
                     # 异常时无法确定服务端是否已扣费：保守记账，且不自动重发，直接降级
                     log.warning("[电商] 镜头%d 图生视频失败: %s", shot.index, e)
