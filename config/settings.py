@@ -30,8 +30,9 @@ class Settings(BaseSettings):
     # ── Round 2：可灵新版 API（Kling 3.0 / 4.0 Flash），2026-12-10 按官方文档核实 ──
     # 新版接口只支持 API Key（Bearer）鉴权；旧 AK/SK 仅适用于旧版 /v1/videos/image2video。
     kling_api_key: str = ""
-    # 官方文档域名为 https://api-singapore.klingai.com（适用于境外服务器）；国内域名未在文档中核实。
-    kling_api_base_url: str = "https://api-singapore.klingai.com"
+    # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
+    # 2026-12-12 已在国内站文档核实）
+    kling_api_base_url: str = ""
     kling30_resolution: str = "720p"        # 720p | 1080p | 4k
     kling30_native_audio: bool = False      # True → settings.audio="native"（单价更高）
 
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     kling30_usd_per_sec: float = 0.084
     kling30_audio_usd_per_sec: float = 0.126
     kling40_flash_usd_per_sec: float = 0.094
+    # 国内站人民币单价（>0 时优先于美元价）：4.0 Flash 720p ¥0.6/秒（2026-12-12 国内站定价页）
+    kling40_flash_cny_per_sec: float = 0.6
+    kling_image_cny: float = 0.2            # Kling Image 3.0 1K 单张（国内站定价页）
     atlascloud_usd_per_sec: float = 0.081   # 官方页面数字互相矛盾（$0.022～$0.1），未核实
     muapi_cny_per_sec: float = 0.6          # 未核实
     uberllm_cny_per_sec: float = 0.6        # 未核实

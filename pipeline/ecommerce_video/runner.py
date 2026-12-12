@@ -1,0 +1,179 @@
+"""带货视频主流程编排。
+
+每一步结果写入 <work_dir>/manifest.json；同一 job_id 再次运行会跳过已完成步骤（断点续跑），
+不会对已生成的镜头重复调用付费接口。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import time
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+
+from config.settings import get_settings
+from pipeline.ecommerce_video import assets as A
+from pipeline.ecommerce_video.assemble import assemble
+from pipeline.ecommerce_video.claims import review_claims
+from pipeline.ecommerce_video.audio import synthesize_shots
+from pipeline.ecommerce_video.cost import CostLedger
+from pipeline.ecommerce_video.models import ProductInput, ProductProfile, ProductScript, shot_from_dict
+from pipeline.ecommerce_video.script import write_script
+from pipeline.ecommerce_video.understand import understand_product
+from pipeline.ecommerce_video.visual import VisualProducer
+
+log = logging.getLogger(__name__)
+
+
+class Manifest:
+    def __init__(self, path: Path):
+        self.path = path
+        self.data: dict = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+def _stage_inputs(product: ProductInput, work_dir: Path) -> ProductInput:
+    """把商品图复制进作业目录，保证作业可复现、可迁移。"""
+    dst = work_dir / "input"
+    dst.mkdir(parents=True, exist_ok=True)
+    staged = []
+    for i, p in enumerate(product.image_paths):
+        src = Path(p)
+        if not src.is_file():
+            raise FileNotFoundError(f"商品图不存在: {p}")
+        target = dst / f"img{i}{src.suffix.lower() or '.jpg'}"
+        if not target.exists():
+            shutil.copyfile(src, target)
+        staged.append(str(target))
+    return ProductInput(**{**asdict(product), "image_paths": staged})
+
+
+def prepare_assets(product: ProductInput, profile: ProductProfile, work_dir: Path) -> ProductProfile:
+    """按体检结果清理每张图：叠加物抹掉 → clean/imgN.jpg；商品区域 → refs/imgN.jpg。零 API 成本。"""
+    clean_dir, ref_dir = work_dir / "clean", work_dir / "refs"
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    cleans, refs = [], []
+    for i, src in enumerate(product.image_paths):
+        a = A.ImageAnalysis(**(profile.analyses[i] if i < len(profile.analyses) else {}))
+        clean = A.remove_overlays(src, a.all_overlays, clean_dir / f"img{i}.jpg")
+        cleans.append(clean)
+        refs.append(A.product_crop(clean, a.product_box, ref_dir / f"img{i}.jpg"))
+    profile.clean_images = cleans
+    profile.ref_images = refs
+    log.info("[电商] 素材清理完成：%d 张，抹掉叠加物 %d 处", len(cleans),
+             sum(len(A.ImageAnalysis(**a).all_overlays) for a in profile.analyses))
+    return profile
+
+
+async def run_ecom_video(product: ProductInput, job_id: str | None = None,
+                         bgm: str | None = None, budget: float | None = None,
+                         provider: str | None = None) -> dict:
+    cfg = get_settings()
+    job_id = job_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    work_dir = Path(cfg.output_dir) / "ecommerce" / job_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+    m = Manifest(work_dir / "manifest.json")
+
+    if "input" in m.data:
+        product = ProductInput(**m.data["input"])
+    else:
+        product = _stage_inputs(product, work_dir)
+        m.data["input"] = asdict(product)
+        m.save()
+
+    ledger = CostLedger(budget=budget, items=m.data.get("cost", {}).get("items"))
+
+    def checkpoint(step: str) -> None:
+        m.data["cost"] = ledger.summary()
+        m.data.setdefault("steps", [])
+        if step not in m.data["steps"]:
+            m.data["steps"].append(step)
+        m.save()
+
+    # 1. 商品理解
+    if "profile" in m.data:
+        profile = ProductProfile(**m.data["profile"])
+    else:
+        profile = await understand_product(product)
+        ledger.add("llm", CostLedger.llm_cost(1 + len(product.image_paths)), "商品理解")
+        m.data["profile"] = asdict(profile)
+        checkpoint("understand")
+
+    # 1.5 素材清理（电商新管线）：抹掉角标/贴纸，裁出商品参考图
+    if not (profile.clean_images and all(Path(p).is_file() for p in profile.clean_images)):
+        profile = prepare_assets(product, profile, work_dir)
+        m.data["profile"] = asdict(profile)
+        checkpoint("assets")
+
+    # 2. 带货脚本
+    if "script" in m.data:
+        sd = m.data["script"]
+        script = ProductScript(hook_title=sd["hook_title"], shots=[shot_from_dict(s) for s in sd["shots"]],
+                               compliance_flags=sd.get("compliance_flags", []))
+    else:
+        script = await write_script(product, profile)
+        ledger.add("llm", CostLedger.llm_cost(), "带货脚本")
+        m.data["script"] = asdict(script)
+        checkpoint("script")
+
+    def save_script(step: str) -> None:
+        m.data["script"] = asdict(script)
+        checkpoint(step)
+
+    # 2.5 卖点校验（电商新管线）：无依据的卖点删改、结尾方位词统一
+    if "claims" not in m.data.get("steps", []):
+        m.data["claims_removed"] = await review_claims(script, product)
+        ledger.add("llm", CostLedger.llm_cost(), "卖点校验")
+        save_script("claims")
+
+    # 3. 逐镜头口播（先拿时长，再定画面长度）
+    await synthesize_shots(script.shots, work_dir, ledger)
+    save_script("voiceover")
+
+    # 4~5. 首帧 + 镜头视频
+    producer = VisualProducer(product, profile, work_dir, ledger, provider=provider)
+    for s in script.shots:
+        if not (s.frame_path and Path(s.frame_path).is_file()):
+            s.frame_path = await producer.make_frame(s)
+            save_script(f"frame{s.index}")
+
+    shots = script.shots
+    for i, s in enumerate(shots):
+        if s.clip_path and Path(s.clip_path).is_file():
+            continue
+        later_ai = sum(1 for t in shots[i + 1:] if producer.wants_ai_motion(t) and not t.clip_path)
+        reserve = later_ai * CostLedger.video_cost(5, producer.provider)
+        dur = s.audio_duration_ms / 1000 + 0.2
+        s.clip_path = await producer.make_clip(s, dur, reserve=reserve)
+        save_script(f"clip{s.index}")
+
+    # 6. 后期合成
+    result = await assemble(script, product, work_dir, bgm=bgm)
+    m.data["result"] = result
+    checkpoint("assemble")
+
+    report = {
+        "job_id": job_id,
+        "work_dir": str(work_dir),
+        **result,
+        "cost": ledger.summary(),
+        "compliance_flags": sorted(set(profile.compliance_flags + script.compliance_flags)),
+        "playbook": profile.playbook,
+        "claims_removed": m.data.get("claims_removed", []),
+        "asset_warnings": profile.asset_warnings,
+        "shots": [
+            {"index": s.index, "role": s.role, "type": s.type, "part": s.part, "narration": s.narration,
+             "consistency": s.consistency_score, "attempts": s.attempts, "fallback": s.fallback}
+            for s in shots
+        ],
+    }
+    (work_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("[电商] 完成 job=%s 成本≈¥%.2f/%.0f", job_id, ledger.total, ledger.budget)
+    return report
