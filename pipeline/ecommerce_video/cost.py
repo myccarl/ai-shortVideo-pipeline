@@ -26,9 +26,11 @@ class CostLedger:
 
     # ── 常用单价 ──
     @staticmethod
-    def video_cost(duration_sec: int) -> float:
-        cfg = get_settings()
-        return cfg.kling_cost_10s if duration_sec > 7 else cfg.kling_cost_5s
+    def video_cost(duration_sec: int, provider: str | None = None) -> float:
+        """电商新管线：按视频模型注册表的单价估算（时长会按模型能力修正）。"""
+        from layers.L3_visual.providers import registry
+
+        return registry.estimate_cost(provider, duration_sec)
 
     @staticmethod
     def image_cost() -> float:

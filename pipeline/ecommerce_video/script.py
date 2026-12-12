@@ -15,6 +15,7 @@ from pipeline.ecommerce_video.models import (
     ProductScript,
     Shot,
 )
+from pipeline.ecommerce_video.playbooks import PLAYBOOKS, Playbook
 
 log = logging.getLogger(__name__)
 
@@ -40,15 +41,13 @@ _USER = """\
 【价格】{price}
 【商品图】（序号从 0 开始）
 {images}
+【可特写部位】{parts}
 
 请写一条 {min_shots}~{max_shots} 个镜头的抖音带货视频，口播总字数 {min_chars}~{max_chars} 字。
-结构：第1镜 hook（3 秒内抓住注意力：反常识/痛点提问/效果对比）→ pain（痛点）→ selling_point × 2~3 → proof（可选，只能用详情里有的事实）→ 最后一镜 cta（下单引导）。
+结构：{structure}
 
 镜头类型 type 只能是：
-- hero：商品原图主视觉（hook 或 cta 常用）
-- scene：把商品放进真实使用场景（scene_prompt 只描述场景环境、光线、台面，不要描述商品本身，不要出现人手和文字）
-- detail：商品局部特写（适合讲材质、做工）
-- cta：结尾下单卡（必须是最后一镜）
+{type_guide}
 
 运镜 camera 只能是：{cameras}（幅度都很小）。
 onscreen_text 是画面上的大字贴纸，≤{onscreen_max} 字，提炼该镜核心卖点。
@@ -57,12 +56,26 @@ onscreen_text 是画面上的大字贴纸，≤{onscreen_max} 字，提炼该镜
 {{
   "hook_title": "首屏大标题 ≤12 字",
   "shots": [
-    {{"role": "hook", "type": "hero", "narration": "口播", "onscreen_text": "贴纸", "image_index": 0, "scene_prompt": "", "camera": "push_in"}}
+    {{"role": "hook", "type": "{first_type}", "narration": "口播", "onscreen_text": "贴纸", "image_index": 0, "scene_prompt": "", "part": "", "camera": "push_in"}}
   ]
 }}"""
 
 
+def _playbook(profile: ProductProfile) -> Playbook:
+    return PLAYBOOKS.get(profile.playbook, PLAYBOOKS["hard_goods"])
+
+
+def available_parts(profile: ProductProfile) -> list[str]:
+    parts: list[str] = []
+    for a in profile.analyses:
+        for k in (a.get("parts") or {}):
+            if k not in parts:
+                parts.append(k)
+    return parts
+
+
 def _build_prompt(product: ProductInput, profile: ProductProfile) -> str:
+    pb = _playbook(profile)
     images = "\n".join(
         f"{i}. {note or '商品图'}" for i, note in enumerate(profile.image_notes or [""] * len(product.image_paths))
     )
@@ -75,22 +88,28 @@ def _build_prompt(product: ProductInput, profile: ProductProfile) -> str:
         scenes="；".join(profile.use_scenes) or "由你根据品类设定",
         price=f"{product.price_note}{product.price}" if product.price else "不提价格",
         images=images,
-        min_shots=MIN_SHOTS,
-        max_shots=MAX_SHOTS,
-        min_chars=MIN_TOTAL_CHARS,
-        max_chars=MAX_TOTAL_CHARS,
+        min_shots=pb.min_shots,
+        max_shots=pb.max_shots,
+        min_chars=pb.min_chars,
+        max_chars=pb.max_chars,
         cameras=" / ".join(CAMERA_MOVES),
         onscreen_max=ONSCREEN_MAX,
+        parts="、".join(available_parts(profile)) or "无（不要用 part 类型）",
+        structure=pb.structure,
+        type_guide=pb.type_guide,
+        first_type=pb.first_type,
     )
 
 
 def normalize_script(data: dict, product: ProductInput, profile: ProductProfile) -> ProductScript:
     """把 LLM 输出修正为可执行的分镜：字段兜底、合规清洗、结构约束。"""
     n_images = len(product.image_paths)
+    pb = _playbook(profile)
+    parts_ok = available_parts(profile)
     raw_shots = [s for s in (data.get("shots") or []) if isinstance(s, dict)]
     if len(raw_shots) < 3:
         raise RuntimeError(f"脚本镜头过少（{len(raw_shots)}），无法成片")
-    raw_shots = raw_shots[:MAX_SHOTS]
+    raw_shots = raw_shots[:pb.max_shots]
 
     flags: list[str] = []
     shots: list[Shot] = []
@@ -102,7 +121,11 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
             continue
 
         role = s.get("role") if s.get("role") in SHOT_ROLES else "selling_point"
-        stype = s.get("type") if s.get("type") in SHOT_TYPES else "hero"
+        stype = s.get("type") if s.get("type") in pb.shot_types else pb.shot_types[0]
+        part = str(s.get("part") or "").strip()
+        if stype == "part" and part not in parts_ok:
+            # 模型选了看不到的部位：有别的可用部位就换一个，否则改成整体上身图
+            stype, part = ("part", parts_ok[len(shots) % len(parts_ok)]) if parts_ok else ("fit", "")
         camera = s.get("camera") if s.get("camera") in CAMERA_MOVES else "push_in"
         try:
             img = int(s.get("image_index", 0))
@@ -113,11 +136,13 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
         scene_prompt = str(s.get("scene_prompt") or "").strip()
         if stype == "scene" and not scene_prompt:
             scene_prompt = profile.use_scenes[0] if profile.use_scenes else "明亮干净的居家桌面，柔和自然光"
+        if stype == "lifestyle" and not scene_prompt:
+            scene_prompt = "a young person walking outdoors in natural light, full body, candid street style"
 
         shots.append(Shot(
             index=len(shots), role=role, type=stype, narration=narration,
             onscreen_text=onscreen[:ONSCREEN_MAX], image_index=img,
-            scene_prompt=scene_prompt, camera=camera,
+            scene_prompt=scene_prompt, camera=camera, part=part if stype == "part" else "",
         ))
 
     if not shots:
@@ -126,18 +151,21 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
     # 结构约束：cta 只能是最后一镜，且最后一镜必须是 cta
     for s in shots[:-1]:
         if s.type == "cta":
-            s.type = "hero"
+            s.type = pb.shot_types[0] if pb.shot_types[0] != "cta" else "hero"
     last = shots[-1]
     last.type, last.role = "cta", "cta"
     last.image_index = profile.best_hero_image
     shots[0].role = "hook"
+    shots[0].type = pb.first_type
+    if pb.first_type == "motion":
+        shots[0].camera = "push_in"
 
     hook_title, hits = sanitize(str(data.get("hook_title") or profile.name).strip())
     flags += hits
 
     script = ProductScript(hook_title=hook_title[:12], shots=shots, compliance_flags=sorted(set(flags)))
     total = len(script.full_narration)
-    if total > MAX_TOTAL_CHARS * 1.3:
+    if total > pb.max_chars * 1.3:
         log.warning("[电商] 口播 %d 字偏长，成片可能超过 30 秒", total)
     return script
 
@@ -155,7 +183,7 @@ async def write_script(product: ProductInput, profile: ProductProfile) -> Produc
             log.warning("[电商] 脚本第 %d 次不可用: %s", attempt + 1, e)
             continue
         total = len(script.full_narration)
-        if total < MIN_TOTAL_CHARS * 0.7 and attempt == 0:
+        if total < _playbook(profile).min_chars * 0.7 and attempt == 0:
             log.warning("[电商] 口播仅 %d 字，重写一次", total)
             last_err = RuntimeError(f"口播过短（{total} 字）")
             continue

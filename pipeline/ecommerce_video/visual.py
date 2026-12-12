@@ -11,6 +11,8 @@ from core.parsers import parse_json_object
 from integrations.llm_client import call_glm4v_multi
 from layers.L3_visual.image_to_video import image_to_video
 from layers.L3_visual.text_to_image import generate_image
+from layers.L3_visual.providers import registry as video_registry
+from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video import frames as F
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, Shot
@@ -43,6 +45,19 @@ _I2V_PROMPT = (
     "subtle background bokeh movement. The product stays completely still and unchanged: "
     "same shape, same color, same label, no deformation. No hands, no people, no new objects, no text."
 )
+
+# ── 电商新管线：服装类提示词 ──
+_APPAREL_I2V_PROMPT = (
+    "{motion}. The person moves naturally with a slow small step or slight sway, fabric folds move naturally, "
+    "background elements such as water, leaves and light move gently. The garment stays exactly the same: "
+    "same color, same cut, same seams, pockets and logo, no deformation. No text, no subtitles, no new objects."
+)
+_LIFESTYLE_PROMPT = (
+    "Photorealistic e-commerce lifestyle photo, {scene}. The person wears exactly the garment shown in the "
+    "reference image ({appearance}): same color, same cut, same details. Natural light, vertical 9:16 composition, "
+    "the garment clearly visible. No text, no watermark, no logo overlay, no stickers."
+)
+_LIFESTYLE_NEGATIVE = "text, letters, watermark, sticker, logo overlay, extra limbs, deformed clothing, different garment color"
 
 _CAMERA_CONTROL = {
     "push_in": {"type": "simple", "config": {"horizontal": 0, "vertical": 0, "zoom": 3, "tilt": 0, "pan": 0, "roll": 0}},
@@ -93,16 +108,28 @@ async def score_consistency(reference: str, images: list[str]) -> tuple[float | 
 
 
 class VisualProducer:
-    def __init__(self, product: ProductInput, profile: ProductProfile, work_dir: Path, ledger: CostLedger):
+    def __init__(self, product: ProductInput, profile: ProductProfile, work_dir: Path, ledger: CostLedger,
+                 provider: str | None = None):
         self.product = product
         self.profile = profile
         self.dir = work_dir
         self.ledger = ledger
         self.cfg = get_settings()
+        self.provider = provider or video_registry.default_provider_name()
         self._cutouts: dict[int, str | None] = {}
 
     def _image(self, idx: int) -> str:
-        return self.product.image_paths[idx]
+        """电商新管线：优先用抹掉角标/贴纸后的图。"""
+        clean = self.profile.clean_images[idx] if idx < len(self.profile.clean_images) else ""
+        return clean if clean and Path(clean).is_file() else self.product.image_paths[idx]
+
+    def _ref(self, idx: int) -> str:
+        ref = self.profile.ref_images[idx] if idx < len(self.profile.ref_images) else ""
+        return ref if ref and Path(ref).is_file() else self._image(idx)
+
+    def _analysis(self, idx: int) -> A.ImageAnalysis:
+        data = self.profile.analyses[idx] if idx < len(self.profile.analyses) else {}
+        return A.ImageAnalysis(**data)
 
     def _cutout(self, idx: int) -> str | None:
         if idx not in self._cutouts:
@@ -113,6 +140,17 @@ class VisualProducer:
     async def make_frame(self, shot: Shot) -> str:
         out = self.dir / "frames" / f"shot{shot.index:02d}.jpg"
         src = self._image(shot.image_index)
+        a = self._analysis(shot.image_index)
+        if shot.type in ("motion", "fit"):
+            return A.vertical_frame(src, a.product_box, out)
+        if shot.type == "part":
+            box = a.parts.get(shot.part)
+            if not box:
+                shot.fallback = "part_missing_fit"
+                return A.vertical_frame(src, a.product_box, out)
+            return A.part_frame(src, box, out)
+        if shot.type == "lifestyle":
+            return await self._lifestyle_frame(shot, out)
         if shot.type == "cta":
             return F.make_cta_frame(src, out)
         if shot.type == "hero":
@@ -155,10 +193,43 @@ class VisualProducer:
             return F.make_hero_frame(src, out)
         return str(out)
 
+    async def _lifestyle_frame(self, shot: Shot, out: Path) -> str:
+        """上身场景：以商品参考图生成「模特穿着」画面，走样则退回真图竖屏。"""
+        src = self._image(shot.image_index)
+        box = self._analysis(shot.image_index).product_box
+        if not self.ledger.can_afford(CostLedger.image_cost()):
+            shot.fallback = "budget_fit"
+            return A.vertical_frame(src, box, out)
+        ref = self._ref(shot.image_index)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await generate_image(
+                prompt=_LIFESTYLE_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance),
+                output_path=str(out),
+                negative_prompt=_LIFESTYLE_NEGATIVE,
+                aspect_ratio="9:16",
+                character_ref_path=ref,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("[电商] 镜头%d 上身场景生成失败: %s", shot.index, e)
+            self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 上身场景失败（可能已扣费）")
+            shot.fallback = "lifestyle_error_fit"
+            return A.vertical_frame(src, box, out)
+        self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 上身场景")
+        score, issues = await score_consistency(ref, [str(out)])
+        shot.consistency_score = score
+        if score is not None and score < self.cfg.product_consistency_threshold:
+            log.warning("[电商] 镜头%d 上身场景商品走样(%.1f: %s)，改用真图", shot.index, score, issues)
+            shot.fallback = "lifestyle_rejected_fit"
+            return A.vertical_frame(src, box, out)
+        return str(out)
+
     # ── 动态镜头 ────────────────────────────────────────────────────
     def wants_ai_motion(self, shot: Shot) -> bool:
-        if shot.type == "cta":
+        if shot.type in ("cta", "part", "fit"):
             return False
+        if shot.type in ("motion", "lifestyle"):
+            return not shot.fallback.endswith("_fit")
         if shot.type in ("hero", "detail"):
             return self.cfg.product_ai_motion_for_hero
         return True
@@ -168,8 +239,14 @@ class VisualProducer:
         clips_dir = self.dir / "clips"
         clips_dir.mkdir(parents=True, exist_ok=True)
         out = clips_dir / f"shot{shot.index:02d}.mp4"
-        api_dur = 10 if duration_sec > 6.5 else 5
-        cost = CostLedger.video_cost(api_dur)
+        # 电商新管线：时长按视频模型能力取「能装下口播」的最短档
+        import math
+
+        allowed = sorted(video_registry.get_capabilities(self.provider).durations)
+        need = max(1, math.ceil(duration_sec))
+        api_dur = next((d for d in allowed if d >= need), allowed[-1])
+        cost = CostLedger.video_cost(api_dur, self.provider)
+        apparel = shot.type in ("motion", "lifestyle")
 
         if self.wants_ai_motion(shot):
             max_attempts = 1 + max(self.cfg.product_max_clip_retries, 0)
@@ -181,13 +258,16 @@ class VisualProducer:
                 shot.attempts = attempt
                 cand = clips_dir / f"shot{shot.index:02d}_try{attempt}.mp4"
                 try:
+                    motion = _MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])
                     await image_to_video(
                         image_path=shot.frame_path,
-                        prompt=_I2V_PROMPT.format(motion=_MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])),
+                        prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
                         output_path=str(cand),
                         duration_sec=api_dur,
                         aspect_ratio="9:16",
                         camera_control=_CAMERA_CONTROL.get(shot.camera),
+                        provider=self.provider,
+                        ref_image_paths=[self._ref(shot.image_index)],
                     )
                 except Exception as e:
                     # 异常时无法确定服务端是否已扣费：保守记账，且不自动重发，直接降级
@@ -198,7 +278,7 @@ class VisualProducer:
                 self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次")
 
                 frames = _extract_frames(str(cand), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
-                score, issues = await score_consistency(self._image(shot.image_index), frames)
+                score, issues = await score_consistency(self._ref(shot.image_index), frames)
                 shot.consistency_score = score
                 if score is None or score >= self.cfg.product_consistency_threshold:
                     cand.replace(out)

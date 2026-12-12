@@ -25,6 +25,10 @@ TAIL_HOLD_SEC = 1.0     # 结尾下单卡多停留
 BGM_VOLUME = 0.22
 
 _FONT_CANDIDATES = [
+    # macOS（电商新管线补上，原管线只有 Windows/Linux 路径）
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
     "C:/Windows/Fonts/msyhbd.ttc",
     "C:/Windows/Fonts/msyh.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
@@ -39,6 +43,12 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
             return ImageFont.truetype(p, size)
     log.warning("[电商] 未找到中文字体，贴纸可能显示为方块")
     return ImageFont.load_default()
+
+
+def _ffmpeg_has_ass() -> bool:
+    from layers.L5_postprod.captions import _ffmpeg_has_filter
+
+    return bool(_ffmpeg_has_filter("ass"))
 
 
 def _run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -77,9 +87,9 @@ def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out
     if shot.type == "cta":
         if product.price:
             label = f"{product.price_note} {product.price}".strip()
-            _pill(d, label, 1270, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))
+            _pill(d, label, 1215, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))  # 电商新管线：上移，给字幕留位置
         if product.cta_text:
-            _pill(d, f"{product.cta_text} ↓", 1460, 60, (230, 20, 40, 240), (255, 255, 255))
+            _pill(d, f"{product.cta_text} ↓", 1345, 60, (230, 20, 40, 240), (255, 255, 255))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)
     return str(out)
@@ -177,6 +187,14 @@ def burn_subtitles(video: str, groups: list[list[WordTimestamp]], out: Path) -> 
     if not content:
         log.warning("[电商] 无字级时间戳，跳过字幕")
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-c", "copy", str(out)])
+        return str(out)
+    if not _ffmpeg_has_ass():
+        # 电商新管线：ffmpeg 没带 libass（如 Homebrew 默认版）时，复用主管线的 Pillow 字幕兜底
+        from layers.L5_postprod.captions import burn_captions_from_word_timestamps
+
+        words = [w for g in groups for w in g]
+        log.info("[电商] ffmpeg 无 ass 滤镜，改用 Pillow 烧录 %d 个字", len(words))
+        asyncio.run(burn_captions_from_word_timestamps(video, out, words, chars_per_line=12))
         return str(out)
     # ass 滤镜对 Windows 盘符路径转义很脆弱：字幕文件写到视频同目录，用相对文件名 + cwd 调用
     ass = Path(video).resolve().parent / "subtitles.ass"

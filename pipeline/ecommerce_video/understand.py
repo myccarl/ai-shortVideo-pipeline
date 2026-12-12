@@ -9,8 +9,10 @@ import logging
 
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek, call_glm4v
+from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video.compliance import COMPLIANCE_RULES_PROMPT, sanitize
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile
+from pipeline.ecommerce_video.playbooks import pick_playbook
 
 log = logging.getLogger(__name__)
 
@@ -56,11 +58,26 @@ async def describe_images(image_paths: list[str]) -> list[str]:
     return list(await asyncio.gather(*(_one(p) for p in image_paths)))
 
 
+async def analyze_images(product: ProductInput) -> list[A.ImageAnalysis]:
+    """电商新管线：每张图做素材体检（类型 / 商品框 / 叠加物 / 部位），合并人工标注的叠加物。"""
+    results = list(await asyncio.gather(*(A.analyze_image(p) for p in product.image_paths)))
+    for item in product.manual_overlays or []:
+        try:
+            idx = int(item.get("image", 0))
+        except (TypeError, ValueError):
+            continue
+        box = A._box(item.get("box"))
+        if box and 0 <= idx < len(results):
+            results[idx].manual_overlays.append(box)
+    return results
+
+
 async def understand_product(product: ProductInput) -> ProductProfile:
     if not product.image_paths:
         raise ValueError("至少需要 1 张商品参考图")
 
-    notes = await describe_images(product.image_paths)
+    analyses = await analyze_images(product)
+    notes = [a.notes for a in analyses]
     notes_text = "\n".join(f"{i}. {n or '（无法识别）'}" for i, n in enumerate(notes))
 
     raw = await call_deepseek(
@@ -90,6 +107,16 @@ async def understand_product(product: ProductInput) -> ProductProfile:
     if not 0 <= hero < len(product.image_paths):
         hero = 0
 
+    playbook = pick_playbook(str(data.get("category") or ""), product.title, product.category_hint)
+    warnings: list[str] = []
+    for i, a in enumerate(analyses):
+        if a.kind == "poster":
+            warnings.append(f"第 {i + 1} 张图是文字较多的海报图，AI 生成时容易复刻文字")
+        if a.all_overlays:
+            warnings.append(f"第 {i + 1} 张图有 {len(a.all_overlays)} 处角标/贴纸/文字，已自动抹掉")
+    if playbook.key == "apparel" and not any(a.parts for a in analyses):
+        warnings.append("没有定位到商品部位，部位特写镜头会用整体图代替")
+
     profile = ProductProfile(
         name=str(data.get("name") or product.title)[:20],
         category=str(data.get("category") or ""),
@@ -100,6 +127,9 @@ async def understand_product(product: ProductInput) -> ProductProfile:
         image_notes=notes,
         best_hero_image=hero,
         compliance_flags=sorted(set(flags)),
+        playbook=playbook.key,
+        analyses=[a.to_dict() for a in analyses],
+        asset_warnings=warnings,
     )
     log.info("[电商] 商品档案: %s / %d 卖点 / hero=#%d", profile.name, len(profile.selling_points), hero)
     return profile
