@@ -1,0 +1,105 @@
+"""商品理解：读商品图 + 详情 → 结构化 ProductProfile。
+
+视觉模型只描述图里「看得见」的东西；卖点只能来自用户给的详情文案。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from core.parsers import parse_json_object
+from integrations.llm_client import call_deepseek, call_glm4v
+from pipeline.ecommerce_video.compliance import COMPLIANCE_RULES_PROMPT, sanitize
+from pipeline.ecommerce_video.models import ProductInput, ProductProfile
+
+log = logging.getLogger(__name__)
+
+_IMAGE_PROMPT = (
+    "这是一张电商商品图。请用 60 字以内客观描述：商品是什么、颜色、材质质感、形状、"
+    "画面构图（白底/实拍/细节特写/模特使用）、背景是否为纯白或纯色。"
+    "只描述看得见的内容，不要推测功效，不要输出商品上的文字以外的品牌猜测。"
+)
+
+_PROFILE_SYSTEM = (
+    "你是资深电商短视频策划，负责把商品资料整理成结构化档案。只输出 JSON。\n"
+    + COMPLIANCE_RULES_PROMPT
+)
+
+_PROFILE_USER = """\
+【商品标题】{title}
+【商品详情】
+{details}
+
+【商品图片描述】（序号从 0 开始）
+{image_notes}
+
+请输出 JSON：
+{{
+  "name": "简短商品名（≤12字）",
+  "category": "品类",
+  "appearance": "英文外观描述，供 AI 场景生成参考，40 词以内，只写颜色/材质/形状",
+  "selling_points": ["3~5 条卖点，每条 ≤16 字，必须能在商品详情中找到依据"],
+  "target_users": "目标人群",
+  "use_scenes": ["2~4 个具体使用场景，中文，如『清晨厨房的木质台面』"],
+  "best_hero_image": 最适合做主视觉的图片序号（优先纯色背景、商品完整清晰）
+}}"""
+
+
+async def describe_images(image_paths: list[str]) -> list[str]:
+    async def _one(path: str) -> str:
+        try:
+            return (await asyncio.to_thread(call_glm4v, path, _IMAGE_PROMPT)).strip()
+        except Exception as e:  # 单图失败不阻断
+            log.warning("[电商] 商品图理解失败 %s: %s", path, e)
+            return ""
+
+    return list(await asyncio.gather(*(_one(p) for p in image_paths)))
+
+
+async def understand_product(product: ProductInput) -> ProductProfile:
+    if not product.image_paths:
+        raise ValueError("至少需要 1 张商品参考图")
+
+    notes = await describe_images(product.image_paths)
+    notes_text = "\n".join(f"{i}. {n or '（无法识别）'}" for i, n in enumerate(notes))
+
+    raw = await call_deepseek(
+        _PROFILE_SYSTEM,
+        _PROFILE_USER.format(title=product.title, details=product.details.strip(), image_notes=notes_text),
+        temperature=0.3,
+    )
+    data = parse_json_object(raw)
+    if not data:
+        raise RuntimeError(f"商品理解返回无法解析: {raw[:200]}")
+
+    flags: list[str] = []
+    points: list[str] = []
+    for p in data.get("selling_points") or []:
+        clean, hits = sanitize(str(p))
+        flags.extend(hits)
+        if clean:
+            points.append(clean)
+    if not points:
+        raise RuntimeError("商品理解未得到任何可用卖点，请补充商品详情")
+
+    hero = data.get("best_hero_image", 0)
+    try:
+        hero = int(hero)
+    except (TypeError, ValueError):
+        hero = 0
+    if not 0 <= hero < len(product.image_paths):
+        hero = 0
+
+    profile = ProductProfile(
+        name=str(data.get("name") or product.title)[:20],
+        category=str(data.get("category") or ""),
+        appearance=str(data.get("appearance") or ""),
+        selling_points=points[:5],
+        target_users=str(data.get("target_users") or ""),
+        use_scenes=[str(s) for s in (data.get("use_scenes") or [])][:4],
+        image_notes=notes,
+        best_hero_image=hero,
+        compliance_flags=sorted(set(flags)),
+    )
+    log.info("[电商] 商品档案: %s / %d 卖点 / hero=#%d", profile.name, len(profile.selling_points), hero)
+    return profile

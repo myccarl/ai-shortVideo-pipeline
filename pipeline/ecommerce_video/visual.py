@@ -1,0 +1,215 @@
+"""分镜画面生产：首帧（真图/合成）→ 图生视频 → 商品一致性校验 → 重试或本地运镜兜底。"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import subprocess
+from pathlib import Path
+
+from config.settings import get_settings
+from core.parsers import parse_json_object
+from integrations.llm_client import call_glm4v_multi
+from layers.L3_visual.image_to_video import image_to_video
+from layers.L3_visual.text_to_image import generate_image
+from pipeline.ecommerce_video import frames as F
+from pipeline.ecommerce_video.cost import CostLedger
+from pipeline.ecommerce_video.models import ProductInput, ProductProfile, Shot
+
+log = logging.getLogger(__name__)
+
+_SCENE_BG_PROMPT = (
+    "Photorealistic commercial product photography background, {scene}. "
+    "Empty clean surface in the lower center for placing a product, nothing on it. "
+    "Soft natural light, shallow depth of field, premium e-commerce ad style, vertical composition. "
+    "No people, no hands, no text, no logo, no products."
+)
+_SCENE_BG_NEGATIVE = "people, hands, text, letters, watermark, logo, product, bottle, box, clutter"
+
+_SCENE_REF_PROMPT = (
+    "Photorealistic commercial photo of the exact product from the reference image ({appearance}), "
+    "placed on {scene}. Keep the product's shape, color, label and proportions exactly the same as the reference. "
+    "Soft natural light, premium e-commerce ad style. No people, no hands, no extra text."
+)
+
+_MOTION_PROMPT = {
+    "push_in": "camera slowly pushes in",
+    "pull_out": "camera slowly pulls back",
+    "pan_left": "camera slowly pans left",
+    "pan_right": "camera slowly pans right",
+    "static": "camera stays still",
+}
+_I2V_PROMPT = (
+    "Premium product commercial shot. {motion}, soft light gently sweeps across the scene, "
+    "subtle background bokeh movement. The product stays completely still and unchanged: "
+    "same shape, same color, same label, no deformation. No hands, no people, no new objects, no text."
+)
+
+_CAMERA_CONTROL = {
+    "push_in": {"type": "simple", "config": {"horizontal": 0, "vertical": 0, "zoom": 3, "tilt": 0, "pan": 0, "roll": 0}},
+    "pull_out": {"type": "simple", "config": {"horizontal": 0, "vertical": 0, "zoom": -3, "tilt": 0, "pan": 0, "roll": 0}},
+    "pan_left": {"type": "simple", "config": {"horizontal": -3, "vertical": 0, "zoom": 0, "tilt": 0, "pan": 0, "roll": 0}},
+    "pan_right": {"type": "simple", "config": {"horizontal": 3, "vertical": 0, "zoom": 0, "tilt": 0, "pan": 0, "roll": 0}},
+}
+
+_CONSISTENCY_PROMPT = (
+    "#1 是真实商品参考图，其余是 AI 生成视频中的画面。请判断其余画面中的商品与 #1 是否为同一件商品："
+    "外形、颜色、包装/标签、比例是否一致，是否有变形、融化、多出部件、文字乱码。"
+    '只输出 JSON：{"score": 0到10的数字, "issues": "主要问题，没有则为空"}'
+)
+
+
+def _extract_frames(video: str, out_dir: Path, n: int = 3) -> list[str]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video],
+        capture_output=True, text=True,
+    )
+    try:
+        dur = float(probe.stdout.strip())
+    except ValueError:
+        dur = 5.0
+    paths = []
+    for k in range(n):
+        t = dur * (k + 0.5) / n
+        p = out_dir / f"chk_{k}.jpg"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", video,
+                        "-frames:v", "1", str(p)], check=True)
+        paths.append(str(p))
+    return paths
+
+
+async def score_consistency(reference: str, images: list[str]) -> tuple[float | None, str]:
+    """用视觉模型给「生成画面 vs 真实商品」打分。失败返回 (None, 原因)，调用方视为不阻断。"""
+    try:
+        raw = await asyncio.to_thread(call_glm4v_multi, [reference, *images], _CONSISTENCY_PROMPT)
+    except Exception as e:
+        log.warning("[电商] 一致性评分调用失败: %s", e)
+        return None, f"评分失败: {e}"
+    data = parse_json_object(raw)
+    try:
+        return float(data.get("score")), str(data.get("issues") or "")
+    except (TypeError, ValueError):
+        return None, f"评分无法解析: {raw[:80]}"
+
+
+class VisualProducer:
+    def __init__(self, product: ProductInput, profile: ProductProfile, work_dir: Path, ledger: CostLedger):
+        self.product = product
+        self.profile = profile
+        self.dir = work_dir
+        self.ledger = ledger
+        self.cfg = get_settings()
+        self._cutouts: dict[int, str | None] = {}
+
+    def _image(self, idx: int) -> str:
+        return self.product.image_paths[idx]
+
+    def _cutout(self, idx: int) -> str | None:
+        if idx not in self._cutouts:
+            self._cutouts[idx] = F.cutout(self._image(idx), self.dir / "cutout" / f"img{idx}.png")
+        return self._cutouts[idx]
+
+    # ── 首帧 ────────────────────────────────────────────────────────
+    async def make_frame(self, shot: Shot) -> str:
+        out = self.dir / "frames" / f"shot{shot.index:02d}.jpg"
+        src = self._image(shot.image_index)
+        if shot.type == "cta":
+            return F.make_cta_frame(src, out)
+        if shot.type == "hero":
+            return F.make_hero_frame(src, out)
+        if shot.type == "detail":
+            return F.make_detail_frame(src, out)
+
+        # scene：优先「真图抠图 + AI 空场景」合成，商品像素 100% 真实
+        if not self.ledger.can_afford(CostLedger.image_cost()):
+            log.info("[电商] 镜头%d 预算不足，scene 降级为 hero", shot.index)
+            shot.fallback = "budget_hero"
+            return F.make_hero_frame(src, out)
+
+        cut = self._cutout(shot.image_index)
+        if cut:
+            bg = self.dir / "frames" / f"shot{shot.index:02d}_bg.jpg"
+            bg.parent.mkdir(parents=True, exist_ok=True)
+            await generate_image(
+                prompt=_SCENE_BG_PROMPT.format(scene=shot.scene_prompt),
+                output_path=str(bg),
+                negative_prompt=_SCENE_BG_NEGATIVE,
+                aspect_ratio="9:16",
+            )
+            self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 场景背景")
+            return F.composite_on_scene(cut, bg, out)
+
+        # 无法抠图：用参考图生图，并校验商品是否走样
+        out.parent.mkdir(parents=True, exist_ok=True)
+        await generate_image(
+            prompt=_SCENE_REF_PROMPT.format(appearance=self.profile.appearance, scene=shot.scene_prompt),
+            output_path=str(out),
+            aspect_ratio="9:16",
+            character_ref_path=src,
+        )
+        self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 参考图场景")
+        score, issues = await score_consistency(src, [str(out)])
+        if score is not None and score < self.cfg.product_consistency_threshold:
+            log.warning("[电商] 镜头%d 参考图场景走样(%.1f: %s)，改用真图主视觉", shot.index, score, issues)
+            shot.fallback = "ref_scene_rejected"
+            return F.make_hero_frame(src, out)
+        return str(out)
+
+    # ── 动态镜头 ────────────────────────────────────────────────────
+    def wants_ai_motion(self, shot: Shot) -> bool:
+        if shot.type == "cta":
+            return False
+        if shot.type in ("hero", "detail"):
+            return self.cfg.product_ai_motion_for_hero
+        return True
+
+    async def make_clip(self, shot: Shot, duration_sec: float, reserve: float = 0.0) -> str:
+        """生成镜头视频。reserve：为后续镜头预留的预算。"""
+        clips_dir = self.dir / "clips"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        out = clips_dir / f"shot{shot.index:02d}.mp4"
+        api_dur = 10 if duration_sec > 6.5 else 5
+        cost = CostLedger.video_cost(api_dur)
+
+        if self.wants_ai_motion(shot):
+            max_attempts = 1 + max(self.cfg.product_max_clip_retries, 0)
+            for attempt in range(1, max_attempts + 1):
+                if not self.ledger.can_afford(cost, reserve):
+                    log.info("[电商] 镜头%d 预算不足（已花 ¥%.2f），改用本地运镜", shot.index, self.ledger.total)
+                    shot.fallback = shot.fallback or "budget_ken_burns"
+                    break
+                shot.attempts = attempt
+                cand = clips_dir / f"shot{shot.index:02d}_try{attempt}.mp4"
+                try:
+                    await image_to_video(
+                        image_path=shot.frame_path,
+                        prompt=_I2V_PROMPT.format(motion=_MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])),
+                        output_path=str(cand),
+                        duration_sec=api_dur,
+                        aspect_ratio="9:16",
+                        camera_control=_CAMERA_CONTROL.get(shot.camera),
+                    )
+                except Exception as e:
+                    # 异常时无法确定服务端是否已扣费：保守记账，且不自动重发，直接降级
+                    log.warning("[电商] 镜头%d 图生视频失败: %s", shot.index, e)
+                    self.ledger.add("video", cost, f"shot{shot.index} 图生视频失败（可能已扣费）")
+                    shot.fallback = "i2v_error"
+                    break
+                self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次")
+
+                frames = _extract_frames(str(cand), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
+                score, issues = await score_consistency(self._image(shot.image_index), frames)
+                shot.consistency_score = score
+                if score is None or score >= self.cfg.product_consistency_threshold:
+                    cand.replace(out)
+                    if shot.fallback == "inconsistent":
+                        shot.fallback = ""
+                    return str(out)
+                log.warning("[电商] 镜头%d 第%d次商品走样（%.1f：%s）", shot.index, attempt, score, issues)
+                shot.fallback = "inconsistent"
+
+        F.ken_burns(shot.frame_path, out, max(duration_sec, 1.0), shot.camera)
+        if self.wants_ai_motion(shot):
+            reason = shot.fallback or "ken_burns"
+            shot.fallback = reason if reason.endswith("ken_burns") else f"{reason}+ken_burns"
+        return str(out)

@@ -1,0 +1,221 @@
+"""后期合成：贴纸/价格/引导叠加 → 按口播时长对齐镜头 → 拼接 → 人声 + BGM 闪避 → 字幕 → 封面。
+
+贴纸用 PIL 渲染成透明 PNG 再叠加，避免 drawtext 在 Windows/Linux 上的字体路径与转义问题，
+也让「文字只在后期出现、不让 AI 画字」这条原则得到保证。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import subprocess
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from layers.L4_audio.voiceover import WordTimestamp
+from layers.L5_postprod.captions import build_ass_content
+from pipeline.ecommerce_video.frames import FPS, H, W
+from pipeline.ecommerce_video.models import ProductInput, ProductScript, Shot
+
+log = logging.getLogger(__name__)
+
+SHOT_GAP_SEC = 0.2      # 镜头间口播留白
+TAIL_HOLD_SEC = 1.0     # 结尾下单卡多停留
+BGM_VOLUME = 0.22
+
+_FONT_CANDIDATES = [
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+]
+
+
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    for p in _FONT_CANDIDATES:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    log.warning("[电商] 未找到中文字体，贴纸可能显示为方块")
+    return ImageFont.load_default()
+
+
+def _run(cmd: list[str], cwd: Path | None = None) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg 失败: {' '.join(cmd[:6])}... {proc.stderr[-600:]}")
+
+
+# ── 贴纸 ───────────────────────────────────────────────────────────
+def _pill(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int, fill, color, pad=(44, 22)) -> None:
+    font = _font(size)
+    l, t, r, b = draw.textbbox((0, 0), text, font=font)
+    tw, th = r - l, b - t
+    x0 = (W - tw) // 2 - pad[0]
+    y0 = cy - th // 2 - pad[1]
+    draw.rounded_rectangle((x0, y0, x0 + tw + pad[0] * 2, y0 + th + pad[1] * 2), radius=(th + pad[1] * 2) // 2, fill=fill)
+    draw.text(((W - tw) // 2 - l, cy - th // 2 - t), text, font=font, fill=color)
+
+
+def _title(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int) -> None:
+    font = _font(size)
+    l, t, r, b = draw.textbbox((0, 0), text, font=font, stroke_width=8)
+    x = (W - (r - l)) // 2 - l
+    draw.text((x, cy - (b - t) // 2 - t), text, font=font, fill=(255, 230, 0),
+              stroke_width=8, stroke_fill=(20, 20, 20))
+
+
+def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out: Path, is_first: bool) -> str:
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if is_first and script.hook_title:
+        _title(d, script.hook_title, 300, 96)
+    elif shot.onscreen_text and shot.type != "cta":
+        _pill(d, shot.onscreen_text, 300, 64, (255, 45, 85, 235), (255, 255, 255))
+
+    if shot.type == "cta":
+        if product.price:
+            label = f"{product.price_note} {product.price}".strip()
+            _pill(d, label, 1270, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))
+        if product.cta_text:
+            _pill(d, f"{product.cta_text} ↓", 1460, 60, (230, 20, 40, 240), (255, 255, 255))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out)
+    return str(out)
+
+
+# ── 时间轴 ─────────────────────────────────────────────────────────
+def plan_timeline(shots: list[Shot]) -> list[tuple[float, float]]:
+    """返回每镜 (开始秒, 时长秒)。时长 = 口播 + 留白，最后一镜额外停留。"""
+    t = 0.0
+    out = []
+    for i, s in enumerate(shots):
+        dur = max(s.audio_duration_ms / 1000, 1.2) + SHOT_GAP_SEC
+        if i == len(shots) - 1:
+            dur += TAIL_HOLD_SEC
+        out.append((round(t, 3), round(dur, 3)))
+        t += dur
+    return out
+
+
+def fit_clip(clip: str, overlay_png: str, dur: float, out: Path) -> str:
+    """统一 1080x1920@30fps，按时长裁切（不足则定格补齐），叠加贴纸。"""
+    fc = (
+        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,"
+        f"tpad=stop_mode=clone:stop_duration={dur:.3f}[b];"
+        f"[b][1:v]overlay=0:0,trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[v]"
+    )
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-loop", "1", "-i", overlay_png,
+          "-filter_complex", fc, "-map", "[v]", "-an", "-t", f"{dur:.3f}",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS), str(out)])
+    return str(out)
+
+
+def concat_video(parts: list[str], out: Path) -> str:
+    lst = out.with_suffix(".txt")
+    lst.write_text("".join(f"file '{Path(p).resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(out)])
+    return str(out)
+
+
+def build_voice_track(shots: list[Shot], timeline: list[tuple[float, float]], total: float, out: Path) -> str:
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    chains = []
+    for i, s in enumerate(shots):
+        cmd += ["-i", s.audio_path]
+        ms = int(timeline[i][0] * 1000)
+        chains.append(f"[{i}:a]aresample=44100,adelay={ms}|{ms}[a{i}]")
+    mix_in = "".join(f"[a{i}]" for i in range(len(shots)))
+    fc = ";".join(chains) + f";{mix_in}amix=inputs={len(shots)}:normalize=0,apad,atrim=0:{total:.3f}[vo]"
+    _run(cmd + ["-filter_complex", fc, "-map", "[vo]", "-ac", "2", str(out)])
+    return str(out)
+
+
+def mux_audio(video: str, voice: str, bgm: str | None, total: float, out: Path) -> str:
+    if bgm and Path(bgm).is_file():
+        fade_st = max(total - 1.5, 0)
+        fc = (
+            "[1:a]asplit=2[vo][sc];"
+            f"[2:a]volume={BGM_VOLUME},afade=t=out:st={fade_st:.2f}:d=1.5[bg];"
+            "[bg][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=350[duck];"
+            "[vo][duck]amix=inputs=2:normalize=0[a]"
+        )
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-i", voice,
+               "-stream_loop", "-1", "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]"]
+    else:
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-i", voice, "-map", "0:v", "-map", "1:a"]
+    _run(cmd + ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", str(out)])
+    return str(out)
+
+
+def shot_word_timestamps(shots: list[Shot], timeline: list[tuple[float, float]]) -> list[list[WordTimestamp]]:
+    """每镜一组、已平移到全片时间轴的字级时间戳。"""
+    groups: list[list[WordTimestamp]] = []
+    for s, (start, _) in zip(shots, timeline):
+        off = int(start * 1000)
+        groups.append([WordTimestamp(word=w["word"], start_ms=w["start_ms"] + off, end_ms=w["end_ms"] + off)
+                       for w in s.word_timestamps])
+    return groups
+
+
+def build_subtitles(groups: list[list[WordTimestamp]]) -> str:
+    """逐镜生成字幕行再合并，保证一行字幕不会跨镜头（镜头切换时字幕同步切换）。"""
+    header, events = "", []
+    for words in groups:
+        if not words:
+            continue
+        content = build_ass_content(words, chars_per_line=12)
+        head, _, body = content.partition("\nDialogue:")
+        header = header or head + "\n"
+        events.append("Dialogue:" + body.rstrip("\n"))
+    return header + "\n".join(events) + "\n" if events else ""
+
+
+def burn_subtitles(video: str, groups: list[list[WordTimestamp]], out: Path) -> str:
+    content = build_subtitles(groups)
+    if not content:
+        log.warning("[电商] 无字级时间戳，跳过字幕")
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-c", "copy", str(out)])
+        return str(out)
+    # ass 滤镜对 Windows 盘符路径转义很脆弱：字幕文件写到视频同目录，用相对文件名 + cwd 调用
+    ass = Path(video).resolve().parent / "subtitles.ass"
+    ass.write_text(content, encoding="utf-8")
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(Path(video).resolve()), "-vf", f"ass={ass.name}",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy", str(Path(out).resolve())],
+         cwd=ass.parent)
+    return str(out)
+
+
+def make_cover(frame: str, overlay_png: str, out: Path) -> str:
+    base = Image.open(frame).convert("RGBA").resize((W, H))
+    base.alpha_composite(Image.open(overlay_png).convert("RGBA"))
+    base.convert("RGB").save(out, quality=92)
+    return str(out)
+
+
+async def assemble(script: ProductScript, product: ProductInput, work_dir: Path, bgm: str | None = None) -> dict:
+    return await asyncio.to_thread(_assemble_sync, script, product, work_dir, bgm)
+
+
+def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path, bgm: str | None) -> dict:
+    shots = script.shots
+    post = work_dir / "post"
+    post.mkdir(parents=True, exist_ok=True)
+    timeline = plan_timeline(shots)
+    total = round(sum(d for _, d in timeline), 3)
+
+    parts, overlays = [], []
+    for i, (s, (_, dur)) in enumerate(zip(shots, timeline)):
+        ov = render_overlay(s, script, product, post / f"overlay{i:02d}.png", is_first=(i == 0))
+        overlays.append(ov)
+        parts.append(fit_clip(s.clip_path, ov, dur, post / f"part{i:02d}.mp4"))
+
+    silent = concat_video(parts, post / "video_silent.mp4")
+    voice = build_voice_track(shots, timeline, total, post / "voice.wav")
+    mixed = mux_audio(silent, voice, bgm, total, post / "video_mixed.mp4")
+    final = burn_subtitles(mixed, shot_word_timestamps(shots, timeline), work_dir / "final.mp4")
+    cover = make_cover(shots[0].frame_path, overlays[0], work_dir / "cover.jpg")
+    log.info("[电商] 成片: %s (%.1fs)", final, total)
+    return {"video": final, "cover": cover, "duration_sec": total,
+            "timeline": [{"shot": s.index, "start": st, "duration": d} for s, (st, d) in zip(shots, timeline)]}
