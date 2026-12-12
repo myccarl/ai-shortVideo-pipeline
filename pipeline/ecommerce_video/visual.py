@@ -12,6 +12,7 @@ from integrations.llm_client import call_glm4v_multi
 from layers.L3_visual.image_to_video import image_to_video
 from layers.L3_visual.text_to_image import generate_image
 from layers.L3_visual.providers import registry as video_registry
+from layers.L3_visual.providers.kling3 import kling_image30_generate
 from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video import frames as F
 from pipeline.ecommerce_video.cost import CostLedger
@@ -202,14 +203,19 @@ class VisualProducer:
             return A.vertical_frame(src, box, out)
         ref = self._ref(shot.image_index)
         out.parent.mkdir(parents=True, exist_ok=True)
+        prompt = _LIFESTYLE_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance)
         try:
-            await generate_image(
-                prompt=_LIFESTYLE_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance),
-                output_path=str(out),
-                negative_prompt=_LIFESTYLE_NEGATIVE,
-                aspect_ratio="9:16",
-                character_ref_path=ref,
-            )
+            if (self.cfg.kling_api_key or "").strip():
+                # 配了 API Key：用新版 Kling Image 3.0（旧版 kling-v1-5 已下线）
+                await kling_image30_generate(prompt, str(out), ref_image_path=ref, aspect_ratio="9:16")
+            else:
+                await generate_image(
+                    prompt=prompt,
+                    output_path=str(out),
+                    negative_prompt=_LIFESTYLE_NEGATIVE,
+                    aspect_ratio="9:16",
+                    character_ref_path=ref,
+                )
         except Exception as e:  # noqa: BLE001
             log.warning("[电商] 镜头%d 上身场景生成失败: %s", shot.index, e)
             self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 上身场景失败（可能已扣费）")

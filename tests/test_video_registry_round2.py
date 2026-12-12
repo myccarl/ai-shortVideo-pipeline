@@ -213,3 +213,30 @@ async def test_kling_task_failure_raises(tmp_path, monkeypatch):
 
 async def _noop():
     return None
+
+
+def test_new_api_domain_follows_account_region(monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "kling_api_base_url", "")
+    monkeypatch.setattr(cfg, "kling_base_url", "https://api-beijing.klingai.com")
+    assert kling3._base_url() == "https://api-beijing.klingai.com"
+    monkeypatch.setattr(cfg, "kling_api_base_url", "https://api-singapore.klingai.com/")
+    assert kling3._base_url() == "https://api-singapore.klingai.com"
+
+
+def test_kling40_flash_uses_cny_price_when_set(monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "kling40_flash_cny_per_sec", 0.6)
+    assert registry.estimate_cost("kling4_flash", 5) == 3.0
+    monkeypatch.setattr(cfg, "kling40_flash_cny_per_sec", 0.0)
+    assert registry.estimate_cost("kling4_flash", 5) == round(cfg.kling40_flash_usd_per_sec * cfg.usd_cny_rate * 5, 4)
+
+
+def test_image30_payload_follows_official_schema(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"png")
+    p = kling3.build_image30_payload(prompt="a man walking", ref_image_path=str(ref), aspect_ratio="9:16")
+    assert [c["type"] for c in p["contents"]] == ["prompt", "refer_image"]
+    assert p["settings"] == {"result_type": "single", "n": 1, "resolution": "1k", "aspect_ratio": "9:16"}
+    p2 = kling3.build_image30_payload(prompt="x", ref_image_path=None, aspect_ratio="9:16")
+    assert [c["type"] for c in p2["contents"]] == ["prompt"]

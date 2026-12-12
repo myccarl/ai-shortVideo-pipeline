@@ -122,6 +122,12 @@ def install() -> None:
     _patch(understand_mod, "call_deepseek", _fake_deepseek_understand)
     _patch(script_mod, "call_deepseek", _fake_deepseek_script)
     _patch(visual_mod, "generate_image", _fake_generate_image)
+
+    async def _fake_image30(prompt: str, output_path: str, **kwargs) -> str:
+        await _fake_generate_image(prompt, output_path)
+        return output_path
+
+    _patch(visual_mod, "kling_image30_generate", _fake_image30)
     _patch(visual_mod, "image_to_video", _fake_image_to_video)
     _patch(visual_mod, "score_consistency", _fake_consistency)
 

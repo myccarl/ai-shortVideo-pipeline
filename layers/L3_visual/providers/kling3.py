@@ -33,6 +33,7 @@ from layers.L3_visual.providers.base import VideoResult
 log = logging.getLogger(__name__)
 
 KLING30_PATH = "/image-to-video/kling-3.0"
+KLING_IMAGE30_PATH = "/image-generation/kling-3.0"
 KLING40_FLASH_PATH = "/omni-video/kling-4.0-flash"
 TASKS_PATH = "/tasks"
 
@@ -54,7 +55,9 @@ def _headers() -> dict[str, str]:
 
 
 def _base_url() -> str:
-    return (get_settings().kling_api_base_url or "https://api-singapore.klingai.com").rstrip("/")
+    cfg = get_settings()
+    # 新版接口与旧版用同一地区域名：国内站 api-beijing / 国际站 api-singapore
+    return (cfg.kling_api_base_url or cfg.kling_base_url or "https://api-singapore.klingai.com").rstrip("/")
 
 
 def _b64(path: str) -> str:
@@ -108,7 +111,8 @@ def build_kling40_flash_payload(
 
 
 async def _submit_and_wait(
-    path: str, payload: dict, output_path: str, *, timeout_sec: int = 900, poll_interval_sec: float = 5
+    path: str, payload: dict, output_path: str, *, timeout_sec: int = 900, poll_interval_sec: float = 5,
+    output_type: str = "video",
 ) -> tuple[str, str, float]:
     base = _base_url()
     async with httpx.AsyncClient(timeout=120) as client:
@@ -135,9 +139,9 @@ async def _submit_and_wait(
             item = items[0] if items else {}
             status = item.get("status")
             if status == "succeeded":
-                videos = [o for o in item.get("outputs") or [] if o.get("type") == "video" and o.get("url")]
+                videos = [o for o in item.get("outputs") or [] if o.get("type") == output_type and o.get("url")]
                 if not videos:
-                    raise RuntimeError(f"可灵任务成功但没有视频输出 task={task_id}")
+                    raise RuntimeError(f"可灵任务成功但没有{output_type}输出 task={task_id}")
                 url = videos[0]["url"]
                 raw = await client.get(url, timeout=300)
                 raw.raise_for_status()
@@ -213,3 +217,26 @@ async def kling40_flash_image_to_video(
         has_audio=True,
         ref_images_used=n_refs,
     )
+
+
+def build_image30_payload(*, prompt: str, ref_image_path: str | None, aspect_ratio: str, resolution: str = "1k") -> dict:
+    """Kling Image 3.0（新版接口，2026-12-12 国内站文档核实）：最多 1 张普通参考图，9:16 可选。"""
+    contents: list[dict] = [{"type": "prompt", "text": prompt[:2500]}]
+    if ref_image_path and os.path.isfile(ref_image_path):
+        contents.append({"type": "refer_image", "url": _b64(ref_image_path), "id": "ref"})
+    return {
+        "contents": contents,
+        "settings": {"result_type": "single", "n": 1, "resolution": resolution, "aspect_ratio": aspect_ratio},
+        "options": {"watermark_info": {"enabled": False}},
+    }
+
+
+async def kling_image30_generate(
+    prompt: str, output_path: str, *, ref_image_path: str | None = None, aspect_ratio: str = "9:16",
+    resolution: str = "1k",
+) -> str:
+    """文生图 / 图生图（Kling Image 3.0），下载到 output_path。需要 KLING_API_KEY。"""
+    payload = build_image30_payload(prompt=prompt, ref_image_path=ref_image_path, aspect_ratio=aspect_ratio,
+                                    resolution=resolution)
+    await _submit_and_wait(KLING_IMAGE30_PATH, payload, output_path, timeout_sec=300, output_type="image")
+    return output_path
