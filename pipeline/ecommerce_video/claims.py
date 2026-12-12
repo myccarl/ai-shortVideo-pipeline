@@ -42,13 +42,17 @@ _USER = """\
     {{
       "index": 镜头序号,
       "unsupported": ["该镜头里无依据的说法原文片段，没有则为空数组"],
-      "narration": "改写后的口播：只保留有依据的卖点，删掉或替换无依据的说法，不新增卖点；字数与原文相近（±30%），口语化短句；没有问题就原样返回",
+      "narration": "改写后的口播：删掉无依据的说法后，用【商品详情】里其他有依据的卖点补足（如面料、保暖、版型、口袋、适用场景），字数不少于原文的 80%，口语化短句、有带货感；相邻镜头不要重复同一个卖点；没有问题就原样返回",
       "onscreen_text": "改写后的贴字（≤10 字，同样只能用有依据的卖点）",
       "scene_prompt": "仅 lifestyle 镜头填写：英文，描述与口播一致的人物和场景（如口播说通勤就写城市街道），全身、自然光；其他镜头留空"
     }}
   ]
 }}
-结尾一镜的口播要引导到「{cta}」，不要出现『左下角』『右下角』等方位词。镜头数量和顺序保持不变。"""
+结尾一镜的口播要引导到「{cta}」，不要出现『左下角』『右下角』等方位词。镜头数量和顺序保持不变。
+{feedback}"""
+
+# 改写后的口播至少保留原文这么多字（不然带货感会变弱）
+MIN_LENGTH_RATIO = 0.8
 
 _DIRECTION = re.compile(r"(左下角|右下角|左下方|右下方|左下|右下)")
 
@@ -56,6 +60,24 @@ _DIRECTION = re.compile(r"(左下角|右下角|左下方|右下方|左下|右下
 def fix_cta_direction(text: str) -> str:
     """规则兜底：结尾方位词统一成「下方」，和画面上的「点击下方小黄车 ↓」按钮一致。"""
     return _DIRECTION.sub("下方", text)
+
+
+def too_short(script: ProductScript, data: dict) -> list[str]:
+    """找出改写后明显变短的镜头，返回给大模型的反馈。"""
+    issues = []
+    by_index = {s.index: s for s in script.shots}
+    for item in (data or {}).get("shots") or []:
+        try:
+            shot = by_index[int(item.get("index"))]
+        except (KeyError, TypeError, ValueError):
+            continue
+        new = str(item.get("narration") or "").strip()
+        if item.get("unsupported") and new and len(new) < len(shot.narration) * MIN_LENGTH_RATIO:
+            issues.append(
+                f"镜头 {shot.index}：改写后只有 {len(new)} 字（原文 {len(shot.narration)} 字），"
+                f"请用详情里其他有依据的卖点补足到 {int(len(shot.narration) * MIN_LENGTH_RATIO)} 字以上"
+            )
+    return issues
 
 
 def apply_review(script: ProductScript, data: dict) -> list[str]:
@@ -101,19 +123,31 @@ async def review_claims(script: ProductScript, product: ProductInput) -> list[st
          "scene_prompt": s.scene_prompt if s.type == "lifestyle" else ""}
         for s in script.shots
     ]
-    prompt = _USER.format(
-        title=product.title,
-        details=product.details.strip() or "（无）",
-        price=f"{product.price_note}{product.price}" if product.price else "未提供",
-        cta=product.cta_text or "点击下方小黄车",
-        shots=json.dumps(shots, ensure_ascii=False, indent=1),
-    )
-    try:
-        raw = await call_deepseek(_SYSTEM, prompt, temperature=0.2)
-        data = parse_json_object(raw) or {}
-    except Exception as e:  # noqa: BLE001
-        log.warning("[电商] 卖点校验调用失败，只做规则兜底：%s", e)
-        data = {}
+    def build(feedback: str = "") -> str:
+        return _USER.format(
+            title=product.title,
+            details=product.details.strip() or "（无）",
+            price=f"{product.price_note}{product.price}" if product.price else "未提供",
+            cta=product.cta_text or "点击下方小黄车",
+            shots=json.dumps(shots, ensure_ascii=False, indent=1),
+            feedback=f"\n【上一次的问题，请修正】\n{feedback}" if feedback else "",
+        )
+
+    data: dict = {}
+    feedback = ""
+    for attempt in range(2):  # 改写偏短时带着反馈重写一次
+        try:
+            raw = await call_deepseek(_SYSTEM, build(feedback), temperature=0.2)
+            data = parse_json_object(raw) or {}
+        except Exception as e:  # noqa: BLE001
+            log.warning("[电商] 卖点校验调用失败，只做规则兜底：%s", e)
+            data = {}
+            break
+        issues = too_short(script, data)
+        if not issues:
+            break
+        feedback = "\n".join(issues)
+        log.info("[电商] 卖点改写偏短，带反馈重写：%s", feedback)
     removed = apply_review(script, data)
     log.info("[电商] 卖点校验：删改 %d 处%s", len(removed), f"（{'；'.join(removed)}）" if removed else "")
     return removed

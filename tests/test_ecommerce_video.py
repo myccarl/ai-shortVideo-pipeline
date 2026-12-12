@@ -209,3 +209,25 @@ async def test_review_claims_survives_llm_failure(monkeypatch):
     script = _script_with([("cta", "左下角赶紧拍")])
     removed = await claims.review_claims(script, ProductInput(title="t", details="d", image_paths=[]))
     assert script.shots[0].narration == "下方赶紧拍" and removed
+
+
+@pytest.mark.asyncio
+async def test_review_claims_retries_when_rewrite_too_short(monkeypatch):
+    from pipeline.ecommerce_video import claims
+
+    prompts: list[str] = []
+    replies = [
+        {"shots": [{"index": 0, "unsupported": ["宽松遮肉", "胖瘦都能调"], "narration": "直筒版型，抽绳腰头。"}]},
+        {"shots": [{"index": 0, "unsupported": ["宽松遮肉", "胖瘦都能调"], "narration": "直筒版型抽绳腰头，加绒加厚户外通勤都好穿。"}]},
+    ]
+
+    async def fake(system, user, temperature=0.2):
+        prompts.append(user)
+        return json.dumps(replies[len(prompts) - 1], ensure_ascii=False)
+
+    monkeypatch.setattr(claims, "call_deepseek", fake)
+    script = _script_with([("fit", "直筒版型，宽松遮肉，抽绳腰头，胖瘦都能调。")])
+    await claims.review_claims(script, ProductInput(title="t", details="加绒加厚，直筒版型，抽绳腰头，户外通勤", image_paths=[]))
+    assert len(prompts) == 2 and "上一次的问题" in prompts[1]
+    assert script.shots[0].narration == "直筒版型抽绳腰头，加绒加厚户外通勤都好穿。"
+    assert len(script.shots[0].narration) >= len("直筒版型，宽松遮肉，抽绳腰头，胖瘦都能调。") * claims.MIN_LENGTH_RATIO
