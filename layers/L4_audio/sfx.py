@@ -134,8 +134,35 @@ async def analyze_scene_sfx(
     return SFXPlan(scene_desc=scene_desc, items=items)
 
 
+def load_sfx_manifest() -> list[dict]:
+    """读取 assets/sfx/manifest.json 登记列表。"""
+    manifest_path = SFX_LIBRARY_DIR / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return [it for it in items if isinstance(it, dict)]
+    except Exception as exc:
+        logger.warning("Failed to read SFX manifest %s: %s", manifest_path, exc)
+        return []
+
+
 def _resolve_sfx_file(category: str) -> Path | None:
-    """从本地素材库查找对应音效文件"""
+    """按 manifest 标签优先查找音效文件，未命中再回退扫描子目录。"""
+    cat_lower = (category or "").strip().lower()
+    if cat_lower:
+        for item in load_sfx_manifest():
+            fname = str(item.get("filename") or "").strip()
+            if not fname:
+                continue
+            cand = SFX_LIBRARY_DIR / fname
+            if not cand.is_file():
+                continue
+            tags = [str(t).strip().lower() for t in (item.get("tags") or [])]
+            if cat_lower in tags or cand.stem.lower() == cat_lower:
+                return cand
+
     sfx_dir = SFX_LIBRARY_DIR / category
     if not sfx_dir.exists():
         return None

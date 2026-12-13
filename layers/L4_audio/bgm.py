@@ -56,6 +56,7 @@ class BGMMatch:
     confidence: float
     reason: str
     volume_ratio: float = 0.3
+    is_fallback: bool = False
 
 
 _MOOD_ANALYZE_PROMPT = """\
@@ -99,23 +100,27 @@ async def analyze_mood(script_text: str) -> BGMMatch:
         data = json.loads(raw)
     except json.JSONDecodeError:
         logger.warning("BGM mood parse failed: %s", raw[:200])
+        picked, is_fb = _pick_bgm_file_with_status("chill")
         return BGMMatch(
             mood="chill", mood_name="轻松/日常",
-            file_path=_pick_bgm_file("chill"),
+            file_path=picked,
             confidence=0.5, reason="LLM 解析失败，使用默认",
+            is_fallback=is_fb,
         )
 
     mood = data.get("mood", "chill")
     if mood not in MOOD_INFO:
         mood = "chill"
 
+    picked, is_fb = _pick_bgm_file_with_status(mood)
     return BGMMatch(
         mood=mood,
         mood_name=MOOD_INFO[mood]["name"],
-        file_path=_pick_bgm_file(mood),
+        file_path=picked,
         confidence=float(data.get("confidence", 0.5)),
         reason=data.get("reason", ""),
         volume_ratio=float(data.get("volume_ratio", 0.3)),
+        is_fallback=is_fb,
     )
 
 
@@ -134,24 +139,83 @@ def match_by_keywords(text: str) -> BGMMatch:
         mood = max(scores, key=scores.get)
         confidence = min(scores[mood] / 3.0, 1.0)
 
+    picked, is_fb = _pick_bgm_file_with_status(mood)
     return BGMMatch(
         mood=mood,
         mood_name=MOOD_INFO[mood]["name"],
-        file_path=_pick_bgm_file(mood),
+        file_path=picked,
         confidence=confidence,
         reason=f"关键词匹配，命中{scores.get(mood, 0)}个词",
+        is_fallback=is_fb,
     )
 
 
-def _pick_bgm_file(mood: str) -> Path | None:
-    """从本地素材库随机选一首对应情绪的 BGM"""
+def load_bgm_manifest() -> list[dict]:
+    """读取 assets/bgm/manifest.json 登记列表。"""
+    manifest_path = BGM_LIBRARY_DIR / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return [it for it in items if isinstance(it, dict)]
+    except Exception as exc:
+        logger.warning("Failed to read BGM manifest %s: %s", manifest_path, exc)
+        return []
+
+
+def _pick_bgm_file_with_status(mood: str) -> tuple[Path | None, bool]:
+    """按 manifest 标签优先选曲，其次扫描子目录，未命中时使用兜底曲并标 is_fallback=True。"""
+    manifest_items = load_bgm_manifest()
+    if manifest_items:
+        exact: list[Path] = []
+        fallback_candidates: list[Path] = []
+        all_existing: list[Path] = []
+        for item in manifest_items:
+            fname = str(item.get("filename") or "").strip()
+            if not fname:
+                continue
+            cand = BGM_LIBRARY_DIR / fname
+            if not cand.is_file():
+                continue
+            all_existing.append(cand)
+            tags = [str(t).strip().lower() for t in (item.get("tags") or [])]
+            if mood.lower() in tags:
+                exact.append(cand)
+            if item.get("default_fallback"):
+                fallback_candidates.append(cand)
+        if exact:
+            return random.choice(exact), False
+        # Also check legacy mood subdirectory before falling back
+        legacy_dir = BGM_LIBRARY_DIR / mood
+        if legacy_dir.exists():
+            legacy_cands = list(legacy_dir.glob("*.mp3")) + list(legacy_dir.glob("*.wav")) + list(legacy_dir.glob("*.m4a"))
+            if legacy_cands:
+                return random.choice(legacy_cands), False
+        if fallback_candidates:
+            return random.choice(fallback_candidates), True
+        if all_existing:
+            return random.choice(all_existing), True
+
     bgm_dir = BGM_LIBRARY_DIR / mood
-    if not bgm_dir.exists():
-        return None
-    candidates = list(bgm_dir.glob("*.mp3")) + list(bgm_dir.glob("*.wav")) + list(bgm_dir.glob("*.m4a"))
-    if not candidates:
-        return None
-    return random.choice(candidates)
+    if bgm_dir.exists():
+        candidates = list(bgm_dir.glob("*.mp3")) + list(bgm_dir.glob("*.wav")) + list(bgm_dir.glob("*.m4a"))
+        if candidates:
+            return random.choice(candidates), False
+
+    # Last resort: any audio directly inside BGM_LIBRARY_DIR
+    if BGM_LIBRARY_DIR.exists():
+        top_cands = list(BGM_LIBRARY_DIR.glob("*.mp3")) + list(BGM_LIBRARY_DIR.glob("*.wav")) + list(BGM_LIBRARY_DIR.glob("*.m4a"))
+        if top_cands:
+            return random.choice(top_cands), True
+
+    return None, False
+
+
+def _pick_bgm_file(mood: str) -> Path | None:
+    """从本地素材库选一首对应情绪的 BGM（兼容旧调用）"""
+    picked, _ = _pick_bgm_file_with_status(mood)
+    return picked
 
 
 def import_bgm(src: Path | str, mood: str, name: str = "") -> Path:

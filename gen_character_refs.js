@@ -3,8 +3,8 @@ const https = require("https");
 const fs = require("fs");
 const path = require("path");
 
-const AK = "AmnHbnDffP4DamGLCfbhgbaEktR4nTyT";
-const SK = "ABAaPCbAbyBhPNf4QMnLYpC4gLyA3AQC";
+// 密钥只从环境变量 / .env 读取（见 kling_env.js），不再写死在代码里
+const { AK, SK } = require("./kling_env");
 const BASE = "https://api-beijing.klingai.com";
 
 function makeToken() {

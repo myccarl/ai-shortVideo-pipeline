@@ -192,6 +192,46 @@ myAiVideos/
 docker compose exec -T orchestrator pytest tests/ -q
 ```
 
+### 真实端到端冒烟脚本（`scripts/smoke_real_e2e.py`）
+
+> ⚠️ **费用提示：会产生真实 API 费用！** 不带 `--fake` 运行该脚本会直接调用真实的 LLM、可灵视频生成与语音合成 API 并产生费用。务必设置 `--max-cost`（人民币上限），预估成本超过上限时脚本会直接拒绝运行。
+
+```bash
+# 真实 API 端到端冒烟（不经过飞书和 Web，直接调用 orchestrator；限制 2 段、预算上限 ¥5）
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --style hot_news_commentary \
+  --clips 2 \
+  --max-cost 5
+
+# 零成本本地假管线演练（不调付费 API，但仍真实走完转场、混音、响度与字幕流程）
+python scripts/smoke_real_e2e.py \
+  --theme "为什么很多人越自律越焦虑" \
+  --clips 3 \
+  --choice 2 \
+  --max-cost 5 \
+  --fake
+```
+
+运行完成后，会在成片同目录输出最终 MP4 以及 `quality_report.json`、`quality_report.md`（包含响度、字幕、转场等指标与所有降级告警）。
+
+### 视频模型 A/B 对比（`scripts/ab_providers.py`）
+
+> ⚠️ **费用提示：不带 `--fake` 会调用多家付费视频模型。** `--max-cost` 必填，预估超出直接拒绝运行；单价未核实的模型会单独提示。
+
+同一份分镜、同一组首帧和角色参考图、同一条配音和后期，只换视频模型；输出各家成片、`ab_report.md` 和可盲评的 `ab_compare.html`（并排同步播放，先打分再揭晓模型名）。
+
+```bash
+# 零成本演练
+python scripts/ab_providers.py --fake --storyboard scripts/ab_storyboards/sample_3clips.json \
+  --providers kling,kling3,kling4_flash,atlascloud --max-cost 50
+# 真实对比（需在 .env 配好对应密钥，可灵新版接口要 KLING_API_KEY）
+python scripts/ab_providers.py --storyboard scripts/ab_storyboards/sample_3clips.json \
+  --providers kling,kling4_flash --max-cost 30
+```
+
+可选模型与能力见 Web「新建项目」页的「视频模型」下拉，或 `docs/round2_report.md` 的能力表。
+
 ### 修改 Python 代码后
 
 ```bash

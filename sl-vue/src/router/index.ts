@@ -21,6 +21,12 @@ const routes: RouteRecordRaw[] = [
     meta: { workbench: true },
   },
   {
+    path: "/characters",
+    name: "characters",
+    component: () => import("@/views/CharactersView.vue"),
+    meta: { workbench: true },
+  },
+  {
     path: "/tools",
     name: "home",
     component: () => import("@/views/HomeView.vue"),
