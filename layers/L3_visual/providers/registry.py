@@ -220,6 +220,14 @@ def _kling30_cost(d: int) -> float:
     return float(rate) * float(cfg.usd_cny_rate) * d
 
 
+def _kling40_flash_cost(d: int) -> float:
+    cfg = get_settings()
+    cny = float(getattr(cfg, "kling40_flash_cny_per_sec", 0) or 0)
+    if cny > 0:  # 国内站人民币价
+        return cny * d
+    return float(cfg.kling40_flash_usd_per_sec) * float(cfg.usd_cny_rate) * d
+
+
 def _kling_legacy_cost(d: int) -> float:
     # 官方定价页：Kling 2.5 Turbo 720p $0.042/s。飞书片段消息里的费用仍用旧的 cost_estimator，不受影响。
     cfg = get_settings()
@@ -315,7 +323,7 @@ def _ensure_builtin() -> None:
             notes="首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
         ),
         _kling40_flash,
-        _usd("kling40_flash_usd_per_sec"),
+        _kling40_flash_cost,
         _has("kling_api_key"),
     )
     register(

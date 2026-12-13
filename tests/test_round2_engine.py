@@ -58,7 +58,7 @@ def test_cost_estimate_counts_candidates_and_budget(monkeypatch):
     monkeypatch.setattr(cfg, "first_frame_candidates", 3)
     three = gen_cost.estimate_clip_cost("kling4_flash", 6, narration_chars=40)
     assert round(three.total - one.total, 2) == round(2 * cfg.image_cost_cny, 2)
-    assert one.video == round(cfg.kling40_flash_usd_per_sec * cfg.usd_cny_rate * 6, 2)
+    assert one.video == round(cfg.kling40_flash_cny_per_sec * 6, 2)  # 国内站人民币价
 
     # legacy provider is priced at the official 2.5 Turbo list price ($0.042/s at 720p)
     monkeypatch.setattr(cfg, "first_frame_candidates", 1)
