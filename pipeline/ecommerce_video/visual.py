@@ -10,6 +10,7 @@ from config.settings import get_settings
 from core.parsers import parse_json_object
 from integrations.llm_client import call_glm4v_multi
 from layers.L3_visual.image_to_video import image_to_video
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
 from layers.L3_visual.text_to_image import generate_image
 from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.providers.kling3 import kling40_flash_refs_to_video, kling_image30_generate
@@ -272,6 +273,7 @@ class VisualProducer:
         if self.wants_ai_motion(shot):
             max_attempts = 1 + max(self.cfg.product_max_clip_retries, 0)
             for attempt in range(1, max_attempts + 1):
+                vres = None
                 if not self.ledger.can_afford(cost, reserve):
                     log.info("[电商] 镜头%d 预算不足（已花 ¥%.2f），改用本地运镜", shot.index, self.ledger.total)
                     shot.fallback = shot.fallback or "budget_ken_burns"
@@ -290,7 +292,7 @@ class VisualProducer:
                             ref_note=_LIFESTYLE_REF_NOTE,
                         )
                     else:
-                        await image_to_video(
+                        vres = await image_to_video(
                             image_path=shot.frame_path,
                             prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
                             output_path=str(cand),
@@ -298,15 +300,25 @@ class VisualProducer:
                             aspect_ratio="9:16",
                             camera_control=_CAMERA_CONTROL.get(shot.camera),
                             provider=self.provider,
-                            ref_image_paths=[self._ref(shot.image_index)],
+                            # 只给能用参考图的模型传（Fliq 首帧模式不接受参考图，传了会被如实拒绝）
+                            ref_image_paths=[self._ref(shot.image_index)]
+                            if video_registry.get_capabilities(self.provider).max_ref_images > 0 else None,
                         )
+                except (ProviderSpecError, ProviderPendingError):
+                    # 规格不支持 / 任务已提交未完成：不降级成本地运镜冒充成片，交给上层明确报告；
+                    # 未完成的任务 ID 已落盘，用同一个 job 重跑会接着原任务
+                    raise
                 except Exception as e:
                     # 异常时无法确定服务端是否已扣费：保守记账，且不自动重发，直接降级
                     log.warning("[电商] 镜头%d 图生视频失败: %s", shot.index, e)
                     self.ledger.add("video", cost, f"shot{shot.index} 图生视频失败（可能已扣费）")
                     shot.fallback = "i2v_error"
                     break
-                self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次")
+                if vres is not None and not getattr(vres, "cost_is_estimate", True):
+                    self.ledger.add("video", vres.cost_cny,
+                                    f"shot{shot.index} 图生视频 第{attempt}次（实际，预估 ¥{vres.estimated_cost_cny:.2f}）")
+                else:
+                    self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次（预估）")
 
                 frames = _extract_frames(str(cand), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
                 score, issues = await score_consistency(self._ref(shot.image_index), frames)

@@ -258,3 +258,36 @@ async def test_review_claims_second_round_catches_claims_added_while_filling(mon
     assert len(calls) == 2
     assert script.shots[0].narration == "直筒版型，加绒加厚，抽绳腰头可调节。"
     assert any(r.startswith("复核") and "不紧绷" in r for r in removed)
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="需要 ffmpeg")
+@pytest.mark.asyncio
+async def test_pending_video_task_stops_job_and_rerun_resumes(tmp_path, monkeypatch):
+    """视频任务已提交但没下载完（如 Fliq 查询/下载失败）：不降级成本地运镜冒充成片，作业明确中止；
+    同一个 job 重跑时接着做，已完成的步骤不重做。"""
+    from layers.L3_visual.providers.base import ProviderPendingError
+    from pipeline.ecommerce_video import fakes, visual
+    from pipeline.ecommerce_video.runner import run_ecom_video
+
+    monkeypatch.setattr(get_settings(), "output_dir", tmp_path)
+    img = _pants_image(tmp_path / "pants.png")
+    product = ProductInput(title="冲锋裤男加绒直筒裤", details="加绒加厚，直筒版型，侧边拉链口袋", image_paths=[str(img)])
+    fakes.install()
+    try:
+        fake_i2v = visual.image_to_video
+
+        async def pending(**kw):
+            raise ProviderPendingError("任务 cgt-x 未完成，重跑会接着查")
+
+        monkeypatch.setattr(visual, "image_to_video", pending)
+        with pytest.raises(ProviderPendingError):
+            await run_ecom_video(product, job_id="t-pending", budget=12, provider="fliq")
+        manifest = json.loads((tmp_path / "ecommerce" / "t-pending" / "manifest.json").read_text(encoding="utf-8"))
+        assert "result" not in manifest and "voiceover" in manifest["steps"]
+        assert not (tmp_path / "ecommerce" / "t-pending" / "final.mp4").exists()
+
+        monkeypatch.setattr(visual, "image_to_video", fake_i2v)
+        report = await run_ecom_video(product, job_id="t-pending", budget=12, provider="fliq")
+    finally:
+        fakes.uninstall()
+    assert Path(report["video"]).is_file()

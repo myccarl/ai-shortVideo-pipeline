@@ -48,7 +48,7 @@ def main() -> None:
     ap.add_argument("--cta", default="点击下方小黄车")
     ap.add_argument("--category", default="", choices=["", "apparel", "hard_goods"], help="品类剧本，默认自动判断")
     ap.add_argument("--mask", action="append", type=parse_mask, default=[], help="要抹掉的角标/贴纸：图序号:x1,y1,x2,y2（0~1）")
-    ap.add_argument("--provider", default=None, help="视频模型：kling / kling3 / kling4_flash / atlascloud …，默认读配置")
+    ap.add_argument("--provider", default=None, help="视频模型：kling / kling3 / kling4_flash / fliq（Seedance 2.5）/ atlascloud …，默认读配置（可灵）")
     ap.add_argument("--bgm", default=None, help="BGM 文件路径（可选）")
     ap.add_argument("--budget", type=float, default=None, help="单条预算（元），默认读配置 PRODUCT_BUDGET_CNY")
     ap.add_argument("--job-id", default=None, help="指定作业 ID，用于断点续跑")
