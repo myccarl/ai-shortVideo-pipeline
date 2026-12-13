@@ -39,6 +39,16 @@ class Settings(BaseSettings):
     # ── Round 2：视频模型能力层 ──
     video_provider_fallback: str = ""       # 主模型失败后依次尝试，如 "kling,atlascloud"
     usd_cny_rate: float = 7.2               # 美元计价模型换算人民币
+    # Fliq（letsfliq.com）Seedance 2.5，可选后端；默认仍用可灵
+    fliq_api_key: str = ""
+    fliq_base_url: str = ""                 # 留空 = https://api.letsfliq.com/api/v3
+    fliq_resolution: str = "720p"           # 480p | 720p | 1080p | 4K（不支持的值会直接报错）
+    fliq_generate_audio: bool = False       # 管线自己配音，默认不要模型原生音频
+    fliq_poll_timeout_sec: int = 900
+    fliq_poll_interval_sec: float = 5
+    fliq_download_hosts: str = "letsfliq.com"   # 下载白名单（含子域名），逗号分隔
+    fliq_max_download_mb: float = 500
+    fliq_usd_per_million_tokens: float = 0  # 官方没公开 token 单价；>0 时按实际用量算「实际费用」
     # 单价（美元/秒，720p）。kling30/kling40_flash 为官方定价页核实值；其余为估算，需按账单校准。
     kling25_usd_per_sec: float = 0.042
     kling30_usd_per_sec: float = 0.084
@@ -88,7 +98,7 @@ class Settings(BaseSettings):
 
     # ── Optional visual backends ──
     visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm"
-    visual_video_provider: str = "kling"  # "kling" | "atlascloud" | "muapi" | "uberllm"
+    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"

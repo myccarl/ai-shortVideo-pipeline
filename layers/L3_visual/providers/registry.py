@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, VideoResult
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,8 @@ class ProviderCapabilities:
     notes: str = ""
     experimental: bool = False
     fake: bool = False
+    # True：不做时长就近取整、不裁参考图，原样交给后端校验；不支持就报错（不静默改规格）
+    strict_spec: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -161,13 +163,18 @@ async def generate_video(
             last_exc = exc
             continue
         caps = entry.caps
-        dur = clamp_duration(name, duration_sec)
-        if dur != int(round(float(duration_sec or 0))):
-            warnings.append((
-                "DURATION_ADJUSTED",
-                f"{caps.label} 不支持 {duration_sec}s，已改为 {dur}s",
-            ))
-        refs = [p for p in (ref_image_paths or []) if p][: caps.max_ref_images]
+        given_refs = [p for p in (ref_image_paths or []) if p]
+        if caps.strict_spec:
+            dur = duration_sec
+            refs = given_refs
+        else:
+            dur = clamp_duration(name, duration_sec)
+            if dur != int(round(float(duration_sec or 0))):
+                warnings.append((
+                    "DURATION_ADJUSTED",
+                    f"{caps.label} 不支持 {duration_sec}s，已改为 {dur}s",
+                ))
+            refs = given_refs[: caps.max_ref_images]
         cam = camera_control if caps.camera_control else None
         try:
             result = await entry.fn(
@@ -180,6 +187,9 @@ async def generate_video(
                 ref_image_paths=refs,
                 camera_control=cam,
             )
+        except (ProviderSpecError, ProviderPendingError):
+            # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
+            raise
         except Exception as exc:  # noqa: BLE001 - every provider failure goes to the next one
             last_exc = exc
             log.warning("[registry] provider=%s 失败：%s", name, exc)
@@ -192,7 +202,9 @@ async def generate_video(
         result.provider = name
         result.requested_duration_sec = int(round(float(duration_sec or 0)))
         if not result.cost_cny:
-            result.cost_cny = round(entry.cost_fn(dur), 4)
+            result.cost_cny = round(entry.cost_fn(int(dur)), 4)
+        if not result.estimated_cost_cny:
+            result.estimated_cost_cny = round(entry.cost_fn(int(dur)), 4)
         if not result.ref_images_used:
             result.ref_images_used = len(refs)
         if caps.native_audio == "always":
@@ -264,7 +276,7 @@ def _ensure_builtin() -> None:
         return
     _BUILTIN_DONE = True
 
-    from layers.L3_visual.providers import atlascloud, kling3, kling_v3, muapi, uberllm
+    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, uberllm
 
     async def _kling_legacy(**kw: Any) -> VideoResult:
         kw.pop("ref_image_paths", None)
@@ -369,4 +381,24 @@ def _ensure_builtin() -> None:
         _legacy_adapter(lambda: uberllm.image_to_video),
         _cny_per_sec("uberllm_cny_per_sec"),
         _has("uberllm_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="fliq",
+            label="Seedance 2.5（Fliq）",
+            model=fliq.SEEDANCE25_MODEL,
+            durations=fliq.DURATIONS,
+            native_audio="optional",
+            verified=True,
+            price_verified=True,
+            strict_spec=True,
+            doc_url="https://letsfliq.com/models/seedance-2.5",
+            notes=(
+                "首帧图生视频；输出画幅跟随首帧图（ratio=adaptive），提交前校验画幅/分辨率/时长，不支持即报错；"
+                "任务 ID 落盘，查询/下载失败重跑时续接原任务；每秒单价为官方估算，实际按 usage.completion_tokens 计费"
+            ),
+        ),
+        fliq.seedance25_image_to_video,
+        lambda d: fliq.estimate_cost_cny(d),
+        _has("fliq_api_key"),
     )
