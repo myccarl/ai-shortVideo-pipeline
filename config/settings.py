@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     kling_image_model: str = "kling-v1-5"
 
     # ── Optional visual backends ──
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm"
+    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara"
     visual_video_provider: str = "kling"  # "kling" | "atlascloud" | "muapi" | "uberllm"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     uberllm_video_model: str = "bytedance/seedance-2-0-fast-image-to-video"
     uberllm_video_resolution: str = "720p"
     uberllm_video_audio: bool = False
+    atlara_api_key: str = ""
+    atlara_base_url: str = "https://api.atlara.ai/v1"
+    atlara_image_model: str = "black-forest-labs/flux.2-klein-4b"
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜
