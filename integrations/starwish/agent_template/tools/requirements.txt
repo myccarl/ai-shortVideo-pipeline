@@ -1,0 +1,13 @@
+# 电商视频管线在 Starwish 上运行所需的最小依赖（由导入分析得出，2026-12-13）
+pillow>=10
+numpy>=1.26
+scipy>=1.11
+httpx>=0.27
+openai>=1.30
+pydantic>=2.6
+pydantic-settings>=2.2
+python-dotenv>=1.0
+websockets>=12
+pyyaml>=6
+zhipuai>=2.1
+pyjwt>=2.8

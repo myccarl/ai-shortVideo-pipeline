@@ -54,6 +54,8 @@ export interface VideoProviderOption {
   doc_url: string;
   notes: string;
   experimental: boolean;
+  /** true：不就近改时长、不裁参考图，规格不支持就报错（如 Fliq Seedance 2.5） */
+  strict_spec: boolean;
   fake: boolean;
   cost_cny_per_sec: number;
   available: boolean;
