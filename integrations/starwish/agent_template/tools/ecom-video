@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Starwish 工具入口（跑在 harness VM 上）：把模型传来的 JSON 参数交给 integrations.starwish.ecom_job。
+
+- 客户的文件在 /job/files/input（只读）；交付物写到 $STARWISH_OUTPUT_DIR，平台会拷回 workspace VM。
+- 凭证由 Starwish 网关在出网时替换（进程里只有占位值），见 agent.yaml 的 credentials。
+- 标准输出是一行 JSON 状态，供模型决定交付什么。
+"""
+import argparse
+import json
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+APP = os.path.join(ROOT, "app")
+sys.path[:0] = [os.path.join(ROOT, ".pydeps"), APP]
+os.chdir(APP)  # config/settings 从当前目录读 .env（只含非密钥配置）
+
+STATUS = {0: "delivered", 1: "failed", 2: "bad_request", 3: "incomplete"}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--params-json", required=True)
+    args = ap.parse_args()
+    try:
+        params = json.loads(args.params_json)
+        if not isinstance(params, dict):
+            raise ValueError("not an object")
+    except ValueError as exc:
+        print(json.dumps({"status": "bad_request", "reason": f"参数不是 JSON 对象：{exc}"}, ensure_ascii=False))
+        return 2
+
+    out_dir = os.environ.get("STARWISH_OUTPUT_DIR") or tempfile.mkdtemp(prefix="ecom-out-")
+    input_dir = os.environ.get("ECOM_INPUT_DIR", "/job/files/input")
+    work = tempfile.mkdtemp(prefix="ecom-work-")
+    request = {
+        "job_id": os.environ.get("STARWISH_JOB_ID", "job"),
+        "request": str(params.pop("request", "") or ""),
+        "params": params,
+    }
+    req_path = os.path.join(work, "request.json")
+    with open(req_path, "w", encoding="utf-8") as f:
+        json.dump(request, f, ensure_ascii=False)
+
+    import asyncio
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
+    from integrations.starwish.ecom_job import run_job
+
+    code = asyncio.run(run_job(req_path, input_dir, out_dir, work_root=work))
+    files = sorted(os.listdir(out_dir))
+    detail = {}
+    for name in ("cost_report.json", "status.json"):
+        p = os.path.join(out_dir, name)
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                detail = json.load(f)
+            break
+    print(json.dumps({
+        "status": STATUS.get(code, "failed"),
+        "files": files,
+        "reason": detail.get("reason", ""),
+        "cost_total_cny": (detail.get("cost") or {}).get("total"),
+    }, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

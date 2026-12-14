@@ -28,6 +28,8 @@ class StyleTemplate:
     tags_prefix: list[str] = field(default_factory=list)
     positive_realism_suffix: str = ""
     negative_prompt: str = ""
+    transition_type: str = "fade"
+    transition_duration_sec: float = 0.3
 
     def system_prompt(self, extra_context: str = "") -> str:
         lines = [
@@ -88,6 +90,8 @@ def _load_template(path: Path) -> StyleTemplate:
         tags_prefix=data.get("tags_prefix", []),
         positive_realism_suffix=data.get("positive_realism_suffix", ""),
         negative_prompt=data.get("negative_prompt", ""),
+        transition_type=str(data.get("transition_type", "fade") or "fade"),
+        transition_duration_sec=float(data.get("transition_duration_sec", 0.3)),
     )
 
 

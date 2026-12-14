@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -28,6 +28,35 @@ class VideoResult:
     clip_score: float | None = None
     clip_passed: bool = True
     clip_warning: str = ""
+    extra_attempts: int = 0
+    artifact_warning: str = ""
+    first_frame_source: str = ""
+    # Round 2: filled by the provider registry (layers/L3_visual/providers/registry.py)
+    provider: str = ""
+    requested_duration_sec: int = 0
+    cost_cny: float = 0.0
+    has_audio: bool = False
+    ref_images_used: int = 0
+    # (code, message) pairs the orchestrator turns into QualityReport warnings
+    provider_warnings: list = field(default_factory=list)
+    # first-frame candidate scores (Round 2 Step 5): [{"path":..., "score":0.31, "picked":True}]
+    first_frame_candidates: list = field(default_factory=list)
+    # video candidates (Round 2 Step 5, VIDEO_CANDIDATES>1): [{"path":..., "score":0.4, "picked":True}]
+    video_candidates: list = field(default_factory=list)
+    # Fliq 等按用量计费的后端：区分预估与实际费用、记录实际规格与用量
+    estimated_cost_cny: float = 0.0
+    cost_is_estimate: bool = True      # False = cost_cny 来自接口返回的实际用量
+    usage: dict = field(default_factory=dict)
+    actual_spec: dict = field(default_factory=dict)
+
+
+class ProviderSpecError(ValueError):
+    """请求的画幅 / 分辨率 / 时长等规格该后端不支持。提交前抛出，不改规格、不换模型。"""
+
+
+class ProviderPendingError(RuntimeError):
+    """任务已提交（任务 ID 已保存），但查询或下载没完成。重新运行会接着这个任务，不重复提交，
+    所以注册表不会对它做模型降级（否则会重复扣费）。"""
 
 
 class ImageProvider(ABC):

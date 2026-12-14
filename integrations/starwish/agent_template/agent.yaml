@@ -1,0 +1,64 @@
+# Starwish agent: 电商带货短视频（模板，由 scripts/build_starwish_agent.py 组装成可上传目录）
+# 字段按 https://starwish.ing/schema/agent.schema.json（2026-12-13）编写；上架前用 `starwish doctor` 复核。
+# name 一经发布永久公开、不能改名：发布前请本人确认。price / max_response_time 按 Starwish 流程最后由本人定。
+name: __AGENT_NAME__
+display_name: 电商带货短视频
+version: 0.1.0
+description: >-
+  Turns a product title, a short description and 1-6 product photos into one vertical 9:16
+  e-commerce promo video (about 15-40 s, Chinese voiceover and subtitles), plus a cost report.
+  One request = one video. Product claims are checked against the description you give; if
+  generation fails or does not finish, no video is delivered and the reason is reported.
+price: TODO
+max_response_time: TODO
+harness: claude-code
+private: [prompt.md, app/]
+
+inputs:
+  description: 商品标题和卖点（写在需求里或 params），以及 1-6 张商品图。
+  params:
+    type: object
+    additionalProperties: false
+    properties:
+      title: {type: string, maxLength: 80, description: 商品标题}
+      details: {type: string, maxLength: 2000, description: 商品详情 / 真实卖点，只会使用这里写到的卖点}
+      price: {type: string, maxLength: 20, description: 价格，例如 ¥89；不填则不出价格}
+      price_note: {type: string, maxLength: 20, description: 价格说明，例如 到手价}
+      category: {type: string, enum: ["", apparel, hard_goods], description: 品类，留空自动判断}
+  files:
+    - accept: [image/jpeg, image/png, image/webp]
+      required: true
+      min_count: 1
+      max_count: 6
+
+outputs:
+  description: 只有成片通过校验（H.264 + 音轨、9:16、时长合理）才交付 video.mp4；失败或未完成时只有 FAILED.md。
+  files:
+    - {name: video.mp4, type: video/mp4, required: true}
+    - {name: cost_report.md, type: text/markdown, required: true}
+    - {name: cover.jpg, type: image/jpeg, required: false}
+
+tools:
+  - name: ecom-video
+    run: ./tools/ecom-video
+    install: ./tools/install.sh
+    description: >-
+      Runs the e-commerce video pipeline on the customer's product photos. Pass one JSON object
+      with title, details, price, price_note, category and request (the customer's request text).
+      Returns a JSON status; on status "delivered" the files are in the tool output folder.
+    credentials:
+      DEEPSEEK_API_KEY: {hosts: [api.deepseek.com], header: "Authorization: Bearer {value}"}
+      GLM_API_KEY: {hosts: [open.bigmodel.cn], header: "Authorization: Bearer {value}"}
+      VOLCENGINE_TTS_ACCESS_TOKEN: {hosts: [openspeech.bytedance.com], header: "X-Api-Key: {value}"}
+      KLING_API_KEY: {hosts: [api-beijing.klingai.com], header: "Authorization: Bearer {value}"}
+    actions:
+      - name: make_video
+        description: Make one promo video. The argument is one JSON object (title, details, price, price_note, category, request).
+        args: ["--params-json", "{text}"]
+
+tests:
+  - name: makes-video-from-one-photo
+    request: 做一条带货视频
+    params: {title: 男士加绒直筒休闲裤, details: 加绒加厚，软壳面料，直筒版型，侧边拉链口袋，抽绳腰头, price: ¥89, price_note: 到手价}
+    input: showcase/media/sample_product.jpg
+    must: The output contains video.mp4, a vertical promo video with Chinese voiceover, and cost_report.md listing the cost, and makes no product claims beyond the given details.

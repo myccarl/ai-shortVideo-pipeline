@@ -312,21 +312,66 @@ def get_shot_template(style_name: str) -> list[dict]:
     return _load_shot_template(style_name)
 
 
+def format_plan_for_visual(plan: dict, choice_idx: int = 1) -> str:
+    """将完整方案的每一段（场景、旁白、时长、镜头意图）格式化为 lobster_visual 的完整输入。"""
+    angle = str(plan.get("angle") or plan.get("operator") or f"方案{choice_idx}")
+    clips = plan.get("clips") or []
+    lines = [f"方案{choice_idx}：{angle}（共 {len(clips)} 段，总时长约 {plan.get('total_duration_sec', 0)} 秒）"]
+    for idx, clip in enumerate(clips, start=1):
+        if not isinstance(clip, dict):
+            continue
+        clip_no = int(clip.get("clip_no") or idx)
+        dur = clip.get("duration_sec", 5)
+        scene = str(clip.get("scene_summary") or "").strip()
+        narr = str(clip.get("narration_segment") or "").strip()
+        loc = str(clip.get("location") or clip.get("scene_id") or "").strip()
+        intent = str(clip.get("shot_intent") or clip.get("camera_intent") or "").strip()
+        parts = [f"第{clip_no}段（{dur}秒）"]
+        if loc:
+            parts.append(f"地点/场景ID={loc}")
+        if scene:
+            parts.append(f"画面场景={scene}")
+        if narr:
+            parts.append(f"旁白={narr}")
+        if intent:
+            parts.append(f"镜头意图={intent}")
+        lines.append(" - " + " | ".join(parts))
+    return "\n".join(lines)
+
+
 @observe(name="lobster_visual", as_type="generation")
 async def lobster_visual(
     selected: str,
     style: StyleTemplate,
     character: CharacterProfile | None = None,
+    plan_clips: list[dict] | None = None,
 ) -> str:
-    """生成多镜头配图提示词（修复硬伤2：分镜分发，不再一镜到底）。"""
-    log.info("[视觉链] 多镜头生成 (垂类=%s 角色=%s)", style.name, character.display_name if character else "无")
+    """生成多镜头配图提示词：按完整方案的每一段一一对应生成，段数与输入保持一致。"""
+    log.info("[视觉链] 多镜头生成 (垂类=%s 角色=%s 段数=%s)", style.name, character.display_name if character else "无", len(plan_clips) if plan_clips else "auto")
 
-    shots = _load_shot_template(style.name)
-    shot_desc = "\n".join(
-        f"  镜头{s['shot_no']}（{s.get('label', '')} {s['duration_sec']}秒）: "
-        f"{s.get('prompt_hint', '')} | camera_control={json.dumps(s.get('camera_control', {}), ensure_ascii=False)}"
-        for s in shots
-    )
+    template_shots = _load_shot_template(style.name)
+    if plan_clips:
+        expected_count = len(plan_clips)
+        shot_lines = []
+        for idx, clip in enumerate(plan_clips):
+            clip_no = int(clip.get("clip_no") or (idx + 1))
+            tpl = template_shots[idx % len(template_shots)] if template_shots else {}
+            cam = clip.get("camera_control") or tpl.get("camera_control") or {"type": "push_in", "config": {"horizontal": 0, "vertical": 0, "zoom": 3}}
+            shot_lines.append(
+                f"  镜头{clip_no}（{clip.get('duration_sec', 5)}秒）: "
+                f"场景「{clip.get('scene_summary', '')}」| 旁白「{clip.get('narration_segment', '')}」"
+                f" | 意图={clip.get('shot_intent') or tpl.get('prompt_hint', '')}"
+                f" | camera_control={json.dumps(cam, ensure_ascii=False)}"
+            )
+        shot_desc = "\n".join(shot_lines)
+        count_rule = f"⚠️ 重要：输入方案共 {expected_count} 段，你的 JSON \"shots\" 数组必须严格返回 {expected_count} 个对象（shot_no = 1..{expected_count}），不得多也不得少："
+    else:
+        shot_desc = "\n".join(
+            f"  镜头{s['shot_no']}（{s.get('label', '')} {s['duration_sec']}秒）: "
+            f"{s.get('prompt_hint', '')} | camera_control={json.dumps(s.get('camera_control', {}), ensure_ascii=False)}"
+            for s in template_shots
+        )
+        count_rule = "⚠️ 重要：必须严格按照以下分镜结构输出，每个镜头对应一段画面："
 
     character_instruction = ""
     if character:
@@ -342,11 +387,11 @@ async def lobster_visual(
         f"{style.system_prompt()}\n\n"
         f"{character_instruction}\n\n"
         "你的任务：为这条解说稿生成【多镜头】配图和视频提示词。\n\n"
-        "⚠️ 重要：必须严格按照以下分镜结构输出，每个镜头对应一段画面：\n\n"
+        f"{count_rule}\n\n"
         f"{shot_desc}\n\n"
         "解说类视频的配图原则：\n"
-        "1. 每个镜头配图必须与对应旁白段落强相关\n"
-        "2. 镜头间画面要有变化（景别/角度/内容），不要全是同一构图\n"
+        "1. 每个镜头配图必须与对应段落的 scene_summary 和 narration_segment 强相关，禁止复用上一段描述\n"
+        "2. 镜头间画面要有变化（景别/角度/主体动作/场景切换），不要全是同一构图\n"
         "3. 画面风格统一，符合风格档案\n"
         "4. camera_control 必须逐字复制上方分镜结构里的值，不要改类型和数值\n\n"
         "输出严格JSON对象（不要代码围栏）：\n"

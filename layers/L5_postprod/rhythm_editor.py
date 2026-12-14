@@ -166,6 +166,23 @@ async def _insert_pauses(
     return input_path
 
 
+def extract_sfx_cues(rhythm_plan: RhythmPlan | None) -> list[dict]:
+    """从 RhythmPlan 提前提取音效 cue 点（供混音器在混音阶段真实混入音轨）。"""
+    if rhythm_plan is None:
+        return []
+    cues: list[dict] = []
+    for pt in rhythm_plan.attention_points:
+        if pt.point_type == "sfx":
+            cues.append(
+                {
+                    "timestamp_sec": float(pt.timestamp_sec),
+                    "sfx_type": _map_sfx_type(pt.description, pt.intensity),
+                    "intensity": int(pt.intensity),
+                }
+            )
+    return cues
+
+
 def get_cut_timestamps(rhythm_plan: RhythmPlan) -> list[float]:
     """提取所有 cut 时间点，供上层做配图切换参考。"""
     return [

@@ -265,14 +265,15 @@ async def test_video_generation_catalog_validation_poll_and_redirect_auth_stripp
         aspect_ratio="9:16",
     )
 
-    assert result == VideoResult(
-        url=f"{BASE}/videos/vid-1/content",
-        local_path=str(out),
-        duration_sec=8.0,
-        task_id="vid-1",
-        model="x-ai/grok-imagine-video-1.5-lite",
-        cost_usd=0.08,
-    )
+    assert result.url == f"{BASE}/videos/vid-1/content"
+    assert result.local_path == str(out)
+    assert result.duration_sec == 8.0
+    assert result.task_id == "vid-1"
+    assert result.model == "x-ai/grok-imagine-video-1.5-lite"
+    assert result.cost_usd == 0.08
+    assert result.cost_is_estimate is False
+    assert result.cost_cny > 0
+    assert result.usage == {"cost": 0.08}
     assert out.read_bytes() == b"mp4-bytes"
 
     post_body = fake.posts[0][1]["json"]
@@ -392,6 +393,8 @@ async def test_video_failure_states_and_missing_frame(monkeypatch, tmp_path):
 async def test_l3_routing_dispatches_to_openrouter(monkeypatch, tmp_path):
     import layers.L3_visual.text_to_image as t2i
     import layers.L3_visual.image_to_video as i2v
+    import layers.L3_visual.providers.openrouter as or_mod
+    from layers.L3_visual.providers import registry as video_registry
 
     called = {}
 
@@ -416,17 +419,18 @@ async def test_l3_routing_dispatches_to_openrouter(monkeypatch, tmp_path):
     monkeypatch.setattr(t2i, "openrouter_text_to_image", fake_img)
 
     monkeypatch.setattr(
-        i2v,
+        video_registry,
         "get_settings",
-        lambda: SimpleNamespace(visual_video_provider="openrouter-ai"),
+        lambda: SimpleNamespace(visual_video_provider="openrouter-ai", video_provider_fallback=""),
     )
-    monkeypatch.setattr(i2v, "_openrouter_image_to_video", fake_vid)
+    monkeypatch.setattr(or_mod, "image_to_video", fake_vid)
 
     img_res = await t2i.generate_image("hero", str(tmp_path / "i.png"))
     vid_res = await i2v.image_to_video(str(tmp_path / "i.png"), "motion", str(tmp_path / "v.mp4"))
 
     assert img_res.local_path == str(tmp_path / "i.png")
     assert vid_res.task_id == "t1"
+    assert vid_res.provider == "openrouter"
     assert called["image"]["model"] == "black-forest-labs/flux.2-klein-4b"
     assert called["video"]["prompt"] == "motion"
 

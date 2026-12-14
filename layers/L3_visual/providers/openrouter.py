@@ -20,6 +20,8 @@ from config.settings import get_settings
 from layers.L3_visual.providers.base import (
     ImageProvider,
     ImageResult,
+    ProviderPendingError,
+    ProviderSpecError,
     VideoProvider,
     VideoResult,
 )
@@ -227,7 +229,7 @@ def _validate_duration(spec: dict[str, Any] | None, duration_sec: int | None, mo
     try:
         duration = max(1, int(duration_sec or 5))
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid duration_sec={duration_sec!r} for OpenRouter model {model_id}") from exc
+        raise ProviderSpecError(f"Invalid duration_sec={duration_sec!r} for OpenRouter model {model_id}") from exc
     if not spec:
         return duration
     raw = spec.get("supported_durations")
@@ -235,7 +237,7 @@ def _validate_duration(spec: dict[str, Any] | None, duration_sec: int | None, mo
         return duration
     lengths = sorted({int(v) for v in raw if isinstance(v, (int, float)) and int(v) > 0})
     if lengths and duration not in lengths:
-        raise ValueError(
+        raise ProviderSpecError(
             f"OpenRouter model {model_id} does not support duration={duration}s (supported: {lengths})"
         )
     return duration
@@ -252,7 +254,7 @@ def _validate_choice(spec: dict[str, Any] | None, field: str, value: str | None,
         return candidate
     allowed = [str(v) for v in raw if isinstance(v, str) and v.strip()]
     if allowed and candidate not in allowed:
-        raise ValueError(
+        raise ProviderSpecError(
             f"OpenRouter model {model_id} does not support {field}={candidate!r} (supported: {allowed})"
         )
     return candidate
@@ -263,7 +265,7 @@ def _validate_generate_audio(spec: dict[str, Any] | None, generate_audio: bool, 
         return bool(generate_audio)
     if "generate_audio" in spec and not spec.get("generate_audio"):
         if generate_audio:
-            raise ValueError(f"OpenRouter model {model_id} does not support generate_audio=True")
+            raise ProviderSpecError(f"OpenRouter model {model_id} does not support generate_audio=True")
         return None
     return bool(generate_audio)
 
@@ -583,22 +585,35 @@ async def image_to_video(
         except Exception as exc:
             receipt["last_error"] = str(exc)
             _write_receipt(receipt_path, receipt)
-            raise
+            raise ProviderPendingError(f"OpenRouter task_id={task_id} pending after error: {exc}") from exc
 
         cost_usd = _extract_cost_usd(result)
+        usd_cny_rate = float(getattr(cfg, "usd_cny_rate", 7.2) or 7.2)
+        cost_cny = round(cost_usd * usd_cny_rate, 4) if cost_usd is not None else 0.0
         duration_out = float(result.get("duration") or validated_duration)
         receipt["status"] = "completed"
         if cost_usd is not None:
             receipt["cost_usd"] = cost_usd
         _write_receipt(receipt_path, receipt)
 
+    actual_model = str(result.get("model") or model_id)
+    usage = dict(result.get("usage")) if isinstance(result.get("usage"), dict) else {}
     return VideoResult(
         url=download_url,
         local_path=output_path,
         duration_sec=duration_out,
         task_id=task_id,
-        model=str(result.get("model") or model_id),
+        model=actual_model,
         cost_usd=cost_usd,
+        cost_cny=cost_cny,
+        cost_is_estimate=(cost_usd is None),
+        usage=usage,
+        actual_spec={
+            "model": actual_model,
+            "duration_sec": duration_out,
+            "resolution": validated_resolution,
+            "aspect_ratio": validated_ratio,
+        },
     )
 
 
