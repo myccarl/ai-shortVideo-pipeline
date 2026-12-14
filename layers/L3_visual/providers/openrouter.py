@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import ipaddress
+import json
 import logging
 import mimetypes
 import os
+import socket
 import tempfile
 import uuid
 from typing import Any
@@ -32,6 +36,9 @@ DEFAULT_APP_TITLE = "myAiVideos"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _TERMINAL_FAILURE_STATUSES = {"failed", "error", "canceled", "cancelled", "expired"}
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+_MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
+_MAX_VIDEO_DOWNLOAD_BYTES = 256 * 1024 * 1024
 
 
 def is_openrouter_provider(value: str | None) -> bool:
@@ -129,9 +136,62 @@ def _encode_file_data_url(path: str) -> str:
     return f"data:{mime_type};base64,{b64}"
 
 
-async def _download(client: httpx.AsyncClient, url: str, output_path: str) -> None:
+def _validate_download_url(url: str) -> None:
+    """Ensure media downloads target trusted public HTTPS destinations only."""
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise RuntimeError(f"Unsafe OpenRouter download URL: {url}") from exc
+    if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password:
+        raise RuntimeError(f"OpenRouter download requires a clean https:// URL: {url}")
+    host = parts.hostname.lower().rstrip(".")
+    if host == "localhost" or "." not in host or any(host.endswith(suffix) for suffix in _LOCAL_SUFFIXES):
+        raise RuntimeError(f"Refusing OpenRouter download from non-public host: {host}")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not ip.is_global:
+            raise RuntimeError(f"Refusing OpenRouter download from non-global IP: {host}")
+        return
+    port = parts.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            resolved = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if not resolved.is_global:
+            raise RuntimeError(f"Refusing OpenRouter download resolving to non-global IP: {host}")
+
+
+def _extract_cost_usd(payload: Any) -> float | None:
+    if not isinstance(payload, dict):
+        return None
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    cost = usage.get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+        return float(cost)
+    return None
+
+
+async def _download(
+    client: httpx.AsyncClient,
+    url: str,
+    output_path: str,
+    *,
+    max_bytes: int = _MAX_VIDEO_DOWNLOAD_BYTES,
+) -> None:
     target = url
     for _ in range(6):
+        _validate_download_url(target)
         headers = _auth_headers() if _is_api_url(target) else None
         resp = await client.get(target, headers=headers, follow_redirects=False)
         status = getattr(resp, "status_code", 200)
@@ -143,9 +203,12 @@ async def _download(client: httpx.AsyncClient, url: str, output_path: str) -> No
             target = urljoin(target, location)
             continue
         resp.raise_for_status()
+        content = resp.content
+        if len(content) > max_bytes:
+            raise RuntimeError(f"OpenRouter download exceeded {max_bytes} byte limit")
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         with open(output_path, "wb") as f:
-            f.write(resp.content)
+            f.write(content)
         return
     raise RuntimeError(f"OpenRouter download exceeded redirect limit for {url}")
 
@@ -160,41 +223,47 @@ def _first_string(value: Any) -> str | None:
     return None
 
 
-def _fit_duration(spec: dict[str, Any] | None, duration_sec: int | None) -> int:
+def _validate_duration(spec: dict[str, Any] | None, duration_sec: int | None, model_id: str) -> int:
     try:
         duration = max(1, int(duration_sec or 5))
-    except (TypeError, ValueError):
-        duration = 5
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid duration_sec={duration_sec!r} for OpenRouter model {model_id}") from exc
     if not spec:
         return duration
     raw = spec.get("supported_durations")
-    if not isinstance(raw, list):
+    if not isinstance(raw, list) or not raw:
         return duration
     lengths = sorted({int(v) for v in raw if isinstance(v, (int, float)) and int(v) > 0})
-    if not lengths:
-        return duration
-    return next((v for v in lengths if v >= duration), lengths[-1])
+    if lengths and duration not in lengths:
+        raise ValueError(
+            f"OpenRouter model {model_id} does not support duration={duration}s (supported: {lengths})"
+        )
+    return duration
 
 
-def _fit_choice(spec: dict[str, Any] | None, field: str, value: str | None) -> str | None:
+def _validate_choice(spec: dict[str, Any] | None, field: str, value: str | None, model_id: str) -> str | None:
     candidate = str(value or "").strip()
+    if not candidate:
+        return None
     if not spec:
-        return candidate or None
+        return candidate
     raw = spec.get(field)
     if not isinstance(raw, list) or not raw:
-        return candidate or None
-    allowed = [str(v) for v in raw if isinstance(v, str) and v.strip()]
-    if not allowed:
-        return candidate or None
-    if candidate in allowed:
         return candidate
-    return allowed[0]
+    allowed = [str(v) for v in raw if isinstance(v, str) and v.strip()]
+    if allowed and candidate not in allowed:
+        raise ValueError(
+            f"OpenRouter model {model_id} does not support {field}={candidate!r} (supported: {allowed})"
+        )
+    return candidate
 
 
-def _fit_generate_audio(spec: dict[str, Any] | None, generate_audio: bool) -> bool | None:
+def _validate_generate_audio(spec: dict[str, Any] | None, generate_audio: bool, model_id: str) -> bool | None:
     if not spec:
         return bool(generate_audio)
     if "generate_audio" in spec and not spec.get("generate_audio"):
+        if generate_audio:
+            raise ValueError(f"OpenRouter model {model_id} does not support generate_audio=True")
         return None
     return bool(generate_audio)
 
@@ -300,6 +369,7 @@ async def text_to_image(
         if not first:
             raise RuntimeError("OpenRouter image generation returned no data entry")
 
+        cost_usd = _extract_cost_usd(body)
         b64_data = first.get("b64_json")
         image_url = first.get("url")
         if isinstance(b64_data, str) and b64_data:
@@ -307,13 +377,66 @@ async def text_to_image(
             os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
             with open(output_path, "wb") as f:
                 f.write(raw)
-            return ImageResult(url=image_url or output_path, local_path=output_path, model=model_id)
+            return ImageResult(url=image_url or output_path, local_path=output_path, model=model_id, cost_usd=cost_usd)
 
         if isinstance(image_url, str) and image_url:
-            await _download(client, image_url, output_path)
-            return ImageResult(url=image_url, local_path=output_path, model=model_id)
+            await _download(client, image_url, output_path, max_bytes=_MAX_IMAGE_DOWNLOAD_BYTES)
+            return ImageResult(url=image_url, local_path=output_path, model=model_id, cost_usd=cost_usd)
 
         raise RuntimeError("OpenRouter image generation returned neither url nor b64_json")
+
+
+def _receipt_path(output_path: str) -> str:
+    return f"{output_path}.openrouter.json"
+
+
+def _request_fingerprint(
+    *,
+    model_id: str,
+    prompt: str,
+    duration: int,
+    resolution: str | None,
+    aspect_ratio: str | None,
+    generate_audio: bool | None,
+) -> str:
+    canonical = json.dumps(
+        {
+            "model": model_id,
+            "prompt": prompt,
+            "duration": duration,
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+            "generate_audio": generate_audio,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _load_resumable_receipt(receipt_path: str, fingerprint: str) -> dict[str, Any] | None:
+    if not os.path.isfile(receipt_path):
+        return None
+    try:
+        with open(receipt_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("status") != "submitted" or data.get("request_fingerprint") != fingerprint:
+        return None
+    task_id = data.get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    return data
+
+
+def _write_receipt(receipt_path: str, record: dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(receipt_path) or ".", exist_ok=True)
+    tmp_path = f"{receipt_path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2)
+    os.replace(tmp_path, receipt_path)
 
 
 async def image_to_video(
@@ -329,6 +452,7 @@ async def image_to_video(
     *,
     model: str = "",
     catalog_cache: dict[str, dict[str, Any]] | None = None,
+    resume_task_id: str | None = None,
 ) -> VideoResult:
     if not os.path.isfile(image_path):
         raise FileNotFoundError(f"OpenRouter start frame not found: {image_path}")
@@ -358,66 +482,123 @@ async def image_to_video(
                 catalog_cache["__loaded__"] = {}  # marker so empty/failed fetch isn't retried per client
         spec = catalog.get(model_id)
 
-        fitted_duration = _fit_duration(spec, duration_sec)
-        fitted_resolution = _fit_choice(spec, "supported_resolutions", resolution)
-        fitted_ratio = _fit_choice(spec, "supported_aspect_ratios", aspect_ratio)
-        fitted_audio = _fit_generate_audio(spec, generate_audio)
+        validated_duration = _validate_duration(spec, duration_sec, model_id)
+        validated_resolution = _validate_choice(spec, "supported_resolutions", resolution, model_id)
+        validated_ratio = _validate_choice(spec, "supported_aspect_ratios", aspect_ratio, model_id)
+        validated_audio = _validate_generate_audio(spec, generate_audio, model_id)
 
-        payload: dict[str, Any] = {
-            "model": model_id,
-            "prompt": prompt,
-            "duration": fitted_duration,
-            "frame_images": [
-                {
-                    "type": "image_url",
-                    "image_url": {"url": frame_data_url},
-                    "frame_type": "first_frame",
-                }
-            ],
-        }
-        if fitted_resolution:
-            payload["resolution"] = fitted_resolution
-        if fitted_ratio:
-            payload["aspect_ratio"] = fitted_ratio
-        if fitted_audio is not None:
-            payload["generate_audio"] = fitted_audio
-
-        resp = await client.post(f"{_base_url()}/videos", headers=_headers(), json=payload)
-        resp.raise_for_status()
-        created = resp.json()
-        created_data = created.get("data") if isinstance(created.get("data"), dict) else created
-        task_id = created_data.get("id") or created_data.get("task_id")
-        if not isinstance(task_id, str) or not task_id:
-            raise RuntimeError("OpenRouter video generation returned no task id")
-
-        default_poll_url = f"{_base_url()}/videos/{task_id}"
-        created_poll_url = created_data.get("polling_url")
-        poll_url = (
-            created_poll_url
-            if isinstance(created_poll_url, str) and created_poll_url and _is_api_url(created_poll_url)
-            else default_poll_url
+        fingerprint = _request_fingerprint(
+            model_id=model_id,
+            prompt=prompt,
+            duration=validated_duration,
+            resolution=validated_resolution,
+            aspect_ratio=validated_ratio,
+            generate_audio=validated_audio,
         )
+        receipt_path = _receipt_path(output_path)
+        existing_receipt = _load_resumable_receipt(receipt_path, fingerprint)
 
-        result = await _poll_video(
-            client,
-            task_id,
-            poll_url,
-            timeout_sec=timeout_sec,
-            poll_interval_sec=5,
-        )
+        if resume_task_id:
+            task_id = resume_task_id
+            poll_url = f"{_base_url()}/videos/{task_id}"
+            receipt = {
+                "provider": "openrouter",
+                "model": model_id,
+                "task_id": task_id,
+                "poll_url": poll_url,
+                "request_fingerprint": fingerprint,
+                "status": "submitted",
+            }
+            _write_receipt(receipt_path, receipt)
+        elif existing_receipt is not None:
+            task_id = existing_receipt["task_id"]
+            saved_poll = existing_receipt.get("poll_url")
+            poll_url = (
+                saved_poll
+                if isinstance(saved_poll, str) and saved_poll and _is_api_url(saved_poll)
+                else f"{_base_url()}/videos/{task_id}"
+            )
+            receipt = existing_receipt
+            log.info("[OpenRouter] resuming existing video task_id=%s", task_id)
+        else:
+            payload: dict[str, Any] = {
+                "model": model_id,
+                "prompt": prompt,
+                "duration": validated_duration,
+                "frame_images": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": frame_data_url},
+                        "frame_type": "first_frame",
+                    }
+                ],
+            }
+            if validated_resolution:
+                payload["resolution"] = validated_resolution
+            if validated_ratio:
+                payload["aspect_ratio"] = validated_ratio
+            if validated_audio is not None:
+                payload["generate_audio"] = validated_audio
 
-        signed_url = _first_string(result.get("urls")) or _first_string(result.get("url")) or _first_string(result.get("video_url"))
-        unsigned_url = _first_string(result.get("unsigned_urls"))
-        download_url = signed_url or unsigned_url or f"{_base_url()}/videos/{task_id}/content"
+            resp = await client.post(f"{_base_url()}/videos", headers=_headers(), json=payload)
+            resp.raise_for_status()
+            created = resp.json()
+            created_data = created.get("data") if isinstance(created.get("data"), dict) else created
+            task_id = created_data.get("id") or created_data.get("task_id")
+            if not isinstance(task_id, str) or not task_id:
+                raise RuntimeError("OpenRouter video generation returned no task id")
 
-        await _download(client, download_url, output_path)
+            default_poll_url = f"{_base_url()}/videos/{task_id}"
+            created_poll_url = created_data.get("polling_url")
+            poll_url = (
+                created_poll_url
+                if isinstance(created_poll_url, str) and created_poll_url and _is_api_url(created_poll_url)
+                else default_poll_url
+            )
+            # Persist provider job ID immediately upon acceptance so a failed poll/download can resume without re-billing.
+            receipt = {
+                "provider": "openrouter",
+                "model": model_id,
+                "task_id": task_id,
+                "poll_url": poll_url,
+                "request_fingerprint": fingerprint,
+                "status": "submitted",
+            }
+            _write_receipt(receipt_path, receipt)
+
+        try:
+            result = await _poll_video(
+                client,
+                task_id,
+                poll_url,
+                timeout_sec=timeout_sec,
+                poll_interval_sec=5,
+            )
+
+            signed_url = _first_string(result.get("urls")) or _first_string(result.get("url")) or _first_string(result.get("video_url"))
+            unsigned_url = _first_string(result.get("unsigned_urls"))
+            download_url = signed_url or unsigned_url or f"{_base_url()}/videos/{task_id}/content"
+
+            await _download(client, download_url, output_path, max_bytes=_MAX_VIDEO_DOWNLOAD_BYTES)
+        except Exception as exc:
+            receipt["last_error"] = str(exc)
+            _write_receipt(receipt_path, receipt)
+            raise
+
+        cost_usd = _extract_cost_usd(result)
+        duration_out = float(result.get("duration") or validated_duration)
+        receipt["status"] = "completed"
+        if cost_usd is not None:
+            receipt["cost_usd"] = cost_usd
+        _write_receipt(receipt_path, receipt)
 
     return VideoResult(
         url=download_url,
         local_path=output_path,
-        duration_sec=float(result.get("duration") or fitted_duration),
+        duration_sec=duration_out,
         task_id=task_id,
         model=str(result.get("model") or model_id),
+        cost_usd=cost_usd,
     )
 
 

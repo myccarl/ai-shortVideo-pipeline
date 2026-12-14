@@ -217,7 +217,7 @@ def test_is_api_url_boundary(monkeypatch, target, expected):
 
 
 @pytest.mark.anyio
-async def test_video_generation_catalog_fit_poll_and_redirect_auth_stripping(monkeypatch, tmp_path):
+async def test_video_generation_catalog_validation_poll_and_redirect_auth_stripping(monkeypatch, tmp_path):
     import layers.L3_visual.providers.openrouter as module
 
     frame = tmp_path / "keyframe.png"
@@ -240,7 +240,7 @@ async def test_video_generation_catalog_fit_poll_and_redirect_auth_stripping(mon
             ("POST", f"{BASE}/videos"): [FakeResponse({"id": "vid-1"})],
             ("GET", f"{BASE}/videos/vid-1"): [
                 FakeResponse({"status": "processing"}),
-                FakeResponse({"status": "completed"}),
+                FakeResponse({"status": "completed", "usage": {"cost": 0.08}}),
             ],
             ("GET", f"{BASE}/videos/vid-1/content"): [
                 FakeResponse(
@@ -253,7 +253,7 @@ async def test_video_generation_catalog_fit_poll_and_redirect_auth_stripping(mon
             ],
         }
     )
-    monkeypatch.setattr(module, "get_settings", lambda: _settings(openrouter_video_resolution="1080p", openrouter_video_generate_audio=True))
+    monkeypatch.setattr(module, "get_settings", lambda: _settings(openrouter_video_resolution="720p", openrouter_video_generate_audio=False))
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake)
 
     out = tmp_path / "clip.mp4"
@@ -261,7 +261,7 @@ async def test_video_generation_catalog_fit_poll_and_redirect_auth_stripping(mon
         str(frame),
         "slow zoom in",
         str(out),
-        duration_sec=5,
+        duration_sec=8,
         aspect_ratio="9:16",
     )
 
@@ -271,12 +271,13 @@ async def test_video_generation_catalog_fit_poll_and_redirect_auth_stripping(mon
         duration_sec=8.0,
         task_id="vid-1",
         model="x-ai/grok-imagine-video-1.5-lite",
+        cost_usd=0.08,
     )
     assert out.read_bytes() == b"mp4-bytes"
 
     post_body = fake.posts[0][1]["json"]
-    assert post_body["duration"] == 8  # rounded up from 5 to next supported (8)
-    assert post_body["resolution"] == "480p"  # 1080p not supported -> fallback to first supported
+    assert post_body["duration"] == 8
+    assert post_body["resolution"] == "720p"
     assert post_body["aspect_ratio"] == "9:16"
     assert "generate_audio" not in post_body  # omitted because model spec has generate_audio=False
     assert post_body["frame_images"] == [
@@ -428,3 +429,147 @@ async def test_l3_routing_dispatches_to_openrouter(monkeypatch, tmp_path):
     assert vid_res.task_id == "t1"
     assert called["image"]["model"] == "black-forest-labs/flux.2-klein-4b"
     assert called["video"]["prompt"] == "motion"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_kwargs, settings_overrides, expected",
+    [
+        ({"duration_sec": 5}, {}, "does not support duration=5s"),
+        ({"duration_sec": 4}, {"openrouter_video_resolution": "1080p"}, "supported_resolutions='1080p'"),
+        ({"duration_sec": 4, "aspect_ratio": "1:1"}, {}, "supported_aspect_ratios='1:1'"),
+        ({"duration_sec": 4}, {"openrouter_video_generate_audio": True}, "does not support generate_audio=True"),
+    ],
+)
+async def test_video_rejects_unsupported_parameters_without_submitting(
+    monkeypatch, tmp_path, bad_kwargs, settings_overrides, expected
+):
+    import layers.L3_visual.providers.openrouter as module
+
+    frame = tmp_path / "keyframe.png"
+    frame.write_bytes(b"frame-bytes")
+    catalog_payload = {
+        "data": [
+            {
+                "id": "x-ai/grok-imagine-video-1.5-lite",
+                "supported_durations": [4, 8],
+                "supported_resolutions": ["480p", "720p"],
+                "supported_aspect_ratios": ["16:9", "9:16"],
+                "generate_audio": False,
+            }
+        ]
+    }
+    fake = FakeAsyncClient(routes={("GET", f"{BASE}/videos/models"): [FakeResponse(catalog_payload)]})
+    monkeypatch.setattr(module, "get_settings", lambda: _settings(**settings_overrides))
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake)
+
+    with pytest.raises(ValueError, match=expected):
+        await module.image_to_video(str(frame), "prompt", str(tmp_path / "out.mp4"), **bad_kwargs)
+    assert fake.posts == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://cdn.storage.example/video.mp4",
+        "https://localhost/video.mp4",
+        "https://127.0.0.1/video.mp4",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/video.mp4",
+        "https://user:pass@cdn.storage.example/video.mp4",
+    ],
+)
+async def test_download_rejects_untrusted_destinations_and_redirects(monkeypatch, tmp_path, bad_url):
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    fake = FakeAsyncClient(
+        routes={
+            ("GET", f"{BASE}/videos/vid-1/content"): [
+                FakeResponse(status_code=302, headers={"Location": bad_url})
+            ]
+        }
+    )
+
+    with pytest.raises(RuntimeError):
+        await module._download(fake, bad_url, str(tmp_path / "direct.mp4"))
+    assert fake.gets == []
+
+    with pytest.raises(RuntimeError):
+        await module._download(fake, f"{BASE}/videos/vid-1/content", str(tmp_path / "redir.mp4"))
+    assert len(fake.gets) == 1
+
+
+@pytest.mark.anyio
+async def test_video_persists_job_id_and_resumes_without_resubmitting(monkeypatch, tmp_path):
+    import json
+    import layers.L3_visual.providers.openrouter as module
+
+    frame = tmp_path / "keyframe.png"
+    frame.write_bytes(b"frame-bytes")
+    out = tmp_path / "clip.mp4"
+
+    # First attempt: POST succeeds with vid-99, then download fails
+    fake_first = FakeAsyncClient(
+        routes={
+            ("GET", f"{BASE}/videos/models"): [FakeResponse({"data": []})],
+            ("POST", f"{BASE}/videos"): [FakeResponse({"id": "vid-99"})],
+            ("GET", f"{BASE}/videos/vid-99"): [
+                FakeResponse({"status": "completed", "urls": ["https://cdn.storage.example/v99.mp4"], "usage": {"cost": 0.12}})
+            ],
+            ("GET", "https://cdn.storage.example/v99.mp4"): [FakeResponse(status_code=502)],
+        }
+    )
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_first)
+
+    with pytest.raises(RuntimeError, match="HTTP 502"):
+        await module.image_to_video(str(frame), "same prompt", str(out), duration_sec=4, aspect_ratio="9:16")
+
+    receipt_file = tmp_path / "clip.mp4.openrouter.json"
+    assert receipt_file.is_file()
+    receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+    assert receipt["task_id"] == "vid-99"
+    assert receipt["status"] == "submitted"
+    assert len(fake_first.posts) == 1
+
+    # Second attempt: resumes vid-99 without calling POST /videos again
+    fake_retry = FakeAsyncClient(
+        routes={
+            ("GET", f"{BASE}/videos/models"): [FakeResponse({"data": []})],
+            ("GET", f"{BASE}/videos/vid-99"): [
+                FakeResponse({"status": "completed", "urls": ["https://cdn.storage.example/v99.mp4"], "usage": {"cost": 0.12}})
+            ],
+            ("GET", "https://cdn.storage.example/v99.mp4"): [FakeResponse(content=b"recovered-mp4")],
+        }
+    )
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_retry)
+
+    result = await module.image_to_video(str(frame), "same prompt", str(out), duration_sec=4, aspect_ratio="9:16")
+    assert fake_retry.posts == []
+    assert result.task_id == "vid-99"
+    assert result.cost_usd == 0.12
+    assert out.read_bytes() == b"recovered-mp4"
+    completed_receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+    assert completed_receipt["status"] == "completed"
+    assert completed_receipt["cost_usd"] == 0.12
+
+
+@pytest.mark.anyio
+async def test_image_records_usage_cost_usd(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.openrouter as module
+
+    b64 = base64.b64encode(b"img-bytes").decode()
+    fake = FakeAsyncClient(
+        routes={
+            ("POST", f"{BASE}/images"): [
+                FakeResponse({"data": [{"b64_json": b64}], "usage": {"cost": 0.015}})
+            ]
+        }
+    )
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake)
+
+    res = await module.text_to_image("prompt", str(tmp_path / "img.png"))
+    assert res.cost_usd == 0.015
