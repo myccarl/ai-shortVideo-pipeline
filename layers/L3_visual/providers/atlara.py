@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import logging
 import os
 
@@ -50,6 +51,22 @@ def _size_for(aspect_ratio: str) -> tuple[int, int]:
     return max(16, round(LONG_SIDE * ratio / 16) * 16), LONG_SIDE
 
 
+def _inline_image(item: dict) -> bytes:
+    """Decode the inline image of one result item; download URLs are rejected, not fetched."""
+    b64 = item.get("b64_json")
+    if isinstance(b64, str) and b64:
+        try:
+            return base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise RuntimeError("Atlara image generation returned invalid base64 image data") from exc
+    if item.get("url"):
+        raise RuntimeError(
+            "Atlara image generation returned a download URL instead of inline b64_json data; "
+            "image URLs are not fetched"
+        )
+    raise RuntimeError("Atlara image generation returned no image")
+
+
 async def text_to_image(
     prompt: str,
     output_path: str,
@@ -69,7 +86,15 @@ async def text_to_image(
     if negative_prompt:
         log.info("[Atlara] negative_prompt is not part of the OpenAI images API, ignored")
     width, height = _size_for(aspect_ratio)
-    payload = {"model": model_id, "prompt": full_prompt, "n": 1, "size": f"{width}x{height}"}
+    # Ask for inline image data only. Download links are never followed, so a response
+    # cannot point this process at an arbitrary host.
+    payload = {
+        "model": model_id,
+        "prompt": full_prompt,
+        "n": 1,
+        "size": f"{width}x{height}",
+        "response_format": "b64_json",
+    }
 
     async with httpx.AsyncClient(timeout=timeout_sec) as client:
         resp = await client.post(
@@ -79,16 +104,7 @@ async def text_to_image(
         )
         resp.raise_for_status()
         data = resp.json().get("data") or []
-        item = data[0] if data and isinstance(data[0], dict) else {}
-        if item.get("b64_json"):
-            content = base64.b64decode(item["b64_json"])
-        elif item.get("url"):
-            # A plain link to a file host: fetched without the API key.
-            img = await client.get(item["url"], follow_redirects=True)
-            img.raise_for_status()
-            content = img.content
-        else:
-            raise RuntimeError("Atlara image generation returned no image")
+    content = _inline_image(data[0] if data and isinstance(data[0], dict) else {})
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "wb") as f:

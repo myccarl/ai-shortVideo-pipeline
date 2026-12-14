@@ -86,29 +86,56 @@ async def test_atlara_text_to_image_sends_pixel_size_and_saves_b64(monkeypatch, 
         "prompt": "cinematic frame, photoreal",
         "n": 1,
         "size": "720x1280",
+        "response_format": "b64_json",
     }
     assert kwargs["headers"]["Authorization"] == "Bearer atl-key"
 
 
 @pytest.mark.anyio
-async def test_atlara_text_to_image_downloads_url_without_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://files.example/image.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8080/internal.png",
+        "file:///etc/passwd",
+    ],
+)
+async def test_atlara_text_to_image_rejects_download_urls(monkeypatch, tmp_path, link):
     import layers.L3_visual.providers.atlara as module
 
-    link = "https://files.example/image.png"
+    # No GET route is registered: any attempt to follow the link would fail the test.
     fake_client = FakeAsyncClient(routes={
         ("POST", f"{BASE}/images/generations"): [FakeResponse({"data": [{"url": link}]})],
-        ("GET", link): [FakeResponse(content=b"png-bytes")],
     })
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
 
     out = tmp_path / "frame.png"
-    await module.text_to_image("frame", str(out), aspect_ratio="16:9", model="google/gemini-3.1-flash-image")
+    with pytest.raises(RuntimeError, match="download URL"):
+        await module.text_to_image("frame", str(out), aspect_ratio="16:9", model="google/gemini-3.1-flash-image")
 
-    assert out.read_bytes() == b"png-bytes"
+    assert fake_client.gets == []
+    assert not out.exists()
+    assert fake_client.posts[0][1]["json"]["response_format"] == "b64_json"
     assert fake_client.posts[0][1]["json"]["model"] == "google/gemini-3.1-flash-image"
     assert fake_client.posts[0][1]["json"]["size"] == "1280x720"
-    assert "headers" not in fake_client.gets[0][1]
+
+
+@pytest.mark.anyio
+async def test_atlara_text_to_image_rejects_invalid_base64(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.atlara as module
+
+    fake_client = FakeAsyncClient(routes={
+        ("POST", f"{BASE}/images/generations"): [FakeResponse({"data": [{"b64_json": "not base64!"}]})],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    out = tmp_path / "frame.png"
+    with pytest.raises(RuntimeError, match="invalid base64"):
+        await module.text_to_image("frame", str(out))
+    assert not out.exists()
 
 
 @pytest.mark.anyio
