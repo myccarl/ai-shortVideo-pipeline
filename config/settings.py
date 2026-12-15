@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     kling_image_model: str = "kling-v1-5"
 
     # ── Optional visual backends ──
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "openrouter"
+    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter"
     visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     uberllm_video_model: str = "bytedance/seedance-2-0-fast-image-to-video"
     uberllm_video_resolution: str = "720p"
     uberllm_video_audio: bool = False
+    atlara_api_key: str = ""
+    atlara_base_url: str = "https://api.atlara.ai/v1"
+    atlara_image_model: str = "black-forest-labs/flux.2-klein-4b"
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_image_model: str = "black-forest-labs/flux.2-klein-4b"
