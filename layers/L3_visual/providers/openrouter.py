@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import ipaddress
 import json
@@ -39,6 +40,12 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _TERMINAL_FAILURE_STATUSES = {"failed", "error", "canceled", "cancelled", "expired"}
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+# Local proxies in fake-IP mode (Clash, sing-box, Surge ...) answer every DNS query with an
+# address from 198.18.0.0/15 and route the connection to the real host themselves. Such an
+# answer says nothing about where the host really is, so it is accepted when resolving a
+# hostname (only then: a literal 198.18.x.x URL is still refused below).
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_MP4_BRANDS = (b"ftyp",)
 _MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
 _MAX_VIDEO_DOWNLOAD_BYTES = 256 * 1024 * 1024
 
@@ -168,8 +175,19 @@ def _validate_download_url(url: str) -> None:
             resolved = ipaddress.ip_address(addr)
         except ValueError:
             continue
-        if not resolved.is_global:
-            raise RuntimeError(f"Refusing OpenRouter download resolving to non-global IP: {host}")
+        if resolved.is_global:
+            continue
+        if _allow_fake_ip_dns() and resolved.version == 4 and resolved in _FAKE_IP_NETWORK:
+            continue
+        raise RuntimeError(f"Refusing OpenRouter download resolving to non-global IP: {host}")
+
+
+def _allow_fake_ip_dns() -> bool:
+    return bool(getattr(get_settings(), "openrouter_allow_fake_ip_dns", True))
+
+
+def _looks_like_mp4(head: bytes) -> bool:
+    return len(head) >= 8 and head[4:8] in _MP4_BRANDS
 
 
 def _extract_cost_usd(payload: Any) -> float | None:
@@ -190,6 +208,7 @@ async def _download(
     output_path: str,
     *,
     max_bytes: int = _MAX_VIDEO_DOWNLOAD_BYTES,
+    expect_mp4: bool = False,
 ) -> None:
     target = url
     for _ in range(6):
@@ -208,9 +227,19 @@ async def _download(
         content = resp.content
         if len(content) > max_bytes:
             raise RuntimeError(f"OpenRouter download exceeded {max_bytes} byte limit")
+        if expect_mp4 and not _looks_like_mp4(content[:12]):
+            raise RuntimeError(f"OpenRouter download is not an MP4 file: {target}")
+        # Write next to the target and rename, so a failed or partial download never
+        # leaves a file at output_path that looks finished.
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        with open(output_path, "wb") as f:
-            f.write(content)
+        part_path = output_path + ".part"
+        try:
+            with open(part_path, "wb") as f:
+                f.write(content)
+            os.replace(part_path, output_path)
+        finally:
+            if os.path.exists(part_path):
+                os.remove(part_path)
         return
     raise RuntimeError(f"OpenRouter download exceeded redirect limit for {url}")
 
@@ -375,7 +404,10 @@ async def text_to_image(
         b64_data = first.get("b64_json")
         image_url = first.get("url")
         if isinstance(b64_data, str) and b64_data:
-            raw = base64.b64decode(b64_data)
+            try:
+                raw = base64.b64decode(b64_data, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise RuntimeError("OpenRouter image generation returned invalid base64 image data") from exc
             os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
             with open(output_path, "wb") as f:
                 f.write(raw)
@@ -581,7 +613,9 @@ async def image_to_video(
             unsigned_url = _first_string(result.get("unsigned_urls"))
             download_url = signed_url or unsigned_url or f"{_base_url()}/videos/{task_id}/content"
 
-            await _download(client, download_url, output_path, max_bytes=_MAX_VIDEO_DOWNLOAD_BYTES)
+            await _download(
+                client, download_url, output_path, max_bytes=_MAX_VIDEO_DOWNLOAD_BYTES, expect_mp4=True
+            )
         except Exception as exc:
             receipt["last_error"] = str(exc)
             _write_receipt(receipt_path, receipt)

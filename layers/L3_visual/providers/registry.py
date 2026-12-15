@@ -227,6 +227,13 @@ async def generate_video(
 _BUILTIN_DONE = False
 
 
+def _openrouter_cost(d: int) -> float:
+    """Estimate used when OpenRouter does not report usage.cost (unverified per-second price)."""
+    cfg = get_settings()
+    rate = float(getattr(cfg, "openrouter_usd_per_sec", 0.10) or 0.0)
+    return rate * float(getattr(cfg, "usd_cny_rate", 7.2) or 7.2) * d
+
+
 def _usd(rate_attr: str) -> Callable[[int], float]:
     def fn(d: int) -> float:
         cfg = get_settings()
@@ -427,6 +434,6 @@ def _ensure_builtin() -> None:
             ),
         ),
         _legacy_adapter(lambda: openrouter.image_to_video),
-        lambda _d: 0.0,
+        _openrouter_cost,
         _has("openrouter_api_key"),
     )
