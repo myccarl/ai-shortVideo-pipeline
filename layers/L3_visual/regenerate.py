@@ -15,7 +15,6 @@ from db.models import Clip, FrameAsset, Storyboard
 from layers.L2_creative.schemas import SceneShot
 from layers.L2_creative.style_engine import get_template
 from layers.L3_visual.image_to_video import extract_last_frame, generate_clip
-from layers.L3_visual.providers.openrouter import is_openrouter_provider
 
 log = logging.getLogger(__name__)
 
@@ -112,13 +111,11 @@ async def regenerate_clip(
         log.warning("[regenerate_clip] extract_last_frame failed for clip_id=%s: %s", clip_id, exc)
 
     new_video_url = video_result.url or local_video_path
-    cfg = get_settings()
-    if is_openrouter_provider(getattr(cfg, "visual_video_provider", "")) or video_result.cost_usd is not None:
-        cost_cny = 0.0
-        cost_usd = video_result.cost_usd
-    else:
-        cost_cny = _estimate_clip_cost(duration_sec)
-        cost_usd = None
+    # The registry fills cost_cny for every provider: the provider's own figure when it
+    # reports one, otherwise the per-second estimate. Fall back to the Kling table only
+    # when nothing was filled in.
+    cost_usd = video_result.cost_usd
+    cost_cny = float(video_result.cost_cny or 0.0) or _estimate_clip_cost(duration_sec)
 
     async with factory() as session:
         clip_db = await session.get(Clip, clip_id)

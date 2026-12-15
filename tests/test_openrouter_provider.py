@@ -65,6 +65,32 @@ def _settings(**overrides):
     return SimpleNamespace(**values)
 
 
+def _mp4(tag: bytes) -> bytes:
+    """Bytes that pass the MP4 header check (size + 'ftyp' box), tagged for assertions."""
+    return b"\x00\x00\x00\x18ftypmp42" + tag
+
+
+PUBLIC_IP = "93.184.216.34"
+
+
+def _fake_dns(monkeypatch, mapping: dict[str, str] | None = None, default: str = PUBLIC_IP):
+    """Answer DNS from a table so tests never depend on the machine's resolver or proxy."""
+    import socket
+
+    import layers.L3_visual.providers.openrouter as module
+
+    def _getaddrinfo(host, port, *args, **kwargs):
+        addr = (mapping or {}).get(host, default)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, port))]
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", _getaddrinfo)
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    _fake_dns(monkeypatch)
+
+
 @pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
     import layers.L3_visual.providers.openrouter as module
@@ -249,7 +275,7 @@ async def test_video_generation_catalog_validation_poll_and_redirect_auth_stripp
                 )
             ],
             ("GET", "https://cdn.storage.example/signed.mp4"): [
-                FakeResponse(content=b"mp4-bytes")
+                FakeResponse(content=_mp4(b"mp4-bytes"))
             ],
         }
     )
@@ -274,7 +300,7 @@ async def test_video_generation_catalog_validation_poll_and_redirect_auth_stripp
     assert result.cost_is_estimate is False
     assert result.cost_cny > 0
     assert result.usage == {"cost": 0.08}
-    assert out.read_bytes() == b"mp4-bytes"
+    assert out.read_bytes() == _mp4(b"mp4-bytes")
 
     post_body = fake.posts[0][1]["json"]
     assert post_body["duration"] == 8
@@ -318,7 +344,7 @@ async def test_video_uses_polling_url_and_signed_urls_without_auth(monkeypatch, 
             ("GET", f"{BASE}/regional/videos/vid-2"): [
                 FakeResponse({"status": "completed", "urls": ["https://signed.cdn.example/v.mp4"]})
             ],
-            ("GET", "https://signed.cdn.example/v.mp4"): [FakeResponse(content=b"signed-mp4")],
+            ("GET", "https://signed.cdn.example/v.mp4"): [FakeResponse(content=_mp4(b"signed-mp4"))],
         }
     )
     monkeypatch.setattr(module, "get_settings", lambda: _settings(openrouter_video_generate_audio=True))
@@ -327,7 +353,7 @@ async def test_video_uses_polling_url_and_signed_urls_without_auth(monkeypatch, 
     out = tmp_path / "signed.mp4"
     result = await module.image_to_video(str(frame), "pan", str(out), duration_sec=4)
     assert result.url == "https://signed.cdn.example/v.mp4"
-    assert out.read_bytes() == b"signed-mp4"
+    assert out.read_bytes() == _mp4(b"signed-mp4")
     assert fake.posts[0][1]["json"]["generate_audio"] is True
     assert fake.gets[-1] == ("https://signed.cdn.example/v.mp4", {"headers": None, "follow_redirects": False})
 
@@ -347,8 +373,8 @@ async def test_openrouter_video_provider_caches_catalog_per_client(monkeypatch, 
             ("POST", f"{BASE}/videos"): [FakeResponse({"id": "v1"}), FakeResponse({"id": "v2"})],
             ("GET", f"{BASE}/videos/v1"): [FakeResponse({"status": "completed", "urls": ["https://cdn.example/1.mp4"]})],
             ("GET", f"{BASE}/videos/v2"): [FakeResponse({"status": "completed", "urls": ["https://cdn.example/2.mp4"]})],
-            ("GET", "https://cdn.example/1.mp4"): [FakeResponse(content=b"one")],
-            ("GET", "https://cdn.example/2.mp4"): [FakeResponse(content=b"two")],
+            ("GET", "https://cdn.example/1.mp4"): [FakeResponse(content=_mp4(b"one"))],
+            ("GET", "https://cdn.example/2.mp4"): [FakeResponse(content=_mp4(b"two"))],
         }
     )
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
@@ -545,7 +571,7 @@ async def test_video_persists_job_id_and_resumes_without_resubmitting(monkeypatc
             ("GET", f"{BASE}/videos/vid-99"): [
                 FakeResponse({"status": "completed", "urls": ["https://cdn.storage.example/v99.mp4"], "usage": {"cost": 0.12}})
             ],
-            ("GET", "https://cdn.storage.example/v99.mp4"): [FakeResponse(content=b"recovered-mp4")],
+            ("GET", "https://cdn.storage.example/v99.mp4"): [FakeResponse(content=_mp4(b"recovered-mp4"))],
         }
     )
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_retry)
@@ -554,7 +580,7 @@ async def test_video_persists_job_id_and_resumes_without_resubmitting(monkeypatc
     assert fake_retry.posts == []
     assert result.task_id == "vid-99"
     assert result.cost_usd == 0.12
-    assert out.read_bytes() == b"recovered-mp4"
+    assert out.read_bytes() == _mp4(b"recovered-mp4")
     completed_receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     assert completed_receipt["status"] == "completed"
     assert completed_receipt["cost_usd"] == 0.12
@@ -577,3 +603,86 @@ async def test_image_records_usage_cost_usd(monkeypatch, tmp_path):
 
     res = await module.text_to_image("prompt", str(tmp_path / "img.png"))
     assert res.cost_usd == 0.015
+
+
+@pytest.mark.anyio
+async def test_download_accepts_fake_ip_proxy_dns(monkeypatch, tmp_path):
+    """A local proxy in fake-IP mode resolves every host into 198.18.0.0/15; that must not block downloads."""
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    _fake_dns(monkeypatch, default="198.18.0.42")
+    fake = FakeAsyncClient(routes={("GET", "https://cdn.example/v.mp4"): [FakeResponse(content=_mp4(b"x"))]})
+
+    out = tmp_path / "v.mp4"
+    await module._download(fake, "https://cdn.example/v.mp4", str(out), expect_mp4=True)
+    assert out.read_bytes() == _mp4(b"x")
+
+
+@pytest.mark.anyio
+async def test_fake_ip_dns_can_be_disabled_and_literal_fake_ip_is_refused(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings(openrouter_allow_fake_ip_dns=False))
+    _fake_dns(monkeypatch, default="198.18.0.42")
+    fake = FakeAsyncClient(routes={})
+    with pytest.raises(RuntimeError, match="non-global"):
+        await module._download(fake, "https://cdn.example/v.mp4", str(tmp_path / "a.mp4"))
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    with pytest.raises(RuntimeError, match="non-global"):
+        await module._download(fake, "https://198.18.0.42/v.mp4", str(tmp_path / "b.mp4"))
+    assert fake.gets == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("resolved", ["10.0.0.5", "127.0.0.1", "169.254.169.254", "192.168.1.2"])
+async def test_download_refuses_hosts_resolving_to_private_addresses(monkeypatch, tmp_path, resolved):
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    _fake_dns(monkeypatch, {"cdn.example": resolved})
+    fake = FakeAsyncClient(routes={})
+    with pytest.raises(RuntimeError, match="non-global"):
+        await module._download(fake, "https://cdn.example/v.mp4", str(tmp_path / "v.mp4"))
+    assert fake.gets == []
+
+
+@pytest.mark.anyio
+async def test_video_download_rejects_non_mp4_and_leaves_no_file(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    fake = FakeAsyncClient(
+        routes={("GET", "https://cdn.example/v.mp4"): [FakeResponse(content=b"<html>error page</html>")]}
+    )
+    out = tmp_path / "v.mp4"
+    with pytest.raises(RuntimeError, match="not an MP4"):
+        await module._download(fake, "https://cdn.example/v.mp4", str(out), expect_mp4=True)
+    assert not out.exists()
+    assert not (tmp_path / "v.mp4.part").exists()
+
+
+@pytest.mark.anyio
+async def test_text_to_image_rejects_invalid_base64(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.openrouter as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    fake = FakeAsyncClient(
+        routes={("POST", f"{BASE}/images"): [FakeResponse({"data": [{"b64_json": "not base64!!"}]})]}
+    )
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake)
+    out = tmp_path / "img.png"
+    with pytest.raises(RuntimeError, match="invalid base64"):
+        await module.text_to_image("a cat", str(out))
+    assert not out.exists()
+
+
+def test_registry_estimates_openrouter_cost_when_usage_cost_missing(monkeypatch):
+    import layers.L3_visual.providers.registry as registry
+
+    monkeypatch.setattr(
+        registry, "get_settings", lambda: SimpleNamespace(openrouter_usd_per_sec=0.1, usd_cny_rate=7.0)
+    )
+    assert registry._openrouter_cost(5) == pytest.approx(3.5)
+    assert registry._entry("openrouter").cost_fn is registry._openrouter_cost

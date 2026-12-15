@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     openrouter_video_generate_audio: bool = False
     openrouter_http_referer: str = "https://github.com/myccarl/ai-shortVideo-pipeline"
     openrouter_app_title: str = "myAiVideos"
+    # 预估单价（美元/秒），只在 OpenRouter 没返回 usage.cost 时用来估算和卡预算；未核实，按账单校准
+    openrouter_usd_per_sec: float = 0.10
+    # 本机代理开了假 IP 模式（域名都解析到 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false
+    openrouter_allow_fake_ip_dns: bool = True
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜
