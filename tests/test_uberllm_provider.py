@@ -298,8 +298,13 @@ async def test_image_to_video_routes_to_uberllm(monkeypatch, tmp_path):
         captured.update(kwargs)
         return VideoResult(url="https://cdn.example/video.mp4", local_path=kwargs["output_path"], model="ull")
 
-    monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(visual_video_provider="uberllm"))
-    monkeypatch.setattr(module, "_uberllm_image_to_video", fake_uberllm_image_to_video)
+    # Round 2: routing goes through the provider registry, which calls the provider module lazily
+    from config.settings import get_settings as _real_settings
+    from layers.L3_visual.providers import uberllm as provider_mod
+
+    monkeypatch.setattr(_real_settings(), "visual_video_provider", "uberllm")
+    monkeypatch.setattr(_real_settings(), "video_provider_fallback", "")
+    monkeypatch.setattr(provider_mod, "image_to_video", fake_uberllm_image_to_video)
 
     result = await module.image_to_video(
         image_path="first.png",

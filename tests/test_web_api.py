@@ -255,7 +255,16 @@ async def test_options_response_contract(web_env):
     assert resp.status_code == 200
     opts = resp.json()
 
-    assert set(opts.keys()) == {"styles", "characters", "skills", "modes"}
+    assert set(opts.keys()) == {
+        "styles", "characters", "skills", "modes",
+        "video_providers", "default_video_provider", "narration_chars_per_sec", "budget_cny",
+    }
+    assert opts["default_video_provider"] == "kling"
+    names = {p["name"] for p in opts["video_providers"]}
+    assert {"kling", "kling3", "kling4_flash", "atlascloud"} <= names
+    for prov in opts["video_providers"]:
+        assert prov["min_duration"] <= prov["max_duration"]
+        assert isinstance(prov["available"], bool) and isinstance(prov["verified"], bool)
     assert len(opts["styles"]) > 0
     assert len(opts["characters"]) > 0
     assert len(opts["skills"]) > 0
@@ -276,7 +285,7 @@ async def test_options_response_contract(web_env):
     fixture_path = Path(__file__).resolve().parents[1] / "sl-vue" / "src" / "fixtures" / "web_options_fixture.json"
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
     assert set(fixture.keys()) == set(opts.keys())
-    for group in ("styles", "characters", "skills", "modes"):
+    for group in ("styles", "characters", "skills", "modes", "video_providers"):
         assert set(fixture[group][0].keys()) == set(opts[group][0].keys())
 
 

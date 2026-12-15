@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "kind": "sfx",
+  "items": [
+    {
+      "filename": "whoosh.mp3",
+      "tags": [
+        "whoosh",
+        "wind",
+        "transition"
+      ],
+      "duration_sec": 0.6,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "description": "转场气流呼啸声（程序合成）"
+    },
+    {
+      "filename": "impact.mp3",
+      "tags": [
+        "impact",
+        "punch",
+        "explosion",
+        "thunder"
+      ],
+      "duration_sec": 0.7,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "description": "低频重击冲击音效（程序合成）"
+    },
+    {
+      "filename": "click.mp3",
+      "tags": [
+        "click",
+        "notification",
+        "office",
+        "door"
+      ],
+      "duration_sec": 0.25,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "description": "清脆提示点击音（程序合成）"
+    },
+    {
+      "filename": "riser.mp3",
+      "tags": [
+        "riser",
+        "suspense",
+        "suspense_sting",
+        "heartbeat"
+      ],
+      "duration_sec": 1.2,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "description": "悬疑升调过渡音效（程序合成）"
+    },
+    {
+      "filename": "chime.mp3",
+      "tags": [
+        "chime",
+        "soft_chime",
+        "ending_chime",
+        "success",
+        "comedy"
+      ],
+      "duration_sec": 1.0,
+      "source_url": "local:ffmpeg-procedural",
+      "license": "generated",
+      "description": "清亮收尾提示钟声（程序合成）"
+    }
+  ]
+}

@@ -40,7 +40,7 @@ class ClipPlan(BaseModel):
     narration: str
     char_count: int = Field(..., ge=0)
     est_audio_sec: float = Field(..., ge=0.0)
-    target_video_sec: int = Field(..., description="5 或 10")
+    target_video_sec: int = Field(..., description="视频时长（秒）；旧模型为 5 或 10，新模型按能力表取值")
     is_fallback: bool = Field(default=False, description="True 表示触发了 > 9.3s 兜底")
 
 
@@ -58,8 +58,31 @@ def estimate_narration_audio_sec(
     return len(text) / rate
 
 
-def pick_video_duration(est_audio_sec: float, *, strict: bool = False) -> tuple[int, bool]:
-    """根据估时选 5/10s 视频档，返回 (target_video_sec, is_fallback)。"""
+# 新模型（时长可选）时，旁白后面留的余量，避免最后一个字被截断
+FLEX_DURATION_PAD_SEC: float = 0.4
+
+
+def pick_video_duration(
+    est_audio_sec: float,
+    *,
+    strict: bool = False,
+    allowed_durations: tuple[int, ...] | list[int] | None = None,
+) -> tuple[int, bool]:
+    """根据估时选视频时长，返回 (target_video_sec, is_fallback)。
+
+    allowed_durations 为空或正好是 (5, 10) 时走原有 5/10s 档逻辑（默认模型行为不变）；
+    否则在允许的时长里选最短的、能装下「旁白 + 0.4s 余量」的那一档。
+    """
+    allowed = sorted({int(d) for d in (allowed_durations or [])})
+    if allowed and allowed != [5, 10]:
+        need = est_audio_sec + FLEX_DURATION_PAD_SEC
+        for d in allowed:
+            if d >= need:
+                return d, False
+        if strict:
+            raise NarrationTooLongError(narration="", est_audio_sec=est_audio_sec)
+        log.warning("[visual_planner] est_audio=%.2fs 超过模型最长 %ds，兜底取最长档", est_audio_sec, allowed[-1])
+        return allowed[-1], True
     if est_audio_sec <= VIDEO_5S_THRESHOLD:
         return 5, False
     if est_audio_sec <= VIDEO_10S_THRESHOLD:
@@ -79,6 +102,7 @@ def plan_clip_durations(
     chars_per_sec: float = CHINESE_CHARS_PER_SEC,
     speed_factor: float = 1.0,
     strict: bool = False,
+    allowed_durations: tuple[int, ...] | list[int] | None = None,
 ) -> list[ClipPlan]:
     """批量规划每个 clip 的视频时长（基于 narration 估时），不修改输入 clips。"""
     out: list[ClipPlan] = []
@@ -90,9 +114,12 @@ def plan_clip_durations(
             chars_per_sec=chars_per_sec,
             speed_factor=speed_factor,
         )
-        if strict and est_audio > VIDEO_10S_THRESHOLD:
+        flexible = bool(allowed_durations) and sorted(set(allowed_durations)) != [5, 10]
+        if strict and not flexible and est_audio > VIDEO_10S_THRESHOLD:
             raise NarrationTooLongError(narration=narration, est_audio_sec=est_audio)
-        target_video, is_fallback = pick_video_duration(est_audio, strict=False)
+        target_video, is_fallback = pick_video_duration(
+            est_audio, strict=strict and flexible, allowed_durations=allowed_durations
+        )
         out.append(
             ClipPlan(
                 clip_no=clip_no,

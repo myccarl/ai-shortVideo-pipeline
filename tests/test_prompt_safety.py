@@ -204,14 +204,17 @@ async def test_generate_clip_retries_when_first_frame_has_text_artifacts(tmp_pat
         style=get_template("cyberpunk_military"),
     )
 
-    assert len(image_prompts) == 1
+    assert len(image_prompts) == 2
 
 
 @pytest.mark.anyio
 async def test_generate_clip_treats_sampled_frame_artifacts_as_advisory(tmp_path, monkeypatch):
     import layers.L3_visual.image_to_video as pipeline
+    from config.settings import get_settings
     from layers.L2_creative.style_engine import get_template
     from layers.L3_visual.providers.base import ImageResult, VideoResult
+
+    monkeypatch.setattr(get_settings(), "text_artifact_guard_blocking", False)
 
     image_prompts: list[str] = []
     video_prompts: list[str] = []

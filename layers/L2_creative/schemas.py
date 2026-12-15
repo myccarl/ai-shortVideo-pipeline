@@ -82,6 +82,20 @@ def get_narration_char_limit(duration_sec: float) -> int:
     return _NARRATION_CHAR_LIMITS_BY_DURATION[-1][1]
 
 
+def get_shot_narration_char_limit(duration_sec: float, chars_per_sec: float = 8.2) -> int:
+    """Round 2：分镜编辑的旁白字数上限。
+
+    5s / 10s 保持原有 40 / 82 字（默认模型行为不变）；其他时长（新模型）按每秒字数线性计算。
+    前端 StoryboardEditor 用同一套规则。
+    """
+    d = float(duration_sec)
+    if d == 5:
+        return 40
+    if d == 10:
+        return 82
+    return max(1, int(d * float(chars_per_sec) + 1e-6))  # 15×8.2 浮点误差为 122.999…
+
+
 class SceneShot(BaseModel):
     """Single storyboard shot. R2.1 strong schema."""
 

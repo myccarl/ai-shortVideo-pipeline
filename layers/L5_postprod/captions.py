@@ -16,9 +16,178 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from layers.L5_postprod.text_normalizer import to_simplified_zh
+from functools import lru_cache
 from typing import Literal
 
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=8)
+def _ffmpeg_has_filter(filter_name: str) -> bool:
+    """Check once per process whether the installed ffmpeg binary supports a given filter."""
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        pattern = re.compile(rf"\s{re.escape(filter_name)}\s")
+        return bool(pattern.search(proc.stdout or ""))
+    except Exception:
+        return False
+
+
+def _detect_pillow_font_path() -> str | None:
+    """Find an available Chinese-capable TrueType/TTC font on macOS/Linux/Windows."""
+    candidates = [
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _probe_video_dimensions(video_path: Path | str) -> tuple[int, int]:
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height",
+                "-of", "csv=s=x:p=0",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        parts = (proc.stdout or "").strip().split("x")
+        if len(parts) == 2:
+            w, h = int(parts[0]), int(parts[1])
+            if w > 0 and h > 0:
+                return w, h
+    except Exception:
+        pass
+    return 1080, 1920
+
+
+async def _burn_captions_with_pillow_overlay(
+    video_path: Path,
+    output_path: Path,
+    items: list[CaptionItem],
+    style: str = "military",
+) -> Path:
+    """Fallback caption renderer using Pillow RGBA PNGs + ffmpeg overlay (works without libass/freetype)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    width, height = _probe_video_dimensions(video_path)
+    params = _STYLE_PARAMS.get(style, _STYLE_PARAMS["military"])
+    font_path = _detect_pillow_font_path()
+    # Scale font size relative to 1080px reference width so 540x960 and 1080x1920 both look balanced
+    scale = width / 1080.0
+    base_px = max(32, int(params.get("fontsize", 44)))
+    font_px = max(22, int(round(base_px * 1.35 * scale)))
+    stroke_w = max(2, int(round(int(params.get("borderw", 3)) * scale)))
+
+    if font_path:
+        font = ImageFont.truetype(font_path, font_px)
+    else:
+        font = ImageFont.load_default()
+
+    fill_color = str(params.get("fontcolor", "white"))
+    stroke_color = str(params.get("bordercolor", "black"))
+
+    with tempfile.TemporaryDirectory() as td:
+        input_args: list[str] = ["-i", str(video_path)]
+        filter_parts: list[str] = []
+        cur_label = "[0:v]"
+        img_idx = 1
+
+        # Safe zone: keep subtitles ~16% above bottom edge so mobile UI chrome never covers them
+        safe_bottom_y = int(height * 0.80)
+        if style == "drama":
+            safe_bottom_y = int(height * 0.52)
+        elif style == "cute":
+            safe_bottom_y = int(height * 0.76)
+
+        for item in items:
+            raw_text = to_simplified_zh(str(item.text or "").strip())
+            if not raw_text:
+                continue
+            lines = [ln.strip() for ln in raw_text.replace("\\N", "\n").splitlines() if ln.strip()]
+            if not lines:
+                continue
+
+            canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(canvas)
+            line_boxes = [draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_w) for ln in lines]
+            line_heights = [max(font_px, b[3] - b[1]) for b in line_boxes]
+            line_gap = max(6, int(font_px * 0.28))
+            total_h = sum(line_heights) + line_gap * (len(lines) - 1)
+            y = max(int(height * 0.12), min(height - total_h - int(height * 0.12), safe_bottom_y - total_h))
+
+            for ln, box, lh in zip(lines, line_boxes, line_heights):
+                lw = box[2] - box[0]
+                x = max(int(width * 0.06), (width - lw) // 2)
+                # Subtle dark pill backdrop for legibility on bright/high-contrast clips
+                pad_x, pad_y = max(10, int(14 * scale)), max(4, int(6 * scale))
+                draw.rounded_rectangle(
+                    [x - pad_x, y - pad_y, x + lw + pad_x, y + lh + pad_y],
+                    radius=max(6, int(10 * scale)),
+                    fill=(0, 0, 0, 135),
+                )
+                draw.text(
+                    (x, y),
+                    ln,
+                    font=font,
+                    fill=fill_color,
+                    stroke_width=stroke_w,
+                    stroke_fill=stroke_color,
+                )
+                y += lh + line_gap
+
+            png_path = os.path.join(td, f"cap_{img_idx:03d}.png")
+            canvas.save(png_path, "PNG")
+            input_args.extend(["-i", png_path])
+            out_label = f"[v{img_idx}]"
+            start_s = max(0.0, float(item.start_sec))
+            end_s = max(start_s + 0.1, float(item.end_sec))
+            filter_parts.append(
+                f"{cur_label}[{img_idx}:v]overlay=0:0:enable='between(t,{start_s:.3f},{end_s:.3f})'{out_label}"
+            )
+            cur_label = out_label
+            img_idx += 1
+
+        if not filter_parts:
+            subprocess.run(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)], check=True)
+            return output_path
+
+        cmd = [
+            "ffmpeg", "-y",
+            *input_args,
+            "-filter_complex", ";".join(filter_parts),
+            "-map", cur_label,
+            "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            str(output_path),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"Pillow caption overlay failed: {stderr.decode('utf-8', errors='replace')[-400:]}")
+    return output_path
 
 CaptionStyle = Literal[
     "military",   # 军事风：白字粗黑边，底部居中
@@ -247,6 +416,14 @@ async def burn_captions(
             check=True,
         )
         return output_path
+
+    if not items:
+        subprocess.run(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)], check=True)
+        return output_path
+
+    if not _ffmpeg_has_filter("drawtext"):
+        logger.info("ffmpeg drawtext filter unavailable; burning %d captions via Pillow overlay", len(items))
+        return await _burn_captions_with_pillow_overlay(video_path, output_path, items, style=style)
 
     cmd = [
         "ffmpeg", "-y",
@@ -514,22 +691,157 @@ def _retime_word_timestamps(
     return retimed
 
 
+_ASS_STYLE_COLORS: dict[str, tuple[str, str, int, int]] = {
+    # (PrimaryColour BGR, OutlineColour BGR, Fontsize, MarginV in 1920px PlayResY safe zone)
+    "military":  ("&H00FFFFFF", "&H00000000", 68, 220),
+    "cute":      ("&H00C1B6FF", "&H00FFFFFF", 62, 260),
+    "drama":     ("&H0000D7FF", "&H00000000", 76, 860),
+    "minimal":   ("&H00FFFFFF", "&H00202020", 60, 220),
+    "cinematic": ("&H00FFFFFF", "&H00000000", 62, 240),
+    "danmaku":   ("&H00FFFFFF", "&H00000000", 54, 220),
+}
+
+
+def group_words_to_caption_items(
+    word_timestamps: list,
+    chars_per_line: int = 14,
+) -> list[CaptionItem]:
+    """Convert word-level timestamps into Simplified-Chinese CaptionItems (≤12–15 chars/line, punctuation-first)."""
+    if not word_timestamps:
+        return []
+
+    max_line_chars = max(8, min(15, int(chars_per_line)))
+    hard_break = set("。！？!?~")
+    soft_break = set("，、：；,;:")
+
+    items: list[CaptionItem] = []
+    buf: list = []
+    buf_len = 0
+
+    def _flush() -> None:
+        nonlocal buf, buf_len
+        if not buf:
+            return
+        raw_text = "".join(str(getattr(w, "word", "") or "") for w in buf)
+        text = re.sub(r"\s+", "", to_simplified_zh(raw_text)).strip()
+        if text:
+            start_ms = int(getattr(buf[0], "start_ms", 0) or 0)
+            end_ms = int(getattr(buf[-1], "end_ms", start_ms) or start_ms)
+            items.append(
+                CaptionItem(
+                    text=text,
+                    start_sec=round(start_ms / 1000.0, 3),
+                    end_sec=round(max(end_ms, start_ms + 80) / 1000.0, 3),
+                )
+            )
+        buf = []
+        buf_len = 0
+
+    for wt in word_timestamps:
+        word = re.sub(r"\s+", "", str(getattr(wt, "word", "") or ""))
+        if not word:
+            continue
+        if buf:
+            gap_ms = int(getattr(wt, "start_ms", 0) or 0) - int(getattr(buf[-1], "end_ms", 0) or 0)
+            prev_word = str(getattr(buf[-1], "word", "") or "")
+            prev_tail = prev_word[-1] if prev_word else ""
+            if (
+                gap_ms >= 450
+                or prev_tail in hard_break
+                or (prev_tail in soft_break and buf_len >= max(6, max_line_chars - 5))
+                or (buf_len + len(word) > max_line_chars)
+            ):
+                _flush()
+        buf.append(wt)
+        buf_len += len(word)
+
+    _flush()
+    return items
+
+
+def build_weighted_caption_items(
+    narration: str,
+    total_duration_sec: float,
+    max_chars_per_line: int = 14,
+) -> list[CaptionItem]:
+    """Fallback when neither TTS nor Whisper provides timestamps: split by punctuation & weight time by char count."""
+    cleaned = re.sub(r"\s+", "", to_simplified_zh(str(narration or "").strip()))
+    if not cleaned:
+        return []
+    total_dur = max(0.5, float(total_duration_sec or 5.0))
+    limit = max(8, min(15, int(max_chars_per_line)))
+    punct = set("。！？!?；;，,、：:")
+
+    chunks: list[str] = []
+    buf = ""
+    for ch in cleaned:
+        buf += ch
+        if ch in punct and len(buf) >= 5:
+            piece = buf.strip("，,、：:；; ")
+            if piece:
+                chunks.append(piece)
+            buf = ""
+        elif len(buf) >= limit:
+            piece = buf.strip("，,、：:；; ")
+            if piece:
+                chunks.append(piece)
+            buf = ""
+    if buf.strip():
+        chunks.append(buf.strip())
+
+    if not chunks:
+        return []
+
+    weights = [max(1, len(re.sub(r"[，。！？；：、,.!?;:\s]", "", c))) for c in chunks]
+    total_weight = sum(weights)
+    cursor = 0.0
+    out: list[CaptionItem] = []
+    for idx, (chunk, w) in enumerate(zip(chunks, weights)):
+        dur = total_dur * (w / total_weight)
+        end = total_dur if idx == len(chunks) - 1 else min(total_dur, cursor + dur)
+        out.append(
+            CaptionItem(
+                text=chunk,
+                start_sec=round(cursor, 3),
+                end_sec=round(max(end, cursor + 0.1), 3),
+            )
+        )
+        cursor = end
+    return out
+
+
 def build_ass_content(
     word_timestamps: list,
-    chars_per_line: int = 12,
+    chars_per_line: int = 14,
+    style: str = "military",
 ) -> str:
-    """从 word-level 时间戳生成 ASS 字幕文件内容。"""
+    """从 word-level 时间戳生成 ASS 字幕文件内容（含风格配色与安全区 MarginV）。"""
     font = _detect_ass_font()
-    header = _ASS_HEADER.format(font=font)
+    primary, outline, fontsize, margin_v = _ASS_STYLE_COLORS.get(
+        style, _ASS_STYLE_COLORS["military"]
+    )
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,{font},{fontsize},{primary},&H000000FF,{outline},&HA0000000,"
+        f"-1,0,0,0,100,100,0,0,1,4,1,2,60,60,{margin_v},134\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
 
-    lines = _group_words_to_lines(word_timestamps, chars_per_line=chars_per_line)
+    items = group_words_to_caption_items(word_timestamps, chars_per_line=chars_per_line)
     events: list[str] = []
-    for text, start_ms, end_ms in lines:
-        text = to_simplified_zh(text)
-        # 每行末尾延长 120ms 避免字幕闪烁消失
-        end_ms_ext = end_ms + 120
-        # \fad(80,60) = 80ms 渐入 + 60ms 渐出
-        dialogue_text = r"{\fad(80,60)}" + text
+    for item in items:
+        start_ms = int(round(item.start_sec * 1000))
+        end_ms_ext = int(round(item.end_sec * 1000)) + 120
+        dialogue_text = r"{\fad(60,60)}" + to_simplified_zh(item.text)
         events.append(
             f"Dialogue: 0,{_ms_to_ass_time(start_ms)},{_ms_to_ass_time(end_ms_ext)},"
             f"Default,,0,0,0,,{dialogue_text}"
@@ -542,35 +854,35 @@ async def burn_captions_from_word_timestamps(
     video_path: Path | str,
     output_path: Path | str,
     word_timestamps: list,
-    chars_per_line: int = 12,
+    chars_per_line: int = 14,
+    style: str = "military",
 ) -> Path:
-    """基于真实 word-level 时间戳烧录 ASS 字幕（精准同步，修复硬伤3）。
-
-    word_timestamps: 来自 voiceover.TTSResult.word_timestamps 或 Whisper 结果。
-    """
+    """基于真实 word-level 时间戳烧录字幕（支持 ASS 优先、无 libass 时自动 Pillow overlay 兜底）。"""
     video_path = Path(video_path)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not word_timestamps:
         logger.warning("burn_captions_from_word_timestamps: 无时间戳，跳过字幕")
-        import subprocess as sp
-        sp.run(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)], check=True)
+        subprocess.run(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)], check=True)
         return output_path
 
     probed_duration_ms = _probe_media_duration_ms(video_path)
     timed_words = _retime_word_timestamps(word_timestamps, probed_duration_ms)
 
-    ass_content = build_ass_content(timed_words, chars_per_line=chars_per_line)
+    if not _ffmpeg_has_filter("ass"):
+        items = group_words_to_caption_items(timed_words, chars_per_line=chars_per_line)
+        logger.info("ffmpeg ass filter unavailable; burning %d word-timed captions via Pillow overlay", len(items))
+        return await _burn_captions_with_pillow_overlay(video_path, output_path, items, style=style)
+
+    ass_content = build_ass_content(timed_words, chars_per_line=chars_per_line, style=style)
 
     ass_fd, ass_path = tempfile.mkstemp(suffix=".ass")
     try:
         with os.fdopen(ass_fd, "w", encoding="utf-8") as f:
             f.write(ass_content)
 
-        # Windows 路径需要转为正斜杠并转义冒号，否则 FFmpeg ass filter 会报错
         ass_path_ffmpeg = ass_path.replace("\\", "/").replace(":", "\\:")
-
         cmd = [
             "ffmpeg", "-y",
             "-i", str(video_path),
@@ -595,10 +907,6 @@ async def burn_captions_from_word_timestamps(
         except OSError:
             pass
 
-    logger.info(
-        "ASS captions burned: %s [%d words → %d lines]",
-        output_path,
-        len(timed_words),
-        len(_group_words_to_lines(timed_words, chars_per_line)),
-    )
+    items_count = len(group_words_to_caption_items(timed_words, chars_per_line=chars_per_line))
+    logger.info("ASS captions burned: %s [%d words -> %d lines]", output_path, len(timed_words), items_count)
     return output_path

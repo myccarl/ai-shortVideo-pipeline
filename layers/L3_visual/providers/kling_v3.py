@@ -180,11 +180,10 @@ async def image_to_video(
             normalized_camera,
         )
 
-    if character_ref_path and os.path.isfile(character_ref_path):
-        with open(character_ref_path, "rb") as f:
-            ref_b64 = base64.b64encode(f.read()).decode()
-        payload["character_ref"] = ref_b64
-        log.info("[Kling] 角色参考图已注入视频生成")
+    # 核实可灵官方 /v1/videos/image2video 文档：i2v 请求体不支持顶层 character_ref 字段，
+    # 角色一致性在首帧文生图阶段（image_reference="face"）完成，此处不再上传无效字段。
+    if character_ref_path:
+        log.debug("[Kling] i2v API 不支持 character_ref 字段，角色一致性由首帧文生图保障")
 
     async with httpx.AsyncClient(timeout=300) as c:
         resp = await c.post(
