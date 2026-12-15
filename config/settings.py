@@ -97,8 +97,8 @@ class Settings(BaseSettings):
     kling_image_model: str = "kling-v1-5"
 
     # ── Optional visual backends ──
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara"
-    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm"
+    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter"
+    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"
@@ -117,6 +117,14 @@ class Settings(BaseSettings):
     atlara_api_key: str = ""
     atlara_base_url: str = "https://api.atlara.ai/v1"
     atlara_image_model: str = "black-forest-labs/flux.2-klein-4b"
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_image_model: str = "black-forest-labs/flux.2-klein-4b"
+    openrouter_video_model: str = "x-ai/grok-imagine-video-1.5-lite"
+    openrouter_video_resolution: str = "480p"
+    openrouter_video_generate_audio: bool = False
+    openrouter_http_referer: str = "https://github.com/myccarl/ai-shortVideo-pipeline"
+    openrouter_app_title: str = "myAiVideos"
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜

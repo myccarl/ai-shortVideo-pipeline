@@ -11,6 +11,7 @@ class ImageResult:
     width: int = 0
     height: int = 0
     model: str = ""
+    cost_usd: float | None = None
     clip_score: float | None = None
     clip_passed: bool = True
     clip_warning: str = ""
@@ -23,6 +24,7 @@ class VideoResult:
     duration_sec: float = 0
     task_id: str = ""
     model: str = ""
+    cost_usd: float | None = None
     clip_score: float | None = None
     clip_passed: bool = True
     clip_warning: str = ""

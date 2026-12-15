@@ -93,17 +93,25 @@ def list_providers(include_fake: bool = False) -> list[ProviderCapabilities]:
 
 def is_available(name: str) -> bool:
     _ensure_builtin()
-    e = _REGISTRY.get(name)
+    key = _canonical_name(name)
+    e = _REGISTRY.get(key)
     return bool(e and e.available_fn())
 
 
+def _canonical_name(name: str | None) -> str:
+    key = (name or default_provider_name()).strip().lower()
+    if key in {"openrouter_ai", "openrouter-ai"}:
+        return "openrouter"
+    return key
+
+
 def default_provider_name() -> str:
-    return (getattr(get_settings(), "visual_video_provider", "") or "kling").strip().lower()
+    return _canonical_name(getattr(get_settings(), "visual_video_provider", "") or "kling")
 
 
 def _entry(name: str | None) -> _Entry:
     _ensure_builtin()
-    key = (name or default_provider_name()).strip().lower()
+    key = _canonical_name(name)
     if key not in _REGISTRY:
         raise KeyError(f"未知视频模型 provider: {key}（可选：{', '.join(sorted(_REGISTRY))}）")
     return _REGISTRY[key]
@@ -201,7 +209,7 @@ async def generate_video(
             continue
         result.provider = name
         result.requested_duration_sec = int(round(float(duration_sec or 0)))
-        if not result.cost_cny:
+        if result.cost_is_estimate and not result.cost_cny:
             result.cost_cny = round(entry.cost_fn(int(dur)), 4)
         if not result.estimated_cost_cny:
             result.estimated_cost_cny = round(entry.cost_fn(int(dur)), 4)
@@ -276,7 +284,7 @@ def _ensure_builtin() -> None:
         return
     _BUILTIN_DONE = True
 
-    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, uberllm
+    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, openrouter, uberllm
 
     async def _kling_legacy(**kw: Any) -> VideoResult:
         kw.pop("ref_image_paths", None)
@@ -401,4 +409,24 @@ def _ensure_builtin() -> None:
         fliq.seedance25_image_to_video,
         lambda d: fliq.estimate_cost_cny(d),
         _has("fliq_api_key"),
+    )
+    register(
+        ProviderCapabilities(
+            name="openrouter",
+            label="OpenRouter（多模型聚合）",
+            model=openrouter.DEFAULT_VIDEO_MODEL,
+            durations=tuple(range(1, 31)),
+            native_audio="optional",
+            verified=True,
+            price_verified=False,
+            strict_spec=True,
+            doc_url="https://openrouter.ai/docs/guides/overview/multimodal/video-generation",
+            notes=(
+                "统一 /api/v1/videos 聚合接口（按模型 /videos/models 校验时长/分辨率/画幅，不支持即报错）；"
+                "任务 ID 落盘，轮询/下载失败重跑时续接原任务；记录 OpenRouter 返回的 usage.cost，不套用可灵估算"
+            ),
+        ),
+        _legacy_adapter(lambda: openrouter.image_to_video),
+        lambda _d: 0.0,
+        _has("openrouter_api_key"),
     )

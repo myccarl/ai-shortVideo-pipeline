@@ -15,6 +15,7 @@ from db.models import Clip, FrameAsset, Storyboard
 from layers.L2_creative.schemas import SceneShot
 from layers.L2_creative.style_engine import get_template
 from layers.L3_visual.image_to_video import extract_last_frame, generate_clip
+from layers.L3_visual.providers.openrouter import is_openrouter_provider
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ class RegenerateResult(BaseModel):
     new_tail_frame_url: str | None
     dirty_clip_ids: list[str]
     cost_cny: float
+    cost_usd: float | None = None
     duration_ms: int
 
 
@@ -110,7 +112,13 @@ async def regenerate_clip(
         log.warning("[regenerate_clip] extract_last_frame failed for clip_id=%s: %s", clip_id, exc)
 
     new_video_url = video_result.url or local_video_path
-    cost_cny = _estimate_clip_cost(duration_sec)
+    cfg = get_settings()
+    if is_openrouter_provider(getattr(cfg, "visual_video_provider", "")) or video_result.cost_usd is not None:
+        cost_cny = 0.0
+        cost_usd = video_result.cost_usd
+    else:
+        cost_cny = _estimate_clip_cost(duration_sec)
+        cost_usd = None
 
     async with factory() as session:
         clip_db = await session.get(Clip, clip_id)
@@ -161,6 +169,10 @@ async def regenerate_clip(
         clip_db.status = "ready"
         clip_db.model = video_result.model or clip_db.model
         clip_db.cost_cny = cost_cny
+        if cost_usd is not None:
+            meta = dict(clip_db.r_metadata) if isinstance(clip_db.r_metadata, dict) else {}
+            meta["openrouter_cost_usd"] = cost_usd
+            clip_db.r_metadata = meta
         clip_db.duration_ms = elapsed_ms
         clip_db.version = clip_db.version + 1
 
@@ -173,6 +185,7 @@ async def regenerate_clip(
             new_tail_frame_url=tail_frame_url,
             dirty_clip_ids=dirty_clip_ids,
             cost_cny=cost_cny,
+            cost_usd=cost_usd,
             duration_ms=elapsed_ms,
         )
 
