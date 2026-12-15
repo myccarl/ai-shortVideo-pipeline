@@ -97,8 +97,8 @@ class Settings(BaseSettings):
     kling_image_model: str = "kling-v1-5"
 
     # ── Optional visual backends ──
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter"
-    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter"
+    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
+    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"
@@ -129,6 +129,17 @@ class Settings(BaseSettings):
     openrouter_usd_per_sec: float = 0.10
     # 本机代理开了假 IP 模式（域名都解析到 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false
     openrouter_allow_fake_ip_dns: bool = True
+    # WanYou API (lxmone.xyz) backend (optional): Seedance 2.5/2.0, Wan 3.0, MiniMax H3, GPT-Image-2
+    wanyou_api_key: str = ""
+    wanyou_base_url: str = "https://lxmone.xyz/v1"
+    wanyou_image_model: str = "gpt-image-2"
+    wanyou_video_model: str = "seedance2.5-720s"
+    wanyou_video_resolution: str = "720p"
+    wanyou_video_generate_audio: bool = False
+    wanyou_poll_timeout_sec: int = 900
+    wanyou_poll_interval_sec: float = 5.0
+    wanyou_cny_per_sec: float = 0.5
+    wanyou_allow_fake_ip_dns: bool = True
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜

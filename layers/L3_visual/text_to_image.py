@@ -27,6 +27,10 @@ from layers.L3_visual.providers.openrouter import (
     is_openrouter_provider,
     text_to_image as openrouter_text_to_image,
 )
+from layers.L3_visual.providers.wanyou import (
+    is_wanyou_provider,
+    text_to_image as wanyou_text_to_image,
+)
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +134,23 @@ async def generate_image(
             negative_prompt=negative_prompt,
             aspect_ratio=aspect_ratio,
             model=requested_model or getattr(cfg, "atlara_image_model", ""),
+            character_ref_path=character_ref_path,
+            positive_suffix=positive_suffix,
+        )
+        return await _attach_clip_consistency(
+            result,
+            image_path=output_path,
+            prompt=full_prompt,
+            storyboard_id=storyboard_id,
+            clip_no=clip_no,
+        )
+    if is_wanyou_provider(getattr(cfg, "visual_image_provider", "kling")):
+        result = await wanyou_text_to_image(
+            prompt=prompt,
+            output_path=output_path,
+            negative_prompt=negative_prompt,
+            aspect_ratio=aspect_ratio,
+            model=requested_model or getattr(cfg, "wanyou_image_model", ""),
             character_ref_path=character_ref_path,
             positive_suffix=positive_suffix,
         )
