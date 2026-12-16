@@ -9,6 +9,13 @@ from fastapi.testclient import TestClient
 from api.clip_api import router as clip_router
 
 
+@pytest.fixture(autouse=True)
+def _every_clip_visible(monkeypatch):
+    """These tests mock the DB session; workspace ownership is covered in test_workspaces.py."""
+    monkeypatch.setattr("api.clip_api.storyboard_visible", AsyncMock(return_value=True))
+    monkeypatch.setattr("api.clip_api._reserve_or_402", AsyncMock(return_value=None))
+
+
 def _make_app() -> FastAPI:
     app = FastAPI()
     app.include_router(clip_router)

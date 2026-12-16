@@ -263,3 +263,89 @@ async def test_last_admin_cannot_lock_everyone_out(env, monkeypatch):
     # without a shared access token the only administrator account cannot be demoted
     r = await client.patch(f"{W}/admin/users/{uid}", json={"is_admin": False})
     assert r.status_code == 400 and "最后一个管理员" in r.json()["detail"]
+
+
+# ── legacy /api/v1 routes (storyboards, clips, jobs) and the Feishu webhook ─────
+
+
+@pytest.mark.asyncio
+async def test_legacy_storyboard_clip_and_job_routes_need_sign_in_and_stay_in_workspace(env, monkeypatch):
+    import api.clip_api as clip_api
+    from db.models import Clip, Job, Storyboard, WebProject
+
+    client, sf = env["client"], env["session_factory"]
+    env["app"].include_router(clip_api.router)
+    monkeypatch.setattr(clip_api, "get_session_factory", lambda: sf)
+    enqueued = []
+
+    async def fake_enqueue(*args):
+        enqueued.append(args)
+        return "job-new"
+
+    monkeypatch.setattr(clip_api, "enqueue_job", fake_enqueue)
+    ws, alice = await _customer(client, "客户甲", "alice", budget=0.01)
+
+    async with sf() as s:
+        s.add(Storyboard(id="SBA", title="alice 的分镜"))
+        s.add(Storyboard(id="SBD", title="飞书做的分镜"))
+        s.add(WebProject(id="PA", conversation_id="web:PA", storyboard_id="SBA", workspace_id=ws))
+        s.add(Clip(id="CA", storyboard_id="SBA", seq=1))
+        s.add(Clip(id="CD", storyboard_id="SBD", seq=1))
+        s.add(Job(id="JD", job_type="regenerate_clip", target_id="CD"))
+        s.add(Job(id="JX", job_type="generate"))
+        await s.commit()
+
+    # storyboards follow their web project's workspace; others are the default workspace's
+    assert (await client.get("/api/v1/storyboards/SBA", headers=alice)).status_code == 200
+    assert (await client.get("/api/v1/storyboards/SBD", headers=alice)).status_code == 404
+    assert (await client.get("/api/v1/storyboards/SBD/events", headers=alice)).json() == []
+    assert (await client.get("/api/v1/storyboards/SBA")).status_code == 404  # local admin = default workspace
+    assert (await client.get("/api/v1/storyboards/SBD")).status_code == 200
+
+    for job in ("JD", "JX"):
+        assert (await client.get(f"/api/v1/jobs/{job}", headers=alice)).status_code == 404
+        assert (await client.get(f"/api/v1/jobs/{job}")).status_code == 200
+
+    # regenerating someone else's clip: not found; one's own: checked against the monthly limit
+    r = await client.post("/api/v1/clips/CD/regenerate", headers=alice, json={"new_prompt": "x"})
+    assert r.status_code == 404
+    r = await client.post("/api/v1/clips/CA/regenerate", headers=alice, json={"new_prompt": "x"})
+    assert r.status_code == 402 and "本月额度不够" in r.json()["detail"]
+    assert enqueued == []
+    await client.patch(f"{W}/admin/workspaces/{ws}", json={"monthly_budget_cny": None})
+    r = await client.post("/api/v1/clips/CA/regenerate", headers=alice, json={"new_prompt": "x"})
+    assert r.status_code == 202 and len(enqueued) == 1
+    assert (await client.get("/api/v1/jobs/job-new", headers=alice)).status_code == 200
+    charges = (await client.get(f"{W}/usage", headers=alice)).json()["charges"]
+    assert charges[0]["kind"] == "clip_regen" and charges[0]["amount_cny"] > 0
+
+    # with a shared token configured, nobody gets in without signing in
+    monkeypatch.setenv("WEB_ACCESS_TOKEN", "shared-secret")
+    assert (await client.get("/api/v1/storyboards/SBD")).status_code == 401
+    assert (await client.get("/api/v1/jobs/JX")).status_code == 401
+    assert (await client.post("/api/v1/clips/CD/regenerate", json={"new_prompt": "x"})).status_code == 401
+    shared = {"Authorization": "Bearer shared-secret"}
+    assert (await client.get("/api/v1/storyboards/SBD", headers=shared)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_feishu_webhook_checks_the_verification_token(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from api import webhooks
+    from config.settings import get_settings
+
+    app = FastAPI()
+    app.include_router(webhooks.router)
+    monkeypatch.setattr(get_settings(), "feishu_verification_token", "feishu-vt")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post("/webhook/feishu", json={"type": "url_verification", "challenge": "abc", "token": "nope"})
+        assert r.status_code == 401
+        r = await c.post("/webhook/feishu", json={"type": "url_verification", "challenge": "abc", "token": "feishu-vt"})
+        assert r.json() == {"challenge": "abc"}
+        # v2 events carry the token in the header; a forged event never reaches the handlers
+        forged = {"schema": "2.0", "header": {"token": "x"}, "event": {"message": {"message_type": "text"}}}
+        assert (await c.post("/webhook/feishu", json=forged)).status_code == 401
+        real = {"schema": "2.0", "header": {"token": "feishu-vt"}, "event": {"message": {"message_type": "image"}}}
+        assert (await c.post("/webhook/feishu", json=real)).json() == {"ok": True}

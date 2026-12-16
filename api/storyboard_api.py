@@ -3,16 +3,23 @@
 W3 D16 used an in-memory store for v2 Storyboard objects. D24 upgrades reads to
 prefer PostgreSQL v2 tables, while keeping the in-memory path as a compatibility
 fallback until chains_v2 writes directly to PG.
+
+Every route needs the web sign-in (an account, or the shared access token the Java gateway
+sends). A storyboard belongs to the workspace of the web project that made it; storyboards
+from Feishu / the command line (no web project) and in-memory ones belong to the default
+workspace. Someone else's storyboard answers 404, like a missing one.
 """
 
 from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 
+from api.web_api import _reserve_or_402, require_web_auth
+from config.settings import get_settings
 from db.connection import get_session_factory
 from db.models import Clip as ClipORM
 from db.models import ClipReviewEvent as ClipReviewEventORM
@@ -29,11 +36,26 @@ from layers.L2_creative.canvas_node_service import (
 )
 from layers.L2_creative.schemas import Storyboard
 from layers.L2_creative.storyboard_engine import generate_storyboard_thumbnails
+from services.accounts.context import DEFAULT_WORKSPACE, current_workspace
 from services.generation.web_notifier import register_project_asset
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/storyboards", tags=["storyboard"])
+router = APIRouter(prefix="/api/v1/storyboards", tags=["storyboard"], dependencies=[Depends(require_web_auth)])
+
+
+async def storyboard_workspace(session, storyboard_id: str) -> str:
+    """The workspace a stored storyboard belongs to (its web project's, else the default one)."""
+    ws = (
+        await session.execute(
+            select(WebProjectORM.workspace_id).where(WebProjectORM.storyboard_id == storyboard_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    return ws or DEFAULT_WORKSPACE
+
+
+async def storyboard_visible(session, storyboard_id: str) -> bool:
+    return await storyboard_workspace(session, storyboard_id) == current_workspace()
 
 _STORYBOARD_STORE: dict[str, Storyboard] = {}
 
@@ -190,6 +212,8 @@ async def get_storyboard(
             .limit(1)
         )
         sb_orm = result.scalar_one_or_none()
+        if sb_orm is not None and not await storyboard_visible(session, sb_orm.id):
+            raise HTTPException(status_code=404, detail=f"storyboard for plan_id={plan_id} not found")
 
         if sb_orm:
             clips_result = await session.execute(
@@ -259,7 +283,7 @@ async def get_storyboard(
                 source="db",
             )
 
-    in_mem = _STORYBOARD_STORE.get(plan_id)
+    in_mem = _STORYBOARD_STORE.get(plan_id) if current_workspace() == DEFAULT_WORKSPACE else None
     if in_mem:
         return StoryboardDbResponse(
             id=f"mem_{plan_id}",
@@ -299,7 +323,7 @@ async def get_storyboard_events(plan_id: str) -> list[ClipReviewEventResponse]:
                 .limit(1)
             )
         ).scalar_one_or_none()
-        if sb_orm is None:
+        if sb_orm is None or not await storyboard_visible(session, sb_orm.id):
             return []
 
         conditions = [GenerationSessionORM.locked_storyboard_id == sb_orm.id]
@@ -346,7 +370,7 @@ async def preview_storyboard(plan_id: str) -> StoryboardPreviewResponse:
 
     DB-backed preview waits for the D28 PG write/read integration.
     """
-    sb = _STORYBOARD_STORE.get(plan_id)
+    sb = _STORYBOARD_STORE.get(plan_id) if current_workspace() == DEFAULT_WORKSPACE else None
     if not sb:
         raise HTTPException(
             status_code=404,
@@ -355,6 +379,9 @@ async def preview_storyboard(plan_id: str) -> StoryboardPreviewResponse:
                 "(preview currently only supports in-memory storyboards)"
             ),
         )
+    # one generated image per shot: counts against the monthly limit
+    estimate = round(len(sb.shots) * float(get_settings().image_cost_cny), 2)
+    await _reserve_or_402("storyboard_preview", plan_id, estimate, title=sb.title)
 
     batch = await generate_storyboard_thumbnails(sb)
     items = [

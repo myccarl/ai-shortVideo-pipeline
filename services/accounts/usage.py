@@ -31,6 +31,7 @@ KIND_LABELS = {
     "clip_regen": "重新生成镜头",
     "turnaround": "角色多视角",
     "ecom": "带货视频",
+    "storyboard_preview": "分镜预览图",
 }
 _lock = asyncio.Lock()
 

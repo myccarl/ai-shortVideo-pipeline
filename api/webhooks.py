@@ -9,10 +9,12 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import shutil
 import tempfile
 
 from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi.responses import JSONResponse
 
 from api import feishu_ops
 from api.feishu_ops import parse_metrics_payload as _parse_metrics_payload  # noqa: F401
@@ -132,6 +134,27 @@ def _caption_burn_enabled() -> bool:
     return bool(get_settings().enable_burn_captions)
 
 
+_TOKEN_WARNED = False
+
+
+def _feishu_token_ok(body: dict) -> bool:
+    """Check the event's Verification Token (``token`` in v1 events and URL checks, ``header.token`` in v2).
+
+    Without ``FEISHU_VERIFICATION_TOKEN`` every callback is accepted (the old behaviour), with a warning:
+    anyone who knows the URL could then start paid generation.
+    """
+    global _TOKEN_WARNED
+    expected = (get_settings().feishu_verification_token or "").strip()
+    if not expected:
+        if not _TOKEN_WARNED:
+            log.warning("[Webhook] 未设置 FEISHU_VERIFICATION_TOKEN，飞书回调不做校验；生产环境请设置")
+            _TOKEN_WARNED = True
+        return True
+    header = body.get("header") if isinstance(body.get("header"), dict) else {}
+    got = str(body.get("token") or header.get("token") or "")
+    return bool(got) and secrets.compare_digest(got, expected)
+
+
 @router.post("/feishu")
 async def webhook(request: Request, bg: BackgroundTasks):
     try:
@@ -139,6 +162,9 @@ async def webhook(request: Request, bg: BackgroundTasks):
     except Exception as e:
         log.error("[Webhook] 解析body失败: %s", e)
         return {"ok": False}
+    if not isinstance(body, dict) or not _feishu_token_ok(body):
+        log.warning("[Webhook] 拒绝来源不明的飞书回调（token 不对）")
+        return JSONResponse(status_code=401, content={"ok": False})
 
     if body.get("type") == "url_verification":
         return {"challenge": body.get("challenge", "")}
