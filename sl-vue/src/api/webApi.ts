@@ -2,6 +2,8 @@ import axios from "axios";
 import client from "./client";
 import type {
   CharacterAssetItem,
+  CharacterInput,
+  CharacterLibraryItem,
   CharacterLibraryResponse,
   CostEstimateResponse,
   CreateProjectPayload,
@@ -221,17 +223,62 @@ export async function fetchCharacterLibrary(): Promise<CharacterLibraryResponse>
   return resp.data;
 }
 
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+const characterUrl = (key: string) => `/api/v1/web/characters/${encodeURIComponent(key)}`;
+
+export async function createCharacter(input: CharacterInput): Promise<CharacterLibraryItem> {
+  const resp = await client.post<CharacterLibraryItem>("/api/v1/web/characters", input, {
+    headers: authHeaders(),
+  });
+  return resp.data;
+}
+
+export async function updateCharacter(
+  key: string,
+  patch: Partial<CharacterInput>,
+): Promise<CharacterLibraryItem> {
+  const resp = await client.patch<CharacterLibraryItem>(characterUrl(key), patch, { headers: authHeaders() });
+  return resp.data;
+}
+
+export async function copyCharacter(key: string): Promise<CharacterLibraryItem> {
+  const resp = await client.post<CharacterLibraryItem>(`${characterUrl(key)}/copy`, null, {
+    headers: authHeaders(),
+  });
+  return resp.data;
+}
+
+export async function deleteCharacter(key: string): Promise<void> {
+  await client.delete(characterUrl(key), { headers: authHeaders() });
+}
+
+export async function uploadCharacterConsent(
+  key: string,
+  consent: { signer: string; scope: string; confirmed: boolean },
+  file: File,
+): Promise<CharacterLibraryItem> {
+  const resp = await client.post<CharacterLibraryItem>(
+    `${characterUrl(key)}/consent`,
+    { ...consent, filename: file.name, data_base64: await readAsDataUrl(file) },
+    { headers: authHeaders(), timeout: 60_000 },
+  );
+  return resp.data;
+}
+
 export async function uploadCharacterAsset(
   key: string,
   view: string,
   file: File,
 ): Promise<CharacterAssetItem> {
-  const dataUrl: string = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
-    reader.readAsDataURL(file);
-  });
+  const dataUrl = await readAsDataUrl(file);
   const resp = await client.post<CharacterAssetItem>(
     `/api/v1/web/characters/${encodeURIComponent(key)}/assets`,
     { view, filename: file.name, data_base64: dataUrl },

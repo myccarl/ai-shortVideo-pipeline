@@ -44,6 +44,10 @@ async def lifespan(app: FastAPI):
     await init_db()
     log.info("PostgreSQL 连接就绪")
 
+    # Publish user-created characters to the pipeline (the yaml examples need no DB)
+    from services.characters.store import refresh_if_stale
+    await refresh_if_stale(ttl_sec=0)
+
     # Mark any in-flight Web workbench projects as interrupted after restart
     await mark_interrupted_projects()
 

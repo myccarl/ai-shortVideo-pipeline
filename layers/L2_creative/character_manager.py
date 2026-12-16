@@ -94,6 +94,11 @@ class CharacterProfile:
     voice: Voice = field(default_factory=Voice)
     visual_refs: VisualRefs = field(default_factory=VisualRefs)
 
+    # 用户自建角色（characters 表）。builtin=True 是 characters.yaml 里的只读示例角色
+    builtin: bool = True
+    kind: str = "fictional"  # fictional | real_person
+    deleted: bool = False    # 已删除：不再出现在列表里，但老项目续跑时仍能按 key 找到
+
     def front_ref_path(self) -> Path | None:
         return self._resolve("front")
 
@@ -175,6 +180,19 @@ def _load_visual_refs(d: dict) -> VisualRefs:
 
 _cache: dict[str, CharacterProfile] | None = None
 _default_key: str = ""
+# 用户自建角色，由 services/characters/store.refresh() 从数据库装入（这里保持同步读取）
+_custom: dict[str, CharacterProfile] = {}
+
+
+def set_custom_characters(profiles: list[CharacterProfile]) -> None:
+    """Replace the in-memory set of user-created characters (called by the character store)."""
+    global _custom
+    presets = _load_characters()
+    _custom = {p.key: p for p in profiles if p.key not in presets}
+
+
+def _all_characters() -> dict[str, CharacterProfile]:
+    return {**_load_characters(), **_custom}
 
 
 def _load_characters(force: bool = False) -> dict[str, CharacterProfile]:
@@ -224,11 +242,12 @@ def _load_characters(force: bool = False) -> dict[str, CharacterProfile]:
 
 
 def get_character(name: str) -> CharacterProfile | None:
-    chars = _load_characters()
+    """By key (including deleted user characters, so old projects keep resolving) or display name."""
+    chars = _all_characters()
     if name in chars:
         return chars[name]
     for c in chars.values():
-        if c.display_name == name:
+        if c.display_name == name and not c.deleted:
             return c
     return None
 
@@ -242,8 +261,9 @@ def get_default_character() -> CharacterProfile | None:
     return None
 
 
-def list_characters() -> list[CharacterProfile]:
-    return list(_load_characters().values())
+def list_characters(include_deleted: bool = False) -> list[CharacterProfile]:
+    """Example characters first, then user-created ones."""
+    return [c for c in _all_characters().values() if include_deleted or not c.deleted]
 
 
 def get_characters_for_style(style_name: str) -> list[CharacterProfile]:

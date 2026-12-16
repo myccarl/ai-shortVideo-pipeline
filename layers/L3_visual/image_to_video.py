@@ -106,9 +106,6 @@ async def image_to_video(
     ``provider`` overrides settings.visual_video_provider; the registry clamps the
     duration, trims reference images and walks the fallback chain.
     """
-    refs = list(ref_image_paths or [])
-    if not refs and character_ref_path:
-        refs = [character_ref_path]
     return await video_registry.generate_video(
         image_path=image_path,
         prompt=prompt,
@@ -116,9 +113,10 @@ async def image_to_video(
         duration_sec=duration_sec,
         aspect_ratio=aspect_ratio,
         quality=quality,
-        ref_image_paths=refs,
+        ref_image_paths=list(ref_image_paths or []),
         camera_control=camera_control,
         provider=provider,
+        optional_ref_image_paths=[character_ref_path] if character_ref_path else None,
     )
 
 

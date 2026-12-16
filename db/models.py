@@ -625,6 +625,33 @@ class WebAsset(Base):
     project: Mapped["WebProject"] = relationship(back_populates="assets")
 
 
+class Character(Base):
+    """User-created character (the presets in config/characters.yaml are read-only examples).
+
+    ``profile`` holds the same sections as characters.yaml: identity / appearance / wardrobe /
+    props / voice. ``kind`` is "fictional" or "real_person"; a real person can only be used for
+    generation once ``consent`` is recorded.
+    """
+
+    __tablename__ = "characters"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    visual_tags: Mapped[str] = mapped_column(Text, default="")
+    profile: Mapped[dict] = mapped_column(JSON, default=dict)
+    compatible_styles: Mapped[list] = mapped_column(JSON, default=list)
+    kind: Mapped[str] = mapped_column(String(16), default="fictional")
+    # {"signer": str, "scope": str, "file": str, "confirmed_at": iso str}
+    consent: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    source_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class CharacterAsset(Base):
     """Round 2: multi-angle reference image for a character (characters.yaml key)."""
 

@@ -161,7 +161,12 @@ async def generate_video(
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,
     provider: str | None = None,
+    optional_ref_image_paths: list[str] | None = None,
 ) -> VideoResult:
+    """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
+    references are given, trimmed to what each provider takes, and silently dropped (with a
+    warning) by providers that take none — they never make a strict provider reject the job.
+    """
     chain = fallback_chain(provider)
     warnings: list[tuple[str, str]] = []
     last_exc: Exception | None = None
@@ -174,6 +179,14 @@ async def generate_video(
             continue
         caps = entry.caps
         given_refs = [p for p in (ref_image_paths or []) if p]
+        if not given_refs and optional_ref_image_paths:
+            optional = [p for p in optional_ref_image_paths if p]
+            given_refs = optional[: caps.max_ref_images]
+            if optional and not given_refs:
+                warnings.append((
+                    "REF_IMAGES_DROPPED",
+                    f"{caps.label} 不接受角色参考图，本镜只靠首帧保持人物一致",
+                ))
         if caps.strict_spec:
             dur = duration_sec
             refs = given_refs

@@ -29,7 +29,7 @@ function saveToken(): void {
       <RouterLink to="/projects/new" class="text-[#0b57d0] hover:text-[#0b57d0] font-medium transition-colors">
         新建项目
       </RouterLink>
-      <RouterLink to="/characters" class="text-neutral-700 hover:text-neutral-900 transition-colors">角色</RouterLink>
+      <RouterLink to="/characters" class="text-neutral-700 hover:text-neutral-900 transition-colors">角色库</RouterLink>
       <RouterLink to="/ecom" class="text-neutral-700 hover:text-neutral-900 transition-colors">带货视频</RouterLink>
       <RouterLink to="/tools" class="text-neutral-500 hover:text-neutral-800 transition-colors">画布入口</RouterLink>
       <RouterLink to="/sessions" class="text-neutral-500 hover:text-neutral-800 transition-colors">会话历史</RouterLink>

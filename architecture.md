@@ -210,7 +210,8 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 | `storyboards` / `clips` / `frame_assets` | 分镜、段级数据（prompt / 状态 / 评分）、关键帧资产 |
 | `generation_sessions` / `clip_review_events` | 端到端会话与逐段审核事件 |
 | `web_projects` / `web_project_events` / `web_assets` | 网页工作台项目、事件流、成片与片段资产 |
-| `character_assets` | 网页上传的角色参考图 |
+| `characters` | 用户自建角色（真人角色带授权记录；软删除，老项目仍可按 key 找到） |
+| `character_assets` | 角色参考图（上传 / 生成 / 示例角色导入） |
 | `canvas_projects` / `canvas_nodes` / `canvas_edges` | 分镜画布 |
 | `jobs` | ARQ 异步任务记录 |
 | `llm_calls` / `billing_daily` | LLM 调用链路、按租户 / 日聚合的 token 与成本 |
@@ -230,7 +231,7 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 | 应用配置 | `config/settings.py`（Pydantic Settings，从 `.env` 加载；完整列表见 `.env.example`） |
 | 风格模板 | `config/style_templates/*.yaml` |
 | 镜头模板 | `config/shot_templates/*.yaml` |
-| 角色 IP | `config/characters.yaml` + `config/character_refs/*.png`；网页上传的参考图存 `character_assets` |
+| 角色 IP | 用户在网页「角色库」自建，存 `characters` + `character_assets`（`services/characters/store.py` 把它们装进 `character_manager` 的内存缓存，管线按原接口同步读取）；`config/characters.yaml` 的 4 个角色是只读示例，可复制后修改。真人角色上传本人授权后才能用于生成 |
 | 场景预设 | `config/environments.yaml` |
 | Skill | `config/skills/*.yaml` |
 | 视觉后端 | `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` / `VIDEO_PROVIDER_FALLBACK` 及各后端密钥 |

@@ -226,6 +226,7 @@ async def web_env(monkeypatch, tmp_path: Path):
     settings.output_dir = tmp_path
 
     install_fake_pipeline(force=True)
+    _reset_custom_characters()
 
     app = FastAPI()
     app.include_router(web_api.router)
@@ -243,8 +244,18 @@ async def web_env(monkeypatch, tmp_path: Path):
         }
 
     uninstall_fake_pipeline()
+    _reset_custom_characters()
     settings.output_dir = orig_output_dir
     engine.dispose()
+
+
+def _reset_custom_characters() -> None:
+    """User-created characters live in a module-level cache; keep tests independent."""
+    from layers.L2_creative import character_manager
+    from services.characters import store as char_store
+
+    character_manager.set_custom_characters([])
+    char_store._last_refresh = 0.0
 
 
 @pytest.mark.asyncio
