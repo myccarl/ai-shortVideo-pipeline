@@ -13,6 +13,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Plan, TrendingTopic, VideoMetric, VideoRecord
+from services.feedback.queries import latest_metric_ids
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +49,29 @@ async def should_auto_generate(session: AsyncSession, topic: TrendingTopic) -> b
     return topic.hot_score > 1_000_000 and frequency >= 3
 
 
+def _best_row_per_video(rows):
+    """Rows come best-first; keep one per video (a video posted on two platforms)."""
+    seen: set[str] = set()
+    out = []
+    for video, metric in rows:
+        if video.id in seen:
+            continue
+        seen.add(video.id)
+        out.append((video, metric))
+    return out
+
+
 async def get_feedback_boost(session: AsyncSession, title: str) -> float:
     """Compute a recommendation boost based on high-performing historical videos."""
     stmt = (
         select(VideoRecord, VideoMetric)
         .join(VideoMetric, VideoMetric.video_id == VideoRecord.id)
+        .where(VideoMetric.id.in_(latest_metric_ids()))
         .order_by(desc(VideoMetric.views), desc(VideoMetric.engagement_rate), desc(VideoMetric.completion_rate))
-        .limit(50)
+        .limit(150)
     )
     result = await session.execute(stmt)
-    rows = result.all()
+    rows = _best_row_per_video(result.all())[:50]
     boost = 0.0
     title_tokens = {tok for tok in title.replace("（", " ").replace("）", " ").replace("，", " ").split() if tok}
 

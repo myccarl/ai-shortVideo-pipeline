@@ -1395,3 +1395,37 @@ async def select_clip_version(project_id: str, index: int, version: int) -> dict
         raise HTTPException(status_code=400, detail=str(exc))
     refreshed = await _load_project_or_404(project_id)
     return await _build_project_detail(refreshed)
+
+
+# ── Post-publish metrics import ───────────────────────────────────────────────
+
+_MAX_METRICS_UPLOAD = 20 * 1024 * 1024
+
+
+@router.post("/metrics/import", dependencies=[Depends(require_web_auth)])
+async def import_metrics(
+    request: Request,
+    filename: str = Query(..., description="原文件名，用来判断 .xlsx / .csv，也用来猜平台"),
+    platform: str | None = Query(None, description="douyin / shipinhao / xiaohongshu / kuaishou / bilibili / other"),
+    dry_run: bool = Query(False, description="只预览匹配结果，不写库"),
+) -> dict[str, Any]:
+    """Import a creator-dashboard export. The request body is the raw file (no multipart)."""
+    from services.feedback.export_parser import ExportFormatError
+    from services.feedback.metrics_import import format_report, import_metrics_export
+
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="请求体为空：请直接上传文件内容")
+    if len(data) > _MAX_METRICS_UPLOAD:
+        raise HTTPException(status_code=413, detail="文件超过 20MB")
+    try:
+        report = await import_metrics_export(
+            data,
+            filename,
+            platform=platform,
+            dry_run=dry_run,
+            session_factory=db_connection.get_session_factory(),
+        )
+    except ExportFormatError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {**report.to_dict(), "summary": format_report(report)}

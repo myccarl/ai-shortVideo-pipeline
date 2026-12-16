@@ -88,6 +88,7 @@ HELP_TEXT = """指令说明：
   定时关             → 关闭每日自动产出
   触发定时           → 立即执行一次每日自动产出
   数据 <视频ID> ...   → 手动录入播放/完播/互动数据
+  （直接发创作者后台导出的作品数据 .xlsx/.csv → 自动批量导入）
   爆了 <视频ID>      → 自动裂变 5 条变体
   记忆提炼           → 基于已录入数据生成待审核运营规律
   记忆通过 <ID>      → 通过一条记忆提案并注入后续 prompt
@@ -161,6 +162,12 @@ async def webhook(request: Request, bg: BackgroundTasks):
         file_key = content_obj.get("file_key") or content_obj.get("video_key") or ""
         msg_id = message.get("message_id", "")
         log.info("[Webhook] 收到媒体消息 type=%s file_key=%s msg_id=%s", msg_type, file_key[:20] if file_key else "", msg_id)
+        file_name = str(content_obj.get("file_name") or "")
+        if msg_type == "file" and feishu_ops.is_metrics_export(file_name):
+            # A platform data export, not a video: quick, so it skips the generation queue.
+            if file_key and msg_id:
+                bg.add_task(feishu_ops.handle_metrics_file, cid, _notifier, msg_id, file_key, file_name)
+            return {"ok": True}
         if file_key and msg_id:
             if _sem.locked():
                 bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候...")
