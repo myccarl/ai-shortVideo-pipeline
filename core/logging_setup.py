@@ -13,6 +13,9 @@ from logging.handlers import RotatingFileHandler
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] [trace=%(trace_id)s] %(name)s: %(message)s"
 LOG_DIR_DEFAULT = "/app/data/logs"
+# Outside the container /app usually does not exist (or is read-only, as on macOS);
+# fall back to the repo's own data/logs, which .gitignore already covers.
+LOG_DIR_LOCAL_FALLBACK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "logs")
 LOG_MAX_BYTES = 50 * 1024 * 1024
 LOG_BACKUP_COUNT = 10
 
@@ -47,8 +50,15 @@ def setup_logging(
     if isinstance(resolved_level, str):
         resolved_level = logging.INFO
 
-    log_dir = log_dir or os.environ.get("APP_LOG_DIR") or LOG_DIR_DEFAULT
-    os.makedirs(log_dir, exist_ok=True)
+    explicit_dir = log_dir or os.environ.get("APP_LOG_DIR")
+    log_dir = explicit_dir or LOG_DIR_DEFAULT
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except OSError:
+        if explicit_dir:
+            raise
+        log_dir = LOG_DIR_LOCAL_FALLBACK
+        os.makedirs(log_dir, exist_ok=True)
 
     trace_filter = TraceIdFilter()
     formatter = logging.Formatter(LOG_FORMAT)

@@ -91,7 +91,9 @@ _PROMPT_COMPRESSION_REPLACEMENTS: list[tuple[str, str]] = [
     (r"\breal-world scene without visible interface\b", "real-world scene"),
     (r"\bgeneric unbranded physical object\b", "unbranded object"),
     (r"\bunmarked physical props\b", "unmarked props"),
-    (r"\bartificial intelligence concept\b", "ai concept"),
+    # Must not shrink back to "ai concept": the letters "AI" are exactly what the
+    # sanitizer removed above, because video models tend to render them on screen.
+    (r"\bartificial intelligence concept\b", "smart tech concept"),
     (r"\bsubtle quality cue\b", "quality cue"),
     (r"\bclean highlights\b", "clean lighting"),
     (r"\bno logo-like symbols\b", "no logos"),

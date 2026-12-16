@@ -34,19 +34,28 @@ def test_voiceover_voice_presets():
 
 
 def test_voiceover_request_payload():
-    """2.1 验证 TTS 请求 payload 构建"""
-    from layers.L4_audio.voiceover import _build_request_payload
+    """2.1 验证 TTS V3 双向流帧：会话级请求帧能被解析回事件号和 JSON 负载"""
+    from layers.L4_audio.voiceover import _build_v3_frame, _parse_v3_frame, build_audio_params
 
-    payload = _build_request_payload(
-        text="测试文本",
-        voice_type="zh_female_wenrouxiaoya_uranus_bigtts",
-        appid="test_appid",
-    )
+    payload = {
+        "req_params": {
+            "text": "测试文本",
+            "speaker": "zh_female_wenrouxiaoya_uranus_bigtts",
+            "audio_params": build_audio_params(),
+        }
+    }
+    frame = _build_v3_frame(200, payload, session_id="sess-1")
+    parsed = _parse_v3_frame(frame)
 
-    assert payload["app"]["appid"] == "test_appid"
-    assert payload["audio"]["voice_type"] == "zh_female_wenrouxiaoya_uranus_bigtts"
-    assert payload["request"]["text"] == "测试文本"
-    assert payload["audio"]["speed_ratio"] == 1.0
+    assert parsed["event"] == 200
+    assert parsed["payload"]["req_params"]["text"] == "测试文本"
+    assert parsed["payload"]["req_params"]["speaker"] == "zh_female_wenrouxiaoya_uranus_bigtts"
+    assert parsed["payload"]["req_params"]["audio_params"] == {"format": "mp3", "sample_rate": 24000}
+
+    # 连接级事件（<100）不带 session id
+    conn = _parse_v3_frame(_build_v3_frame(1))
+    assert conn["event"] == 1
+    assert conn["payload"] == {}
 
 
 def test_sfx_categories():
