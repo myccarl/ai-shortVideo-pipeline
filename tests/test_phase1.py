@@ -26,7 +26,7 @@ class TestSettings:
             kling_secret_key="test",
         )
         assert s.deepseek_base_url == "https://api.deepseek.com/v1"
-        assert s.kling_cost_5s == 0.35
+        assert s.kling_cost_5s == 1.20
         assert s.max_concurrent_jobs == 1
         assert "政治" in s.blocked_keywords
 
@@ -184,9 +184,14 @@ class TestProjectStructure:
         for d in self.EXPECTED_DIRS:
             assert (root / d).is_dir(), f"目录缺失: {d}"
 
+    # Data-only folders (YAML templates), not Python packages.
+    DATA_DIRS = {"config/style_templates"}
+
     def test_init_files_exist(self):
         root = Path(__file__).resolve().parent.parent
         for d in self.EXPECTED_DIRS:
+            if d in self.DATA_DIRS:
+                continue
             init = root / d / "__init__.py"
             assert init.exists(), f"缺少 __init__.py: {d}"
 

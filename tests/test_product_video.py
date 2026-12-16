@@ -19,6 +19,19 @@ from pipeline.product_video.models import ProductInput, ProductProfile
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
+def _ffmpeg_has_ass() -> bool:
+    if not HAS_FFMPEG:
+        return False
+    from layers.L5_postprod.captions import _ffmpeg_has_filter
+
+    return bool(_ffmpeg_has_filter("ass"))
+
+
+# 原带货管线烧字幕只走 ffmpeg 的 ass 滤镜（需要 libass）；Homebrew 默认的 ffmpeg 不带。
+# 电商新管线有 Pillow 兜底，原管线按约定保持不动，所以这里在缺 libass 时跳过。
+HAS_ASS = _ffmpeg_has_ass()
+
+
 # ── 合规 ──────────────────────────────────────────────────────────
 def test_sanitize_replaces_extreme_words():
     text, hits = compliance.sanitize("全网最低价，销量第一，100%根治失眠")
@@ -137,7 +150,7 @@ def _ffmpeg(*args):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="需要 ffmpeg")
+@pytest.mark.skipif(not HAS_ASS, reason="需要带 libass 的 ffmpeg（ass 字幕滤镜）")
 @pytest.mark.asyncio
 async def test_end_to_end_with_mocks(tmp_path, monkeypatch):
     cfg = get_settings()

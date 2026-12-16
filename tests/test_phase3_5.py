@@ -143,8 +143,13 @@ class TestStyleTemplateOperators:
     def test_all_templates_have_operators(self):
         from layers.L2_creative.style_engine import load_all_templates
         templates = load_all_templates(force=True)
+        with_cast = 0
         for name, tpl in templates.items():
-            assert len(tpl.operators) >= 2, f"模板 {name} 角色少于 2 个"
+            # 解说/科普/观点类模板是纯旁白，不设角色（operators: []）；设了角色的至少 2 个
+            if tpl.operators:
+                with_cast += 1
+                assert len(tpl.operators) >= 2, f"模板 {name} 角色少于 2 个"
+        assert with_cast >= 2
 
 
 # ── 管线参数传递（不调 API，只验证函数签名）──

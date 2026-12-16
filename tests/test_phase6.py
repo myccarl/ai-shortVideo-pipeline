@@ -47,7 +47,12 @@ class TestSchedulerPhase6:
     def test_cron_jobs_configured(self):
         from core.scheduler import WorkerSettings
 
-        assert getattr(WorkerSettings, "cron_jobs", None), "Phase 6 应配置每日自动任务"
+        # 每日自动产出（task_daily_batch 的 cron）目前按决定暂停，见 core/scheduler.py；
+        # 恢复时把这里改回"至少配置一个"。暂停期间仍可通过飞书"触发定时"手动执行。
+        cron_jobs = getattr(WorkerSettings, "cron_jobs", None)
+        assert isinstance(cron_jobs, list)
+        fn_names = {f.__name__ for f in WorkerSettings.functions}
+        assert "task_daily_batch" in fn_names
 
     def test_runtime_helpers_exist(self):
         from core.scheduler import runtime_get, runtime_set

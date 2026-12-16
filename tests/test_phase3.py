@@ -27,7 +27,8 @@ def test_plan_creation():
     plan = Plan(id="ABC123", mode="creative", theme="猫咪上班")
     assert plan.id == "ABC123"
     assert plan.mode == "creative"
-    assert plan.status == "scripted"
+    # SQLAlchemy 的 default 在 INSERT 时才生效，检查列定义而不是未入库对象的属性
+    assert Plan.__table__.c.status.default.arg == "scripted"
 
 
 def test_trending_topic_creation():
@@ -76,9 +77,11 @@ def test_scheduler_import():
         get_redis, close_redis, session_set, session_get,
         enqueue_job, WorkerSettings,
     )
-    assert WorkerSettings.max_jobs == 3
-    assert WorkerSettings.job_timeout == 600
-    assert len(WorkerSettings.functions) == 3
+    # 可灵并发受限，worker 一次只跑一个任务；单任务含可灵轮询 + FFmpeg + 飞书上传，给 30 分钟
+    assert WorkerSettings.max_jobs == 1
+    assert WorkerSettings.job_timeout == 1800
+    names = {f.__name__ for f in WorkerSettings.functions}
+    assert {"task_generate_video", "task_fetch_trending", "task_daily_batch", "task_regenerate_clip"} <= names
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -97,9 +100,10 @@ def test_fetcher_import():
 
 def test_analyzer_import():
     from layers.L1_trending.analyzer import (
-        analyze_and_recommend, format_recommendations_for_feishu,
+        analyze_and_recommend, format_recommendations,
     )
     assert callable(analyze_and_recommend)
+    assert callable(format_recommendations)
 
 
 def test_recommender_import():
@@ -155,7 +159,7 @@ def test_webhook_help_includes_phase3():
     from api.webhooks import HELP_TEXT
     assert "热搜" in HELP_TEXT
     assert "热门" in HELP_TEXT
-    assert "发布" in HELP_TEXT
+    # 自动发布已暂缓（见下方 Distribution 段），帮助文本里不再有"发布"指令
 
 
 # ══════════════════════════════════════════════════════════════════════════════
