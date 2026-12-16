@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
-import { extractApiError } from "@/api/webApi";
-import { createEcomJob, fetchEcomOptions, filesToPayload } from "@/api/ecomApi";
-import type { EcomOptions } from "@/types/ecom";
+import { RouterLink, useRoute, useRouter } from "vue-router";
+import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
+import { createEcomJob, fetchEcomOptions, filesToPayload, listBrandKits, listProducts } from "@/api/ecomApi";
+import type { BrandKit, EcomOptions, EcomProduct } from "@/types/ecom";
 
 const ACCEPT = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 10 * 1024 * 1024;
 
 const router = useRouter();
+const route = useRoute();
 const options = ref<EcomOptions | null>(null);
+const products = ref<EcomProduct[]>([]);
+const productId = ref("");
+const brandKits = ref<BrandKit[]>([]);
+const brandKitId = ref("");
 const error = ref("");
 const submitting = ref(false);
 
@@ -30,9 +35,28 @@ const providers = computed(() => options.value?.video_providers ?? []);
 const selectedProvider = computed(() =>
   providers.value.find((p) => p.name === (form.provider || options.value?.default_video_provider)),
 );
+const product = computed(() => products.value.find((p) => p.id === productId.value) ?? null);
 const canSubmit = computed(
-  () => form.title.trim().length > 0 && files.value.length > 0 && !submitting.value && form.budget > 0,
+  () =>
+    form.title.trim().length > 0 &&
+    (files.value.length > 0 || !!product.value) &&
+    !submitting.value &&
+    form.budget > 0,
 );
+
+function useProduct(id: string): void {
+  productId.value = id;
+  const p = products.value.find((x) => x.id === id);
+  if (!p) return;
+  for (const f of files.value) URL.revokeObjectURL(f.url);
+  files.value = [];
+  form.title = p.title;
+  form.details = p.details;
+  form.price = p.price;
+  form.price_note = p.price_note;
+  form.cta = p.cta || form.cta;
+  form.category = p.category;
+}
 
 onMounted(async () => {
   try {
@@ -40,6 +64,20 @@ onMounted(async () => {
     form.budget = options.value.default_budget_cny;
   } catch (err) {
     error.value = extractApiError(err, "加载选项失败");
+  }
+  // 商品库和品牌包是可选的：加载失败不影响直接上传图片做视频
+  try {
+    products.value = await listProducts();
+    const wanted = String(route.query.product || "");
+    if (wanted && products.value.some((p) => p.id === wanted)) useProduct(wanted);
+  } catch {
+    products.value = [];
+  }
+  try {
+    brandKits.value = (await listBrandKits()).brand_kits;
+    brandKitId.value = brandKits.value.find((k) => k.is_default)?.id ?? "";
+  } catch {
+    brandKits.value = [];
   }
 });
 
@@ -91,7 +129,9 @@ async function submit(): Promise<void> {
       category: form.category,
       provider: form.provider || null,
       budget_cny: Number(form.budget),
-      images: await filesToPayload(files.value.map((f) => f.file)),
+      images: product.value ? [] : await filesToPayload(files.value.map((f) => f.file)),
+      product_id: product.value?.id ?? null,
+      brand_kit_id: brandKitId.value || null,
     });
     await router.push({ name: "ecom-job", params: { id: job.job_id } });
   } catch (err) {
@@ -122,6 +162,19 @@ async function submit(): Promise<void> {
     </div>
 
     <form class="bg-white border border-neutral-200 rounded-2xl p-6 space-y-5" @submit.prevent="submit">
+      <label v-if="products.length" class="block space-y-1.5">
+        <span class="text-sm font-medium text-neutral-800">从商品库选</span>
+        <select
+          :value="productId"
+          data-testid="ecom-product"
+          class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm bg-white"
+          @change="useProduct(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">不用，上传新商品图</option>
+          <option v-for="p in products" :key="p.id" :value="p.id">{{ p.title }}{{ p.price ? `（${p.price}）` : "" }}</option>
+        </select>
+      </label>
+
       <label class="block space-y-1.5">
         <span class="text-sm font-medium text-neutral-800">商品标题 <span class="text-rose-500">*</span></span>
         <input
@@ -144,7 +197,15 @@ async function submit(): Promise<void> {
         />
       </label>
 
-      <div class="space-y-1.5">
+      <div v-if="product" class="space-y-1.5" data-testid="ecom-product-images">
+        <span class="text-sm font-medium text-neutral-800">商品图（来自商品库，{{ product.image_count }} 张）</span>
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-3">
+          <div v-for="u in product.image_urls" :key="u" class="aspect-square rounded-lg overflow-hidden border border-neutral-200">
+            <img :src="buildAuthorizedAssetUrl(u)" alt="" class="w-full h-full object-cover" />
+          </div>
+        </div>
+      </div>
+      <div v-else class="space-y-1.5">
         <span class="text-sm font-medium text-neutral-800">
           商品图 <span class="text-rose-500">*</span>
           <span class="font-normal text-neutral-500">（{{ files.length }}/{{ maxImages }}，jpg / png / webp，单张 ≤ 10MB）</span>
@@ -222,6 +283,16 @@ async function submit(): Promise<void> {
             class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
           />
           <span class="text-xs text-neutral-500">超出后剩余镜头改用本地运镜，不会超支</span>
+        </label>
+        <label class="block space-y-1.5 col-span-2">
+          <span class="text-sm font-medium text-neutral-800">品牌包</span>
+          <select v-model="brandKitId" data-testid="ecom-brand" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm bg-white">
+            <option value="">不加品牌包</option>
+            <option v-for="k in brandKits" :key="k.id" :value="k.id">{{ k.name }}{{ k.is_default ? "（默认）" : "" }}</option>
+          </select>
+          <span class="text-xs text-neutral-500">
+            成片后自动加 logo 和片尾（本机处理，不额外花钱）。<RouterLink to="/ecom/brand" class="text-[#0b57d0] hover:underline">管理品牌包</RouterLink>
+          </span>
         </label>
       </div>
 

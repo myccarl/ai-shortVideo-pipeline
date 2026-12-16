@@ -56,7 +56,7 @@ POST /webhook/feishu   /api/v1/web/*                │                         
 |---|---|---|
 | 飞书机器人 | `POST /webhook/feishu` → `api/webhooks.py`、`api/feishu_ops.py` | 文本指令、角色切换、数据录入；直接发 `.xlsx` / `.csv` 导入发布数据 |
 | 网页工作台 | `/api/v1/web/*` → `api/web_api.py` | 项目、分镜编辑、逐段生成与审核、SSE 进度、角色资产、发布数据导入 |
-| 网页带货视频 | `/api/v1/web/ecom/*` → `api/ecom_api.py` | 上传商品图建任务、进度、播放下载、续跑 |
+| 网页带货视频 | `/api/v1/web/ecom/*` → `api/ecom_api.py` | 上传商品图建任务、进度、播放下载、续跑；商品库、品牌包 |
 | 分镜画布 | Java 网关 → `api/storyboard_api.py`、`api/clip_api.py` | 画布编辑、单段重生成（入 ARQ 队列） |
 | 命令行 | `scripts/` | 冒烟跑、后端 A/B、带货视频、发布数据导入 |
 | Starwish 上架 | `integrations/starwish/ecom_job.py` | 按 Starwish 任务约定调用带货管线 |
@@ -130,6 +130,8 @@ assemble    字幕、价格牌、BGM、封面 → final.mp4 + report.json
 
 - 每一步写入 `output/ecommerce/<job_id>/manifest.json`，同一任务再跑会从断点续，已生成的付费镜头不重复扣费。
 - 网页入口由 `services/ecom/web_jobs.py` 管理：校验、后台运行（与七层管线共用生成信号量）、按 manifest 推算进度、服务重启后标记「已中断」可续跑。
+- 商家素材（`services/ecom/library.py`）：商品库存在 `output/products/<id>/`，品牌包存在 `output/brand_kits/<id>/`，都是文件、软删除。任务可以直接引用商品库的图。
+- 品牌包套用（`services/ecom/branding.py`）：成片完成后在本机用 ffmpeg 叠 logo、接片尾，写到 `final_branded.mp4` / `cover_branded.jpg`，管线产出的 `final.mp4` 不动；换品牌包或去掉品牌都不重新生成、不花钱。
 - 原 `pipeline/product_video` 保留不动。
 
 ### 3.3 发布数据回流
@@ -220,7 +222,7 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 | `creator_memories` | 从发布数据提炼的运营规律（审核通过后注入 prompt） |
 | `skills` / `creative_skills` / `skill_versions` / `skill_runs` | Skill 模板与运行记录 |
 
-带货视频任务不入库，状态存在 `output/ecommerce/<job_id>/`（`web_job.json`、`manifest.json`、`report.json`）。
+带货视频任务不入库，状态存在 `output/ecommerce/<job_id>/`（`web_job.json`、`manifest.json`、`report.json`）；商品库和品牌包同样是文件（`output/products/`、`output/brand_kits/`）。
 
 完整 schema 见 `db/models.py` 与 `db/migrations/versions/`。
 

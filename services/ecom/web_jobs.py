@@ -71,6 +71,8 @@ class EcomJobSpec:
     provider: str | None = None
     budget_cny: float = 15.0
     image_names: list[str] = field(default_factory=list)
+    product_id: str | None = None    # saved product the photos came from (商品库)
+    brand_kit_id: str | None = None  # brand kit applied to the finished video (品牌包)
 
 
 # ── paths & files ────────────────────────────────────────────────────────────
@@ -271,6 +273,8 @@ async def _run(job_id: str) -> None:
             _ensure_fakes()
             report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
         problems = _check_video(report.get("video"))
+        if spec.brand_kit_id:
+            problems += await apply_brand(job_id, spec.brand_kit_id)
         _update_state(job_id, status="done", video_problems=problems, finished_at=_now())
     except ProviderPendingError as exc:
         _update_state(job_id, status="pending", error=f"视频任务已提交，结果还没取回：{exc}", resumable=True)
@@ -294,6 +298,44 @@ def _check_video(video: str | None) -> list[str]:
     except Exception as exc:  # noqa: BLE001 - ffprobe missing etc.: report, don't fail the job
         return [f"无法检查成片：{exc}"]
     return problems
+
+
+async def apply_brand(job_id: str, kit_id: str | None) -> list[str]:
+    """Brand the finished video (free: local ffmpeg). Returns problems; never fails the job.
+
+    ``kit_id=None`` removes the branding again (the original video is always kept).
+    """
+    from services.ecom import branding, library
+
+    base = job_dir(job_id)
+    report = _read_json(base / "report.json")
+    video = resolve_job_file(job_id, report.get("video"))
+    if video is None:
+        return ["没有成片，无法套用品牌包"]
+    if kit_id is None:
+        _update_state(job_id, branded=None)
+        return []
+    try:
+        kit = library.kit_for_render(kit_id)
+        out_video = base / "final_branded.mp4"
+        await asyncio.to_thread(branding.brand_video, str(video), kit, out_video)
+        out_cover = ""
+        cover = resolve_job_file(job_id, report.get("cover"))
+        if cover is not None:
+            out_cover = await asyncio.to_thread(branding.brand_cover, str(cover), kit, base / "cover_branded.jpg")
+    except Exception as exc:  # noqa: BLE001 - the unbranded video is still delivered
+        log.warning("[电商网页] job=%s 套用品牌包失败：%s", job_id, exc)
+        return [f"品牌包套用失败，已交付不带品牌的原片：{str(exc)[:200]}"]
+    _update_state(job_id, branded={
+        "kit_id": kit_id, "kit_name": kit.get("name", ""),
+        "video": str(out_video), "cover": out_cover, "applied_at": _now(),
+    })
+    return _check_video(str(out_video))
+
+
+def job_profile(job_id: str) -> dict:
+    """What the pipeline understood about the product (name, selling points, ...)."""
+    return _read_json(job_dir(job_id) / "manifest.json").get("profile") or {}
 
 
 def start_job(job_id: str) -> None:
@@ -349,13 +391,15 @@ def _progress(manifest: dict) -> dict:
     return {"stages": stages, "percent": round(100 * finished / len(stages)), "current": current}
 
 
-def _urls(job_id: str, report: dict, image_count: int) -> dict:
+def _urls(job_id: str, report: dict, image_count: int, branded: dict | None) -> dict:
     base = f"/api/v1/web/ecom/jobs/{job_id}"
     video = resolve_job_file(job_id, report.get("video"))
     cover = resolve_job_file(job_id, report.get("cover"))
+    has_branded = bool(branded and resolve_job_file(job_id, branded.get("video")))
     return {
         "video_url": f"{base}/video" if video else "",
         "download_url": f"{base}/video?download=1" if video else "",
+        "original_video_url": f"{base}/video?original=1" if has_branded else "",
         "cover_url": f"{base}/cover" if cover else "",
         "image_urls": [f"{base}/images/{i}" for i in range(image_count)],
     }
@@ -388,6 +432,7 @@ def get_job(job_id: str) -> dict | None:
         "provider": None,
     }
     image_paths = state.get("image_paths") or inp.get("image_paths") or []
+    branded = state.get("branded") if isinstance(state.get("branded"), dict) else None
     cost = report.get("cost") or manifest.get("cost") or {}
     created = state.get("created_at") or datetime.fromtimestamp(base.stat().st_mtime, timezone.utc).isoformat(
         timespec="seconds"
@@ -412,7 +457,11 @@ def get_job(job_id: str) -> dict | None:
         "asset_warnings": report.get("asset_warnings", (manifest.get("profile") or {}).get("asset_warnings", [])),
         "video_problems": state.get("video_problems", []),
         "shots": report.get("shots", []),
-        **_urls(job_id, report, len(image_paths)),
+        "branded": (
+            {"kit_id": branded.get("kit_id"), "kit_name": branded.get("kit_name", ""),
+             "applied_at": branded.get("applied_at")} if branded else None
+        ),
+        **_urls(job_id, report, len(image_paths), branded),
     }
 
 
@@ -446,6 +495,13 @@ def job_image_path(job_id: str, index: int) -> Path | None:
     return resolve_job_file(job_id, paths[index])
 
 
-def report_file(job_id: str, kind: str) -> Path | None:
+def report_file(job_id: str, kind: str, *, original: bool = False) -> Path | None:
+    """The finished video / cover; the branded copy when there is one, unless ``original``."""
+    if not original:
+        branded = _read_json(job_dir(job_id) / "web_job.json").get("branded")
+        if isinstance(branded, dict):
+            path = resolve_job_file(job_id, branded.get(kind))
+            if path is not None:
+                return path
     report = _read_json(job_dir(job_id) / "report.json")
     return resolve_job_file(job_id, report.get(kind))

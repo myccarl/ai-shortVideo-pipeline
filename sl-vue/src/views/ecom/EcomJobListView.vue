@@ -5,6 +5,7 @@ import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { listEcomJobs } from "@/api/ecomApi";
 import { ecomStatusClass, isEcomJobActive, type EcomJobSummary } from "@/types/ecom";
 import { formatTime } from "@/utils/time";
+import EcomTabs from "@/components/ecom/EcomTabs.vue";
 
 const router = useRouter();
 const jobs = ref<EcomJobSummary[]>([]);
@@ -39,6 +40,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="max-w-7xl mx-auto space-y-6">
+    <EcomTabs active="/ecom" />
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1 class="text-2xl font-bold text-neutral-900">带货视频</h1>
