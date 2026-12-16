@@ -1,0 +1,151 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const push = vi.fn();
+vi.mock("vue-router", () => ({ useRouter: () => ({ push }) }));
+
+vi.mock("@/api/ecomApi", () => ({
+  fetchEcomOptions: vi.fn(),
+  createEcomJob: vi.fn(),
+  fetchEcomJob: vi.fn(),
+  resumeEcomJob: vi.fn(),
+  listEcomJobs: vi.fn(),
+  filesToPayload: vi.fn(async (files: File[]) => files.map((f) => ({ filename: f.name, data_base64: "data:x" }))),
+}));
+vi.mock("@/api/webApi", () => ({
+  buildAuthorizedAssetUrl: vi.fn((u: string) => u),
+  extractApiError: vi.fn((err: unknown, fallback = "error") => (err instanceof Error ? err.message : fallback)),
+}));
+
+import * as ecomApi from "@/api/ecomApi";
+import EcomNewJobView from "@/views/ecom/EcomNewJobView.vue";
+import EcomJobView from "@/views/ecom/EcomJobView.vue";
+import { ecomStatusClass, isEcomJobActive, type EcomJobDetail } from "@/types/ecom";
+
+const OPTIONS = {
+  video_providers: [
+    { name: "kling", label: "可灵 2.5", available: true, price_verified: true, cost_cny_per_sec: 0.3 },
+    { name: "fliq", label: "Seedance 2.5（Fliq）", available: false, price_verified: false, cost_cny_per_sec: 0.5 },
+  ],
+  default_video_provider: "kling",
+  categories: [{ value: "", label: "自动判断" }],
+  default_budget_cny: 15,
+  max_budget_cny: 50,
+  max_images: 6,
+  fake_mode: true,
+};
+
+function detail(over: Partial<EcomJobDetail> = {}): EcomJobDetail {
+  return {
+    job_id: "web-1",
+    source: "web",
+    status: "done",
+    status_label: "已完成",
+    resumable: false,
+    title: "冲锋裤",
+    created_at: "2026-12-15T10:00:00+00:00",
+    updated_at: "2026-12-15T10:05:00+00:00",
+    cover_url: "/c",
+    duration_sec: 20,
+    cost: { total: 3.2, budget: 15, items: [{ kind: "video", amount: 2.4, note: "镜头 1" }] },
+    error: "",
+    spec: {},
+    progress: { stages: [{ key: "understand", label: "理解商品", done: true, detail: "" }], percent: 100, current: "" },
+    playbook: "apparel",
+    compliance_flags: [],
+    claims_removed: [],
+    asset_warnings: ["第 1 张图抹掉 2 处贴纸"],
+    video_problems: [],
+    shots: [{ index: 1, role: "hook", type: "motion", narration: "秋冬必备" }],
+    video_url: "/v",
+    download_url: "/v?download=1",
+    image_urls: ["/i/0"],
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  vi.mocked(ecomApi.fetchEcomOptions).mockResolvedValue(OPTIONS);
+  globalThis.URL.createObjectURL = vi.fn(() => "blob:x");
+  globalThis.URL.revokeObjectURL = vi.fn();
+});
+afterEach(() => vi.clearAllMocks());
+
+describe("ecom status helpers", () => {
+  it("marks queued and running as active", () => {
+    expect(isEcomJobActive("queued")).toBe(true);
+    expect(isEcomJobActive("done")).toBe(false);
+    expect(ecomStatusClass("nope")).toContain("neutral");
+  });
+});
+
+describe("EcomNewJobView", () => {
+  it("needs a title and an image, then submits and opens the job", async () => {
+    vi.mocked(ecomApi.createEcomJob).mockResolvedValue(detail({ status: "queued" }));
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    expect(wrapper.text()).toContain("假管线模式");
+    const submit = wrapper.get('[data-testid="ecom-submit"]');
+    expect(submit.attributes("disabled")).toBeDefined();
+
+    await wrapper.get('[data-testid="ecom-title"]').setValue("冲锋裤");
+    const input = wrapper.get('[data-testid="ecom-images"]');
+    const file = new File([new Uint8Array([1, 2, 3])], "pants.png", { type: "image/png" });
+    Object.defineProperty(input.element, "files", { value: [file], configurable: true });
+    await input.trigger("change");
+    expect(submit.attributes("disabled")).toBeUndefined();
+
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    const payload = vi.mocked(ecomApi.createEcomJob).mock.calls[0][0];
+    expect(payload.title).toBe("冲锋裤");
+    expect(payload.budget_cny).toBe(15);
+    expect(payload.provider).toBeNull();
+    expect(payload.images).toEqual([{ filename: "pants.png", data_base64: "data:x" }]);
+    expect(push).toHaveBeenCalledWith({ name: "ecom-job", params: { id: "web-1" } });
+  });
+
+  it("rejects unsupported files without adding them", async () => {
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    const input = wrapper.get('[data-testid="ecom-images"]');
+    const gif = new File([new Uint8Array([1])], "a.gif", { type: "image/gif" });
+    Object.defineProperty(input.element, "files", { value: [gif], configurable: true });
+    await input.trigger("change");
+    expect(wrapper.get('[data-testid="ecom-error"]').text()).toContain("jpg / png / webp");
+  });
+
+  it("shows unconfigured providers as disabled", async () => {
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    const fliq = wrapper.findAll("option").find((o) => o.text().includes("Fliq"));
+    expect(fliq?.attributes("disabled")).toBeDefined();
+    expect(fliq?.text()).toContain("未配置密钥");
+  });
+});
+
+describe("EcomJobView", () => {
+  it("plays the finished video and lists warnings and cost", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail());
+    const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="ecom-video"]').attributes("src")).toBe("/v");
+    expect(wrapper.text()).toContain("抹掉 2 处贴纸");
+    expect(wrapper.text()).toContain("¥3.20");
+    expect(wrapper.find('[data-testid="ecom-resume"]').exists()).toBe(false);
+  });
+
+  it("offers resume for a failed job", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(
+      detail({ status: "failed", status_label: "失败", resumable: true, error: "TTS 超时", video_url: "" }),
+    );
+    vi.mocked(ecomApi.resumeEcomJob).mockResolvedValue(detail({ status: "done" }));
+    const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("TTS 超时");
+    await wrapper.get('[data-testid="ecom-resume"]').trigger("click");
+    await flushPromises();
+    expect(ecomApi.resumeEcomJob).toHaveBeenCalledWith("web-1");
+    expect(wrapper.get('[data-testid="ecom-status"]').text()).toBe("已完成");
+  });
+});

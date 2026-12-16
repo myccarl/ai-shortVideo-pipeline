@@ -18,6 +18,7 @@ from api.webhooks import router as webhook_router
 from api.storyboard_api import router as storyboard_router
 from api.clip_api import router as clip_router
 from api.web_api import router as web_router
+from api.ecom_api import router as ecom_router
 from services.generation.fakes import install_fake_pipeline, is_fake_pipeline_enabled
 from services.generation.web_notifier import mark_interrupted_projects
 
@@ -110,6 +111,7 @@ app.include_router(webhook_router)
 app.include_router(storyboard_router)
 app.include_router(clip_router)
 app.include_router(web_router)
+app.include_router(ecom_router)
 
 
 @app.get("/health")
