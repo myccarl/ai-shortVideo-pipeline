@@ -1,137 +1,204 @@
 # Architecture
 
-> 本文档描述 `myAiVideos` 的整体架构、运行时拓扑、数据流，以及核心治理机制。模块级细节见 `docs/` 下的各 `module_*.md`。
+> 本文档描述 `myAiVideos` 的整体架构、运行时拓扑、数据流和核心治理机制。上手与配置见 [README](README.zh-CN.md)，部署运维见 [`docs/operations-manual.md`](docs/operations-manual.md)。
 
 ## 1. 概述
 
-`myAiVideos` 是一个自动化短视频生产管线。一条用户指令进入后，系统按七层流水线依次完成：
+`myAiVideos` 是一个自动化短视频生产管线，包含两条生产线：
+
+- **七层主管线**：选题 → 写稿 → 分镜 → 逐段生成与审核 → 后期 → 交付 → 数据回流，产出知识科普、热搜解说等短视频。
+- **电商带货管线**（`pipeline/ecommerce_video`）：商品图 + 卖点 → 9:16 带货成片。独立于七层管线，但复用其视频后端和配音能力。
+
+七层主管线：
 
 | 层 | 职责 | 主要技术 |
 |---|---|---|
-| L1 选题 | 抓取与排序热搜话题 | HTTP 抓取、可做性评估 |
-| L2 创意 | 脚本生成、Prompt 编排、一致性锚定 | DeepSeek LLM、Skill 模板 |
-| L3 视觉 | 文生图、图生视频、CLIP 一致性门控 | Kling、Chinese-CLIP |
-| L4 音频 | TTS、混音、时长规划 | 火山 / MiniMax TTS、Whisper |
-| L5 后期 | 音画同步检测与救援、字幕、封面 | FFmpeg |
-| L6 分发 | 成片回传 | 飞书 / Webhook |
-| L7 优化 | 质量评分、数据回流 | LLM 评估 |
+| L1 选题 | 抓取与排序热搜话题，参考历史爆款 | HTTP 抓取、可做性评估 |
+| L2 创意 | 脚本、分镜、Prompt 编排、一致性锚定、爆款结构库 | DeepSeek LLM、Skill 模板 |
+| L3 视觉 | 文生图、图生视频、CLIP 一致性门控、文字伪影检测 | 可插拔后端（可灵 / Atlas Cloud / OpenRouter 等）、Chinese-CLIP、GLM-4V |
+| L4 音频 | TTS、时长规划、BGM / 音效、混音 | 火山 / MiniMax TTS、FFmpeg |
+| L5 后期 | 音画同步检测与救援、字幕、封面、多比例输出 | FFmpeg |
+| L6 分发 | 成片回传 | 飞书 / 网页工作台 |
+| L7 优化 | 质量评分、批评引擎 | LLM 评估 |
 
-每层独立部署、可单独替换；层间通过明确定义的输入输出契约（Pydantic schema）通信。
+每层是 `layers/` 下独立的 Python 包，可单独替换；层间通过 Pydantic schema 约定输入输出。各层运行在同一个编排进程里，由 `services/generation` 串起来。
 
 ## 2. 运行时拓扑
 
 ```
-                        +-----------+
-                        |  Client   |
-                        +-----+-----+
-                              |
-                       HTTP / SSE / WebSocket
-                              |
-                      +-------v--------+
-                      |  Java Gateway  |
-                      |  (Spring Boot) |
-                      +-------+--------+
-                              |
-        +---------------------+----------------------+
-        |                                            |
-        v                                            v
-+----------------+                          +------------------+
-| FastAPI         |  enqueue jobs           | External AI APIs |
-| orchestrator    +------------------+      | (DeepSeek/Kling/ |
-| (uvicorn)       |                  |      |  GLM/TTS)        |
-+--------+--------+                  |      +------------------+
-         |                           |
-         | async / sync calls        v
-         |                  +-----------------+
-         |                  | ARQ Worker      |
-         |                  | (async jobs)    |
-         |                  +-+---------------+
-         |                    |
-   +-----v------+      +------v-----+    +---------+
-   | PostgreSQL |      |    Redis   |    |  MinIO  |
-   | (asyncpg)  |      |  (queue +  |    |(assets) |
-   +------------+      |   cache)   |    +---------+
-                       +------------+
+ 飞书机器人          网页工作台 (sl-vue)       分镜画布 (sl-vue)      命令行 scripts/ · Starwish
+     │                     │                        │                         │
+POST /webhook/feishu   /api/v1/web/*                │                         │
+     │              (Vite 代理直连 8000)     +-------v--------+                 │
+     │                     │                |  Java Gateway  |                 │
+     │                     │                | JWT·限流·熔断   |                 │
+     │                     │                +-------+--------+                 │
+     │                     │     /api/v1/storyboards · clips · frames · jobs    │
+     v                     v                        v                         v
+  +-------------------------------------------------------+        直接调用管线模块
+  |        FastAPI orchestrator  (main_v2:app, 8000)       |
+  |  进程内后台任务 —— 全局生成信号量，同一时间只跑一个生成      |
+  +------+------------------+-----------------------+-----+
+         | enqueue          |                       |
+         v                  v                       v
+  +-------------+    +-------------+     +---------------------------+
+  | ARQ Worker  |    | PostgreSQL  |     | 外部 AI 接口                |
+  +------+------+    |  (asyncpg)  |     | LLM / 视频 / 图片 / TTS      |
+         |           +-------------+     | 结果下载统一走 safe_download  |
+  +------v------+                        +---------------------------+
+  |    Redis    |    本地产物目录 output/（成片、片段、封面、带货任务）
+  +-------------+
 ```
 
-### 容器组成
+### 入口
+
+| 入口 | 路径 | 说明 |
+|---|---|---|
+| 飞书机器人 | `POST /webhook/feishu` → `api/webhooks.py`、`api/feishu_ops.py` | 文本指令、角色切换、数据录入；直接发 `.xlsx` / `.csv` 导入发布数据 |
+| 网页工作台 | `/api/v1/web/*` → `api/web_api.py` | 项目、分镜编辑、逐段生成与审核、SSE 进度、角色资产、发布数据导入 |
+| 网页带货视频 | `/api/v1/web/ecom/*` → `api/ecom_api.py` | 上传商品图建任务、进度、播放下载、续跑 |
+| 分镜画布 | Java 网关 → `api/storyboard_api.py`、`api/clip_api.py` | 画布编辑、单段重生成（入 ARQ 队列） |
+| 命令行 | `scripts/` | 冒烟跑、后端 A/B、带货视频、发布数据导入 |
+| Starwish 上架 | `integrations/starwish/ecom_job.py` | 按 Starwish 任务约定调用带货管线 |
+
+### 容器组成（`docker-compose.yaml`）
 
 | 容器 | 用途 |
 |---|---|
 | `postgres` | 业务主库 |
-| `redis` | ARQ 任务队列 + 会话缓存 |
-| `orchestrator` | FastAPI 主服务，监听 8000 |
-| `worker` | ARQ worker，处理长耗时任务 |
-| `minio` | 对象存储（封面、片段） |
+| `redis` | ARQ 任务队列 + 缓存 |
+| `orchestrator` | FastAPI 主服务（`main_v2:app`），监听 8000 |
+| `worker` | ARQ worker（`core.scheduler.WorkerSettings`），处理排队任务 |
 | `gateway` | Java 网关，监听 8080 |
+| `minio` / `minio-init` | 对象存储，compose 中预留；当前 Python 代码未直接使用，产物落在本地 `output/` |
 
 ## 3. 主流程数据流
 
+### 3.1 七层主管线（飞书 / 网页工作台）
+
 ```
-1.  外部触发（飞书 / HTTP）
+1.  触发：飞书指令，或网页「新建项目」
         │
-2.  api/webhooks.py / api/storyboard_api.py 解析意图
+2.  L1_trending：选题，或直接用用户给的话题
         │
-3.  L1_trending: 选题或直接接受用户输入
+3.  L2_creative：生成多套脚本方案 → 用户选方案
         │
-4.  L2_creative.chains: 生成脚本方案 + Prompt Director 编排
+4.  L2_creative.storyboard_engine / prompt_director：分镜 + 主体视觉锚点（网页可逐镜编辑）
         │
-5.  人工或自动确认方案
+5.  L3_visual.text_to_image：首帧 + CLIP 一致性评分 + GLM-4V 文字伪影检测
         │
-6.  L2_creative.prompt_director.anchors: 抽取主体视觉锚点
+6.  L3_visual.providers.registry：按配置选视频后端生成片段，失败按 VIDEO_PROVIDER_FALLBACK 换后端
         │
-7.  L3_visual.text_to_image: 文生图 + CLIP 一致性评分
+7.  逐段审核：通过 / 重生成（飞书指令或网页按钮）
         │
-8.  L3_visual.image_to_video: 图生视频
+8.  L4_audio：TTS 配音、时长规划、BGM / 音效、混音
         │
-9.  L4_audio.voiceover: TTS 配音 + visual_planner 时长规划
+9.  L5_postprod.av_sync：音画漂移检测 → av_sync_rescue 自动救援（变速 / pad / 旁白重写）
         │
-10. L5_postprod.av_sync: 音画漂移检测
-        │ (drift > 1.2s)
-11. L5_postprod.av_sync_rescue: 自动救援（变速 / pad / 旁白重写）
+10. L5_postprod：字幕、封面、拼接压缩
         │
-12. L5_postprod.mixer: 字幕、封面、混音、压缩
+11. L7_optimization.quality_gate：质量评分
         │
-13. L7_optimization.quality_gate: 质量评分
+12. L6 交付：飞书回传 / 网页播放下载与 1–10 打分
         │
-14. L6_distribution: 成片回传客户端
-        │
-15. 数据回流到 video_records / video_metrics 供后续推荐
+13. 数据回流：发布后导入平台数据 → video_metrics（见 3.3）
 ```
+
+编排代码在 `services/generation/`：`orchestrator.py`（主流程）、`gate.py`（全局生成信号量，忙时返回提示）、`notifier.py` / `web_notifier.py`（飞书与网页两种进度推送）、`persistence.py`、`cost.py`。
+
+### 3.2 电商带货管线
+
+```
+商品图 + 标题 / 卖点 / 价格
+   │
+understand  商品理解：GLM-4V 看图 + DeepSeek 归纳，判定品类玩法（服装 / 硬货）
+   │
+assets      素材体检与清理：抹掉角标、贴纸、水印
+   │
+script      带货脚本 + 分镜（按品类 playbook）
+   │
+claims      卖点校验：删掉商品信息里没有依据的说法，给出合规提示
+   │
+voiceover   逐镜配音
+   │
+frames      逐镜首帧（服装可生成上身场景）
+   │
+clips       逐镜视频：共用 L3 视频后端注册表，商品一致性校验不达标则重试，超预算改本地运镜
+   │
+assemble    字幕、价格牌、BGM、封面 → final.mp4 + report.json
+```
+
+- 每一步写入 `output/ecommerce/<job_id>/manifest.json`，同一任务再跑会从断点续，已生成的付费镜头不重复扣费。
+- 网页入口由 `services/ecom/web_jobs.py` 管理：校验、后台运行（与七层管线共用生成信号量）、按 manifest 推算进度、服务重启后标记「已中断」可续跑。
+- 原 `pipeline/product_video` 保留不动。
+
+### 3.3 发布数据回流
+
+```
+创作者后台导出的作品数据（抖音 / 视频号，.xlsx / .csv）
+   │  飞书发文件 / POST /api/v1/web/metrics/import / scripts/import_metrics.py
+   v
+services/feedback/export_parser   识别表头，解析「1.2万」「35%」等格式
+   │
+services/feedback/matcher         按视频 ID → 已知链接 → 标题模糊匹配到我们生成的视频
+   │
+services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral 自动标爆款
+   │
+读取方统一用 queries.latest_metric_ids()（每个视频每个平台只取最新快照）：
+   L1 recommender（选题排序）· L2 structure_library（爆款结构库）· core/dreaming_scheduler（记忆提炼）
+```
+
+详见 [`docs/metrics-import.md`](docs/metrics-import.md)。
 
 ## 4. 核心治理机制
 
-### 4.1 中台护城河（Java Gateway）
+### 4.1 中台（Java Gateway）
 
-- **JWT 鉴权**：所有外部请求经网关 `TokenService` 验证
+- **JWT 鉴权**：画布类请求经网关 `JwtAuthFilter` / `JwtService` 验证
 - **LLM Router**：DeepSeek → Qwen → GLM 三模型 failover，区分业务错误（4xx）和上游故障（5xx / timeout）
 - **熔断**：Resilience4j 三态（CLOSED / OPEN / HALF_OPEN）保护下游
 - **限流**：网关层抵御突发流量
 - **计量**：AOP 切面统计 token / 成本，按租户聚合到 `billing_daily`
 - **TraceId 注入**：MDC 注入并透传至下游 Python 服务
 
-### 4.2 AI 质量门控（编排层）
+网页工作台不经网关，由 FastAPI 自己鉴权：设置 `WEB_ACCESS_TOKEN` 后校验令牌，未设置时只放行本机回环地址。
+
+### 4.2 AI 质量门控
 
 | 阶段 | 机制 | 文件 |
 |---|---|---|
 | 脚本生成 | LLM 输出 JSON schema 校验、失败自动重稿 | `layers/L2_creative/chains.py` |
 | 多段一致性 | Prompt 锚定：抽取首段视觉锚点强制注入后续段 | `layers/L2_creative/prompt_director/anchors.py` |
 | 关键帧一致性 | Chinese-CLIP 评分 + 阈值告警 | `layers/L3_visual/clip_consistency.py` |
-| 视频文字伪影 | GLM-4V 抽样检测画面中是否含可读字幕 | `layers/L3_visual/image_to_video.py` |
+| 画面文字伪影 | GLM-4V 检查首帧里的乱码字母，送视频前拦截 | `layers/L3_visual/text_artifact_guard.py` |
+| 视频后端参数 | 后端不支持的参数直接报错，不悄悄改写 | `layers/L3_visual/providers/` |
 | 音画同步 | 漂移三档分类（pass / soft_fix / hard_fail） | `layers/L5_postprod/av_sync.py` |
 | 音画自动救援 | 4 档策略链（atempo / pad / 旁白重写 / hard_fail） | `layers/L5_postprod/av_sync_rescue.py` |
+| 带货卖点 | 删除无依据卖点、合规提示 | `pipeline/ecommerce_video/claims.py`、`compliance.py` |
+| 带货成片 | 检查视频轨、音频轨和时长 | `integrations/starwish/ecom_job.py` |
 
-### 4.3 可观测
+### 4.3 可插拔视觉后端
 
-- **trace_id 透传**：HTTP Header `X-Trace-Id` → Java MDC → Python `contextvars`
+- **视频**：`layers/L3_visual/providers/registry.py` 维护后端注册表（能力、时长范围、单价、是否已配置密钥）。`VISUAL_VIDEO_PROVIDER` 选默认后端，`VIDEO_PROVIDER_FALLBACK` 定义失败后的替补顺序；每段按后端单价记成本。
+- **图片**：`layers/L3_visual/providers/image_backends.py` 自动发现各后端模块，`VISUAL_IMAGE_PROVIDER` 选择。
+- 当前接入：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、WanYou（视频）；可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、WanYou（图片）。
+
+### 4.4 安全下载
+
+所有第三方后端的结果都经 `layers/L3_visual/providers/safe_download.py` 下载：只允许 https、只允许公网地址、每次重定向重新检查、API Key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头。
+
+### 4.5 可观测
+
+- **trace_id 透传**：HTTP Header `X-Trace-Id` → Java MDC → Python `contextvars`（`core/trace_context.py`）
 - **结构化日志**：`core/logging_setup.py` 统一 INFO 级别 + 滚动归档（`/app/data/logs/*.log`，10×50MB）
-- **Langfuse 上报**：`@observe` 装饰器自动埋点 LLM 调用，输入/输出/耗时/成本可视化
+- **Langfuse 上报**：`@observe` 装饰器自动埋点 LLM 调用，输入 / 输出 / 耗时 / 成本可视化
 
-### 4.4 异步任务
+### 4.6 任务执行
 
-- ARQ + Redis 队列承载所有长耗时调用（视频生成 5-10 min）
-- HTTP 请求立即返回任务 ID，前端通过 SSE 订阅进度
-- `core/scheduler.py` 定义任务函数与定时任务（cron）
+- **进程内后台任务**：飞书与网页触发的生成在 FastAPI 进程内运行。`services/generation/gate.py` 的全局信号量保证同一时间只跑一个生成（含带货视频），忙时直接提示。
+- **ARQ + Redis**：批量生成、单段重生成、热搜抓取等排队任务由 worker 执行（`max_jobs=1`，单任务超时 30 分钟），定义在 `core/scheduler.py`。
+- **进度推送**：网页项目用 SSE（`/api/v1/web/projects/{id}/events`），带货视频由前端轮询任务详情，飞书用消息推送。
+- **零成本假管线**：`WEB_FAKE_PIPELINE=1` 时 LLM / 视频 / TTS 换成本地模拟，用 FFmpeg 合成可播放成片，用于本机演示和自动化测试，严禁在生产开启。
 
 ## 5. 数据持久化
 
@@ -140,15 +207,19 @@
 | 表 | 用途 |
 |---|---|
 | `plans` | 脚本方案、评估结果 |
-| `storyboards` | 分镜板与锚点 |
-| `clips` | 段级数据（image_prompt / kling_prompt / 状态 / 评分） |
-| `frame_assets` | 关键帧 / 尾帧资产引用 |
-| `generation_sessions` | 端到端会话与逐段审核事件 |
+| `storyboards` / `clips` / `frame_assets` | 分镜、段级数据（prompt / 状态 / 评分）、关键帧资产 |
+| `generation_sessions` / `clip_review_events` | 端到端会话与逐段审核事件 |
+| `web_projects` / `web_project_events` / `web_assets` | 网页工作台项目、事件流、成片与片段资产 |
+| `character_assets` | 网页上传的角色参考图 |
+| `canvas_projects` / `canvas_nodes` / `canvas_edges` | 分镜画布 |
 | `jobs` | ARQ 异步任务记录 |
-| `llm_calls` | 每次 LLM 调用的请求 / 响应 / failover 链路 |
-| `billing_daily` | 按租户 / 日聚合 token / 成本 |
+| `llm_calls` / `billing_daily` | LLM 调用链路、按租户 / 日聚合的 token 与成本 |
 | `trending_topics` | 热搜话题缓存 |
-| `video_records` / `video_metrics` | 成片归档与数据回流 |
+| `video_records` / `video_metrics` | 成片归档；发布数据快照（含平台、来源、平台标题、发布时间） |
+| `creator_memories` | 从发布数据提炼的运营规律（审核通过后注入 prompt） |
+| `skills` / `creative_skills` / `skill_versions` / `skill_runs` | Skill 模板与运行记录 |
+
+带货视频任务不入库，状态存在 `output/ecommerce/<job_id>/`（`web_job.json`、`manifest.json`、`report.json`）。
 
 完整 schema 见 `db/models.py` 与 `db/migrations/versions/`。
 
@@ -156,11 +227,13 @@
 
 | 类别 | 位置 |
 |---|---|
+| 应用配置 | `config/settings.py`（Pydantic Settings，从 `.env` 加载；完整列表见 `.env.example`） |
 | 风格模板 | `config/style_templates/*.yaml` |
-| 角色 IP | `config/characters.yaml` + `config/character_refs/*.png` |
+| 镜头模板 | `config/shot_templates/*.yaml` |
+| 角色 IP | `config/characters.yaml` + `config/character_refs/*.png`；网页上传的参考图存 `character_assets` |
 | 场景预设 | `config/environments.yaml` |
 | Skill | `config/skills/*.yaml` |
-| 应用配置 | `config/settings.py`（Pydantic Settings，从 `.env` 加载） |
+| 视觉后端 | `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` / `VIDEO_PROVIDER_FALLBACK` 及各后端密钥 |
 
 ## 7. 部署原则
 
@@ -168,14 +241,19 @@
 - **数据库变更必须迁移**：`alembic upgrade head`，全新库可 `stamp head`
 - **配置变更可热生效**：`.env` 修改后只需重建容器
 - **不要使用 `docker compose restart`** 部署新代码 —— 它不重 build
+- **CI**：`.github/workflows/tests.yml` 在每个 PR 和推送到 main 时跑后端测试（Python 3.11 / 3.12）与前端 `type-check`、`npm test`
 
 ## 8. 扩展点
 
 | 想做 | 入口 |
 |---|---|
+| 接入新的视频 / 图片后端 | `layers/L3_visual/providers/`，步骤见 [`docs/adding-a-visual-backend.md`](docs/adding-a-visual-backend.md) |
 | 接入新的 LLM 模型 | `integrations/llm_client.py` 或 Java 网关 `LlmRouter` |
 | 接入新的 TTS | `layers/L4_audio/voiceover.py` 增加 provider |
 | 增加新的视频风格 | `config/style_templates/` 新增 yaml |
 | 增加新的 Skill | `config/skills/` 新增 yaml + `layers/L2_creative/creative_skills.py` 注册 |
 | 自定义 Prompt 编排 | `layers/L2_creative/prompt_director/` |
 | 自定义质量门控 | `layers/L3_visual/clip_consistency.py` 或 `layers/L5_postprod/av_sync_rescue.py` |
+| 增加带货品类玩法 | `pipeline/ecommerce_video/playbooks.py` |
+| 支持新平台的发布数据表 | `services/feedback/export_parser.py` 的 `COLUMN_ALIASES` |
+| 新的网页页面 | `sl-vue/src/views/` + `sl-vue/src/router/index.ts`；接口加在 `api/`，并在 `main_v2.py` 注册 |
