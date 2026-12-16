@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -9,6 +10,12 @@ from api.storyboard_api import _STORYBOARD_STORE, register_storyboard, router
 from layers.L2_creative.schemas import Storyboard
 from layers.L2_creative.storyboard_engine import ThumbnailBatchResult, ThumbnailResult
 from layers.L3_visual.providers.base import ImageResult
+
+
+@pytest.fixture(autouse=True)
+def _every_storyboard_visible(monkeypatch):
+    """These tests mock the DB session; workspace ownership is covered in test_workspaces.py."""
+    monkeypatch.setattr("api.storyboard_api.storyboard_visible", AsyncMock(return_value=True))
 
 
 def _storyboard() -> Storyboard:

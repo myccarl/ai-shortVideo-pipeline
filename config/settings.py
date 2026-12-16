@@ -159,6 +159,8 @@ class Settings(BaseSettings):
     # ── 飞书 Feishu ──
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
+    # 飞书开放平台「事件订阅」里的 Verification Token；设置后不带正确 token 的回调一律拒绝
+    feishu_verification_token: str = ""
 
     # ── 火山引擎·豆包 TTS ──
     volcengine_tts_appid: str = ""

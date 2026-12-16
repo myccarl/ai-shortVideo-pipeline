@@ -50,17 +50,30 @@ public class WebClientConfig {
   @Value("${gateway.upstream.retry-initial-backoff-ms:100}")
   private long retryInitialBackoffMs;
 
+  /** Python 的 WEB_ACCESS_TOKEN：Python 的 /api/v1/* 接口需要登录，网关以它作为服务账号调用。 */
+  @Value("${gateway.upstream.python-access-token:${WEB_ACCESS_TOKEN:}}")
+  private String pythonAccessToken;
+
   @Bean(name = "pythonWebClient")
   public WebClient pythonWebClient() {
     HttpClient httpClient = HttpClient.create()
       .responseTimeout(Duration.ofSeconds(timeoutSeconds))
       .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, connectTimeoutMs);
 
-    log.info("[python-webclient] base={} timeout={}s connect={}ms retries={}",
-      pythonBaseUrl, timeoutSeconds, connectTimeoutMs, retryMaxAttempts);
+    boolean hasToken = pythonAccessToken != null && !pythonAccessToken.isBlank();
+    log.info("[python-webclient] base={} timeout={}s connect={}ms retries={} accessToken={}",
+      pythonBaseUrl, timeoutSeconds, connectTimeoutMs, retryMaxAttempts, hasToken ? "set" : "MISSING");
+    if (!hasToken) {
+      log.warn("[python-webclient] WEB_ACCESS_TOKEN 未设置：Python 接口需要登录，网关转发的请求会被 401 拒绝");
+    }
 
     return WebClient.builder()
       .baseUrl(pythonBaseUrl)
+      .defaultHeaders(headers -> {
+        if (hasToken) {
+          headers.setBearerAuth(pythonAccessToken.trim());
+        }
+      })
       .clientConnector(new ReactorClientHttpConnector(httpClient))
       .filter(traceIdPropagator())
       .filter(retryOn5xx())

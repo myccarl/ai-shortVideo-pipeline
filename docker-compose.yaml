@@ -122,6 +122,8 @@ services:
       # 服务器 .env 必须显式设置 GATEWAY_AUTH_JWT_SECRET=<强随机 >=32 字节>
       GATEWAY_AUTH_JWT_SECRET: "${GATEWAY_AUTH_JWT_SECRET:?GATEWAY_AUTH_JWT_SECRET must be set in .env (no fallback to dev secret; generate via `openssl rand -base64 32`)}"
       GATEWAY_UPSTREAM_PYTHON_BASE_URL: "http://orchestrator:8000"
+      # Python 的 /api/v1/* 需要登录：网关用同一个 WEB_ACCESS_TOKEN 调用（.env 里设置）
+      WEB_ACCESS_TOKEN: "${WEB_ACCESS_TOKEN:-}"
       GATEWAY_STORAGE_MINIO_ENDPOINT: "${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}"
       GATEWAY_STORAGE_MINIO_PUBLIC_ENDPOINT: "${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}"
       GATEWAY_STORAGE_MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:-minioadmin}"
