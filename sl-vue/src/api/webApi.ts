@@ -38,7 +38,7 @@ export function setWebToken(token: string): void {
   }
 }
 
-function authHeaders(): Record<string, string> {
+export function authHeaders(): Record<string, string> {
   const token = getWebToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }

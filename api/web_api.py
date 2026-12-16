@@ -1084,37 +1084,21 @@ async def stream_project_events(
     )
 
 
-@router.get("/assets/{asset_id:path}", dependencies=[Depends(require_web_auth_with_query)])
-async def get_asset(
-    asset_id: str,
+def stream_file_response(
+    file_path: Path,
     request: Request,
-    download: bool = Query(default=False),
+    *,
+    media_type: str | None = None,
+    download_name: str | None = None,
 ) -> StreamingResponse:
-    # Reject any traversal / path-separator attempt in asset_id immediately
-    if not asset_id or "/" in asset_id or "\\" in asset_id or ".." in asset_id:
-        raise HTTPException(status_code=400, detail="非法资产标识")
-
-    async with db_connection.get_session_factory()() as db_sess:
-        asset = await db_sess.get(WebAsset, asset_id)
-        if asset is None:
-            raise HTTPException(status_code=404, detail="资产不存在")
-
-    try:
-        file_path: Path = resolve_safe_asset_path(asset.rel_path)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="禁止访问输出目录以外的文件")
-
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="资产文件不存在")
-
+    """Serve a local file with HTTP Range support (video seeking in the browser)."""
     file_size = file_path.stat().st_size
     headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, max-age=3600",
     }
-    if download:
-        safe_name = asset.title or file_path.name
-        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(safe_name)}"
+    if download_name:
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(download_name)}"
 
     range_header = request.headers.get("range")
     start = 0
@@ -1162,8 +1146,39 @@ async def get_asset(
     return StreamingResponse(
         _file_iterator(file_path, start, content_length),
         status_code=status_code,
-        media_type=asset.mime_type or "application/octet-stream",
+        media_type=media_type or "application/octet-stream",
         headers=headers,
+    )
+
+
+@router.get("/assets/{asset_id:path}", dependencies=[Depends(require_web_auth_with_query)])
+async def get_asset(
+    asset_id: str,
+    request: Request,
+    download: bool = Query(default=False),
+) -> StreamingResponse:
+    # Reject any traversal / path-separator attempt in asset_id immediately
+    if not asset_id or "/" in asset_id or "\\" in asset_id or ".." in asset_id:
+        raise HTTPException(status_code=400, detail="非法资产标识")
+
+    async with db_connection.get_session_factory()() as db_sess:
+        asset = await db_sess.get(WebAsset, asset_id)
+        if asset is None:
+            raise HTTPException(status_code=404, detail="资产不存在")
+
+    try:
+        file_path: Path = resolve_safe_asset_path(asset.rel_path)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="禁止访问输出目录以外的文件")
+
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="资产文件不存在")
+
+    return stream_file_response(
+        file_path,
+        request,
+        media_type=asset.mime_type,
+        download_name=(asset.title or file_path.name) if download else None,
     )
 
 

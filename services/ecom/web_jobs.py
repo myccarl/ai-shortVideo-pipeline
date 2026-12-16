@@ -1,0 +1,451 @@
+"""E-commerce product videos from the web workbench.
+
+The pipeline itself (``pipeline/ecommerce_video``) is unchanged: it already keeps every
+step in ``output/ecommerce/<job_id>/manifest.json`` and resumes without paying twice.
+This module only adds what a browser needs around it:
+
+* ``web_job.json`` next to the manifest: the request, status and error, so a job can be
+  listed, shown and resumed after a page reload or a server restart;
+* a background task per job that waits for the shared generation slot (one paid
+  generation at a time, same as the rest of the workbench);
+* progress derived from the manifest, and the final video checked before it is called done.
+
+Jobs made with ``scripts/make_ecom_video.py`` show up too (read-only, from their report).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from config.settings import get_settings
+
+log = logging.getLogger(__name__)
+
+MAX_IMAGES = 6
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+HARD_BUDGET_CAP_CNY = 50.0
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+CATEGORIES = ("", "apparel", "hard_goods")
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+
+# Statuses: queued -> running -> done | failed | pending (video task submitted, not back yet)
+# "interrupted" is derived: queued/running on disk but no live task in this process.
+RESUMABLE = {"failed", "pending", "interrupted"}
+ACTIVE = {"queued", "running"}
+
+STAGES: tuple[tuple[str, str], ...] = (
+    ("understand", "理解商品"),
+    ("assets", "清理素材"),
+    ("script", "写带货脚本"),
+    ("claims", "卖点校验"),
+    ("voiceover", "逐镜配音"),
+    ("frames", "生成首帧"),
+    ("clips", "生成镜头视频"),
+    ("assemble", "后期合成"),
+)
+
+_TASKS: dict[str, asyncio.Task] = {}
+_FAKES_INSTALLED = False
+
+
+class EcomJobError(ValueError):
+    """Bad request: nothing was started and nothing was charged."""
+
+
+@dataclass
+class EcomJobSpec:
+    title: str
+    details: str
+    price: str = ""
+    price_note: str = ""
+    cta: str = "点击下方小黄车"
+    category: str = ""
+    provider: str | None = None
+    budget_cny: float = 15.0
+    image_names: list[str] = field(default_factory=list)
+
+
+# ── paths & files ────────────────────────────────────────────────────────────
+
+
+def jobs_root() -> Path:
+    return Path(get_settings().output_dir) / "ecommerce"
+
+
+def job_dir(job_id: str) -> Path:
+    if not JOB_ID_RE.match(job_id or ""):
+        raise EcomJobError("非法作业 ID")
+    root = jobs_root().resolve()
+    path = (root / job_id).resolve()
+    if path.parent != root:
+        raise EcomJobError("非法作业 ID")
+    return path
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _update_state(job_id: str, **fields: Any) -> dict:
+    path = job_dir(job_id) / "web_job.json"
+    state = _read_json(path)
+    state.update(fields, updated_at=_now())
+    _write_json(path, state)
+    return state
+
+
+def resolve_job_file(job_id: str, raw_path: str | None) -> Path | None:
+    """A file the pipeline recorded, only if it really lies inside the job directory."""
+    if not raw_path:
+        return None
+    base = job_dir(job_id)
+    raw = Path(raw_path)
+    # The pipeline records paths under settings.output_dir, which may be relative to the cwd.
+    options = [raw] if raw.is_absolute() else [raw, base / raw]
+    for option in options:
+        path = option.resolve()
+        if base in path.parents and path.is_file():
+            return path
+    return None
+
+
+# ── validation ───────────────────────────────────────────────────────────────
+
+
+def _looks_like_image(head: bytes) -> bool:
+    from layers.L3_visual.providers.safe_download import looks_like_image
+
+    return looks_like_image(head)
+
+
+def _clean(text: Any, max_len: int) -> str:
+    return str(text or "").strip()[:max_len]
+
+
+def validate_request(
+    *,
+    title: str,
+    details: str,
+    images: list[tuple[str, bytes]],
+    price: str = "",
+    price_note: str = "",
+    cta: str = "",
+    category: str = "",
+    provider: str | None = None,
+    budget_cny: float | None = None,
+) -> EcomJobSpec:
+    title = _clean(title, 80)
+    if not title:
+        raise EcomJobError("请填写商品标题")
+    details = _clean(details, 2000) or title
+    if not images:
+        raise EcomJobError("至少上传一张商品图")
+    if len(images) > MAX_IMAGES:
+        raise EcomJobError(f"最多 {MAX_IMAGES} 张商品图")
+    for name, data in images:
+        ext = Path(name).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            raise EcomJobError(f"{name}：只支持 jpg / png / webp")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise EcomJobError(f"{name}：图片超过 10MB")
+        if not _looks_like_image(data[:16]):
+            raise EcomJobError(f"{name}：不是有效的图片文件")
+    if category not in CATEGORIES:
+        raise EcomJobError("品类只能是服装（apparel）、硬货（hard_goods）或自动判断")
+    if provider:
+        from layers.L3_visual.providers import registry
+
+        try:
+            provider = registry.get_capabilities(provider).name
+        except KeyError as exc:
+            raise EcomJobError(f"未知的视频模型：{provider}") from exc
+        if not registry.is_available(provider):
+            raise EcomJobError(f"视频模型 {provider} 未配置密钥，不可用")
+    cfg = get_settings()
+    budget = float(budget_cny if budget_cny is not None else cfg.product_budget_cny)
+    if budget <= 0:
+        raise EcomJobError("预算必须大于 0")
+    if budget > HARD_BUDGET_CAP_CNY:
+        raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
+    return EcomJobSpec(
+        title=title,
+        details=details,
+        price=_clean(price, 20),
+        price_note=_clean(price_note, 20),
+        cta=_clean(cta, 20) or "点击下方小黄车",
+        category=category,
+        provider=provider or None,
+        budget_cny=round(budget, 2),
+        image_names=[_clean(Path(n).name, 120) for n, _ in images],
+    )
+
+
+# ── create / run / resume ────────────────────────────────────────────────────
+
+
+def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]]) -> str:
+    job_id = "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    base = job_dir(job_id)
+    upload = base / "upload"
+    upload.mkdir(parents=True, exist_ok=False)
+    paths = []
+    for i, (name, data) in enumerate(images):
+        target = upload / f"img{i}{Path(name).suffix.lower()}"
+        target.write_bytes(data)
+        paths.append(str(target))
+    _write_json(
+        base / "web_job.json",
+        {
+            "job_id": job_id,
+            "source": "web",
+            "status": "queued",
+            "spec": asdict(spec),
+            "image_paths": paths,
+            "error": "",
+            "resumable": False,
+            "created_at": _now(),
+            "updated_at": _now(),
+        },
+    )
+    return job_id
+
+
+def _ensure_fakes() -> None:
+    """WEB_FAKE_PIPELINE=1 runs the e-commerce pipeline on local fakes too (no paid calls)."""
+    global _FAKES_INSTALLED
+    from services.generation.fakes import is_fake_pipeline_enabled
+
+    if is_fake_pipeline_enabled() and not _FAKES_INSTALLED:
+        from pipeline.ecommerce_video import fakes
+
+        fakes.install()
+        _FAKES_INSTALLED = True
+
+
+def is_running(job_id: str) -> bool:
+    task = _TASKS.get(job_id)
+    return task is not None and not task.done()
+
+
+async def _run(job_id: str) -> None:
+    from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
+    from pipeline.ecommerce_video.models import ProductInput
+    from pipeline.ecommerce_video.runner import run_ecom_video
+    from services.generation.gate import get_generation_semaphore
+
+    state = _read_json(job_dir(job_id) / "web_job.json")
+    spec = EcomJobSpec(**state["spec"])
+    product = ProductInput(
+        title=spec.title,
+        details=spec.details,
+        image_paths=state["image_paths"],
+        price=spec.price,
+        price_note=spec.price_note,
+        cta_text=spec.cta,
+        category_hint=spec.category,
+    )
+    try:
+        async with get_generation_semaphore():
+            _update_state(job_id, status="running", error="", resumable=False)
+            _ensure_fakes()
+            report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
+        problems = _check_video(report.get("video"))
+        _update_state(job_id, status="done", video_problems=problems, finished_at=_now())
+    except ProviderPendingError as exc:
+        _update_state(job_id, status="pending", error=f"视频任务已提交，结果还没取回：{exc}", resumable=True)
+    except ProviderSpecError as exc:
+        _update_state(job_id, status="failed", error=f"视频模型不支持这些参数：{exc}", resumable=True)
+    except asyncio.CancelledError:
+        _update_state(job_id, status="failed", error="作业被中止", resumable=True)
+        raise
+    except Exception as exc:  # noqa: BLE001 - surface any failure to the page
+        log.error("[电商网页] job=%s 失败：%s", job_id, exc, exc_info=True)
+        _update_state(job_id, status="failed", error=str(exc)[:500], resumable=True)
+
+
+def _check_video(video: str | None) -> list[str]:
+    from integrations.starwish.ecom_job import verify_playable_mp4
+
+    if not video:
+        return ["没有生成成片文件"]
+    try:
+        _spec, problems = verify_playable_mp4(video)
+    except Exception as exc:  # noqa: BLE001 - ffprobe missing etc.: report, don't fail the job
+        return [f"无法检查成片：{exc}"]
+    return problems
+
+
+def start_job(job_id: str) -> None:
+    if is_running(job_id):
+        return
+    _TASKS[job_id] = asyncio.create_task(_run(job_id), name=f"ecom:{job_id}")
+
+
+def resume_job(job_id: str) -> dict:
+    detail = get_job(job_id)
+    if detail is None:
+        raise EcomJobError("作业不存在")
+    if detail["source"] != "web":
+        raise EcomJobError("命令行创建的作业请用命令行续跑")
+    if detail["status"] not in RESUMABLE:
+        raise EcomJobError(f"当前状态（{detail['status_label']}）不能续跑")
+    _update_state(job_id, status="queued", error="", resumable=False)
+    start_job(job_id)
+    return get_job(job_id)  # type: ignore[return-value]
+
+
+# ── read ─────────────────────────────────────────────────────────────────────
+
+STATUS_LABELS = {
+    "queued": "排队中",
+    "running": "生成中",
+    "done": "已完成",
+    "failed": "失败",
+    "pending": "等待模型结果",
+    "interrupted": "已中断",
+}
+
+
+def _progress(manifest: dict) -> dict:
+    steps = set(manifest.get("steps") or [])
+    shots = (manifest.get("script") or {}).get("shots") or []
+    total = len(shots)
+    frames = sum(1 for s in shots if s.get("frame_path"))
+    clips = sum(1 for s in shots if s.get("clip_path"))
+    stages = []
+    for key, label in STAGES:
+        if key == "frames":
+            done = bool(total) and frames >= total
+            detail = f"{frames}/{total}" if total else ""
+        elif key == "clips":
+            done = bool(total) and clips >= total
+            detail = f"{clips}/{total}" if total else ""
+        else:
+            done, detail = key in steps, ""
+        stages.append({"key": key, "label": label, "done": done, "detail": detail})
+    finished = sum(1 for s in stages if s["done"])
+    current = next((s["label"] for s in stages if not s["done"]), "")
+    return {"stages": stages, "percent": round(100 * finished / len(stages)), "current": current}
+
+
+def _urls(job_id: str, report: dict, image_count: int) -> dict:
+    base = f"/api/v1/web/ecom/jobs/{job_id}"
+    video = resolve_job_file(job_id, report.get("video"))
+    cover = resolve_job_file(job_id, report.get("cover"))
+    return {
+        "video_url": f"{base}/video" if video else "",
+        "download_url": f"{base}/video?download=1" if video else "",
+        "cover_url": f"{base}/cover" if cover else "",
+        "image_urls": [f"{base}/images/{i}" for i in range(image_count)],
+    }
+
+
+def get_job(job_id: str) -> dict | None:
+    try:
+        base = job_dir(job_id)
+    except EcomJobError:
+        return None
+    if not base.is_dir():
+        return None
+    state = _read_json(base / "web_job.json")
+    manifest = _read_json(base / "manifest.json")
+    report = _read_json(base / "report.json")
+    if not state and not manifest:
+        return None
+
+    source = state.get("source") or "cli"
+    status = state.get("status") or ("done" if report else "interrupted")
+    if status in ACTIVE and not is_running(job_id):
+        status = "interrupted"
+    inp = manifest.get("input") or {}
+    spec = state.get("spec") or {
+        "title": inp.get("title", ""),
+        "details": inp.get("details", ""),
+        "price": inp.get("price", ""),
+        "price_note": inp.get("price_note", ""),
+        "budget_cny": (manifest.get("cost") or {}).get("budget"),
+        "provider": None,
+    }
+    image_paths = state.get("image_paths") or inp.get("image_paths") or []
+    cost = report.get("cost") or manifest.get("cost") or {}
+    created = state.get("created_at") or datetime.fromtimestamp(base.stat().st_mtime, timezone.utc).isoformat(
+        timespec="seconds"
+    )
+    return {
+        "job_id": job_id,
+        "source": source,
+        "status": status,
+        "status_label": STATUS_LABELS.get(status, status),
+        "resumable": source == "web" and status in RESUMABLE,
+        "error": state.get("error", ""),
+        "title": spec.get("title", ""),
+        "spec": spec,
+        "created_at": created,
+        "updated_at": state.get("updated_at", created),
+        "progress": _progress(manifest),
+        "cost": cost,
+        "duration_sec": report.get("duration_sec"),
+        "playbook": report.get("playbook") or (manifest.get("profile") or {}).get("playbook", ""),
+        "compliance_flags": report.get("compliance_flags", []),
+        "claims_removed": report.get("claims_removed", manifest.get("claims_removed", [])),
+        "asset_warnings": report.get("asset_warnings", (manifest.get("profile") or {}).get("asset_warnings", [])),
+        "video_problems": state.get("video_problems", []),
+        "shots": report.get("shots", []),
+        **_urls(job_id, report, len(image_paths)),
+    }
+
+
+def list_jobs(limit: int = 50) -> list[dict]:
+    root = jobs_root()
+    if not root.is_dir():
+        return []
+    dirs = [d for d in root.iterdir() if d.is_dir() and JOB_ID_RE.match(d.name)]
+    dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+    out = []
+    for d in dirs:
+        detail = get_job(d.name)
+        if detail is None:
+            continue
+        out.append({k: detail[k] for k in (
+            "job_id", "source", "status", "status_label", "resumable", "title", "created_at",
+            "updated_at", "cover_url", "duration_sec", "cost",
+        )} | {"percent": detail["progress"]["percent"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def job_image_path(job_id: str, index: int) -> Path | None:
+    detail_state = _read_json(job_dir(job_id) / "web_job.json")
+    paths = detail_state.get("image_paths") or (_read_json(job_dir(job_id) / "manifest.json").get("input") or {}).get(
+        "image_paths"
+    ) or []
+    if not 0 <= index < len(paths):
+        return None
+    return resolve_job_file(job_id, paths[index])
+
+
+def report_file(job_id: str, kind: str) -> Path | None:
+    report = _read_json(job_dir(job_id) / "report.json")
+    return resolve_job_file(job_id, report.get(kind))

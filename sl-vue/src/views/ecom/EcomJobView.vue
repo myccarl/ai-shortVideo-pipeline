@@ -1,0 +1,202 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
+import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
+import { fetchEcomJob, resumeEcomJob } from "@/api/ecomApi";
+import { SHOT_ROLE_LABELS, ecomStatusClass, isEcomJobActive, type EcomJobDetail } from "@/types/ecom";
+
+const props = defineProps<{ id: string }>();
+const router = useRouter();
+const job = ref<EcomJobDetail | null>(null);
+const error = ref("");
+const resuming = ref(false);
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+const active = computed(() => (job.value ? isEcomJobActive(job.value.status) : false));
+const costItems = computed(() => job.value?.cost?.items ?? []);
+// Before the pipeline records any cost, show the budget the user asked for.
+const budget = computed(() => Number(job.value?.cost?.budget ?? job.value?.spec?.budget_cny ?? 0));
+const warnings = computed(() => [
+  ...(job.value?.video_problems ?? []).map((w) => `成片检查：${w}`),
+  ...(job.value?.asset_warnings ?? []),
+  ...(job.value?.compliance_flags ?? []).map((w) => `合规提示：${w}`),
+]);
+
+async function load(): Promise<void> {
+  try {
+    job.value = await fetchEcomJob(props.id);
+    error.value = "";
+  } catch (err) {
+    error.value = extractApiError(err, "加载失败");
+  }
+  schedule();
+}
+
+function schedule(): void {
+  if (timer) clearTimeout(timer);
+  if (active.value) timer = setTimeout(() => void load(), 3000);
+}
+
+async function resume(): Promise<void> {
+  resuming.value = true;
+  try {
+    job.value = await resumeEcomJob(props.id);
+    schedule();
+  } catch (err) {
+    error.value = extractApiError(err, "续跑失败");
+  } finally {
+    resuming.value = false;
+  }
+}
+
+onMounted(load);
+watch(() => props.id, load);
+onBeforeUnmount(() => {
+  if (timer) clearTimeout(timer);
+});
+</script>
+
+<template>
+  <div class="max-w-6xl mx-auto space-y-6">
+    <div>
+      <button type="button" class="text-sm text-neutral-500 hover:text-neutral-800" @click="router.push({ name: 'ecom' })">
+        ← 带货视频
+      </button>
+      <div class="flex flex-wrap items-center gap-3 mt-2">
+        <h1 class="text-2xl font-bold text-neutral-900">{{ job?.title || id }}</h1>
+        <span
+          v-if="job"
+          data-testid="ecom-status"
+          class="px-2 py-0.5 rounded border text-xs font-medium"
+          :class="ecomStatusClass(job.status)"
+        >
+          {{ job.status_label }}
+        </span>
+        <span v-if="job?.source === 'cli'" class="text-xs text-neutral-500">命令行创建（只读）</span>
+      </div>
+    </div>
+
+    <div v-if="error" class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">{{ error }}</div>
+
+    <template v-if="job">
+      <div
+        v-if="job.error"
+        class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 flex flex-wrap items-center justify-between gap-3"
+      >
+        <span>{{ job.error }}</span>
+      </div>
+      <div
+        v-if="job.resumable"
+        class="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-sm text-orange-800 flex flex-wrap items-center justify-between gap-3"
+      >
+        <span>已完成的步骤和已生成的镜头会保留，续跑不会重复扣费。</span>
+        <button
+          type="button"
+          data-testid="ecom-resume"
+          :disabled="resuming"
+          class="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-sm"
+          @click="resume"
+        >
+          {{ resuming ? "提交中..." : "继续生成" }}
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
+        <div class="space-y-3">
+          <div class="aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 flex items-center justify-center">
+            <video
+              v-if="job.video_url"
+              data-testid="ecom-video"
+              :src="buildAuthorizedAssetUrl(job.video_url)"
+              :poster="job.cover_url ? buildAuthorizedAssetUrl(job.cover_url) : undefined"
+              controls
+              playsinline
+              class="w-full h-full object-contain"
+            />
+            <div v-else class="text-sm text-neutral-400 px-6 text-center">
+              {{ active ? `正在${job.progress.current || "生成"}…` : "还没有成片" }}
+            </div>
+          </div>
+          <a
+            v-if="job.download_url"
+            :href="buildAuthorizedAssetUrl(job.download_url)"
+            class="block text-center px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
+          >
+            下载成片
+          </a>
+        </div>
+
+        <div class="space-y-6">
+          <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-semibold text-neutral-900">进度</h2>
+              <span class="text-sm text-neutral-500">{{ job.progress.percent }}%</span>
+            </div>
+            <div class="h-2 rounded-full bg-neutral-100 overflow-hidden">
+              <div class="h-full bg-[#0b57d0] transition-all" :style="{ width: `${job.progress.percent}%` }" />
+            </div>
+            <ol class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
+              <li
+                v-for="s in job.progress.stages"
+                :key="s.key"
+                class="px-2.5 py-1.5 rounded-lg border"
+                :class="s.done ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-neutral-50 border-neutral-200 text-neutral-500'"
+              >
+                {{ s.done ? "✓" : "·" }} {{ s.label }}<span v-if="s.detail" class="text-xs"> {{ s.detail }}</span>
+              </li>
+            </ol>
+          </section>
+
+          <section v-if="warnings.length" class="bg-amber-50 border border-amber-200 rounded-2xl p-5 space-y-2">
+            <h2 class="font-semibold text-amber-900">需要注意</h2>
+            <ul class="list-disc pl-5 text-sm text-amber-900 space-y-1">
+              <li v-for="w in warnings" :key="w">{{ w }}</li>
+            </ul>
+          </section>
+
+          <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-semibold text-neutral-900">费用</h2>
+              <span class="text-sm text-neutral-700">
+                ¥{{ Number(job.cost?.total ?? 0).toFixed(2) }}
+                <span class="text-neutral-400">/ 预算 ¥{{ budget.toFixed(2) }}</span>
+              </span>
+            </div>
+            <table v-if="costItems.length" class="w-full text-sm">
+              <tbody>
+                <tr v-for="(c, i) in costItems" :key="i" class="border-t border-neutral-100">
+                  <td class="py-1.5 text-neutral-600">{{ c.note || c.kind }}</td>
+                  <td class="py-1.5 text-right text-neutral-800">¥{{ Number(c.amount).toFixed(2) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="text-xs text-neutral-500">按各模型单价估算，以服务商账单为准。</p>
+          </section>
+
+          <section v-if="job.shots.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+            <h2 class="font-semibold text-neutral-900">分镜（{{ job.shots.length }} 镜）</h2>
+            <ol class="space-y-2 text-sm">
+              <li v-for="s in job.shots" :key="s.index" class="flex gap-3">
+                <span class="shrink-0 w-20 text-neutral-500">{{ SHOT_ROLE_LABELS[s.role] || s.role }}</span>
+                <span class="text-neutral-800">{{ s.narration }}</span>
+              </li>
+            </ol>
+          </section>
+
+          <section v-if="job.image_urls.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+            <h2 class="font-semibold text-neutral-900">商品图</h2>
+            <div class="grid grid-cols-4 sm:grid-cols-6 gap-2">
+              <img
+                v-for="u in job.image_urls"
+                :key="u"
+                :src="buildAuthorizedAssetUrl(u)"
+                alt="商品图"
+                class="aspect-square object-cover rounded-lg border border-neutral-200"
+              />
+            </div>
+          </section>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
