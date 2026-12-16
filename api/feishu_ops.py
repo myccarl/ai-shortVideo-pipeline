@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 
+from services.feedback.rules import is_viral
 from services.generation.notifier import Notifier
 from services.generation.state import ConversationStateStore
 
@@ -172,19 +173,58 @@ async def handle_metrics_input(cid: str, notifier: Notifier, payload: str) -> No
         if not video:
             await notifier.send_text(cid, f"视频ID不存在：{video_id}")
             return
-        session.add(VideoMetric(video_id=video_id, **metrics))
+        session.add(VideoMetric(video_id=video_id, source="manual", **metrics))
         views = metrics.get("views", 0)
         completion_rate = metrics.get("completion_rate") or 0
         engagement_rate = metrics.get("engagement_rate") or 0
-        if views >= 10000 and completion_rate >= 0.3 and engagement_rate >= 0.05:
+        viral = is_viral(views, completion_rate, engagement_rate)
+        if viral:
             video.is_viral = True
         await session.commit()
 
-    viral_text = "，已标记为爆款" if views >= 10000 and completion_rate >= 0.3 and engagement_rate >= 0.05 else ""
+    viral_text = "，已标记为爆款" if viral else ""
     await notifier.send_text(
         cid,
         f"数据已录入：{video_id}\n播放量={views} 完播率={completion_rate:.0%} 互动率={engagement_rate:.0%}{viral_text}",
     )
+
+
+METRICS_EXPORT_SUFFIXES = (".xlsx", ".xlsm", ".csv")
+MAX_METRICS_FILE_BYTES = 20 * 1024 * 1024
+
+
+def is_metrics_export(file_name: str) -> bool:
+    return str(file_name or "").lower().endswith(METRICS_EXPORT_SUFFIXES)
+
+
+async def handle_metrics_file(cid: str, notifier: Notifier, msg_id: str, file_key: str, file_name: str) -> None:
+    """A platform data export sent into the chat: download, import, reply with the report."""
+    import os
+    import shutil
+    import tempfile
+
+    from integrations.feishu import download_file
+    from services.feedback.export_parser import ExportFormatError
+    from services.feedback.metrics_import import format_report, import_metrics_export
+
+    tmp_dir = tempfile.mkdtemp(prefix="feishu_metrics_")
+    try:
+        path = os.path.join(tmp_dir, "export" + os.path.splitext(file_name)[1].lower())
+        await download_file(msg_id, file_key, path, resource_type="file")
+        if os.path.getsize(path) > MAX_METRICS_FILE_BYTES:
+            await notifier.send_text(cid, "数据表太大（超过 20MB），请只导出作品数据表")
+            return
+        with open(path, "rb") as f:
+            data = f.read()
+        report = await import_metrics_export(data, file_name)
+        await notifier.send_text(cid, format_report(report))
+    except ExportFormatError as e:
+        await notifier.send_text(cid, f"数据表无法导入：{e}")
+    except Exception as e:  # noqa: BLE001 - report any failure back to the chat
+        log.error("[metrics_import] %s", e, exc_info=True)
+        await notifier.send_text(cid, f"数据导入失败：{str(e)[:200]}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def handle_viral_trigger(cid: str, notifier: Notifier, video_id: str) -> None:

@@ -7,6 +7,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import VideoMetric, VideoRecord
+from services.feedback.queries import latest_metric_ids
 
 log = logging.getLogger(__name__)
 
@@ -29,13 +30,20 @@ async def build_structure_library(session: AsyncSession, limit: int = 20) -> lis
     stmt = (
         select(VideoRecord, VideoMetric)
         .join(VideoMetric, VideoMetric.video_id == VideoRecord.id)
+        .where(VideoMetric.id.in_(latest_metric_ids()))
         .order_by(desc(VideoMetric.views), desc(VideoMetric.engagement_rate), desc(VideoMetric.completion_rate))
-        .limit(limit)
+        .limit(limit * 3)
     )
     result = await session.execute(stmt)
     rows = result.all()
     library: list[dict] = []
+    seen: set[str] = set()
     for video, metric in rows:
+        if video.id in seen:  # same video on several platforms: keep its best row
+            continue
+        seen.add(video.id)
+        if len(library) >= limit:
+            break
         structure = _derive_structure_label(video.narration or "", video.title or video.theme or "")
         library.append(
             {

@@ -85,18 +85,20 @@ def read_generation_memory(max_chars: int = 1800) -> str:
 
 async def _load_metric_summary(session: AsyncSession) -> tuple[int, list[dict]]:
     from db.models import VideoMetric, VideoRecord
+    from services.feedback.queries import latest_metric_ids
 
     total_stmt = select(func.count(VideoRecord.id))
     total = int((await session.execute(total_stmt)).scalar() or 0)
     stmt = (
         select(
             VideoRecord.style_name,
-            func.count(VideoRecord.id).label("videos"),
+            func.count(func.distinct(VideoRecord.id)).label("videos"),
             func.avg(VideoMetric.completion_rate).label("avg_completion"),
             func.avg(VideoMetric.engagement_rate).label("avg_engagement"),
             func.avg(VideoMetric.views).label("avg_views"),
         )
         .join(VideoMetric, VideoMetric.video_id == VideoRecord.id)
+        .where(VideoMetric.id.in_(latest_metric_ids()))
         .group_by(VideoRecord.style_name)
     )
     rows = (await session.execute(stmt)).all()

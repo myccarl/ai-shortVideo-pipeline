@@ -173,12 +173,19 @@ class VideoRecord(Base):
 
 
 class VideoMetric(Base):
-    """Manual post-publish metrics entered from platform dashboards."""
+    """Post-publish metrics snapshot: typed in Feishu ("数据 ...") or imported from a
+    platform export. Each import adds a snapshot; readers use the latest per
+    (video, platform) -- see services.feedback.queries."""
 
     __tablename__ = "video_metrics"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     video_id: Mapped[str] = mapped_column(String(12), ForeignKey("video_records.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(String(16), default="", index=True)  # douyin | shipinhao | ... | "" (manual)
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | import
+    platform_title: Mapped[str] = mapped_column(Text, default="")  # title as published, for re-matching
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    favorites: Mapped[int] = mapped_column(Integer, default=0)
     views: Mapped[int] = mapped_column(Integer, default=0)
     completion_rate: Mapped[Optional[float]] = mapped_column(Float)  # 0-1
     engagement_rate: Mapped[Optional[float]] = mapped_column(Float)  # 0-1
