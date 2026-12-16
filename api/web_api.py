@@ -45,6 +45,7 @@ import services.generation.cost as gen_cost
 from config.settings import get_settings as _get_settings
 from layers.L3_visual.providers import registry as video_registry
 from services.characters import assets as char_assets
+from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
 from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.persistence import GenerationPersistence
@@ -573,12 +574,14 @@ async def get_options() -> dict[str, Any]:
             }
         )
 
+    await char_store.refresh_if_stale(ttl_sec=0)
     characters = [
         {
             "value": c.key,
             "label": c.display_name,
             "description": (c.description or "").strip()[:80],
             "has_ref": bool(c.best_ref_path()),
+            "builtin": c.builtin,
         }
         for c in list_characters()
     ]
@@ -1222,13 +1225,65 @@ class AdoptCandidateRequest(BaseModel):
     view: str = "front"
 
 
-def _character_or_404(key: str):
+class CharacterBody(BaseModel):
+    display_name: str = Field(..., max_length=char_store.MAX_NAME)
+    visual_tags: str = Field(..., max_length=char_store.MAX_TAGS)
+    description: str = Field(default="", max_length=char_store.MAX_TEXT)
+    kind: str = "fictional"
+    profile: dict[str, Any] = Field(default_factory=dict)
+    compatible_styles: list[str] = Field(default_factory=list)
+
+
+class CharacterPatchBody(BaseModel):
+    display_name: str | None = Field(default=None, max_length=char_store.MAX_NAME)
+    visual_tags: str | None = Field(default=None, max_length=char_store.MAX_TAGS)
+    description: str | None = Field(default=None, max_length=char_store.MAX_TEXT)
+    kind: str | None = None
+    profile: dict[str, Any] | None = None
+    compatible_styles: list[str] | None = None
+
+
+class ConsentBody(BaseModel):
+    signer: str = Field(..., max_length=char_store.MAX_NAME)
+    scope: str = Field(..., max_length=char_store.MAX_TEXT)
+    confirmed: bool = False
+    filename: str = Field(..., min_length=1, max_length=200)
+    data_base64: str = Field(..., min_length=10)
+
+
+def _decode_base64(data: str) -> bytes:
+    import base64
+    import binascii
+
+    try:
+        return base64.b64decode(data.split(",", 1)[-1], validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="文件数据不是合法的 base64")
+
+
+async def _character_or_404(key: str, *, writable: bool = False, usable: bool = False) -> dict[str, Any]:
+    """Look up a live character. ``writable``: not an example; ``usable``: a real person has consent."""
+    try:
+        item = await char_store.get_any(key)
+    except Exception as exc:  # noqa: BLE001 - examples still work without the database
+        log.warning("[web_api] character store unavailable: %s", exc)
+        item = None
+        if not char_store.is_custom_key(key):
+            preset = char_mgr_get(key)
+            item = {**char_store.preset_dict(preset), "builtin": True} if preset and preset.builtin else None
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"角色 '{key}' 不存在")
+    if writable and item.get("builtin"):
+        raise HTTPException(status_code=400, detail="示例角色不能修改，请先复制一份再改")
+    if usable and not char_store.usable(item):
+        raise HTTPException(status_code=400, detail="真人角色需要先上传本人授权，才能用来生成")
+    return item
+
+
+def char_mgr_get(key: str):
     from layers.L2_creative.character_manager import get_character
 
-    char = get_character(key)
-    if char is None:
-        raise HTTPException(status_code=404, detail=f"角色 '{key}' 不存在")
-    return char
+    return get_character(key)
 
 
 def _asset_public(a: dict[str, Any]) -> dict[str, Any]:
@@ -1238,58 +1293,148 @@ def _asset_public(a: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _character_public(item: dict[str, Any], assets: list[dict[str, Any]], db_ok: bool) -> dict[str, Any]:
+    consent = item.get("consent")
+    return {
+        "key": item["key"],
+        "display_name": item["display_name"],
+        "description": item.get("description", ""),
+        "visual_tags": item.get("visual_tags", ""),
+        "profile": item.get("profile") or {},
+        "compatible_styles": item.get("compatible_styles") or [],
+        "kind": item.get("kind", "fictional"),
+        "builtin": bool(item.get("builtin")),
+        "source_key": item.get("source_key"),
+        # never the stored file path
+        "consent": (
+            {"signer": consent.get("signer", ""), "scope": consent.get("scope", ""),
+             "filename": consent.get("filename", ""), "confirmed_at": consent.get("confirmed_at", "")}
+            if consent else None
+        ),
+        "usable": char_store.usable(item),
+        "assets": [_asset_public(a) for a in assets],
+        "enabled_count": sum(1 for a in assets if a.get("enabled", True)),
+        "db_available": db_ok,
+    }
+
+
+async def _character_detail(item: dict[str, Any]) -> dict[str, Any]:
+    preset = None if char_store.is_custom_key(item["key"]) else char_mgr_get(item["key"])
+    try:
+        if preset is not None:
+            await char_assets.sync_from_yaml(preset)
+        assets = await char_assets.list_assets(item["key"])
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[web_api] character assets unavailable: %s", exc)
+        assets, db_ok = (char_assets.yaml_assets(preset) if preset else []), False
+    return _character_public(item, assets, db_ok)
+
+
 @router.get("/characters", dependencies=[Depends(require_web_auth)])
 async def list_character_library() -> dict[str, Any]:
-    items = []
-    for c in list_characters():
-        try:
-            await char_assets.sync_from_yaml(c)
-            assets = await char_assets.list_assets(c.key)
-            db_ok = True
-        except Exception as exc:  # noqa: BLE001
-            log.warning("[web_api] character assets unavailable: %s", exc)
-            assets, db_ok = char_assets.yaml_assets(c), False
-        items.append({
-            "key": c.key,
-            "display_name": c.display_name,
-            "description": (c.description or "").strip(),
-            "assets": [_asset_public(a) for a in assets],
-            "enabled_count": sum(1 for a in assets if a.get("enabled", True)),
-            "db_available": db_ok,
-        })
+    """Example characters (read-only) first, then the user's own."""
+    items: list[dict[str, Any]] = [
+        {**char_store.preset_dict(c), "builtin": True} for c in list_characters() if c.builtin
+    ]
+    try:
+        items += await char_store.list_custom()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[web_api] character store unavailable: %s", exc)
     return {
-        "characters": items,
+        "characters": [await _character_detail(i) for i in items],
         "views": [{"value": v, "label": char_assets.VIEW_LABELS[v]} for v in char_assets.VIEWS],
+        "kinds": [{"value": k, "label": char_store.KIND_LABELS[k]} for k in char_store.KINDS],
         "image_cost_cny": float(_get_settings().image_cost_cny),
     }
 
 
+@router.post("/characters", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_character(body: CharacterBody) -> dict[str, Any]:
+    try:
+        item = await char_store.create(body.model_dump())
+    except char_store.CharacterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _character_detail(item)
+
+
+@router.get("/characters/{key}", dependencies=[Depends(require_web_auth)])
+async def get_character_detail(key: str) -> dict[str, Any]:
+    return await _character_detail(await _character_or_404(key))
+
+
+@router.patch("/characters/{key}", dependencies=[Depends(require_web_auth)])
+async def patch_character(key: str, body: CharacterPatchBody) -> dict[str, Any]:
+    await _character_or_404(key, writable=True)
+    try:
+        item = await char_store.update(key, body.model_dump(exclude_none=True))
+    except char_store.CharacterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except char_store.CharacterNotFound:
+        raise HTTPException(status_code=404, detail=f"角色 '{key}' 不存在")
+    return await _character_detail(item)
+
+
+@router.post("/characters/{key}/copy", status_code=201, dependencies=[Depends(require_web_auth)])
+async def copy_character(key: str) -> dict[str, Any]:
+    await _character_or_404(key)
+    try:
+        item = await char_store.copy(key)
+    except char_store.CharacterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _character_detail(item)
+
+
+@router.delete("/characters/{key}", status_code=204, dependencies=[Depends(require_web_auth)])
+async def delete_character(key: str) -> None:
+    """Soft delete: hidden from lists and new projects; existing projects keep working."""
+    await _character_or_404(key, writable=True)
+    try:
+        await char_store.soft_delete(key)
+    except char_store.CharacterNotFound:
+        raise HTTPException(status_code=404, detail=f"角色 '{key}' 不存在")
+
+
+@router.post("/characters/{key}/consent", dependencies=[Depends(require_web_auth)])
+async def upload_character_consent(key: str, body: ConsentBody) -> dict[str, Any]:
+    await _character_or_404(key, writable=True)
+    try:
+        item = await char_store.record_consent(
+            key, signer=body.signer, scope=body.scope, confirmed=body.confirmed,
+            filename=body.filename, data=_decode_base64(body.data_base64),
+        )
+    except char_store.CharacterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _character_detail(item)
+
+
 @router.post("/characters/{key}/assets", status_code=201, dependencies=[Depends(require_web_auth)])
 async def upload_character_asset(key: str, body: CharacterAssetUpload) -> dict[str, Any]:
-    import base64
-    import binascii
-
-    _character_or_404(key)
-    raw = body.data_base64.split(",", 1)[-1]
-    try:
-        data = base64.b64decode(raw, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="图片数据不是合法的 base64")
+    await _character_or_404(key, writable=True)
+    data = _decode_base64(body.data_base64)
     try:
         asset = await char_assets.save_upload(key, body.view, body.filename, data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await char_store.refresh()
     return _asset_public(asset)
 
 
 @router.patch("/character-assets/{asset_id}", dependencies=[Depends(require_web_auth)])
 async def patch_character_asset(asset_id: str, body: CharacterAssetPatch) -> dict[str, Any]:
+    if not asset_id.isalnum():
+        raise HTTPException(status_code=400, detail="非法资产标识")
+    existing = await char_assets.get_asset(asset_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="参考图不存在")
+    await _character_or_404(existing["character_key"], writable=True)
     try:
         asset = await char_assets.update_asset(asset_id, enabled=body.enabled, view=body.view)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if asset is None:
         raise HTTPException(status_code=404, detail="参考图不存在")
+    await char_store.refresh()
     return _asset_public(asset)
 
 
@@ -1331,8 +1476,13 @@ def _candidate_dir(key: str) -> Path:
 
 @router.post("/characters/{key}/turnaround", dependencies=[Depends(require_web_auth)])
 async def generate_turnaround(key: str, body: TurnaroundRequest) -> dict[str, Any]:
-    """Generate candidate reference views. Without ``confirm`` only the cost estimate is returned."""
-    char = _character_or_404(key)
+    """Generate candidate reference views. Without ``confirm`` only the cost estimate is returned.
+
+    With no reference image yet (a character just described in words) this is text-to-image:
+    the first adopted view becomes the reference for the next ones.
+    """
+    await _character_or_404(key, writable=True, usable=True)
+    char = await char_store.profile_for(key)
     views = [v for v in body.views if v in _TURNAROUND_PROMPTS][:7]
     if not views:
         raise HTTPException(status_code=400, detail="请至少选择一个视角")
@@ -1377,13 +1527,13 @@ def _candidate_path(key: str, name: str) -> Path:
 
 @router.get("/characters/{key}/candidates/{name}", dependencies=[Depends(require_web_auth_with_query)])
 async def get_turnaround_candidate(key: str, name: str):
-    _character_or_404(key)
+    await _character_or_404(key)
     return _safe_image_response(_candidate_path(key, name))
 
 
 @router.post("/characters/{key}/candidates/adopt", status_code=201, dependencies=[Depends(require_web_auth)])
 async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> dict[str, Any]:
-    _character_or_404(key)
+    await _character_or_404(key, writable=True)
     path = _candidate_path(key, body.candidate)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="候选图不存在")
@@ -1391,6 +1541,7 @@ async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> d
         asset = await char_assets.register_generated(key, body.view, str(path))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await char_store.refresh()
     return _asset_public(asset)
 
 

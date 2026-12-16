@@ -117,6 +117,8 @@ async def _with_db(fn):
 
 async def sync_from_yaml(character: Any) -> int:
     """Insert characters.yaml ref_images that are not in the table yet. Returns rows added."""
+    if not getattr(character, "builtin", True):
+        return 0  # user-created characters keep their images in the table only
     items = yaml_assets(character)
     if not items:
         return 0

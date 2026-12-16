@@ -24,13 +24,15 @@
       "value": "su_wan",
       "label": "苏晚",
       "description": "深栗色长直发及腰，带层次感碎刘海，杏仁色眼眸，心形脸型。 日常穿搭为白色V领T恤搭驼色针织开衫，简约金色锁骨链, 气质温柔大方又不失利落感。",
-      "has_ref": true
+      "has_ref": true,
+      "builtin": true
     },
     {
       "value": "lin_yue",
       "label": "林悦",
       "description": "深焦糖色中长发微卷，空气刘海，金色细框圆眼镜是标志， 圆脸偏鹅蛋，笑起来有梨涡。",
-      "has_ref": true
+      "has_ref": true,
+      "builtin": true
     }
   ],
   "skills": [

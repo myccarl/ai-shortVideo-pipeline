@@ -213,10 +213,16 @@ async def test_character_library_upload_toggle_and_serve(web_env):
     su = next(c for c in lib["characters"] if c["key"] == "su_wan")
     assert {a["view"] for a in su["assets"]} >= {"front", "side"}
     assert all("path" not in a for a in su["assets"])  # no server paths leak
+    assert su["builtin"] is True
 
-    bad = await client.post("/api/v1/web/characters/su_wan/assets", json={"view": "back", "filename": "x.gif", "data_base64": PNG_1PX})
+    # examples are read-only: copy first, then add pictures to the copy
+    ro = await client.post("/api/v1/web/characters/su_wan/assets", json={"view": "back", "filename": "b.png", "data_base64": PNG_1PX})
+    assert ro.status_code == 400 and "复制" in ro.json()["detail"]
+    key = (await client.post("/api/v1/web/characters/su_wan/copy")).json()["key"]
+
+    bad = await client.post(f"/api/v1/web/characters/{key}/assets", json={"view": "back", "filename": "x.gif", "data_base64": PNG_1PX})
     assert bad.status_code == 400
-    up = await client.post("/api/v1/web/characters/su_wan/assets", json={"view": "back", "filename": "b.png", "data_base64": PNG_1PX})
+    up = await client.post(f"/api/v1/web/characters/{key}/assets", json={"view": "back", "filename": "b.png", "data_base64": PNG_1PX})
     assert up.status_code == 201, up.text
     asset = up.json()
     img = await client.get(asset["url"])
@@ -227,7 +233,7 @@ async def test_character_library_upload_toggle_and_serve(web_env):
     assert (await client.get("/api/v1/web/character-assets/..%2Fetc/file")).status_code in (400, 404)
     assert (await client.get("/api/v1/web/characters/su_wan/candidates/..%2F..%2Fsecret.png")).status_code in (400, 404)
 
-    quote = await client.post("/api/v1/web/characters/su_wan/turnaround", json={"views": ["front", "side"]})
+    quote = await client.post(f"/api/v1/web/characters/{key}/turnaround", json={"views": ["front", "side"]})
     assert quote.status_code == 200 and quote.json()["confirm_required"] is True
     assert quote.json()["estimated_cost_cny"] == round(2 * get_settings().image_cost_cny, 2)
     assert json.dumps(lib, ensure_ascii=False).count(str(web_env["output_dir"])) == 0
@@ -292,16 +298,17 @@ async def test_generate_clip_first_frame_and_video_candidates_pick_best(tmp_path
 @pytest.mark.asyncio
 async def test_turnaround_confirm_and_adopt_on_fake_pipeline(web_env):
     client: httpx.AsyncClient = web_env["client"]
-    gen = await client.post("/api/v1/web/characters/lin_yue/turnaround", json={"views": ["front", "side"], "confirm": True})
+    key = (await client.post("/api/v1/web/characters/lin_yue/copy")).json()["key"]
+    gen = await client.post(f"/api/v1/web/characters/{key}/turnaround", json={"views": ["front", "side"], "confirm": True})
     assert gen.status_code == 200, gen.text
     cands = gen.json()["candidates"]
     assert [c["view"] for c in cands] == ["front", "side"] and all(c["candidate"] for c in cands)
     img = await client.get(cands[0]["url"])
     assert img.status_code == 200
     adopted = await client.post(
-        "/api/v1/web/characters/lin_yue/candidates/adopt", json={"candidate": cands[1]["candidate"], "view": "side"}
+        f"/api/v1/web/characters/{key}/candidates/adopt", json={"candidate": cands[1]["candidate"], "view": "side"}
     )
     assert adopted.status_code == 201 and adopted.json()["source"] == "generated"
     lib = (await client.get("/api/v1/web/characters")).json()
-    lin = next(c for c in lib["characters"] if c["key"] == "lin_yue")
+    lin = next(c for c in lib["characters"] if c["key"] == key)
     assert any(a["source"] == "generated" for a in lin["assets"])

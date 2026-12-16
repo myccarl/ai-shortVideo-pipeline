@@ -9,6 +9,7 @@ const mockPush = vi.fn();
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: mockPush }),
+  RouterLink: { props: ["to"], template: "<a :href=\"to\"><slot /></a>" },
 }));
 
 vi.mock("@/api/webApi", () => ({

@@ -128,9 +128,9 @@ class SceneShot(BaseModel):
     @field_validator("character_id")
     @classmethod
     def _check_character(cls, v: str) -> str:
-        valid_ids = [c.key for c in list_characters()]
+        valid_ids = [c.key for c in list_characters(include_deleted=True)]
         if v not in valid_ids:
-            raise ValueError(f"character_id '{v}' is not in characters.yaml; available: {valid_ids}")
+            raise ValueError(f"character_id '{v}' is not a known character; available: {valid_ids}")
         return v
 
     @field_validator("environment_id")
@@ -182,9 +182,9 @@ class Storyboard(BaseModel):
     @field_validator("main_character_id")
     @classmethod
     def _check_main(cls, v: str) -> str:
-        valid_ids = [c.key for c in list_characters()]
+        valid_ids = [c.key for c in list_characters(include_deleted=True)]
         if v not in valid_ids:
-            raise ValueError(f"main_character_id '{v}' is not in characters.yaml; available: {valid_ids}")
+            raise ValueError(f"main_character_id '{v}' is not a known character; available: {valid_ids}")
         return v
 
     @model_validator(mode="after")

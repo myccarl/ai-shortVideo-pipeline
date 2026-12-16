@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { RouterLink, useRouter } from "vue-router";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import type { ModeOption } from "@/types/web";
 
@@ -26,6 +26,10 @@ const selectedStyle = computed(
 const selectedCharacter = computed(
   () => store.options?.characters.find((c) => c.value === character.value) ?? null,
 );
+const myCharacters = computed(() => (store.options?.characters || []).filter((c) => c.builtin === false));
+const exampleCharacters = computed(
+  () => (store.options?.characters || []).filter((c) => c.builtin !== false),
+);
 const selectedSkill = computed(
   () => store.options?.skills.find((sk) => sk.value === skill.value) ?? null,
 );
@@ -44,7 +48,8 @@ function durationText(p: { min_duration: number; max_duration: number; durations
 
 onMounted(async () => {
   store.clearFeedback();
-  await store.loadOptions();
+  // force: characters created on the character page since the last visit must show up
+  await store.loadOptions(true);
 });
 
 async function handleSubmit(): Promise<void> {
@@ -164,7 +169,10 @@ async function handleSubmit(): Promise<void> {
         </div>
 
         <div class="space-y-1.5">
-          <label for="select-character" class="block text-xs font-medium text-neutral-700">固定主角（可选）</label>
+          <div class="flex items-center justify-between">
+            <label for="select-character" class="block text-xs font-medium text-neutral-700">固定主角（可选）</label>
+            <RouterLink to="/characters" class="text-[11px] text-[#0b57d0] hover:underline">新建 / 管理角色</RouterLink>
+          </div>
           <select
             id="select-character"
             v-model="character"
@@ -172,14 +180,16 @@ async function handleSubmit(): Promise<void> {
             class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
           >
             <option value="">不指定角色</option>
-            <option
-              v-for="c in store.options?.characters || []"
-              :key="c.value"
-              :value="c.value"
-              :title="c.description"
-            >
-              {{ c.label }}
-            </option>
+            <optgroup v-if="myCharacters.length" label="我的角色">
+              <option v-for="c in myCharacters" :key="c.value" :value="c.value" :title="c.description">
+                {{ c.label }}
+              </option>
+            </optgroup>
+            <optgroup label="示例角色">
+              <option v-for="c in exampleCharacters" :key="c.value" :value="c.value" :title="c.description">
+                {{ c.label }}
+              </option>
+            </optgroup>
           </select>
           <p v-if="selectedCharacter?.description" class="text-[11px] text-neutral-500 leading-relaxed">
             {{ selectedCharacter.description }}

@@ -22,6 +22,8 @@ export interface CharacterOption {
   label: string;
   description: string;
   has_ref?: boolean;
+  /** true: read-only example from characters.yaml; false: created by the user */
+  builtin?: boolean;
 }
 
 export interface SkillOption {
@@ -236,10 +238,44 @@ export interface CharacterAssetItem {
   created_at?: string | null;
 }
 
+export type CharacterKind = "fictional" | "real_person";
+
+export interface CharacterProfileFields {
+  identity: { age: string; profession: string; personality: string };
+  appearance: { hair: string; face: string; body: string };
+  wardrobe: { casual: string; formal: string; winter: string };
+  voice: { tts_id: string; pace: string; emotion: string };
+  props: { items: string[] };
+}
+
+export interface CharacterConsent {
+  signer: string;
+  scope: string;
+  filename: string;
+  confirmed_at: string;
+}
+
+export interface CharacterInput {
+  display_name: string;
+  visual_tags: string;
+  description: string;
+  kind: CharacterKind;
+  profile: CharacterProfileFields;
+}
+
 export interface CharacterLibraryItem {
   key: string;
   display_name: string;
   description: string;
+  visual_tags: string;
+  profile: CharacterProfileFields;
+  kind: CharacterKind;
+  /** read-only example from characters.yaml */
+  builtin: boolean;
+  source_key?: string | null;
+  consent: CharacterConsent | null;
+  /** false for a real person whose consent is not on record yet */
+  usable: boolean;
   assets: CharacterAssetItem[];
   enabled_count: number;
   db_available: boolean;
@@ -248,6 +284,7 @@ export interface CharacterLibraryItem {
 export interface CharacterLibraryResponse {
   characters: CharacterLibraryItem[];
   views: { value: string; label: string }[];
+  kinds: { value: CharacterKind; label: string }[];
   image_cost_cny: number;
 }
 

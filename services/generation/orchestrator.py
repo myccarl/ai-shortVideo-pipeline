@@ -75,6 +75,13 @@ from services.generation.state import (
 
 log = logging.getLogger(__name__)
 
+
+async def _refresh_custom_characters() -> None:
+    """Load user-created characters into character_manager (also needed in the ARQ worker)."""
+    from services.characters.store import refresh_if_stale
+
+    await refresh_if_stale()
+
 _CAMERA_TYPES = {
     "push_in",
     "pull_out",
@@ -427,7 +434,11 @@ class GenerationOrchestrator:
         return tpl
 
     async def set_character(self, conversation_id: str, character_name: str):
+        await _refresh_custom_characters()
         char = char_mgr.get_character(character_name)
+        if char is not None and char.deleted:
+            # 已删除的自建角色只给老项目续跑用，不能再选给新项目
+            char = None
         if char is not None:
             await self.state_store.save(conversation_id, character_key=char.key)
         return char
@@ -955,6 +966,7 @@ class GenerationOrchestrator:
         choice: int = 1,
     ) -> dict[str, Any] | None:
         """Prepare visual prompts, duration plan, anchors, and persist Storyboard/Clips without generating yet."""
+        await _refresh_custom_characters()
         state = await self.state_store.get(conversation_id)
         session = state.payload
         if not session or "evaluation" not in session:
@@ -1469,6 +1481,7 @@ class GenerationOrchestrator:
         *,
         start_index: int = 0,
     ) -> None:
+        await _refresh_custom_characters()
         style_name = review.get("style_name", DEFAULT_STYLE)
         style = get_template(style_name)
         output_dir = review["output_dir"]
