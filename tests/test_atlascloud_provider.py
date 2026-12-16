@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from layers.L3_visual.providers.base import ImageResult, VideoResult
+from tests.http_fakes import add_stream_support, mp4_bytes, png_bytes
 
 
 class FakeResponse:
@@ -43,6 +44,9 @@ class FakeAsyncClient:
         return FakeResponse({"status": "processing"})
 
 
+add_stream_support(FakeAsyncClient)
+
+
 def _settings(**overrides):
     values = {
         "atlascloud_api_key": "atlas-key",
@@ -74,7 +78,7 @@ async def test_atlascloud_text_to_image_submits_schema_payload(monkeypatch, tmp_
         post_response=FakeResponse({"id": "img-task"}),
         get_responses=[
             FakeResponse({"status": "completed", "outputs": ["https://cdn.example/image.png"]}),
-            FakeResponse(content=b"png-bytes"),
+            FakeResponse(content=png_bytes(b"png-bytes")),
         ],
     )
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
@@ -88,7 +92,7 @@ async def test_atlascloud_text_to_image_submits_schema_payload(monkeypatch, tmp_
         local_path=str(out),
         model="bytedance/seedream-v5.0-lite",
     )
-    assert out.read_bytes() == b"png-bytes"
+    assert out.read_bytes() == png_bytes(b"png-bytes")
     assert fake_client.posts[0][0] == "https://atlas.example/api/v1/model/generateImage"
     payload = fake_client.posts[0][1]["json"]
     assert payload == {
@@ -108,7 +112,7 @@ async def test_atlascloud_image_to_video_submits_i2v_payload(monkeypatch, tmp_pa
         post_response=FakeResponse({"data": {"task_id": "video-task"}}),
         get_responses=[
             FakeResponse({"data": {"status": "completed", "outputs": ["https://cdn.example/video.mp4"]}}),
-            FakeResponse(content=b"mp4-bytes"),
+            FakeResponse(content=mp4_bytes(b"mp4-bytes")),
         ],
     )
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
@@ -133,7 +137,7 @@ async def test_atlascloud_image_to_video_submits_i2v_payload(monkeypatch, tmp_pa
         task_id="video-task",
         model="bytedance/seedance-2.0-fast/image-to-video",
     )
-    assert out.read_bytes() == b"mp4-bytes"
+    assert out.read_bytes() == mp4_bytes(b"mp4-bytes")
     assert fake_client.posts[0][0] == "https://atlas.example/api/v1/model/generateVideo"
     payload = fake_client.posts[0][1]["json"]
     assert payload["model"] == "bytedance/seedance-2.0-fast/image-to-video"
@@ -163,7 +167,7 @@ async def test_generate_image_routes_to_atlascloud(monkeypatch, tmp_path):
         kling_image_model="kling-v1-5",
         clip_consistency_enabled=False,
     ))
-    monkeypatch.setattr(module, "atlascloud_text_to_image", fake_atlascloud_text_to_image)
+    monkeypatch.setattr("layers.L3_visual.providers.atlascloud.text_to_image", fake_atlascloud_text_to_image)
 
     out = tmp_path / "frame.png"
     result = await module.generate_image("prompt", str(out), aspect_ratio="16:9")
@@ -205,3 +209,27 @@ async def test_image_to_video_routes_to_atlascloud(monkeypatch, tmp_path):
     assert captured["image_path"] == "first.png"
     assert captured["prompt"] == "motion"
     assert captured["aspect_ratio"] == "9:16"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "link",
+    ["http://cdn.example/image.png", "https://127.0.0.1/image.png", "https://169.254.169.254/latest/meta-data"],
+)
+async def test_atlascloud_refuses_unsafe_result_links_without_fetching(monkeypatch, tmp_path, link):
+    """Atlas Cloud used to fetch any result link as-is; it now goes through the shared safe download."""
+    import layers.L3_visual.providers.atlascloud as module
+    from layers.L3_visual.providers.safe_download import UnsafeDownloadError
+
+    fake_client = FakeAsyncClient(
+        post_response=FakeResponse({"id": "img-task"}),
+        get_responses=[FakeResponse({"status": "completed", "outputs": [link]})],
+    )
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    out = tmp_path / "frame.png"
+    with pytest.raises(UnsafeDownloadError):
+        await module.text_to_image("cinematic frame", str(out))
+    assert [u for u, _ in fake_client.gets if u == link] == []
+    assert not out.exists()

@@ -10,6 +10,8 @@ import httpx
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.safe_download import Kind, safe_download
 
 log = logging.getLogger(__name__)
 
@@ -150,12 +152,9 @@ async def _poll_prediction(
         await asyncio.sleep(poll_interval_sec)
 
 
-async def _download(client: httpx.AsyncClient, url: str, output_path: str) -> None:
-    resp = await client.get(url)
-    resp.raise_for_status()
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "wb") as f:
-        f.write(resp.content)
+async def _download(client: httpx.AsyncClient, url: str, output_path: str, kind: Kind = "any") -> None:
+    # Result links come from the response: fetched through the shared safe download, never with the key.
+    await safe_download(url, output_path, kind=kind, client=client)
 
 
 async def text_to_image(
@@ -203,7 +202,7 @@ async def text_to_image(
         if not urls:
             raise RuntimeError("Atlas Cloud image generation completed without an output URL")
 
-        await _download(client, urls[0], output_path)
+        await _download(client, urls[0], output_path, kind="image")
 
     return ImageResult(url=urls[0], local_path=output_path, model=model_id)
 
@@ -263,7 +262,7 @@ async def image_to_video(
         if not urls:
             raise RuntimeError("Atlas Cloud video generation completed without an output URL")
 
-        await _download(client, urls[0], output_path)
+        await _download(client, urls[0], output_path, kind="video")
 
     return VideoResult(
         url=urls[0],
@@ -272,3 +271,12 @@ async def image_to_video(
         task_id=task_id,
         model=model_id,
     )
+
+
+# Picked when VISUAL_IMAGE_PROVIDER is this name or an alias (see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(
+    name="atlascloud",
+    module=__name__,
+    model_setting="atlascloud_image_model",
+    aliases=("atlas", "atlas_cloud"),
+)

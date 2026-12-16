@@ -1,0 +1,78 @@
+# Adding an optional L3 visual backend
+
+Third-party image / video backends are opt-in: Kling stays the default, and a backend is
+used only when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` names it.
+
+## Files a backend PR should touch
+
+| File | What |
+| --- | --- |
+| `layers/L3_visual/providers/<name>.py` | The backend itself (new file) |
+| `tests/test_<name>_provider.py` | Its tests (new file) |
+| `config/settings.py`, `.env.example` | Its settings, all empty / off by default |
+| `layers/L3_visual/providers/registry.py` | Video backends only: one `register(...)` call |
+| `README.md`, `README.zh-CN.md` | One row in the environment variable table |
+
+`layers/L3_visual/text_to_image.py` is **not** edited.
+
+## Image backends: declare, don't dispatch
+
+At the bottom of your module:
+
+```python
+from layers.L3_visual.providers.image_backends import ImageBackend
+
+IMAGE_BACKEND = ImageBackend(
+    name="mybackend",                      # VISUAL_IMAGE_PROVIDER=mybackend
+    module=__name__,
+    model_setting="mybackend_image_model", # default model when the caller passes none
+    aliases=("my_backend",),
+)
+```
+
+`text_to_image(prompt, output_path, *, negative_prompt, aspect_ratio, model,
+character_ref_path, positive_suffix)` in the same module is called and returns an
+`ImageResult`. Arguments your API does not support are logged and ignored.
+
+## Downloading results: always `safe_download`
+
+Result links come from the provider's response, so they are untrusted. Never fetch them
+with `client.get` yourself:
+
+```python
+from layers.L3_visual.providers.safe_download import safe_download
+
+await safe_download(
+    url,
+    output_path,
+    kind="video",            # or "image": checks the MP4 / image header
+    client=client,           # optional, reuse your httpx.AsyncClient
+    auth_headers=lambda u: _auth_headers() if _is_api_url(u) else None,
+)
+```
+
+It enforces https, public addresses only (a local fake-IP proxy is tolerated), a re-check
+on every redirect, the API key only where `auth_headers` allows, a size limit, refusal of
+HTML/JSON error pages, and a `.part` file renamed only on success.
+
+Inline results (`b64_json`) need no download: decode with `base64.b64decode(..., validate=True)`.
+
+## Video backends
+
+* Register in `registry.py` with honest `ProviderCapabilities` (durations, ratios,
+  `price_verified=False` unless the price is published).
+* Unsupported parameters raise `ProviderSpecError` instead of being silently changed
+  (`strict_spec=True`).
+* Save the task id before polling; on a poll or download failure raise
+  `ProviderPendingError`, so a rerun resumes the same task instead of paying again.
+* When the provider does not report the actual cost, leave `cost_is_estimate=True`;
+  the registry then fills in your per-second estimate. Never report 0.
+
+## Tests
+
+* Mock every HTTP call; no real network and no real key.
+* The test suite answers DNS for `safe_download` (see `tests/conftest.py`); use the
+  `fake_download_dns` fixture to test private or fake-IP addresses.
+* Hand-written fake clients can serve `safe_download`'s streaming with
+  `tests.http_fakes.add_stream_support`, and `mp4_bytes()` / `png_bytes()` give bodies
+  that pass the content checks.

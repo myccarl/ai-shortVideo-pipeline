@@ -16,17 +16,15 @@ import asyncio
 import base64
 import binascii
 import hashlib
-import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
-import socket
 import tempfile
 import uuid
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -39,6 +37,8 @@ from layers.L3_visual.providers.base import (
     VideoProvider,
     VideoResult,
 )
+from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.safe_download import Kind, check_url, safe_download
 
 log = logging.getLogger(__name__)
 
@@ -48,11 +48,7 @@ DEFAULT_VIDEO_MODEL = "seedance2.5-720s"
 DEFAULT_VIDEO_RESOLUTION = "720p"
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _TERMINAL_FAILURE_STATUSES = {"failed", "error", "canceled", "cancelled", "expired"}
-_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
-_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
-_MP4_BRANDS = (b"ftyp",)
 _MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
 _MAX_VIDEO_DOWNLOAD_BYTES = 256 * 1024 * 1024
 
@@ -141,44 +137,8 @@ def _allow_fake_ip_dns() -> bool:
 
 
 def _validate_download_url(url: str) -> None:
-    """Ensure media downloads target trusted public HTTPS destinations only."""
-    try:
-        parts = urlsplit(url)
-    except ValueError as exc:
-        raise RuntimeError(f"Unsafe WanYou download URL: {url}") from exc
-    if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password:
-        raise RuntimeError(f"WanYou download requires a clean https:// URL: {url}")
-    host = parts.hostname.lower().rstrip(".")
-    if host == "localhost" or "." not in host or any(host.endswith(suffix) for suffix in _LOCAL_SUFFIXES):
-        raise RuntimeError(f"Refusing WanYou download from non-public host: {host}")
-    try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        ip = None
-    if ip is not None:
-        if not ip.is_global:
-            raise RuntimeError(f"Refusing WanYou download from non-global IP: {host}")
-        return
-    port = parts.port or 443
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return
-    for info in infos:
-        addr = info[4][0].split("%", 1)[0]
-        try:
-            resolved = ipaddress.ip_address(addr)
-        except ValueError:
-            continue
-        if resolved.is_global:
-            continue
-        if _allow_fake_ip_dns() and resolved.version == 4 and resolved in _FAKE_IP_NETWORK:
-            continue
-        raise RuntimeError(f"Refusing WanYou download resolving to non-global IP: {host}")
-
-
-def _looks_like_mp4(head: bytes) -> bool:
-    return len(head) >= 8 and head[4:8] in _MP4_BRANDS
+    """Refuse links that are not clean https links to public hosts (see providers/safe_download.py)."""
+    check_url(url, allow_fake_ip_dns=_allow_fake_ip_dns())
 
 
 def _encode_file_base64(path: str) -> str:
@@ -309,37 +269,19 @@ async def _download(
     *,
     max_bytes: int = _MAX_VIDEO_DOWNLOAD_BYTES,
     expect_mp4: bool = False,
+    kind: Kind | None = None,
 ) -> None:
-    target = url
-    for _ in range(6):
-        _validate_download_url(target)
-        headers = _auth_headers() if _is_api_url(target) else None
-        resp = await client.get(target, headers=headers, follow_redirects=False)
-        status = getattr(resp, "status_code", 200)
-        resp_headers = getattr(resp, "headers", {}) or {}
-        if status in _REDIRECT_STATUSES:
-            location = resp_headers.get("location") or resp_headers.get("Location")
-            if not location:
-                raise RuntimeError(f"WanYou download redirect missing location for {target}")
-            target = urljoin(target, location)
-            continue
-        resp.raise_for_status()
-        content = resp.content
-        if len(content) > max_bytes:
-            raise RuntimeError(f"WanYou download exceeded {max_bytes} byte limit")
-        if expect_mp4 and not _looks_like_mp4(content[:12]):
-            raise RuntimeError(f"WanYou download is not an MP4 file: {target}")
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        part_path = output_path + ".part"
-        try:
-            with open(part_path, "wb") as f:
-                f.write(content)
-            os.replace(part_path, output_path)
-        finally:
-            if os.path.exists(part_path):
-                os.remove(part_path)
-        return
-    raise RuntimeError(f"WanYou download exceeded redirect limit for {url}")
+    # The key goes only to links on the configured API origin; every redirect hop is
+    # re-checked (and re-decided for the key) by the shared safe download.
+    await safe_download(
+        url,
+        output_path,
+        kind=kind or ("video" if expect_mp4 else "any"),
+        client=client,
+        auth_headers=lambda u: _auth_headers() if _is_api_url(u) else None,
+        allow_fake_ip_dns=_allow_fake_ip_dns(),
+        max_bytes=max_bytes,
+    )
 
 
 async def text_to_image(
@@ -419,7 +361,7 @@ async def text_to_image(
             return ImageResult(url=image_url or output_path, local_path=output_path, model=model_id, cost_usd=cost_usd)
 
         if isinstance(image_url, str) and image_url:
-            await _download(client, image_url, output_path, max_bytes=_MAX_IMAGE_DOWNLOAD_BYTES)
+            await _download(client, image_url, output_path, max_bytes=_MAX_IMAGE_DOWNLOAD_BYTES, kind="image")
             return ImageResult(url=image_url, local_path=output_path, model=model_id, cost_usd=cost_usd)
 
         raise RuntimeError("WanYou image generation returned neither url nor b64_json")
@@ -820,3 +762,12 @@ class WanyouVideoProvider(VideoProvider):
             model=self.model,
             ref_image_paths=ref_image_paths,
         )
+
+
+# Picked when VISUAL_IMAGE_PROVIDER is this name or an alias (see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(
+    name="wanyou",
+    module=__name__,
+    model_setting="wanyou_image_model",
+    aliases=("lxmone", "lxmone.xyz", "lxmone_xyz"),
+)

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from layers.L3_visual.providers.base import ImageResult, VideoResult
+from tests.http_fakes import add_stream_support, mp4_bytes, png_bytes
 
 BASE = "https://uberllm.example/v1"
 
@@ -77,6 +78,9 @@ class FakeAsyncClient:
         return self._next("GET", url)
 
 
+add_stream_support(FakeAsyncClient)
+
+
 def _settings(**overrides):
     values = {
         "uberllm_api_key": "ull-key",
@@ -108,7 +112,7 @@ async def test_uberllm_text_to_image_fits_payload_to_model_options(monkeypatch, 
     fake_client = FakeAsyncClient(routes={
         ("GET", f"{BASE}/models/venice/seedream-v5-lite"): [FakeResponse(IMAGE_OPTIONS)],
         ("POST", f"{BASE}/images/generations"): [FakeResponse({"data": [{"url": artifact}]})],
-        ("GET", artifact): [FakeResponse(content=b"png-bytes")],
+        ("GET", artifact): [FakeResponse(content=png_bytes(b"png-bytes"))],
     })
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
@@ -125,7 +129,7 @@ async def test_uberllm_text_to_image_fits_payload_to_model_options(monkeypatch, 
     # Callers get the downloaded copy, never the key-gated, 24h link.
     assert result == ImageResult(url=str(out), local_path=str(out), model="venice/seedream-v5-lite")
     assert artifact not in result.url
-    assert out.read_bytes() == b"png-bytes"
+    assert out.read_bytes() == png_bytes(b"png-bytes")
     url, kwargs = fake_client.posts[0]
     assert url == f"{BASE}/images/generations"
     assert kwargs["json"] == {
@@ -168,7 +172,7 @@ async def test_uberllm_image_to_video_uploads_frame_and_snaps_duration(monkeypat
                 "results": [{"url": artifact, "content_type": "video/mp4", "duration_seconds": 5}],
             }),
         ],
-        ("GET", artifact): [FakeResponse(content=b"mp4-bytes")],
+        ("GET", artifact): [FakeResponse(content=mp4_bytes(b"mp4-bytes"))],
     })
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
@@ -182,7 +186,7 @@ async def test_uberllm_image_to_video_uploads_frame_and_snaps_duration(monkeypat
     # The video link is on the API, so it is fetched server-side with the key.
     assert fake_client.gets[-1][0] == artifact
     assert fake_client.gets[-1][1]["headers"]["Authorization"] == "Bearer ull-key"
-    assert out.read_bytes() == b"mp4-bytes"
+    assert out.read_bytes() == mp4_bytes(b"mp4-bytes")
     upload_url, upload_kwargs = fake_client.posts[0]
     assert upload_url == f"{BASE}/files"
     assert upload_kwargs["files"]["file"][0] == "first.png"
@@ -277,7 +281,7 @@ async def test_generate_image_routes_to_uberllm(monkeypatch, tmp_path):
         kling_image_model="kling-v1-5",
         clip_consistency_enabled=False,
     ))
-    monkeypatch.setattr(module, "uberllm_text_to_image", fake_uberllm_text_to_image)
+    monkeypatch.setattr("layers.L3_visual.providers.uberllm.text_to_image", fake_uberllm_text_to_image)
 
     out = tmp_path / "frame.png"
     result = await module.generate_image("prompt", str(out), aspect_ratio="16:9")
@@ -354,7 +358,7 @@ async def test_uberllm_download_from_lookalike_host_sends_no_key(monkeypatch, tm
     fake_client = FakeAsyncClient(routes={
         ("GET", f"{base}/models/venice/seedream-v5-lite"): [FakeResponse(IMAGE_OPTIONS)],
         ("POST", f"{base}/images/generations"): [FakeResponse({"data": [{"url": artifact}]})],
-        ("GET", artifact): [FakeResponse(content=b"png-bytes")],
+        ("GET", artifact): [FakeResponse(content=png_bytes(b"png-bytes"))],
     })
     monkeypatch.setattr(module, "get_settings", lambda: _settings(uberllm_base_url=base))
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
@@ -365,3 +369,57 @@ async def test_uberllm_download_from_lookalike_host_sends_no_key(monkeypatch, tm
     assert fake_client.gets[-1][0] == artifact
     assert fake_client.gets[-1][1]["headers"] is None
     assert result.url == str(out)
+
+
+class _Redirect(FakeResponse):
+    def __init__(self, location: str):
+        super().__init__()
+        self.status_code = 302
+        self.headers = {"Location": location}
+
+
+@pytest.mark.anyio
+async def test_uberllm_redirect_off_the_api_drops_the_key_and_is_rechecked(monkeypatch, tmp_path):
+    """MartLLM used to follow redirects inside httpx, unchecked; every hop is now checked and
+    only hops on the API origin carry the key."""
+    import layers.L3_visual.providers.uberllm as module
+
+    artifact = f"{BASE}/files/file_img1/content"
+    cdn = "https://cdn.example/signed/frame.png"
+    fake_client = FakeAsyncClient(routes={
+        ("GET", f"{BASE}/models/venice/seedream-v5-lite"): [FakeResponse(IMAGE_OPTIONS)],
+        ("POST", f"{BASE}/images/generations"): [FakeResponse({"data": [{"url": artifact}]})],
+        ("GET", artifact): [_Redirect(cdn)],
+        ("GET", cdn): [FakeResponse(content=png_bytes(b"png-bytes"))],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    out = tmp_path / "frame.png"
+    await module.text_to_image("frame", str(out))
+
+    hops = [(u, kw) for u, kw in fake_client.gets if u in (artifact, cdn)]
+    assert [u for u, _ in hops] == [artifact, cdn]
+    assert hops[0][1]["headers"]["Authorization"].startswith("Bearer ")
+    assert hops[1][1]["headers"] is None
+    assert all(kw["follow_redirects"] is False for _, kw in hops)
+    assert out.read_bytes() == png_bytes(b"png-bytes")
+
+
+@pytest.mark.anyio
+async def test_uberllm_redirect_to_private_address_is_refused(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.uberllm as module
+    from layers.L3_visual.providers.safe_download import UnsafeDownloadError
+
+    artifact = f"{BASE}/files/file_img1/content"
+    fake_client = FakeAsyncClient(routes={
+        ("GET", f"{BASE}/models/venice/seedream-v5-lite"): [FakeResponse(IMAGE_OPTIONS)],
+        ("POST", f"{BASE}/images/generations"): [FakeResponse({"data": [{"url": artifact}]})],
+        ("GET", artifact): [_Redirect("https://169.254.169.254/latest/meta-data")],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    with pytest.raises(UnsafeDownloadError, match="non-global"):
+        await module.text_to_image("frame", str(tmp_path / "frame.png"))
+    assert not (tmp_path / "frame.png").exists()

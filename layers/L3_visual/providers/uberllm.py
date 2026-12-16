@@ -12,6 +12,8 @@ import httpx
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.safe_download import Kind, safe_download
 
 log = logging.getLogger(__name__)
 
@@ -241,14 +243,16 @@ def _is_api_url(url: str) -> bool:
     return not base_path or target[1] == base_path or target[1].startswith(base_path + "/")
 
 
-async def _download(client: httpx.AsyncClient, url: str, output_path: str) -> None:
-    # Result links on the API need the same key; any other host gets no key.
-    headers = _auth_headers() if _is_api_url(url) else None
-    resp = await client.get(url, headers=headers, follow_redirects=True)
-    resp.raise_for_status()
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "wb") as f:
-        f.write(resp.content)
+async def _download(client: httpx.AsyncClient, url: str, output_path: str, kind: Kind = "any") -> None:
+    # Result links on the API need the same key; any other host gets no key. Every redirect
+    # hop is checked again by the shared safe download, including whether it gets the key.
+    await safe_download(
+        url,
+        output_path,
+        kind=kind,
+        client=client,
+        auth_headers=lambda u: _auth_headers() if _is_api_url(u) else None,
+    )
 
 
 async def text_to_image(
@@ -287,7 +291,7 @@ async def text_to_image(
         url = data[0].get("url") if data and isinstance(data[0], dict) else None
         if not url:
             raise RuntimeError("MartLLM image generation returned no image URL")
-        await _download(client, url, output_path)
+        await _download(client, url, output_path, kind="image")
 
     # The result link needs the API key and expires after 24 hours, so callers
     # get the downloaded copy in our own output storage, never the link.
@@ -346,7 +350,7 @@ async def image_to_video(
         results = [r for r in job.get("results") or [] if isinstance(r, dict) and r.get("url")]
         if not results:
             raise RuntimeError("MartLLM video generation completed without an output URL")
-        await _download(client, results[0]["url"], output_path)
+        await _download(client, results[0]["url"], output_path, kind="video")
 
     # Same as images: hand out the local copy, not the key-gated link.
     return VideoResult(
@@ -356,3 +360,12 @@ async def image_to_video(
         task_id=job_id,
         model=job.get("model") or model_id,
     )
+
+
+# Picked when VISUAL_IMAGE_PROVIDER is this name or an alias (see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(
+    name="uberllm",
+    module=__name__,
+    model_setting="uberllm_image_model",
+    aliases=("uber_llm", "uber-llm"),
+)

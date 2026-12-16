@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from layers.L3_visual.providers.base import VideoResult
+from tests.http_fakes import add_stream_support, mp4_bytes
 
 
 class FakeResponse:
@@ -48,7 +49,10 @@ class FakeAsyncClient:
                     "output": {"video_url": "https://cdn.example/clip.mp4"},
                 }
             )
-        return FakeResponse(content=b"video-bytes")
+        return FakeResponse(content=mp4_bytes(b"video-bytes"))
+
+
+add_stream_support(FakeAsyncClient)
 
 
 def _settings(**overrides):
@@ -94,7 +98,7 @@ async def test_muapi_image_to_video_uploads_start_frame_and_polls(monkeypatch, t
         task_id="muapi-task",
         model="seedance-2-image-to-video-fast",
     )
-    assert output.read_bytes() == b"video-bytes"
+    assert output.read_bytes() == mp4_bytes(b"video-bytes")
     assert fake_client.posts[0][0] == "https://api.muapi.example/api/v1/upload_file"
     assert fake_client.posts[0][1]["headers"] == {"x-api-key": "muapi-key"}
     assert fake_client.posts[0][1]["files"]["file"][0] == "start.png"

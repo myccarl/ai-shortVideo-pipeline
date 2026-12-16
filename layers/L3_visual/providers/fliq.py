@@ -34,12 +34,12 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, VideoResult
+from layers.L3_visual.providers import safe_download as _safe
 
 log = logging.getLogger(__name__)
 
@@ -327,62 +327,31 @@ async def _get_task(client: httpx.AsyncClient, task_id: str) -> dict:
 # ── 安全下载 ─────────────────────────────────────────────────────────────────
 
 
-class UnsafeDownloadError(RuntimeError):
-    pass
+# Kept as a name in this module for callers and tests; it is the shared error type.
+UnsafeDownloadError = _safe.UnsafeDownloadError
 
 
 def check_download_url(url: str) -> None:
-    u = urlparse(url or "")
-    host = (u.hostname or "").lower()
-    if u.scheme != "https":
-        raise UnsafeDownloadError(f"拒绝下载非 https 链接：{url[:80]}")
-    if not any(host == h or host.endswith("." + h) for h in download_hosts()):
-        raise UnsafeDownloadError(f"拒绝下载白名单以外的域名：{host}")
+    """https only, host on the Fliq allowlist (dot-boundary match), public address."""
+    _safe.check_url(url, allowed_hosts=download_hosts())
 
 
 def looks_like_mp4(head: bytes) -> bool:
-    return len(head) >= 12 and head[4:8] == b"ftyp"
+    return _safe.looks_like_mp4(head)
 
 
 async def safe_download(url: str, output_path: str, *, max_bytes: int | None = None, max_redirects: int = 3) -> int:
     """下载到 output_path：只认白名单 https 域名（每次跳转都重新校验）、不带鉴权头、限大小、
-    先写 .part，校验 MP4 文件头后原子改名。返回字节数。"""
+    先写 .part，校验 MP4 文件头后原子改名。返回字节数。实现见 providers/safe_download.py。"""
     limit = max_bytes or int(float(getattr(_cfg(), "fliq_max_download_mb", 500) or 500) * 1024 * 1024)
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(out.name + ".part")
-    current = url
-    async with httpx.AsyncClient(timeout=300, follow_redirects=False) as client:
-        for _ in range(max_redirects + 1):
-            check_download_url(current)
-            async with client.stream("GET", current) as resp:
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    current = urljoin(current, resp.headers.get("location", ""))
-                    continue
-                if resp.status_code != 200:
-                    raise RuntimeError(f"下载失败 HTTP {resp.status_code}")
-                ctype = resp.headers.get("content-type", "").lower()
-                if "text/html" in ctype or "json" in ctype:
-                    raise UnsafeDownloadError(f"下载到的不是视频（content-type={ctype}）")
-                declared = int(resp.headers.get("content-length") or 0)
-                if declared > limit:
-                    raise UnsafeDownloadError(f"文件过大：{declared} 字节，上限 {limit}")
-                total = 0
-                with open(part, "wb") as f:
-                    async for chunk in resp.aiter_bytes(1 << 16):
-                        total += len(chunk)
-                        if total > limit:
-                            raise UnsafeDownloadError(f"文件超过上限 {limit} 字节，已中止")
-                        f.write(chunk)
-                break
-        else:
-            raise UnsafeDownloadError("跳转次数过多")
-    with open(part, "rb") as f:
-        if not looks_like_mp4(f.read(12)):
-            part.unlink(missing_ok=True)
-            raise UnsafeDownloadError("下载内容不是 MP4（缺少 ftyp 文件头）")
-    os.replace(part, out)
-    return total
+    return await _safe.safe_download(
+        url,
+        output_path,
+        kind="video",
+        allowed_hosts=download_hosts(),
+        max_bytes=limit,
+        max_redirects=max_redirects,
+    )
 
 
 def probe_video(path: str) -> dict:
