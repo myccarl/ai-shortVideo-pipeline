@@ -4,7 +4,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml)
 
 国内 AtomGit 托管：[ai-shortVideo-pipeline](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
 
@@ -32,6 +32,10 @@ Suitable content formats:
   - Audio-video sync auto-rescue: 4-tier strategy (audio tempo / video pad / narration rewrite)
 - **Full-stack observability**: `trace_id` propagated across Java/Python; Langfuse call-tree visibility.
 - **Metering & rate limiting**: AOP aspect captures token / cost without code changes, aggregated by tenant.
+- **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 2.5 / 3.0 / 4.0 Flash, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou; image: Kling, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
+- **Safe result downloads**: every third-party backend downloads through one module (`safe_download`): https only, public addresses only, every redirect re-checked, API keys sent only to the provider's own host, size limits, MP4 / image header checks.
+- **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions and price tag (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps.
+- **Post-publish feedback loop**: send the creator-dashboard export (Douyin / WeChat Channels, `.xlsx` / `.csv`) to the Feishu bot; rows are matched to generated videos by title, viral videos are flagged automatically and feed topic ranking (L1) and the structure library (L2). See [`docs/metrics-import.md`](docs/metrics-import.md).
 - **Production-ready**: SSE progress streaming, single-segment regeneration, rolling log archives.
 
 ## Tech Stack
@@ -43,7 +47,7 @@ Suitable content formats:
 | Frontend | Vue 3 · Vite · Vue Flow · Pinia · Tailwind |
 | Data | PostgreSQL · Redis · MinIO |
 | Observability | Langfuse · cross-language trace context |
-| AI Models | DeepSeek · Zhipu GLM-4V · Kling v2.5 · Volcengine / MiniMax TTS · faster-whisper |
+| AI Models | DeepSeek · Zhipu GLM-4V · Kling (2.5 / 3.0 / 4.0 Flash) · Seedance 2.x and others via optional backends · Volcengine / MiniMax TTS · faster-whisper |
 | Containers | Docker Compose |
 
 ## Architecture
@@ -146,11 +150,15 @@ Core environment variables (full list in `.env.example`):
 | `DEEPSEEK_API_KEY` | Text LLM |
 | `GLM_API_KEY` | Multimodal moderation |
 | `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | Text-to-image / image-to-video |
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | Which image / video backend to use (default `kling`) |
+| `VIDEO_PROVIDER_FALLBACK` | Video backends to try in order when the main one fails, e.g. `kling,atlascloud` (empty = no fallback) |
+| `DOWNLOAD_ALLOW_FAKE_IP_DNS` | Allow result downloads behind a local fake-IP proxy (198.18.0.0/15); set `false` if you don't use one |
 | `ATLASCLOUD_API_KEY` | Optional Atlas Cloud Media API backend when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `atlascloud` |
 | `MUAPI_API_KEY` | Optional MuAPI [Seedance 2 image-to-video API](https://muapi.ai/seedance-2) backend when `VISUAL_VIDEO_PROVIDER` is `muapi` |
 | `UBERLLM_API_KEY` | Optional [MartLLM](https://martllm.com/docs/media) backend (image and video models on one key) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `uberllm` |
 | `OPENROUTER_API_KEY` | Optional [OpenRouter](https://openrouter.ai) backend (image `/api/v1/images` and video `/api/v1/videos`) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `openrouter` |
 | `WANYOU_API_KEY` | Optional [WanYou API (`lxmone.xyz`)](https://lxmone.xyz) backend (image `/v1/images/*` and Seedance 2.5 / 2.0, Wan 3.0, MiniMax H3 video `/v1/videos`) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `wanyou` |
+| `FLIQ_API_KEY` | Optional [Fliq](https://letsfliq.com/docs) Seedance 2.5 image-to-video backend when `VISUAL_VIDEO_PROVIDER` is `fliq` |
 | `ATLARA_API_KEY` | Optional [Atlara](https://atlara.ai) text-to-image backend (OpenAI-compatible images API, FLUX.2 models) when `VISUAL_IMAGE_PROVIDER` is `atlara` |
 | `VOLCENGINE_TTS_*` or `MINIMAX_TTS_*` | Speech synthesis |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Tracing (optional) |
@@ -160,18 +168,21 @@ Core environment variables (full list in `.env.example`):
 
 ```
 myAiVideos/
-├── api/                  FastAPI routes (webhook, storyboard, clip)
+├── api/                  FastAPI routes (webhook, storyboard, clip, web workbench)
 ├── config/               Settings, Skill templates, characters, styles
 ├── core/                 trace context, langfuse client, logging, scheduler
 ├── db/                   SQLAlchemy models, Alembic migrations
 ├── integrations/         External model client wrappers
+├── services/             Channel-agnostic services: generation orchestrator, character assets, post-publish feedback
+├── pipeline/             Standalone product-video pipelines (ecommerce_video, product_video)
+├── skills/               Agent skills (short-video storyboard)
 ├── layers/               Seven-layer pipeline
 │   ├── L1_trending/      Topic discovery / ranking
 │   ├── L2_creative/      Script generation, prompt orchestration, anchoring
-│   ├── L3_visual/        Text-to-image, image-to-video, CLIP consistency
+│   ├── L3_visual/        Text-to-image, image-to-video, CLIP consistency; providers/ = backend registry
 │   ├── L4_audio/         TTS, mixing, duration planning
 │   ├── L5_postprod/      AV sync, rescue, captions, cover
-│   ├── L6_distribution/  Delivery back to client
+│   ├── L6_distribution/  Publish card back to the client (publishing is manual)
 │   └── L7_optimization/  Quality scoring, data feedback
 ├── scripts/              Ops & backfill scripts
 ├── sl-vue/               Vue 3 frontend
@@ -189,14 +200,23 @@ myAiVideos/
 - [`docs/operations-manual.md`](docs/operations-manual.md) — Operations manual: Feishu integration, testing, daily maintenance (中文: [`docs/操作使用手册.md`](docs/操作使用手册.md))
 - [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md) — Cross-platform start / stop / log / troubleshooting guide
 - [`gateway/README.md`](gateway/README.md) — Java gateway (auth, routing, failover, circuit breaker, metering)
+- [`docs/metrics-import.md`](docs/metrics-import.md) — Importing post-publish metrics (Feishu / web API / CLI) and how rows are matched (Chinese)
+- [`docs/adding-a-visual-backend.md`](docs/adding-a-visual-backend.md) — How to add an image / video backend (read this before a provider PR)
 
 ## Development
 
 ### Run tests
 
 ```bash
+# In the container
 docker compose exec -T orchestrator pytest tests/ -q
+
+# Or locally (Python 3.11+, ffmpeg on PATH); no API keys or network needed
+pip install -r requirements.txt
+pytest -q
 ```
+
+CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the backend suite on Python 3.11 and 3.12 plus the frontend type-check and unit tests on every pull request and every push to `main`.
 
 ### End-to-End Smoke Test (`scripts/smoke_real_e2e.py`)
 
@@ -232,6 +252,28 @@ python scripts/ab_providers.py --fake --storyboard scripts/ab_storyboards/sample
   --providers kling,kling3,kling4_flash,atlascloud --max-cost 50
 ```
 
+### E-commerce product video (`scripts/make_ecom_video.py`)
+
+> ⚠️ **WARNING — Real API Costs**: without `--fake` this calls paid vision, LLM, image, video and TTS APIs. Set `--budget`.
+
+```bash
+python scripts/make_ecom_video.py --fake \
+  --title "冲锋裤男秋冬加绒加厚直筒休闲运动裤" \
+  --details "加绒加厚，软壳面料，直筒版型" \
+  --images path/to/pants.webp --price "¥89" --price-note "到手价"
+```
+
+Output goes to `output/ecommerce/<job_id>/` (`final.mp4`, `cover.jpg`, `report.json`). Re-running with the same `--job-id` resumes without paying again for finished clips.
+
+### Import post-publish metrics (`scripts/import_metrics.py`)
+
+```bash
+python scripts/import_metrics.py 抖音作品数据.xlsx --dry-run   # preview matches, write nothing
+python scripts/import_metrics.py 抖音作品数据.xlsx
+```
+
+The same import runs when the file is sent to the Feishu bot, or via `POST /api/v1/web/metrics/import`.
+
 ### After Python code changes
 
 ```bash
@@ -252,6 +294,8 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 ## Contributing
 
 Issues and pull requests are welcome. For substantial changes, please open an issue first to discuss the design.
+
+Adding an image or video provider? Follow [`docs/adding-a-visual-backend.md`](docs/adding-a-visual-backend.md): one new module that registers itself, downloads through `safe_download`, honest capabilities and cost, mocked tests. CI must pass.
 
 ## License
 

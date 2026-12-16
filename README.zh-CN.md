@@ -4,7 +4,7 @@
 
 [English](README.md) | **简体中文**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml)
 
 国内 AtomGit 托管：[ai-shortVideo-pipeline](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
 
@@ -32,6 +32,10 @@ GitHub 为主仓库，AtomGit 单向同步 GitHub 的更新，方便国内开发
   - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
 - **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
+- **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
+- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）
+- **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
 - **生产化能力**：SSE 实时进度、单段重生成、滚动日志归档
 
 ## 技术栈
@@ -43,7 +47,7 @@ GitHub 为主仓库，AtomGit 单向同步 GitHub 的更新，方便国内开发
 | 前端 | Vue 3 · Vite · Vue Flow · Pinia · Tailwind |
 | 数据 | PostgreSQL · Redis · MinIO |
 | 可观测 | Langfuse · trace context propagation |
-| AI 模型 | DeepSeek · Zhipu GLM-4V · Kling v2.5 · 火山引擎 / MiniMax TTS · faster-whisper |
+| AI 模型 | DeepSeek · Zhipu GLM-4V · 可灵（2.5 / 3.0 / 4.0 Flash）· 可选后端接入 Seedance 2.x 等 · 火山引擎 / MiniMax TTS · faster-whisper |
 | 容器 | Docker Compose |
 
 ## 架构总览
@@ -144,10 +148,15 @@ npm run dev
 | `DEEPSEEK_API_KEY` | 文本 LLM |
 | `GLM_API_KEY` | 多模态审核 |
 | `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | 文生图 / 图生视频 |
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | 选用哪个文生图 / 视频后端（默认 `kling`）|
+| `VIDEO_PROVIDER_FALLBACK` | 主视频后端失败后按顺序回退，如 `kling,atlascloud`（留空不回退）|
+| `DOWNLOAD_ALLOW_FAKE_IP_DNS` | 本机代理是假 IP 模式（198.18.0.0/15）时仍允许下载结果；不用这类代理可设 `false` |
 | `ATLASCLOUD_API_KEY` | 可选 Atlas Cloud Media API 后端；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `atlascloud` 时使用 |
+| `MUAPI_API_KEY` | 可选 MuAPI [Seedance 2 图生视频接口](https://muapi.ai/seedance-2)后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `muapi` 时使用 |
 | `UBERLLM_API_KEY` | 可选 [MartLLM](https://martllm.com/docs/media) 后端（一个 key 同时调用图片和视频模型）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `uberllm` 时使用 |
 | `OPENROUTER_API_KEY` | 可选 [OpenRouter](https://openrouter.ai) 后端（图片 `/api/v1/images` 与视频 `/api/v1/videos`）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `openrouter` 时使用 |
 | `WANYOU_API_KEY` | 可选 [万有引力 API（`lxmone.xyz`）](https://lxmone.xyz) 后端（图片 `/v1/images/*` 及 Seedance 2.5 / 2.0、Wan 3.0、MiniMax H3 视频 `/v1/videos`）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `wanyou` 时使用 |
+| `FLIQ_API_KEY` | 可选 [Fliq](https://letsfliq.com/docs) Seedance 2.5 图生视频后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `fliq` 时使用 |
 | `ATLARA_API_KEY` | 可选 [Atlara](https://atlara.ai) 文生图后端（兼容 OpenAI 的图片接口，FLUX.2 模型）；当 `VISUAL_IMAGE_PROVIDER` 设为 `atlara` 时使用 |
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 链路观测（可选）|
@@ -157,18 +166,21 @@ npm run dev
 
 ```
 myAiVideos/
-├── api/                  FastAPI 路由（webhook、storyboard、clip）
+├── api/                  FastAPI 路由（webhook、storyboard、clip、网页工作台）
 ├── config/               配置、Skill 模板、角色、风格
 ├── core/                 trace context、langfuse 客户端、日志、调度
 ├── db/                   SQLAlchemy 模型、Alembic 迁移
 ├── integrations/         外部模型客户端封装
+├── services/             与渠道无关的服务：生成编排、角色资产、发布数据回流
+├── pipeline/             独立的带货视频管线（ecommerce_video、product_video）
+├── skills/               智能体技能（短视频分镜）
 ├── layers/               七层管线主体
 │   ├── L1_trending/      选题：热搜抓取与排序
 │   ├── L2_creative/      创意：脚本生成、Prompt 编排、锚定
-│   ├── L3_visual/        视觉：文生图、图生视频、CLIP 一致性
+│   ├── L3_visual/        视觉：文生图、图生视频、CLIP 一致性；providers/ 为后端注册表
 │   ├── L4_audio/         音频：TTS、混音、时长规划
 │   ├── L5_postprod/      后期：音画同步、救援、字幕、封面
-│   ├── L6_distribution/  分发：成片回传
+│   ├── L6_distribution/  分发：成片回传发布卡片（发布需手动）
 │   └── L7_optimization/  优化：质量评分、数据回流
 ├── scripts/              运维脚本、回填脚本
 ├── sl-vue/               Vue 3 前端
@@ -186,14 +198,23 @@ myAiVideos/
 - [`docs/操作使用手册.md`](docs/操作使用手册.md) —— 操作使用手册：飞书接入 / 测试 / 日常维护（English: [`docs/operations-manual.md`](docs/operations-manual.md)）
 - [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md) —— 跨平台启停 / 日志 / 排障指南
 - [`gateway/README.md`](gateway/README.md) —— Java 网关（鉴权 / 路由 / failover / 熔断 / 计量）
+- [`docs/metrics-import.md`](docs/metrics-import.md) —— 发布数据回流：飞书 / 网页接口 / 命令行导入，以及如何对应到视频
+- [`docs/adding-a-visual-backend.md`](docs/adding-a-visual-backend.md) —— 接入新的文生图 / 视频后端（提交服务商 PR 前请先读，英文）
 
 ## 开发
 
 ### 跑测试
 
 ```bash
+# 容器内
 docker compose exec -T orchestrator pytest tests/ -q
+
+# 或本机（Python 3.11+，PATH 里有 ffmpeg），不需要 API key，也不联网
+pip install -r requirements.txt
+pytest -q
 ```
+
+每个 PR 和每次推送到 `main` 都会自动跑 CI（[`.github/workflows/tests.yml`](.github/workflows/tests.yml)）：Python 3.11 / 3.12 后端测试，以及前端类型检查和单元测试。
 
 ### 真实端到端冒烟脚本（`scripts/smoke_real_e2e.py`）
 
@@ -235,6 +256,28 @@ python scripts/ab_providers.py --storyboard scripts/ab_storyboards/sample_3clips
 
 可选模型与能力见 Web「新建项目」页的「视频模型」下拉，或 `docs/round2_report.md` 的能力表。
 
+### 电商带货视频（`scripts/make_ecom_video.py`）
+
+> ⚠️ **费用提示**：不带 `--fake` 会调用付费的视觉理解、写稿、文生图、图生视频和配音接口，请用 `--budget` 设上限。
+
+```bash
+python scripts/make_ecom_video.py --fake \
+  --title "冲锋裤男秋冬加绒加厚直筒休闲运动裤" \
+  --details "加绒加厚，软壳面料，直筒版型" \
+  --images path/to/pants.webp --price "¥89" --price-note "到手价"
+```
+
+产物在 `output/ecommerce/<job_id>/`（`final.mp4`、`cover.jpg`、`report.json`）。同一 `--job-id` 再次运行会断点续跑，已生成的付费镜头不会重复扣费。
+
+### 导入发布数据（`scripts/import_metrics.py`）
+
+```bash
+python scripts/import_metrics.py 抖音作品数据.xlsx --dry-run   # 只看匹配结果，不写库
+python scripts/import_metrics.py 抖音作品数据.xlsx
+```
+
+把文件直接发给飞书机器人，或调用 `POST /api/v1/web/metrics/import`，效果相同。
+
 ### 修改 Python 代码后
 
 ```bash
@@ -255,6 +298,8 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 ## 贡献
 
 欢迎提交 Issue 与 Pull Request。建议先通过 Issue 讨论较大改动的设计方向。
+
+接入新的文生图 / 视频服务商，请按 [`docs/adding-a-visual-backend.md`](docs/adding-a-visual-backend.md)：新增一个自注册的模块、下载走 `safe_download`、如实声明能力和成本、测试全部 mock。CI 必须通过。
 
 ## License
 
