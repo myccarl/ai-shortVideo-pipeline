@@ -2,14 +2,25 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
-import { fetchEcomJob, resumeEcomJob } from "@/api/ecomApi";
-import { SHOT_ROLE_LABELS, ecomStatusClass, isEcomJobActive, type EcomJobDetail } from "@/types/ecom";
+import { applyJobBrand, fetchEcomJob, listBrandKits, resumeEcomJob, saveJobAsProduct } from "@/api/ecomApi";
+import {
+  SHOT_ROLE_LABELS,
+  ecomStatusClass,
+  isEcomJobActive,
+  type BrandKit,
+  type EcomJobDetail,
+} from "@/types/ecom";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
 const job = ref<EcomJobDetail | null>(null);
 const error = ref("");
 const resuming = ref(false);
+const brandKits = ref<BrandKit[]>([]);
+const brandChoice = ref("");
+const busy = ref("");
+const notice = ref("");
+const savedProductId = ref("");
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 const active = computed(() => (job.value ? isEcomJobActive(job.value.status) : false));
@@ -37,6 +48,48 @@ function schedule(): void {
   if (active.value) timer = setTimeout(() => void load(), 3000);
 }
 
+// the branded video keeps its URL: bust the browser cache when the branding changes
+const withVersion = (url: string) => {
+  const v = job.value?.branded?.applied_at;
+  return url && v ? `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(v)}` : url;
+};
+
+async function loadKits(): Promise<void> {
+  try {
+    brandKits.value = (await listBrandKits()).brand_kits;
+  } catch {
+    brandKits.value = [];
+  }
+  brandChoice.value = job.value?.branded?.kit_id ?? "";
+}
+
+async function applyBrand(): Promise<void> {
+  busy.value = "brand";
+  error.value = "";
+  try {
+    job.value = await applyJobBrand(props.id, brandChoice.value || null);
+    notice.value = brandChoice.value ? "已重新套用品牌包" : "已去掉品牌包，现在是原片";
+  } catch (err) {
+    error.value = extractApiError(err, "套用品牌包失败");
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function saveProduct(): Promise<void> {
+  busy.value = "product";
+  error.value = "";
+  try {
+    const p = await saveJobAsProduct(props.id);
+    savedProductId.value = p.id;
+    notice.value = `已存入商品库：「${p.title}」，下次做视频可以直接选它`;
+  } catch (err) {
+    error.value = extractApiError(err, "存入商品库失败");
+  } finally {
+    busy.value = "";
+  }
+}
+
 async function resume(): Promise<void> {
   resuming.value = true;
   try {
@@ -49,7 +102,17 @@ async function resume(): Promise<void> {
   }
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  await loadKits();
+});
+// the job may finish (and get branded) while this page is open
+watch(
+  () => job.value?.branded?.kit_id ?? "",
+  (kitId) => {
+    brandChoice.value = kitId;
+  },
+);
 watch(() => props.id, load);
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
@@ -77,6 +140,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="error" class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">{{ error }}</div>
+    <div v-if="notice" class="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2 text-sm text-emerald-700" data-testid="ecom-notice">
+      {{ notice }}
+    </div>
 
     <template v-if="job">
       <div
@@ -107,8 +173,8 @@ onBeforeUnmount(() => {
             <video
               v-if="job.video_url"
               data-testid="ecom-video"
-              :src="buildAuthorizedAssetUrl(job.video_url)"
-              :poster="job.cover_url ? buildAuthorizedAssetUrl(job.cover_url) : undefined"
+              :src="buildAuthorizedAssetUrl(withVersion(job.video_url))"
+              :poster="job.cover_url ? buildAuthorizedAssetUrl(withVersion(job.cover_url)) : undefined"
               controls
               playsinline
               class="w-full h-full object-contain"
@@ -119,11 +185,51 @@ onBeforeUnmount(() => {
           </div>
           <a
             v-if="job.download_url"
-            :href="buildAuthorizedAssetUrl(job.download_url)"
+            :href="buildAuthorizedAssetUrl(withVersion(job.download_url))"
             class="block text-center px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
           >
-            下载成片
+            下载成片{{ job.branded ? "（带品牌）" : "" }}
           </a>
+          <a
+            v-if="job.original_video_url"
+            :href="buildAuthorizedAssetUrl(`${job.original_video_url}&download=1`)"
+            data-testid="ecom-original"
+            class="block text-center text-xs text-neutral-500 hover:text-neutral-800"
+          >
+            下载不带品牌的原片
+          </a>
+
+          <section v-if="job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="ecom-brand-panel">
+            <div class="text-sm">
+              <span class="text-neutral-500">品牌包：</span>
+              <span class="font-medium text-neutral-900">{{ job.branded ? job.branded.kit_name : "未加" }}</span>
+            </div>
+            <div class="flex gap-2">
+              <select v-model="brandChoice" data-testid="ecom-brand-choice" class="flex-1 rounded-lg border border-neutral-300 px-2 py-1.5 text-sm bg-white">
+                <option value="">不加品牌包</option>
+                <option v-for="k in brandKits" :key="k.id" :value="k.id">{{ k.name }}</option>
+              </select>
+              <button
+                type="button"
+                :disabled="busy !== '' || brandChoice === (job.branded?.kit_id ?? '')"
+                data-testid="ecom-brand-apply"
+                class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-sm disabled:opacity-50"
+                @click="applyBrand"
+              >
+                {{ busy === "brand" ? "处理中..." : "套用" }}
+              </button>
+            </div>
+            <p class="text-[11px] text-neutral-400">本机处理，不重新生成、不花钱。</p>
+            <button
+              type="button"
+              :disabled="busy !== '' || !!savedProductId"
+              data-testid="ecom-save-product"
+              class="w-full px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-sm disabled:opacity-50"
+              @click="saveProduct"
+            >
+              {{ savedProductId ? "已存入商品库" : busy === "product" ? "保存中..." : "存入商品库" }}
+            </button>
+          </section>
         </div>
 
         <div class="space-y-6">

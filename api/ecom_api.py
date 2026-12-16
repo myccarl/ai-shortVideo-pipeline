@@ -10,10 +10,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from api.web_api import _provider_dict, require_web_auth, require_web_auth_with_query, stream_file_response
+from api.web_api import (
+    _provider_dict,
+    require_web_auth,
+    require_web_auth_with_query,
+    stream_file_response,
+)
 from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
-from services.ecom import web_jobs
+from services.ecom import library, web_jobs
+from services.ecom.library import LibraryNotFound
 from services.ecom.web_jobs import EcomJobError
 
 router = APIRouter(prefix="/api/v1/web/ecom", tags=["web-ecommerce"])
@@ -34,6 +40,51 @@ class CreateEcomJobRequest(BaseModel):
     provider: str | None = Field(default=None, max_length=40)
     budget_cny: float | None = None
     images: list[EcomImage] = Field(default_factory=list, max_length=web_jobs.MAX_IMAGES)
+    # 商品库：不传图片时用这个商品存好的图
+    product_id: str | None = Field(default=None, max_length=20)
+    # 品牌包：成片后自动加 logo 和片尾
+    brand_kit_id: str | None = Field(default=None, max_length=20)
+
+
+class ProductBody(BaseModel):
+    title: str = Field(default="", max_length=200)
+    details: str = Field(default="", max_length=4000)
+    price: str = Field(default="", max_length=40)
+    price_note: str = Field(default="", max_length=40)
+    cta: str = Field(default="", max_length=40)
+    category: str = Field(default="", max_length=20)
+    images: list[EcomImage] = Field(default_factory=list, max_length=web_jobs.MAX_IMAGES)
+
+
+class ProductPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    details: str | None = Field(default=None, max_length=4000)
+    price: str | None = Field(default=None, max_length=40)
+    price_note: str | None = Field(default=None, max_length=40)
+    cta: str | None = Field(default=None, max_length=40)
+    category: str | None = Field(default=None, max_length=20)
+    images: list[EcomImage] = Field(default_factory=list, max_length=web_jobs.MAX_IMAGES)
+
+
+class BrandKitBody(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    logo_position: str | None = None
+    logo_scale: float | None = None
+    logo_opacity: float | None = None
+    color: str | None = Field(default=None, max_length=10)
+    slogan: str | None = Field(default=None, max_length=60)
+    end_card: bool | None = None
+    end_card_sec: float | None = None
+    is_default: bool | None = None
+
+
+class LogoUpload(BaseModel):
+    filename: str = Field(default="logo.png", max_length=200)
+    data_base64: str = Field(..., min_length=10)
+
+
+class ApplyBrandRequest(BaseModel):
+    brand_kit_id: str | None = Field(default=None, max_length=20)
 
 
 def _decode(images: list[EcomImage]) -> list[tuple[str, bytes]]:
@@ -75,6 +126,13 @@ async def ecom_options() -> dict[str, Any]:
 @router.post("/jobs", status_code=201, dependencies=[Depends(require_web_auth)])
 async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
     images = _decode(body.images)
+    if body.product_id and not images:
+        try:
+            images = library.load_product_images(body.product_id)
+        except LibraryNotFound:
+            raise HTTPException(status_code=400, detail="商品库里没有这个商品（可能已删除）")
+    if body.brand_kit_id:
+        _kit_or_400(body.brand_kit_id)
     try:
         spec = web_jobs.validate_request(
             title=body.title,
@@ -89,6 +147,8 @@ async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
         )
     except EcomJobError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    spec.product_id = body.product_id or None
+    spec.brand_kit_id = body.brand_kit_id or None
     job_id = web_jobs.create_job(spec, images)
     web_jobs.start_job(job_id)
     return _job_or_404(job_id)
@@ -114,9 +174,11 @@ async def resume_ecom_job(job_id: str) -> dict[str, Any]:
 
 
 @router.get("/jobs/{job_id}/video", dependencies=[Depends(require_web_auth_with_query)])
-async def get_ecom_video(job_id: str, request: Request, download: bool = Query(False)) -> StreamingResponse:
+async def get_ecom_video(
+    job_id: str, request: Request, download: bool = Query(False), original: bool = Query(False)
+) -> StreamingResponse:
     detail = _job_or_404(job_id)
-    path = web_jobs.report_file(job_id, "video")
+    path = web_jobs.report_file(job_id, "video", original=original)
     if path is None:
         raise HTTPException(status_code=404, detail="成片还没生成")
     name = f"{detail['title'][:40] or job_id}.mp4" if download else None
@@ -124,9 +186,9 @@ async def get_ecom_video(job_id: str, request: Request, download: bool = Query(F
 
 
 @router.get("/jobs/{job_id}/cover", dependencies=[Depends(require_web_auth_with_query)])
-async def get_ecom_cover(job_id: str, request: Request) -> StreamingResponse:
+async def get_ecom_cover(job_id: str, request: Request, original: bool = Query(False)) -> StreamingResponse:
     _job_or_404(job_id)
-    path = web_jobs.report_file(job_id, "cover")
+    path = web_jobs.report_file(job_id, "cover", original=original)
     if path is None:
         raise HTTPException(status_code=404, detail="封面还没生成")
     return stream_file_response(path, request, media_type="image/jpeg")
@@ -142,3 +204,162 @@ async def get_ecom_image(job_id: str, index: int, request: Request) -> Streaming
     if path is None:
         raise HTTPException(status_code=404, detail="图片不存在")
     return stream_file_response(path, request, media_type=_IMAGE_TYPES.get(path.suffix.lower(), "image/jpeg"))
+
+
+# ── 商品库 / 品牌包 ───────────────────────────────────────────────────────────
+
+
+def _kit_or_400(kit_id: str) -> dict[str, Any]:
+    try:
+        return library.get_kit(kit_id)
+    except LibraryNotFound:
+        raise HTTPException(status_code=400, detail="品牌包不存在（可能已删除）")
+
+
+def _product_or_404(product_id: str) -> dict[str, Any]:
+    try:
+        return library.get_product(product_id)
+    except LibraryNotFound:
+        raise HTTPException(status_code=404, detail="商品不存在")
+
+
+def _kit_or_404(kit_id: str) -> dict[str, Any]:
+    try:
+        return library.get_kit(kit_id)
+    except LibraryNotFound:
+        raise HTTPException(status_code=404, detail="品牌包不存在")
+
+
+@router.post("/jobs/{job_id}/brand", dependencies=[Depends(require_web_auth)])
+async def apply_job_brand(job_id: str, body: ApplyBrandRequest) -> dict[str, Any]:
+    """Re-brand a finished video with another kit, or remove the branding (local, free)."""
+    detail = _job_or_404(job_id)
+    if detail["status"] != "done":
+        raise HTTPException(status_code=409, detail="成片完成后才能套用品牌包")
+    if body.brand_kit_id:
+        _kit_or_400(body.brand_kit_id)
+    problems = await web_jobs.apply_brand(job_id, body.brand_kit_id or None)
+    if problems and any("失败" in p for p in problems):
+        raise HTTPException(status_code=400, detail=problems[0])
+    return _job_or_404(job_id)
+
+
+@router.post("/jobs/{job_id}/save-product", status_code=201, dependencies=[Depends(require_web_auth)])
+async def save_job_as_product(job_id: str) -> dict[str, Any]:
+    _job_or_404(job_id)
+    try:
+        return library.save_job_as_product(job_id)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/products", dependencies=[Depends(require_web_auth)])
+async def list_products() -> dict[str, Any]:
+    return {"products": library.list_products()}
+
+
+@router.post("/products", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_product(body: ProductBody) -> dict[str, Any]:
+    try:
+        return library.create_product(body.model_dump(exclude={"images"}), _decode(body.images))
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/products/{product_id}", dependencies=[Depends(require_web_auth)])
+async def get_product(product_id: str) -> dict[str, Any]:
+    return _product_or_404(product_id)
+
+
+@router.patch("/products/{product_id}", dependencies=[Depends(require_web_auth)])
+async def update_product(product_id: str, body: ProductPatch) -> dict[str, Any]:
+    _product_or_404(product_id)
+    try:
+        return library.update_product(
+            product_id, body.model_dump(exclude={"images"}, exclude_none=True), _decode(body.images) or None
+        )
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/products/{product_id}", status_code=204, dependencies=[Depends(require_web_auth)])
+async def delete_product(product_id: str) -> None:
+    _product_or_404(product_id)
+    library.delete_product(product_id)
+
+
+@router.get("/products/{product_id}/images/{index}", dependencies=[Depends(require_web_auth_with_query)])
+async def get_product_image(product_id: str, index: int, request: Request) -> StreamingResponse:
+    try:
+        path = library.product_image_path(product_id, index)
+    except LibraryNotFound:
+        path = None
+    if path is None:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return stream_file_response(path, request, media_type=_IMAGE_TYPES.get(path.suffix.lower(), "image/jpeg"))
+
+
+@router.get("/brand-kits", dependencies=[Depends(require_web_auth)])
+async def list_brand_kits() -> dict[str, Any]:
+    return {
+        "brand_kits": library.list_kits(),
+        "logo_positions": [{"value": k, "label": v} for k, v in library.LOGO_POSITION_LABELS.items()],
+    }
+
+
+@router.post("/brand-kits", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_brand_kit(body: BrandKitBody) -> dict[str, Any]:
+    try:
+        return library.create_kit(body.model_dump(exclude_none=True))
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.patch("/brand-kits/{kit_id}", dependencies=[Depends(require_web_auth)])
+async def update_brand_kit(kit_id: str, body: BrandKitBody) -> dict[str, Any]:
+    _kit_or_404(kit_id)
+    try:
+        return library.update_kit(kit_id, body.model_dump(exclude_none=True))
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/brand-kits/{kit_id}", status_code=204, dependencies=[Depends(require_web_auth)])
+async def delete_brand_kit(kit_id: str) -> None:
+    _kit_or_404(kit_id)
+    library.delete_kit(kit_id)
+
+
+@router.post("/brand-kits/{kit_id}/logo", dependencies=[Depends(require_web_auth)])
+async def upload_brand_logo(kit_id: str, body: LogoUpload) -> dict[str, Any]:
+    _kit_or_404(kit_id)
+    (_name, data), = _decode([EcomImage(filename=body.filename, data_base64=body.data_base64)])
+    try:
+        return library.save_logo(kit_id, data)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/brand-kits/{kit_id}/logo", dependencies=[Depends(require_web_auth_with_query)])
+async def get_brand_logo(kit_id: str, request: Request) -> StreamingResponse:
+    try:
+        path = library.kit_logo_path(kit_id)
+    except LibraryNotFound:
+        path = None
+    if path is None:
+        raise HTTPException(status_code=404, detail="还没有上传 logo")
+    return stream_file_response(path, request, media_type="image/png")
+
+
+@router.get("/brand-kits/{kit_id}/preview", dependencies=[Depends(require_web_auth_with_query)])
+async def get_brand_preview(kit_id: str, request: Request) -> StreamingResponse:
+    """Where the logo sits on a 9:16 frame, next to the end card (rendered on request)."""
+    import asyncio
+
+    from services.ecom import branding
+
+    _kit_or_404(kit_id)
+    kit = library.kit_for_render(kit_id)
+    out = library.kit_preview_path(kit_id)
+    await asyncio.to_thread(branding.render_preview, kit, out)
+    return stream_file_response(out, request, media_type="image/png")

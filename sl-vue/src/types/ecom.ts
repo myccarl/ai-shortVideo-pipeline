@@ -54,6 +54,10 @@ export interface CreateEcomJobPayload {
   provider: string | null;
   budget_cny: number | null;
   images: EcomImagePayload[];
+  /** 商品库：images 为空时用这个商品存好的图 */
+  product_id?: string | null;
+  /** 品牌包：成片后自动加 logo 和片尾 */
+  brand_kit_id?: string | null;
 }
 
 export interface EcomCostItem {
@@ -114,8 +118,65 @@ export interface EcomJobDetail extends Omit<EcomJobSummary, "percent"> {
   shots: EcomShot[];
   video_url: string;
   download_url: string;
+  /** set when the video is branded: the unbranded original */
+  original_video_url?: string;
+  branded?: { kit_id: string; kit_name: string; applied_at: string } | null;
   image_urls: string[];
 }
+
+export interface EcomProduct {
+  id: string;
+  title: string;
+  details: string;
+  price: string;
+  price_note: string;
+  cta: string;
+  category: string;
+  selling_points: string[];
+  appearance: string;
+  source_job_id: string | null;
+  image_count: number;
+  image_urls: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProductPayload {
+  title: string;
+  details: string;
+  price: string;
+  price_note: string;
+  cta: string;
+  category: string;
+  images: EcomImagePayload[];
+}
+
+export type LogoPosition = "top_left" | "top_right" | "bottom_left" | "bottom_right";
+
+export interface BrandKit {
+  id: string;
+  name: string;
+  logo_position: LogoPosition;
+  logo_scale: number;
+  logo_opacity: number;
+  color: string;
+  slogan: string;
+  end_card: boolean;
+  end_card_sec: number;
+  is_default: boolean;
+  has_logo: boolean;
+  logo_url: string;
+  preview_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BrandKitInput = Partial<
+  Pick<
+    BrandKit,
+    "name" | "logo_position" | "logo_scale" | "logo_opacity" | "color" | "slogan" | "end_card" | "end_card_sec" | "is_default"
+  >
+>;
 
 export const SHOT_ROLE_LABELS: Record<string, string> = {
   hook: "开场钩子",

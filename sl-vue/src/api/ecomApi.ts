@@ -1,7 +1,11 @@
 import client from "./client";
 import { authHeaders } from "./webApi";
 import type {
+  BrandKit,
+  BrandKitInput,
   CreateEcomJobPayload,
+  EcomProduct,
+  ProductPayload,
   EcomImagePayload,
   EcomJobDetail,
   EcomJobSummary,
@@ -48,5 +52,73 @@ export async function resumeEcomJob(jobId: string): Promise<EcomJobDetail> {
     await client.post<EcomJobDetail>(`${BASE}/jobs/${encodeURIComponent(jobId)}/resume`, null, {
       headers: authHeaders(),
     })
+  ).data;
+}
+
+const opts = () => ({ headers: authHeaders() });
+const enc = encodeURIComponent;
+
+export async function applyJobBrand(jobId: string, brandKitId: string | null): Promise<EcomJobDetail> {
+  return (
+    await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/brand`, { brand_kit_id: brandKitId }, {
+      headers: authHeaders(),
+      timeout: 180_000,
+    })
+  ).data;
+}
+
+export async function saveJobAsProduct(jobId: string): Promise<EcomProduct> {
+  return (await client.post<EcomProduct>(`${BASE}/jobs/${enc(jobId)}/save-product`, null, opts())).data;
+}
+
+// ── 商品库 ──
+
+export async function listProducts(): Promise<EcomProduct[]> {
+  return (await client.get<{ products: EcomProduct[] }>(`${BASE}/products`, opts())).data.products;
+}
+
+export async function createProduct(payload: ProductPayload): Promise<EcomProduct> {
+  return (await client.post<EcomProduct>(`${BASE}/products`, payload, { headers: authHeaders(), timeout: 120_000 }))
+    .data;
+}
+
+export async function updateProduct(id: string, payload: Partial<ProductPayload>): Promise<EcomProduct> {
+  return (
+    await client.patch<EcomProduct>(`${BASE}/products/${enc(id)}`, payload, { headers: authHeaders(), timeout: 120_000 })
+  ).data;
+}
+
+export async function deleteProduct(id: string): Promise<void> {
+  await client.delete(`${BASE}/products/${enc(id)}`, opts());
+}
+
+// ── 品牌包 ──
+
+export async function listBrandKits(): Promise<{
+  brand_kits: BrandKit[];
+  logo_positions: { value: string; label: string }[];
+}> {
+  return (await client.get(`${BASE}/brand-kits`, opts())).data;
+}
+
+export async function createBrandKit(input: BrandKitInput): Promise<BrandKit> {
+  return (await client.post<BrandKit>(`${BASE}/brand-kits`, input, opts())).data;
+}
+
+export async function updateBrandKit(id: string, input: BrandKitInput): Promise<BrandKit> {
+  return (await client.patch<BrandKit>(`${BASE}/brand-kits/${enc(id)}`, input, opts())).data;
+}
+
+export async function deleteBrandKit(id: string): Promise<void> {
+  await client.delete(`${BASE}/brand-kits/${enc(id)}`, opts());
+}
+
+export async function uploadBrandLogo(id: string, file: File): Promise<BrandKit> {
+  return (
+    await client.post<BrandKit>(
+      `${BASE}/brand-kits/${enc(id)}/logo`,
+      { filename: file.name, data_base64: await fileToDataUrl(file) },
+      { headers: authHeaders(), timeout: 60_000 },
+    )
   ).data;
 }

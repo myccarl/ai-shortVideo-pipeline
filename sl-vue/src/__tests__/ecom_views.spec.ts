@@ -2,7 +2,12 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const push = vi.fn();
-vi.mock("vue-router", () => ({ useRouter: () => ({ push }) }));
+const query: Record<string, string> = {};
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push }),
+  useRoute: () => ({ query }),
+  RouterLink: { props: ["to"], template: "<a :href=\"to\"><slot /></a>" },
+}));
 
 vi.mock("@/api/ecomApi", () => ({
   fetchEcomOptions: vi.fn(),
@@ -11,6 +16,10 @@ vi.mock("@/api/ecomApi", () => ({
   resumeEcomJob: vi.fn(),
   listEcomJobs: vi.fn(),
   filesToPayload: vi.fn(async (files: File[]) => files.map((f) => ({ filename: f.name, data_base64: "data:x" }))),
+  listProducts: vi.fn(async () => []),
+  listBrandKits: vi.fn(async () => ({ brand_kits: [], logo_positions: [] })),
+  applyJobBrand: vi.fn(),
+  saveJobAsProduct: vi.fn(),
 }));
 vi.mock("@/api/webApi", () => ({
   buildAuthorizedAssetUrl: vi.fn((u: string) => u),
@@ -147,5 +156,117 @@ describe("EcomJobView", () => {
     await flushPromises();
     expect(ecomApi.resumeEcomJob).toHaveBeenCalledWith("web-1");
     expect(wrapper.get('[data-testid="ecom-status"]').text()).toBe("已完成");
+  });
+});
+
+const PRODUCT = {
+  id: "p_0123456789",
+  title: "便携榨汁杯",
+  details: "无线充电",
+  price: "¥59",
+  price_note: "到手价",
+  cta: "点击下方小黄车",
+  category: "hard_goods",
+  selling_points: [],
+  appearance: "",
+  source_job_id: null,
+  image_count: 2,
+  image_urls: ["/p/0", "/p/1"],
+  created_at: "",
+  updated_at: "",
+};
+
+const KIT = {
+  id: "b_0123456789",
+  name: "满杯",
+  logo_position: "top_right" as const,
+  logo_scale: 0.18,
+  logo_opacity: 0.9,
+  color: "#ffd400",
+  slogan: "好喝不贵",
+  end_card: true,
+  end_card_sec: 2,
+  is_default: true,
+  has_logo: true,
+  logo_url: "/l",
+  preview_url: "/pv",
+  created_at: "",
+  updated_at: "",
+};
+
+describe("EcomNewJobView with the merchant library", () => {
+  afterEach(() => {
+    delete query.product;
+  });
+
+  it("uses a saved product's photos and preselects the default brand kit", async () => {
+    query.product = PRODUCT.id;
+    vi.mocked(ecomApi.listProducts).mockResolvedValue([PRODUCT]);
+    vi.mocked(ecomApi.listBrandKits).mockResolvedValue({ brand_kits: [KIT], logo_positions: [] });
+    vi.mocked(ecomApi.createEcomJob).mockResolvedValue(detail({ status: "queued" }));
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+
+    expect((wrapper.get('[data-testid="ecom-title"]').element as HTMLInputElement).value).toBe("便携榨汁杯");
+    expect(wrapper.findAll('[data-testid="ecom-product-images"] img')).toHaveLength(2);
+    expect(wrapper.find('[data-testid="ecom-images"]').exists()).toBe(false);
+    expect((wrapper.get('[data-testid="ecom-brand"]').element as HTMLSelectElement).value).toBe(KIT.id);
+    expect(wrapper.get('[data-testid="ecom-submit"]').attributes("disabled")).toBeUndefined();
+
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    const payload = vi.mocked(ecomApi.createEcomJob).mock.calls[0][0];
+    expect(payload.product_id).toBe(PRODUCT.id);
+    expect(payload.images).toEqual([]);
+    expect(payload.brand_kit_id).toBe(KIT.id);
+    expect(payload.price).toBe("¥59");
+  });
+
+  it("works without products or brand kits", async () => {
+    vi.mocked(ecomApi.listProducts).mockRejectedValue(new Error("down"));
+    vi.mocked(ecomApi.listBrandKits).mockRejectedValue(new Error("down"));
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="ecom-product"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="ecom-images"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ecom-error"]').exists()).toBe(false);
+  });
+});
+
+describe("EcomJobView brand & product actions", () => {
+  it("re-brands a finished video and saves the product", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail());
+    vi.mocked(ecomApi.listBrandKits).mockResolvedValue({ brand_kits: [KIT], logo_positions: [] });
+    const branded = detail({
+      branded: { kit_id: KIT.id, kit_name: "满杯", applied_at: "2026-12-16T10:00:00+00:00" },
+      original_video_url: "/v?original=1",
+    });
+    vi.mocked(ecomApi.applyJobBrand).mockResolvedValue(branded);
+    vi.mocked(ecomApi.saveJobAsProduct).mockResolvedValue(PRODUCT);
+    const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+
+    const apply = wrapper.get('[data-testid="ecom-brand-apply"]');
+    expect(apply.attributes("disabled")).toBeDefined(); // nothing changed yet
+    await wrapper.get('[data-testid="ecom-brand-choice"]').setValue(KIT.id);
+    await apply.trigger("click");
+    await flushPromises();
+    expect(ecomApi.applyJobBrand).toHaveBeenCalledWith("web-1", KIT.id);
+    expect(wrapper.get('[data-testid="ecom-video"]').attributes("src")).toContain("/v?v=");
+    expect(wrapper.find('[data-testid="ecom-original"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="ecom-save-product"]').trigger("click");
+    await flushPromises();
+    expect(ecomApi.saveJobAsProduct).toHaveBeenCalledWith("web-1");
+    expect(wrapper.get('[data-testid="ecom-notice"]').text()).toContain("已存入商品库");
+    expect(wrapper.get('[data-testid="ecom-save-product"]').attributes("disabled")).toBeDefined();
+  });
+
+  it("hides the brand panel until the video is done", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail({ status: "running", video_url: "" }));
+    const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="ecom-brand-panel"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 });
