@@ -7,6 +7,7 @@ import pytest
 
 from config.settings import Settings
 from layers.L3_visual.providers.base import ImageResult, VideoResult
+from tests.http_fakes import add_stream_support, png_bytes
 
 BASE = "https://openrouter.example/api/v1"
 
@@ -50,6 +51,9 @@ class FakeAsyncClient:
         return self._next("GET", url)
 
 
+add_stream_support(FakeAsyncClient)
+
+
 def _settings(**overrides):
     values = {
         "openrouter_api_key": "or-key",
@@ -77,13 +81,13 @@ def _fake_dns(monkeypatch, mapping: dict[str, str] | None = None, default: str =
     """Answer DNS from a table so tests never depend on the machine's resolver or proxy."""
     import socket
 
-    import layers.L3_visual.providers.openrouter as module
+    from layers.L3_visual.providers import safe_download
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _resolve(host, port):
         addr = (mapping or {}).get(host, default)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, port))]
 
-    monkeypatch.setattr(module.socket, "getaddrinfo", _getaddrinfo)
+    monkeypatch.setattr(safe_download, "_resolve", _resolve)
 
 
 @pytest.fixture(autouse=True)
@@ -154,7 +158,7 @@ async def test_text_to_image_url_response_and_headers(monkeypatch, tmp_path):
             ("POST", f"{BASE}/images"): [
                 FakeResponse({"data": [{"url": "https://cdn.example/img.png"}]})
             ],
-            ("GET", "https://cdn.example/img.png"): [FakeResponse(content=b"img-bytes")],
+            ("GET", "https://cdn.example/img.png"): [FakeResponse(content=png_bytes(b"img-bytes"))],
         }
     )
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
@@ -174,7 +178,7 @@ async def test_text_to_image_url_response_and_headers(monkeypatch, tmp_path):
         local_path=str(out),
         model="black-forest-labs/flux.2-klein-4b",
     )
-    assert out.read_bytes() == b"img-bytes"
+    assert out.read_bytes() == png_bytes(b"img-bytes")
 
     post_url, post_kw = fake.posts[0]
     assert post_url == f"{BASE}/images"
@@ -442,7 +446,7 @@ async def test_l3_routing_dispatches_to_openrouter(monkeypatch, tmp_path):
             clip_consistency_enabled=False,
         ),
     )
-    monkeypatch.setattr(t2i, "openrouter_text_to_image", fake_img)
+    monkeypatch.setattr("layers.L3_visual.providers.openrouter.text_to_image", fake_img)
 
     monkeypatch.setattr(
         video_registry,
@@ -657,7 +661,7 @@ async def test_video_download_rejects_non_mp4_and_leaves_no_file(monkeypatch, tm
         routes={("GET", "https://cdn.example/v.mp4"): [FakeResponse(content=b"<html>error page</html>")]}
     )
     out = tmp_path / "v.mp4"
-    with pytest.raises(RuntimeError, match="not an MP4"):
+    with pytest.raises(RuntimeError, match="MP4"):
         await module._download(fake, "https://cdn.example/v.mp4", str(out), expect_mp4=True)
     assert not out.exists()
     assert not (tmp_path / "v.mp4.part").exists()

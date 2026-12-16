@@ -9,6 +9,7 @@ import httpx
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ImageResult
+from layers.L3_visual.providers.image_backends import ImageBackend
 
 log = logging.getLogger(__name__)
 
@@ -110,3 +111,12 @@ async def text_to_image(
     with open(output_path, "wb") as f:
         f.write(content)
     return ImageResult(url=output_path, local_path=output_path, model=model_id)
+
+
+# Picked when VISUAL_IMAGE_PROVIDER is this name or an alias (see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(
+    name="atlara",
+    module=__name__,
+    model_setting="atlara_image_model",
+    aliases=(),
+)

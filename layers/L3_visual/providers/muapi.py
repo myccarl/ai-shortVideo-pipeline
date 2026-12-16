@@ -12,6 +12,7 @@ import httpx
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.safe_download import Kind, safe_download
 
 log = logging.getLogger(__name__)
 
@@ -169,13 +170,9 @@ async def _poll_prediction(
         await asyncio.sleep(poll_interval_sec)
 
 
-async def _download(client: httpx.AsyncClient, url: str, output_path: str) -> None:
+async def _download(client: httpx.AsyncClient, url: str, output_path: str, kind: Kind = "video") -> None:
     safe_url = _validate_https_url(url, "video output")
-    response = await client.get(safe_url)
-    response.raise_for_status()
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "wb") as output_file:
-        output_file.write(response.content)
+    await safe_download(safe_url, output_path, kind=kind, client=client)
 
 
 async def image_to_video(

@@ -11,26 +11,7 @@ from config.settings import get_settings
 from core.langfuse_client import observe
 from layers.L3_visual.prompt_safety import fit_visual_prompt
 from layers.L3_visual.providers.base import ImageResult
-from layers.L3_visual.providers.atlascloud import (
-    is_atlascloud_provider,
-    text_to_image as atlascloud_text_to_image,
-)
-from layers.L3_visual.providers.atlara import (
-    is_atlara_provider,
-    text_to_image as atlara_text_to_image,
-)
-from layers.L3_visual.providers.uberllm import (
-    is_uberllm_provider,
-    text_to_image as uberllm_text_to_image,
-)
-from layers.L3_visual.providers.openrouter import (
-    is_openrouter_provider,
-    text_to_image as openrouter_text_to_image,
-)
-from layers.L3_visual.providers.wanyou import (
-    is_wanyou_provider,
-    text_to_image as wanyou_text_to_image,
-)
+from layers.L3_visual.providers.image_backends import get_image_backend
 
 log = logging.getLogger(__name__)
 
@@ -76,81 +57,16 @@ async def generate_image(
         )
         full_prompt = fit_visual_prompt(full_prompt, max_len=IMAGE_PROMPT_MAX_LEN)
 
-    if is_atlascloud_provider(getattr(cfg, "visual_image_provider", "kling")):
-        result = await atlascloud_text_to_image(
+    # Optional backends (atlascloud, uberllm, atlara, openrouter, wanyou, ...) register
+    # themselves in their own module; see providers/image_backends.py. Kling is built in below.
+    backend = get_image_backend(getattr(cfg, "visual_image_provider", "kling"))
+    if backend is not None:
+        result = await backend.resolve()(
             prompt=prompt,
             output_path=output_path,
             negative_prompt=negative_prompt,
             aspect_ratio=aspect_ratio,
-            model=requested_model or getattr(cfg, "atlascloud_image_model", ""),
-            character_ref_path=character_ref_path,
-            positive_suffix=positive_suffix,
-        )
-        return await _attach_clip_consistency(
-            result,
-            image_path=output_path,
-            prompt=full_prompt,
-            storyboard_id=storyboard_id,
-            clip_no=clip_no,
-        )
-    if is_uberllm_provider(getattr(cfg, "visual_image_provider", "kling")):
-        result = await uberllm_text_to_image(
-            prompt=prompt,
-            output_path=output_path,
-            negative_prompt=negative_prompt,
-            aspect_ratio=aspect_ratio,
-            model=requested_model or getattr(cfg, "uberllm_image_model", ""),
-            character_ref_path=character_ref_path,
-            positive_suffix=positive_suffix,
-        )
-        return await _attach_clip_consistency(
-            result,
-            image_path=output_path,
-            prompt=full_prompt,
-            storyboard_id=storyboard_id,
-            clip_no=clip_no,
-        )
-    if is_openrouter_provider(getattr(cfg, "visual_image_provider", "kling")):
-        result = await openrouter_text_to_image(
-            prompt=prompt,
-            output_path=output_path,
-            negative_prompt=negative_prompt,
-            aspect_ratio=aspect_ratio,
-            model=requested_model or getattr(cfg, "openrouter_image_model", ""),
-            character_ref_path=character_ref_path,
-            positive_suffix=positive_suffix,
-        )
-        return await _attach_clip_consistency(
-            result,
-            image_path=output_path,
-            prompt=full_prompt,
-            storyboard_id=storyboard_id,
-            clip_no=clip_no,
-        )
-    if is_atlara_provider(getattr(cfg, "visual_image_provider", "kling")):
-        result = await atlara_text_to_image(
-            prompt=prompt,
-            output_path=output_path,
-            negative_prompt=negative_prompt,
-            aspect_ratio=aspect_ratio,
-            model=requested_model or getattr(cfg, "atlara_image_model", ""),
-            character_ref_path=character_ref_path,
-            positive_suffix=positive_suffix,
-        )
-        return await _attach_clip_consistency(
-            result,
-            image_path=output_path,
-            prompt=full_prompt,
-            storyboard_id=storyboard_id,
-            clip_no=clip_no,
-        )
-    if is_wanyou_provider(getattr(cfg, "visual_image_provider", "kling")):
-        result = await wanyou_text_to_image(
-            prompt=prompt,
-            output_path=output_path,
-            negative_prompt=negative_prompt,
-            aspect_ratio=aspect_ratio,
-            model=requested_model or getattr(cfg, "wanyou_image_model", ""),
+            model=requested_model or backend.default_model(cfg),
             character_ref_path=character_ref_path,
             positive_suffix=positive_suffix,
         )

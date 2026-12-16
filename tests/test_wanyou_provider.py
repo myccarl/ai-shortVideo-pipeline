@@ -8,6 +8,7 @@ import pytest
 
 from config.settings import Settings
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
+from tests.http_fakes import add_stream_support
 
 BASE = "https://lxmone.xyz/v1"
 CATALOG_URL = "https://lxmone.xyz/api/v1/docs/model-catalog"
@@ -53,6 +54,9 @@ class FakeAsyncClient:
         return self._next("GET", url)
 
 
+add_stream_support(FakeAsyncClient)
+
+
 def _settings(**overrides):
     values = {
         "wanyou_api_key": "test-wanyou-token",
@@ -77,13 +81,13 @@ def _mp4(tag: bytes) -> bytes:
 
 def _fake_dns(monkeypatch, mapping: dict[str, str] | None = None, default: str = PUBLIC_IP):
     import socket
-    import layers.L3_visual.providers.wanyou as module
+    from layers.L3_visual.providers import safe_download
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _resolve(host, port):
         addr = (mapping or {}).get(host, default)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, port))]
 
-    monkeypatch.setattr(module.socket, "getaddrinfo", _getaddrinfo)
+    monkeypatch.setattr(safe_download, "_resolve", _resolve)
 
 
 @pytest.fixture(autouse=True)
@@ -429,7 +433,7 @@ async def test_registry_and_text_to_image_dispatch(monkeypatch, tmp_path):
 
     import layers.L3_visual.providers.wanyou as wanyou_mod
 
-    monkeypatch.setattr(t2i_module, "wanyou_text_to_image", _fake_t2i)
+    monkeypatch.setattr("layers.L3_visual.providers.wanyou.text_to_image", _fake_t2i)
     monkeypatch.setattr(
         t2i_module,
         "get_settings",
@@ -474,8 +478,8 @@ async def test_download_blocks_non_public_hosts(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
     client = FakeAsyncClient(routes={})
 
-    with pytest.raises(RuntimeError, match="non-public host"):
+    with pytest.raises(RuntimeError, match="non-global"):
         await module._download(client, "https://localhost/video.mp4", str(tmp_path / "x.mp4"))
 
-    with pytest.raises(RuntimeError, match="non-global IP"):
+    with pytest.raises(RuntimeError, match="non-global"):
         await module._download(client, "https://127.0.0.1/video.mp4", str(tmp_path / "x.mp4"))

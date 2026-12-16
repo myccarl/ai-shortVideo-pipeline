@@ -187,7 +187,7 @@ async def test_generate_image_routes_to_atlara(monkeypatch, tmp_path):
         kling_image_model="kling-v1-5",
         clip_consistency_enabled=False,
     ))
-    monkeypatch.setattr(module, "atlara_text_to_image", fake_atlara_text_to_image)
+    monkeypatch.setattr("layers.L3_visual.providers.atlara.text_to_image", fake_atlara_text_to_image)
 
     out = tmp_path / "frame.png"
     result = await module.generate_image("prompt", str(out), aspect_ratio="16:9")

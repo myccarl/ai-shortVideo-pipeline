@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     kling_image_model: str = "kling-v1-5"
 
     # ── Optional visual backends ──
+    # 第三方后端结果下载（providers/safe_download.py）：本机代理是假 IP 模式（域名都解析到
+    # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
+    download_allow_fake_ip_dns: bool = True
     visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
     visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
     atlascloud_api_key: str = ""
