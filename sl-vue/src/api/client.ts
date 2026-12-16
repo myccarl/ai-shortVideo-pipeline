@@ -11,6 +11,10 @@ const client: AxiosInstance = axios.create({
 client.interceptors.response.use(
   (resp) => resp,
   (err: AxiosError) => {
+    // signed out / session expired: App.vue sends the browser to the sign-in page
+    if (err.response?.status === 401 && !String(err.config?.url || "").includes("/auth/")) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("auth:required"));
+    }
     if (err.response) {
       console.error(
         `[api] ${err.config?.method?.toUpperCase()} ${err.config?.url} -> ${err.response.status}`,

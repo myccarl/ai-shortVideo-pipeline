@@ -1,0 +1,57 @@
+export interface Me {
+  user_id: string | null;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  /** signed in with the shared access token (or local access), not an account */
+  via_token: boolean;
+  workspace: { id: string; name: string };
+}
+
+export interface Usage {
+  month: string;
+  spent_cny: number;
+  budget_cny: number | null;
+  remaining_cny: number | null;
+}
+
+export interface UsageCharge {
+  kind: string;
+  kind_label: string;
+  ref_id: string;
+  title: string;
+  amount_cny: number;
+  status: "reserved" | "settled" | "released";
+  created_at: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  monthly_budget_cny: number | null;
+  disabled: boolean;
+  is_default: boolean;
+  members: number;
+  spent_cny?: number;
+  created_at: string | null;
+}
+
+export interface Account {
+  id: string;
+  username: string;
+  display_name: string;
+  workspace_id: string;
+  workspace_name: string;
+  is_admin: boolean;
+  disabled: boolean;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface NewAccount {
+  username: string;
+  password: string;
+  workspace_id: string;
+  display_name?: string;
+  is_admin?: boolean;
+}

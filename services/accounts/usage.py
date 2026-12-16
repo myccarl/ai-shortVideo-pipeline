@@ -1,0 +1,232 @@
+"""Monthly spending per workspace, and the limit check before paid generation.
+
+Before a paid run starts, its estimate is *reserved* (a ``usage_charges`` row with status
+``reserved``); the run is refused when this month's charges plus the estimate would go over
+the workspace's monthly limit. Runs that know their real cost afterwards (e-commerce jobs)
+*settle* the charge to that amount. Months follow China time (UTC+8).
+
+The ``default`` workspace (the system as it was before workspaces) is never blocked when
+the database is unreachable; any other workspace is, because its limit cannot be checked.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+
+import db.connection as db_connection
+from db.models import UsageCharge, Workspace
+from services.accounts.context import DEFAULT_WORKSPACE, current
+
+log = logging.getLogger(__name__)
+
+DB_TIMEOUT_SEC = 5.0
+CHINA_TZ = timezone(timedelta(hours=8))
+KIND_LABELS = {
+    "project": "视频项目",
+    "clip_regen": "重新生成镜头",
+    "turnaround": "角色多视角",
+    "ecom": "带货视频",
+}
+_lock = asyncio.Lock()
+
+
+class QuotaExceeded(Exception):
+    """This month's limit would be exceeded; the API maps it to 402."""
+
+
+def month_start(now: datetime | None = None) -> datetime:
+    local = (now or datetime.now(timezone.utc)).astimezone(CHINA_TZ)
+    return local.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _money(value: Any) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
+
+
+def _yuan(value: Decimal | float | None) -> float:
+    return round(float(value or 0), 2)
+
+
+async def _with_db(fn):
+    factory = db_connection.get_session_factory()
+
+    async def run():
+        async with factory() as sess:
+            return await fn(sess)
+
+    return await asyncio.wait_for(run(), timeout=DB_TIMEOUT_SEC)
+
+
+async def _spent(sess, workspace_id: str) -> Decimal:
+    total = (await sess.execute(
+        select(func.coalesce(func.sum(UsageCharge.amount_cny), 0)).where(
+            UsageCharge.workspace_id == workspace_id,
+            UsageCharge.created_at >= month_start(),
+        )
+    )).scalar_one()
+    return _money(total)
+
+
+async def summary(workspace_id: str | None = None) -> dict[str, Any]:
+    """This month's spending and limit for a workspace (default: the current one)."""
+    ws = workspace_id or current().workspace_id
+
+    async def fn(sess):
+        w = await sess.get(Workspace, ws)
+        budget = w.monthly_budget_cny if w is not None else None
+        return await _spent(sess, ws), budget
+
+    spent, budget = await _with_db(fn)
+    return {
+        "month": month_start().astimezone(CHINA_TZ).strftime("%Y-%m"),
+        "spent_cny": _yuan(spent),
+        "budget_cny": _yuan(budget) if budget is not None else None,
+        "remaining_cny": _yuan(max(Decimal(0), budget - spent)) if budget is not None else None,
+    }
+
+
+async def summaries() -> dict[str, dict[str, Any]]:
+    """This month's spending for every workspace that has any."""
+
+    async def fn(sess):
+        rows = (await sess.execute(
+            select(UsageCharge.workspace_id, func.sum(UsageCharge.amount_cny))
+            .where(UsageCharge.created_at >= month_start())
+            .group_by(UsageCharge.workspace_id)
+        )).all()
+        return {ws: _yuan(total) for ws, total in rows}
+
+    return await _with_db(fn)
+
+
+async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", workspace_id: str | None = None) -> None:
+    """Hold ``amount`` for a paid run, or raise QuotaExceeded.
+
+    Reserving again for the same run (a resume, a regenerated shot) adds to its open charge.
+    """
+    principal = current()
+    ws = workspace_id or principal.workspace_id
+    amount_d = max(Decimal(0), _money(amount))
+
+    async def fn(sess):
+        w = await sess.get(Workspace, ws)
+        if w is not None and w.disabled:
+            raise QuotaExceeded("这个工作区已停用")
+        budget = w.monthly_budget_cny if w is not None else None
+        if budget is not None:
+            spent = await _spent(sess, ws)
+            if spent + amount_d > budget:
+                left = max(Decimal(0), budget - spent)
+                raise QuotaExceeded(
+                    f"本月额度不够：上限 ¥{_yuan(budget):.2f}，已用 ¥{_yuan(spent):.2f}，"
+                    f"剩 ¥{_yuan(left):.2f}，这次预计要 ¥{_yuan(amount_d):.2f}。请联系管理员提高额度"
+                )
+        row = (await sess.execute(
+            select(UsageCharge).where(
+                UsageCharge.workspace_id == ws, UsageCharge.kind == kind, UsageCharge.ref_id == ref_id,
+                UsageCharge.status == "reserved", UsageCharge.created_at >= month_start(),
+            ).limit(1)
+        )).scalar_one_or_none()
+        now = datetime.now(timezone.utc)
+        if row is None:
+            sess.add(UsageCharge(
+                workspace_id=ws, kind=kind, ref_id=ref_id, title=title[:200], amount_cny=amount_d,
+                status="reserved", user_id=principal.user_id, created_at=now, updated_at=now,
+            ))
+        else:
+            row.amount_cny = _money(row.amount_cny) + amount_d
+            row.updated_at = now
+        await sess.commit()
+
+    async with _lock:  # one check-and-insert at a time in this process
+        try:
+            await _with_db(fn)
+        except QuotaExceeded:
+            raise
+        except Exception as exc:
+            if ws == DEFAULT_WORKSPACE:
+                log.warning("[额度] 记账失败（默认工作区照常放行）：%s", exc)
+                return
+            log.error("[额度] 无法核对额度，拒绝本次生成：%s", exc)
+            raise QuotaExceeded("暂时无法核对本月额度，请稍后再试") from exc
+
+
+async def settle(kind: str, ref_id: str, actual_total: float) -> None:
+    """Record the real cumulative cost of a run; open charges absorb the difference.
+
+    Never raises (runs in background jobs after the money is already spent).
+    """
+    actual = max(Decimal(0), _money(actual_total))
+
+    async def fn(sess):
+        rows = (await sess.execute(
+            select(UsageCharge).where(UsageCharge.kind == kind, UsageCharge.ref_id == ref_id)
+            .order_by(UsageCharge.id)
+        )).scalars().all()
+        if not rows:
+            return
+        settled = sum((_money(r.amount_cny) for r in rows if r.status != "reserved"), Decimal(0))
+        open_rows = [r for r in rows if r.status == "reserved"]
+        target = open_rows or rows[-1:]
+        if not open_rows:
+            settled -= _money(target[0].amount_cny)
+        remaining = max(Decimal(0), actual - settled)
+        now = datetime.now(timezone.utc)
+        for i, r in enumerate(target):
+            r.amount_cny = remaining if i == 0 else Decimal(0)
+            r.status = "settled"
+            r.updated_at = now
+        await sess.commit()
+
+    try:
+        await _with_db(fn)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[额度] 结算 %s/%s 失败：%s", kind, ref_id, exc)
+
+
+async def release(kind: str, ref_id: str) -> None:
+    """A reserved run did not start after all: give its open hold back. Never raises."""
+
+    async def fn(sess):
+        rows = (await sess.execute(
+            select(UsageCharge).where(
+                UsageCharge.kind == kind, UsageCharge.ref_id == ref_id, UsageCharge.status == "reserved"
+            )
+        )).scalars().all()
+        for r in rows:
+            r.amount_cny = Decimal(0)
+            r.status = "released"
+            r.updated_at = datetime.now(timezone.utc)
+        await sess.commit()
+
+    try:
+        await _with_db(fn)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[额度] 释放 %s/%s 失败：%s", kind, ref_id, exc)
+
+
+async def recent_charges(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    async def fn(sess):
+        rows = (await sess.execute(
+            select(UsageCharge).where(UsageCharge.workspace_id == workspace_id)
+            .order_by(UsageCharge.created_at.desc(), UsageCharge.id.desc()).limit(limit)
+        )).scalars().all()
+        return [
+            {
+                "kind": r.kind,
+                "kind_label": KIND_LABELS.get(r.kind, r.kind),
+                "ref_id": r.ref_id,
+                "title": r.title,
+                "amount_cny": _yuan(r.amount_cny),
+                "status": r.status,
+                "created_at": (r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)).isoformat(),
+            }
+            for r in rows
+        ]
+
+    return await _with_db(fn)

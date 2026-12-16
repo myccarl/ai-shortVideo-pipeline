@@ -98,6 +98,7 @@ class CharacterProfile:
     builtin: bool = True
     kind: str = "fictional"  # fictional | real_person
     deleted: bool = False    # 已删除：不再出现在列表里，但老项目续跑时仍能按 key 找到
+    workspace_id: str = ""   # 自建角色所属工作区；示例角色为空（所有工作区可见）
 
     def front_ref_path(self) -> Path | None:
         return self._resolve("front")

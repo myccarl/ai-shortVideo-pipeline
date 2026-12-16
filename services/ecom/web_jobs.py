@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from config.settings import get_settings
+from services.accounts import usage
+from services.accounts.context import current_workspace, owned
 
 log = logging.getLogger(__name__)
 
@@ -206,8 +208,12 @@ def validate_request(
 # ── create / run / resume ────────────────────────────────────────────────────
 
 
-def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]]) -> str:
-    job_id = "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+def new_job_id() -> str:
+    return "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+
+def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: str | None = None) -> str:
+    job_id = job_id or new_job_id()
     base = job_dir(job_id)
     upload = base / "upload"
     upload.mkdir(parents=True, exist_ok=False)
@@ -221,6 +227,7 @@ def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]]) -> str:
         {
             "job_id": job_id,
             "source": "web",
+            "workspace_id": current_workspace(),
             "status": "queued",
             "spec": asdict(spec),
             "image_paths": paths,
@@ -286,6 +293,18 @@ async def _run(job_id: str) -> None:
     except Exception as exc:  # noqa: BLE001 - surface any failure to the page
         log.error("[电商网页] job=%s 失败：%s", job_id, exc, exc_info=True)
         _update_state(job_id, status="failed", error=str(exc)[:500], resumable=True)
+    finally:
+        # the month's usage counts what the job really spent (its budget was held until now)
+        await usage.settle("ecom", job_id, spent_cny(job_id))
+
+
+def spent_cny(job_id: str) -> float:
+    """What the pipeline has spent on this job so far (all runs, resumes included)."""
+    cost = _read_json(job_dir(job_id) / "manifest.json").get("cost") or {}
+    try:
+        return float(cost.get("total") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _check_video(video: str | None) -> list[str]:
@@ -416,6 +435,8 @@ def get_job(job_id: str) -> dict | None:
     manifest = _read_json(base / "manifest.json")
     report = _read_json(base / "report.json")
     if not state and not manifest:
+        return None
+    if not owned(state):  # command-line jobs (no web_job.json) belong to the default workspace
         return None
 
     source = state.get("source") or "cli"

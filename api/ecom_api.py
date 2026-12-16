@@ -12,12 +12,14 @@ from pydantic import BaseModel, Field
 
 from api.web_api import (
     _provider_dict,
+    _reserve_or_402,
     require_web_auth,
     require_web_auth_with_query,
     stream_file_response,
 )
 from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
+from services.accounts import usage
 from services.ecom import library, web_jobs
 from services.ecom.library import LibraryNotFound
 from services.ecom.web_jobs import EcomJobError
@@ -149,7 +151,14 @@ async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     spec.product_id = body.product_id or None
     spec.brand_kit_id = body.brand_kit_id or None
-    job_id = web_jobs.create_job(spec, images)
+    job_id = web_jobs.new_job_id()
+    # the whole budget is held for the month while the job runs, then settled to the real cost
+    await _reserve_or_402("ecom", job_id, spec.budget_cny, title=spec.title)
+    try:
+        web_jobs.create_job(spec, images, job_id=job_id)
+    except Exception:
+        await usage.release("ecom", job_id)
+        raise
     web_jobs.start_job(job_id)
     return _job_or_404(job_id)
 
@@ -166,10 +175,14 @@ async def get_ecom_job(job_id: str) -> dict[str, Any]:
 
 @router.post("/jobs/{job_id}/resume", dependencies=[Depends(require_web_auth)])
 async def resume_ecom_job(job_id: str) -> dict[str, Any]:
-    _job_or_404(job_id)
+    detail = _job_or_404(job_id)
+    if detail["source"] == "web" and detail["status"] in web_jobs.RESUMABLE and not web_jobs.is_running(job_id):
+        budget = float((detail.get("spec") or {}).get("budget_cny") or 0)
+        await _reserve_or_402("ecom", job_id, max(0.0, budget - web_jobs.spent_cny(job_id)), title=detail["title"])
     try:
         return web_jobs.resume_job(job_id)
     except EcomJobError as exc:
+        await usage.release("ecom", job_id)
         raise HTTPException(status_code=409, detail=str(exc))
 
 

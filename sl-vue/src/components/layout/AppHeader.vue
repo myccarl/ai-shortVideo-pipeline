@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { RouterLink } from "vue-router";
-import { getWebToken, setWebToken } from "@/api/webApi";
+import { computed, ref } from "vue";
+import { RouterLink, useRouter } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
 
-const tokenOpen = ref(false);
-const tokenInput = ref(getWebToken());
-const hasToken = ref(Boolean(tokenInput.value));
+const auth = useAuthStore();
+const router = useRouter();
+const menuOpen = ref(false);
 
-function saveToken(): void {
-  setWebToken(tokenInput.value);
-  hasToken.value = Boolean(tokenInput.value.trim());
-  tokenOpen.value = false;
+const usageText = computed(() => {
+  const u = auth.usage;
+  if (!u) return "";
+  return u.budget_cny === null ? `本月 ¥${u.spent_cny.toFixed(2)}` : `本月 ¥${u.spent_cny.toFixed(2)} / ¥${u.budget_cny.toFixed(2)}`;
+});
+const nearLimit = computed(() => {
+  const u = auth.usage;
+  return Boolean(u && u.budget_cny !== null && u.budget_cny > 0 && u.spent_cny >= u.budget_cny * 0.8);
+});
+
+async function signOut(): Promise<void> {
+  menuOpen.value = false;
+  await auth.logout();
+  await router.push({ name: "login" });
 }
 </script>
 
@@ -24,7 +34,7 @@ function saveToken(): void {
       <span class="hidden sm:inline text-xs text-neutral-500">写稿 · 分镜 · 逐段审核 · 成片交付</span>
     </div>
 
-    <nav class="flex items-center gap-4 text-sm">
+    <nav v-if="auth.me" class="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-sm whitespace-nowrap">
       <RouterLink to="/" class="text-neutral-700 hover:text-neutral-900 transition-colors">项目列表</RouterLink>
       <RouterLink to="/projects/new" class="text-[#0b57d0] hover:text-[#0b57d0] font-medium transition-colors">
         新建项目
@@ -33,53 +43,30 @@ function saveToken(): void {
       <RouterLink to="/ecom" class="text-neutral-700 hover:text-neutral-900 transition-colors">带货视频</RouterLink>
       <RouterLink to="/tools" class="text-neutral-500 hover:text-neutral-800 transition-colors">画布入口</RouterLink>
       <RouterLink to="/sessions" class="text-neutral-500 hover:text-neutral-800 transition-colors">会话历史</RouterLink>
+      <RouterLink v-if="auth.me.is_admin" to="/admin" class="text-neutral-700 hover:text-neutral-900 transition-colors">
+        客户管理
+      </RouterLink>
 
       <button
         type="button"
-        class="px-2.5 py-1 rounded-lg text-xs border transition-colors"
-        :class="
-          hasToken
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-            : 'bg-neutral-100 border-neutral-200 text-neutral-700 hover:border-neutral-300'
-        "
-        @click="tokenOpen = !tokenOpen"
+        data-testid="user-menu"
+        class="flex items-center gap-2 whitespace-nowrap px-2.5 py-1 rounded-lg text-xs border border-neutral-200 bg-neutral-50 hover:border-neutral-300"
+        @click="menuOpen = !menuOpen"
       >
-        {{ hasToken ? "令牌已配" : "访问令牌" }}
+        <span class="font-medium">{{ auth.me.display_name }}</span>
+        <span class="text-neutral-500">{{ auth.me.workspace.name }}</span>
+        <span v-if="usageText" data-testid="usage-badge" :class="nearLimit ? 'text-red-600' : 'text-neutral-500'">· {{ usageText }}</span>
       </button>
     </nav>
 
-    <!-- Token quick config popover -->
     <div
-      v-if="tokenOpen"
-      class="absolute right-5 top-14 z-50 w-80 rounded-xl bg-white border border-neutral-200 shadow-2xl p-4 space-y-2.5"
+      v-if="menuOpen && auth.me"
+      class="absolute right-5 top-14 z-50 w-48 rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-sm"
     >
-      <div class="text-xs font-medium text-neutral-800">配置 WEB_ACCESS_TOKEN（可选）</div>
-      <p class="text-[11px] text-neutral-500">
-        后端设置了 WEB_ACCESS_TOKEN 时填写；本机无鉴权模式留空即可。
-      </p>
-      <input
-        v-model="tokenInput"
-        type="password"
-        placeholder="输入 Bearer Token..."
-        class="w-full rounded-lg bg-white border border-neutral-200 px-3 py-1.5 text-xs text-neutral-900 focus:outline-none focus:border-[#0b57d0]"
-        @keyup.enter="saveToken"
-      />
-      <div class="flex justify-end gap-2">
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded bg-neutral-100 text-xs text-neutral-700"
-          @click="tokenOpen = false"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          class="px-3 py-1 rounded bg-[#0b57d0] hover:bg-[#0842a0] text-xs text-white"
-          @click="saveToken"
-        >
-          保存
-        </button>
-      </div>
+      <RouterLink to="/account" class="block px-4 py-2 hover:bg-neutral-50" @click="menuOpen = false">我的账号与用量</RouterLink>
+      <button type="button" data-testid="logout" class="block w-full text-left px-4 py-2 hover:bg-neutral-50" @click="signOut">
+        退出登录
+      </button>
     </div>
   </header>
 </template>

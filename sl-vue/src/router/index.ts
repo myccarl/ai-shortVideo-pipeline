@@ -1,6 +1,25 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
 
 const routes: RouteRecordRaw[] = [
+  {
+    path: "/login",
+    name: "login",
+    component: () => import("@/views/LoginView.vue"),
+    meta: { workbench: true, public: true },
+  },
+  {
+    path: "/account",
+    name: "account",
+    component: () => import("@/views/AccountView.vue"),
+    meta: { workbench: true },
+  },
+  {
+    path: "/admin",
+    name: "admin",
+    component: () => import("@/views/AdminView.vue"),
+    meta: { workbench: true, admin: true },
+  },
   {
     path: "/",
     name: "projects",
@@ -87,7 +106,20 @@ const routes: RouteRecordRaw[] = [
   },
 ];
 
-export default createRouter({
+const router = createRouter({
   history: createWebHistory(),
   routes,
 });
+
+// Every page except the sign-in page needs someone signed in (an account, or the shared
+// access token / local access, which the server reports as an administrator).
+router.beforeEach(async (to) => {
+  const auth = useAuthStore();
+  if (!auth.checked || (!auth.me && !to.meta.public)) await auth.load();
+  if (!to.meta.public && !auth.me) return { name: "login", query: { redirect: to.fullPath } };
+  if (to.meta.admin && !auth.me?.is_admin) return { path: "/" };
+  if (to.name === "login" && auth.me) return { path: "/" };
+  return true;
+});
+
+export default router;

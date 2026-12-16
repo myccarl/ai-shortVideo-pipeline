@@ -580,6 +580,7 @@ class WebProject(Base):
     cover_path: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
     video_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)  # Round 2
+    workspace_id: Mapped[str] = mapped_column(String(16), default="default", server_default="default", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -645,6 +646,7 @@ class Character(Base):
     # {"signer": str, "scope": str, "file": str, "confirmed_at": iso str}
     consent: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     source_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    workspace_id: Mapped[str] = mapped_column(String(16), default="default", server_default="default", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -672,3 +674,69 @@ class CharacterAsset(Base):
     provider_element_ids: Mapped[dict] = mapped_column(JSON, default=dict)
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ── Workspaces, accounts and monthly usage (migration 018) ───────────────────
+
+
+class Workspace(Base):
+    """One customer. Projects, characters, e-commerce jobs, products and brand kits belong to one."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    # None = no monthly limit
+    monthly_budget_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserAccount(Base):
+    __tablename__ = "user_accounts"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(String(64), default="")
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    workspace_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    # platform administrator: manages workspaces, accounts and limits
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only the SHA-256 of the token is stored."""
+
+    __tablename__ = "auth_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("user_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UsageCharge(Base):
+    """Money a workspace has spent (or has reserved for a run in progress) on paid generation."""
+
+    __tablename__ = "usage_charges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    ref_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    title: Mapped[str] = mapped_column(Text, default="")
+    amount_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False, default=0)
+    # reserved: estimate held while running; settled: actual cost known
+    status: Mapped[str] = mapped_column(String(16), default="reserved")
+    user_id: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_usage_charges_ref", "kind", "ref_id"),)

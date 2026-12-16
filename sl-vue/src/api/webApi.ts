@@ -78,7 +78,7 @@ export function extractApiError(err: unknown, fallback = "请求失败，请稍�
     const data = err.response?.data as { detail?: string; message?: string } | undefined;
     if (data?.detail) return data.detail;
     if (data?.message) return data.message;
-    if (err.response?.status === 401) return "未授权：请在右上角配置正确的访问令牌";
+    if (err.response?.status === 401) return "请先登录";
     if (err.response?.status === 409) return "当前有其他任务正在运行，请稍后再试";
     return err.message || fallback;
   }
