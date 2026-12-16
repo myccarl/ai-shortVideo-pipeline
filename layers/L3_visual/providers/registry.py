@@ -102,6 +102,8 @@ def _canonical_name(name: str | None) -> str:
     key = (name or default_provider_name()).strip().lower()
     if key in {"openrouter_ai", "openrouter-ai"}:
         return "openrouter"
+    if key in {"lxmone", "lxmone.xyz", "lxmone_xyz"}:
+        return "wanyou"
     return key
 
 
@@ -291,7 +293,7 @@ def _ensure_builtin() -> None:
         return
     _BUILTIN_DONE = True
 
-    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, openrouter, uberllm
+    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, openrouter, uberllm, wanyou
 
     async def _kling_legacy(**kw: Any) -> VideoResult:
         kw.pop("ref_image_paths", None)
@@ -436,4 +438,28 @@ def _ensure_builtin() -> None:
         _legacy_adapter(lambda: openrouter.image_to_video),
         _openrouter_cost,
         _has("openrouter_api_key"),
+    )
+    async def _wanyou_video(**kw: Any) -> VideoResult:
+        return await wanyou.image_to_video(**kw)
+
+    register(
+        ProviderCapabilities(
+            name="wanyou",
+            label="万有引力 API（lxmone.xyz 多模型聚合）",
+            model=wanyou.DEFAULT_VIDEO_MODEL,
+            durations=tuple(range(4, 16)),
+            max_ref_images=4,
+            native_audio="optional",
+            verified=True,
+            price_verified=False,
+            strict_spec=True,
+            doc_url="https://lxmone.xyz/docs",
+            notes=(
+                "支持 Seedance 2.5/2.0、Wan 3.0、MiniMax H3 多模型统一接入（/api/v1/docs/model-catalog 动态发现可用模型）；"
+                "Seedance 2.5 支持首帧+多参考图 assets 绑定；任务 ID 落盘，轮询/下载失败重跑时续接原任务"
+            ),
+        ),
+        _wanyou_video,
+        _cny_per_sec("wanyou_cny_per_sec"),
+        _has("wanyou_api_key"),
     )
