@@ -163,7 +163,12 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 - **计量**：AOP 切面统计 token / 成本，按租户聚合到 `billing_daily`
 - **TraceId 注入**：MDC 注入并透传至下游 Python 服务
 
-网页工作台不经网关，由 FastAPI 自己鉴权：设置 `WEB_ACCESS_TOKEN` 后校验令牌，未设置时只放行本机回环地址。
+网页工作台不经网关，由 FastAPI 自己鉴权（`api/web_api.py` 的 `require_web_auth`）：
+
+- **工作区与账号**（`services/accounts/`）：每个客户一个工作区；管理员开通账号，成员用账号密码登录（scrypt 加盐哈希，会话令牌只存 SHA-256，30 天有效；同一账号 15 分钟内输错 5 次暂停登录）。
+- **数据隔离**：每个请求解析出当前账号及其工作区（`services/accounts/context.py`，contextvar，后台任务继承），项目、自建角色、带货视频、商品库、品牌包都只在本工作区可见；示例角色所有工作区共享。
+- **兼容**：`WEB_ACCESS_TOKEN`（未设置时为本机回环访问）视为管理员、落在默认工作区；飞书、命令行、ARQ worker 等非网页入口也落在默认工作区。迁移 018 之前的数据都在默认工作区。
+- **每月额度**（`services/accounts/usage.py`，表 `usage_charges`）：付费生成开始前按预估占用额度（视频项目、重生成镜头、角色多视角、带货视频），超过工作区每月上限就返回 402；带货视频跑完后按实际花费结算。月份按北京时间。
 
 ### 4.2 AI 质量门控
 
@@ -212,7 +217,9 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 | `storyboards` / `clips` / `frame_assets` | 分镜、段级数据（prompt / 状态 / 评分）、关键帧资产 |
 | `generation_sessions` / `clip_review_events` | 端到端会话与逐段审核事件 |
 | `web_projects` / `web_project_events` / `web_assets` | 网页工作台项目、事件流、成片与片段资产 |
-| `characters` | 用户自建角色（真人角色带授权记录；软删除，老项目仍可按 key 找到） |
+| `workspaces` / `user_accounts` / `auth_sessions` | 客户工作区（含每月额度）、账号、登录会话 |
+| `usage_charges` | 每月花费：付费生成的预占与结算 |
+| `characters` | 用户自建角色（按工作区；真人角色带授权记录；软删除，老项目仍可按 key 找到） |
 | `character_assets` | 角色参考图（上传 / 生成 / 示例角色导入） |
 | `canvas_projects` / `canvas_nodes` / `canvas_edges` | 分镜画布 |
 | `jobs` | ARQ 异步任务记录 |
@@ -222,7 +229,7 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 | `creator_memories` | 从发布数据提炼的运营规律（审核通过后注入 prompt） |
 | `skills` / `creative_skills` / `skill_versions` / `skill_runs` | Skill 模板与运行记录 |
 
-带货视频任务不入库，状态存在 `output/ecommerce/<job_id>/`（`web_job.json`、`manifest.json`、`report.json`）；商品库和品牌包同样是文件（`output/products/`、`output/brand_kits/`）。
+带货视频任务不入库，状态存在 `output/ecommerce/<job_id>/`（`web_job.json`、`manifest.json`、`report.json`）；商品库和品牌包同样是文件（`output/products/`、`output/brand_kits/`）。这些文件里记着 `workspace_id`，没有这个字段的旧文件属于默认工作区。
 
 完整 schema 见 `db/models.py` 与 `db/migrations/versions/`。
 

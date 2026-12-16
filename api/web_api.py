@@ -44,6 +44,10 @@ from layers.L4_audio.cost_estimator import estimate_clip_cost, estimate_clips_to
 import services.generation.cost as gen_cost
 from config.settings import get_settings as _get_settings
 from layers.L3_visual.providers import registry as video_registry
+from services.accounts import store as account_store
+from services.accounts import usage
+from services.accounts.context import SYSTEM, Principal, current_workspace
+from services.accounts.context import set_current as set_current_principal
 from services.characters import assets as char_assets
 from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
@@ -120,14 +124,35 @@ def _is_loopback_request(request: Request) -> bool:
     return True
 
 
-def _check_web_token(
+async def _check_web_token(
     request: Request,
     *,
     authorization: str | None = None,
     query_token: str | None = None,
     allow_query_token: bool = False,
-) -> None:
+) -> Principal:
+    """Who is calling: a signed-in account (session token), or the system (shared token / local).
+
+    The result becomes the request's principal (``services.accounts.context``), which scopes
+    every read and write to that principal's workspace.
+    """
     global _AUTH_WARNED
+    provided = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    elif allow_query_token and query_token:
+        provided = query_token.strip()
+
+    if provided.startswith(account_store.SESSION_PREFIX):
+        try:
+            principal = await account_store.resolve_session(provided)
+        except Exception as exc:  # noqa: BLE001
+            log.error("[web_api] session lookup failed: %s", exc)
+            raise HTTPException(status_code=503, detail="暂时无法验证登录状态，请稍后再试")
+        if principal is None:
+            raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+        return principal
+
     expected = os.environ.get("WEB_ACCESS_TOKEN", "").strip()
     if not expected:
         if not _is_loopback_request(request):
@@ -140,36 +165,48 @@ def _check_web_token(
                 "[web_api] WEB_ACCESS_TOKEN 未设置，当前仅放行本机回环地址（127.0.0.1/::1）；非本机访问将被 401 拒绝，生产环境请设置 WEB_ACCESS_TOKEN"
             )
             _AUTH_WARNED = True
-        return
-
-    provided = ""
-    if authorization and authorization.lower().startswith("bearer "):
-        provided = authorization[7:].strip()
-    elif allow_query_token and query_token:
-        provided = query_token.strip()
+        return SYSTEM
 
     if not provided or not secrets.compare_digest(provided, expected):
         raise HTTPException(status_code=401, detail="未授权：缺少或无效的访问令牌")
+    return SYSTEM
 
 
 async def require_web_auth(
     request: Request,
     authorization: str | None = Header(default=None),
-) -> None:
-    _check_web_token(request, authorization=authorization, allow_query_token=False)
+) -> Principal:
+    principal = await _check_web_token(request, authorization=authorization, allow_query_token=False)
+    set_current_principal(principal)
+    return principal
 
 
 async def require_web_auth_with_query(
     request: Request,
     authorization: str | None = Header(default=None),
     token: str | None = Query(default=None),
-) -> None:
-    _check_web_token(
+) -> Principal:
+    principal = await _check_web_token(
         request,
         authorization=authorization,
         query_token=token,
         allow_query_token=True,
     )
+    set_current_principal(principal)
+    return principal
+
+
+async def require_admin(principal: Principal = Depends(require_web_auth)) -> Principal:
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="只有管理员可以操作")
+    return principal
+
+
+async def _reserve_or_402(kind: str, ref_id: str, amount: float, title: str = "") -> None:
+    try:
+        await usage.reserve(kind, ref_id, amount, title=title)
+    except usage.QuotaExceeded as exc:
+        raise HTTPException(status_code=402, detail=str(exc))
 
 
 # ── Request schemas ───────────────────────────────────────────────────────────
@@ -530,7 +567,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
 async def _load_project_or_404(project_id: str) -> WebProject:
     async with db_connection.get_session_factory()() as db_sess:
         proj = await db_sess.get(WebProject, project_id)
-        if proj is None:
+        if proj is None or (proj.workspace_id or "default") != current_workspace():
             raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
         return proj
 
@@ -584,6 +621,7 @@ async def get_options() -> dict[str, Any]:
             "builtin": c.builtin,
         }
         for c in list_characters()
+        if char_store.visible_profile(c)
     ]
 
     skills = [
@@ -627,6 +665,12 @@ async def create_project(
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    if body.character:
+        try:
+            await _character_or_404(body.character, usable=True)
+        except HTTPException as exc:  # a bad request field, not a missing URL
+            raise HTTPException(status_code=400, detail=exc.detail)
+
     project_id = uuid.uuid4().hex[:16].upper()
     conv_id = f"web:{project_id}"
     theme = body.theme.strip()
@@ -640,6 +684,7 @@ async def create_project(
             status="scripting",
             conversation_id=conv_id,
             video_provider=video_provider,
+            workspace_id=current_workspace(),
         )
         db_sess.add(proj)
         await db_sess.commit()
@@ -703,7 +748,10 @@ async def list_projects(limit: int = Query(default=50, ge=1, le=200)) -> dict[st
     async with db_connection.get_session_factory()() as db_sess:
         projects = (
             await db_sess.execute(
-                select(WebProject).order_by(desc(WebProject.created_at)).limit(limit)
+                select(WebProject)
+                .where(WebProject.workspace_id == current_workspace())
+                .order_by(desc(WebProject.created_at))
+                .limit(limit)
             )
         ).scalars().all()
         proj_ids = [p.id for p in projects]
@@ -807,6 +855,7 @@ async def start_project_generation(
         gen_cost.check_budget(estimate.total)
     except gen_cost.BudgetExceeded as exc:
         raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
+    await _reserve_or_402("project", project_id, estimate.total, title=proj.title or proj.theme)
 
     await update_project_fields(project_id, status="generating", error="")
     orch = _build_orchestrator(project_id)
@@ -862,6 +911,10 @@ async def review_project_clip(
             note = " + ".join(body.hints)
         if not note:
             raise HTTPException(status_code=400, detail="重新生成时请填写改动意见或选择快捷标签")
+        clips = review.get("enriched_clips") or []
+        clip = clips[current_index] if current_index < len(clips) else {}
+        regen_cost = gen_cost.estimate_plan_cost([clip], review.get("video_provider")).total if clip else 0.0
+        await _reserve_or_402("clip_regen", project_id, regen_cost, title=proj.title or proj.theme)
 
     total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
     if body.action == "cancel":
@@ -1166,7 +1219,8 @@ async def get_asset(
 
     async with db_connection.get_session_factory()() as db_sess:
         asset = await db_sess.get(WebAsset, asset_id)
-        if asset is None:
+        owner = await db_sess.get(WebProject, asset.project_id) if asset is not None else None
+        if asset is None or owner is None or (owner.workspace_id or "default") != current_workspace():
             raise HTTPException(status_code=404, detail="资产不存在")
 
     try:
@@ -1453,6 +1507,7 @@ async def get_character_asset_file(asset_id: str):
     asset = await char_assets.get_asset(asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail="参考图不存在")
+    await _character_or_404(asset["character_key"])
     # only files registered in the table are served (no user-supplied paths)
     return _safe_image_response(char_assets.resolve_path(asset["path"]))
 
@@ -1489,6 +1544,7 @@ async def generate_turnaround(key: str, body: TurnaroundRequest) -> dict[str, An
     estimate = round(len(views) * float(_get_settings().image_cost_cny), 2)
     if not body.confirm:
         return {"confirm_required": True, "views": views, "estimated_cost_cny": estimate}
+    await _reserve_or_402("turnaround", key, estimate, title=char.display_name)
 
     from layers.L3_visual.text_to_image import generate_image
 

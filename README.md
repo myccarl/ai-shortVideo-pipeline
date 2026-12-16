@@ -124,10 +124,14 @@ alembic upgrade head
 
 # 2. Start FastAPI backend (set WEB_FAKE_PIPELINE=1 for local zero-cost ffmpeg-synthesized mock mode)
 WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --host 0.0.0.0 --port 8000 --reload
-# Security: when WEB_ACCESS_TOKEN is unset, only loopback requests (127.0.0.1 / ::1) are allowed;
-# non-loopback requests receive 401. For LAN/production deployments, set WEB_ACCESS_TOKEN on the server
-# and enter it at runtime via the top-right「访问令牌」button (stored in browser localStorage).
-# Do NOT put a production token in VITE_WEB_ACCESS_TOKEN (Vite bakes VITE_* vars into built JS files).
+# Accounts: customers sign in with a username + password; each customer is a workspace with its own data
+# and an optional monthly spending limit. Create the first administrator once:
+#   python scripts/create_account.py --username <name> --admin
+# then add customers and their accounts on the「客户管理」page.
+# Security: when WEB_ACCESS_TOKEN is unset, only loopback requests (127.0.0.1 / ::1) are allowed without an
+# account; non-loopback requests need an account (or WEB_ACCESS_TOKEN, entered on the sign-in page,
+# which acts as an administrator). Do NOT put a production token in VITE_WEB_ACCESS_TOKEN
+# (Vite bakes VITE_* vars into built JS files).
 
 # 3. Start Vue 3 Web Workbench frontend (in another terminal)
 cd sl-vue

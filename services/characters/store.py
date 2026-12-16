@@ -28,6 +28,7 @@ from sqlalchemy import select
 import db.connection as db_connection
 from db.models import Character, CharacterAsset
 from layers.L2_creative import character_manager as char_mgr
+from services.accounts.context import DEFAULT_WORKSPACE, current_workspace
 from services.characters import assets as char_assets
 
 log = logging.getLogger(__name__)
@@ -154,7 +155,12 @@ def _row_dict(row: Character) -> dict[str, Any]:
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         "deleted": row.deleted_at is not None,
+        "workspace_id": row.workspace_id or DEFAULT_WORKSPACE,
     }
+
+
+def _own(row: Character) -> bool:
+    return (row.workspace_id or DEFAULT_WORKSPACE) == current_workspace()
 
 
 def usable(item: dict) -> bool:
@@ -207,15 +213,25 @@ def to_profile(item: dict, assets: list[dict]) -> char_mgr.CharacterProfile:
         builtin=False,
         kind=item.get("kind", "fictional"),
         deleted=bool(item.get("deleted")),
+        workspace_id=item.get("workspace_id") or DEFAULT_WORKSPACE,
     )
+
+
+def visible_profile(c: char_mgr.CharacterProfile) -> bool:
+    """Examples are shared; a user-created character only shows in its own workspace."""
+    return c.builtin or (c.workspace_id or DEFAULT_WORKSPACE) == current_workspace()
 
 
 # ── reads ────────────────────────────────────────────────────────────────────
 
 
-async def list_custom(include_deleted: bool = False) -> list[dict[str, Any]]:
+async def list_custom(include_deleted: bool = False, *, all_workspaces: bool = False) -> list[dict[str, Any]]:
+    """The current workspace's characters (every workspace's for publishing to the pipeline)."""
+
     async def fn(sess):
         stmt = select(Character)
+        if not all_workspaces:
+            stmt = stmt.where(Character.workspace_id == current_workspace())
         if not include_deleted:
             stmt = stmt.where(Character.deleted_at.is_(None))
         rows = (await sess.execute(stmt)).scalars().all()
@@ -233,6 +249,8 @@ async def get_custom(key: str, *, include_deleted: bool = False) -> dict[str, An
     async def fn(sess):
         row = await sess.get(Character, key)
         if row is None or (row.deleted_at is not None and not include_deleted):
+            return None
+        if (row.workspace_id or DEFAULT_WORKSPACE) != current_workspace():
             return None
         return _row_dict(row)
 
@@ -274,7 +292,7 @@ async def create(data: dict, *, source_key: str | None = None) -> dict[str, Any]
     key = new_key()
 
     async def fn(sess):
-        row = Character(key=key, source_key=source_key, **clean)
+        row = Character(key=key, source_key=source_key, workspace_id=current_workspace(), **clean)
         sess.add(row)
         await sess.commit()
         await sess.refresh(row)
@@ -294,7 +312,7 @@ async def update(key: str, data: dict) -> dict[str, Any]:
 
     async def fn(sess):
         row = await sess.get(Character, key)
-        if row is None or row.deleted_at is not None:
+        if row is None or row.deleted_at is not None or not _own(row):
             return None
         if clean.get("kind") and clean["kind"] != row.kind:
             # switching between fictional and real person invalidates any consent on record
@@ -352,7 +370,7 @@ async def soft_delete(key: str) -> None:
 
     async def fn(sess):
         row = await sess.get(Character, key)
-        if row is None or row.deleted_at is not None:
+        if row is None or row.deleted_at is not None or not _own(row):
             return False
         row.deleted_at = _now()
         await sess.commit()
@@ -396,6 +414,8 @@ async def record_consent(key: str, *, signer: str, scope: str, confirmed: bool,
 
     async def fn(sess):
         row = await sess.get(Character, key)
+        if row is None or not _own(row):
+            raise CharacterNotFound(key)
         row.consent = consent
         row.updated_at = _now()
         await sess.commit()
@@ -414,7 +434,7 @@ async def refresh() -> int:
     """Load usable user characters (deleted ones too, for old projects) into character_manager."""
     global _last_refresh
     async with _refresh_lock:
-        items = [i for i in await list_custom(include_deleted=True) if usable(i)]
+        items = [i for i in await list_custom(include_deleted=True, all_workspaces=True) if usable(i)]
         keys = [i["key"] for i in items]
 
         async def fn(sess):

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from config.settings import get_settings
+from services.accounts.context import current_workspace, owned
 from services.ecom import web_jobs
 from services.ecom.web_jobs import EcomJobError
 
@@ -93,7 +94,7 @@ def _product_public(data: dict) -> dict:
 
 def _load_product(product_id: str, *, include_deleted: bool = False) -> dict:
     data = _read(_product_dir(product_id) / "product.json")
-    if not data or (data.get("deleted") and not include_deleted):
+    if not data or (data.get("deleted") and not include_deleted) or not owned(data):
         raise LibraryNotFound(product_id)
     return data
 
@@ -139,6 +140,7 @@ def create_product(fields: dict, images: list[tuple[str, bytes]], *, extra: dict
         "selling_points": [],
         "appearance": "",
         "source_job_id": None,
+        "workspace_id": current_workspace(),
         "deleted": False,
         "created_at": _now(),
         "updated_at": _now(),
@@ -178,7 +180,7 @@ def list_products() -> list[dict]:
     for folder in _root("products").iterdir():
         if folder.is_dir() and PRODUCT_ID_RE.match(folder.name):
             data = _read(folder / "product.json")
-            if data and not data.get("deleted"):
+            if data and not data.get("deleted") and owned(data):
                 items.append(_product_public(data))
     items.sort(key=lambda d: d.get("updated_at") or "", reverse=True)
     return items
@@ -249,9 +251,9 @@ def _kit_public(data: dict) -> dict:
     }
 
 
-def _load_kit(kit_id: str, *, include_deleted: bool = False) -> dict:
+def _load_kit(kit_id: str, *, include_deleted: bool = False, any_workspace: bool = False) -> dict:
     data = _read(_kit_dir(kit_id) / "kit.json")
-    if not data or (data.get("deleted") and not include_deleted):
+    if not data or (data.get("deleted") and not include_deleted) or not (any_workspace or owned(data)):
         raise LibraryNotFound(kit_id)
     return data
 
@@ -299,7 +301,7 @@ def _set_only_default(kit_id: str) -> None:
     for folder in _root("brand_kits").iterdir():
         if folder.is_dir() and KIT_ID_RE.match(folder.name) and folder.name != kit_id:
             data = _read(folder / "kit.json")
-            if data.get("is_default"):
+            if data.get("is_default") and owned(data):
                 data["is_default"] = False
                 _write(folder / "kit.json", data)
 
@@ -311,7 +313,7 @@ def create_kit(fields: dict) -> dict:
     folder.mkdir(parents=True)
     first = not list_kits()
     data = {"id": kid, **clean, "logo": "", "is_default": bool(fields.get("is_default")) or first,
-            "deleted": False, "created_at": _now(), "updated_at": _now()}
+            "workspace_id": current_workspace(), "deleted": False, "created_at": _now(), "updated_at": _now()}
     _write(folder / "kit.json", data)
     if data["is_default"]:
         _set_only_default(kid)
@@ -340,7 +342,7 @@ def get_kit(kit_id: str) -> dict:
 
 def kit_for_render(kit_id: str) -> dict:
     """Full kit (with the logo file path) for branding a video; deleted kits still render."""
-    data = _load_kit(kit_id, include_deleted=True)
+    data = _load_kit(kit_id, include_deleted=True, any_workspace=True)
     logo = _kit_dir(kit_id) / data["logo"] if data.get("logo") else None
     return {**data, "logo_path": str(logo) if logo and logo.is_file() else ""}
 
@@ -350,7 +352,7 @@ def list_kits() -> list[dict]:
     for folder in _root("brand_kits").iterdir():
         if folder.is_dir() and KIT_ID_RE.match(folder.name):
             data = _read(folder / "kit.json")
-            if data and not data.get("deleted"):
+            if data and not data.get("deleted") and owned(data):
                 items.append(_kit_public(data))
     items.sort(key=lambda d: (not d.get("is_default"), d.get("created_at") or ""))
     return items

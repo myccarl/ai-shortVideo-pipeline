@@ -16,12 +16,15 @@ npm run dev
 
 本机零成本联调：后端用 `WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --port 8000` 启动，LLM / 视频 / TTS 都换成本地模拟（严禁在生产环境开启）。完整步骤见仓库根目录 README「本机启动 Web 工作台」。
 
-访问令牌：后端设置了 `WEB_ACCESS_TOKEN` 时，在页面右上角「访问令牌」里填写（只存在浏览器 localStorage）。`VITE_WEB_ACCESS_TOKEN` 只用于本机开发，不要写进生产构建。
+登录：成员用管理员开通的账号密码登录（`/login`），登录后的会话令牌存在浏览器 localStorage。管理员也可以在登录页用 `WEB_ACCESS_TOKEN` 进入。本机访问且后端没设 `WEB_ACCESS_TOKEN` 时免登录（以管理员身份）。`VITE_WEB_ACCESS_TOKEN` 只用于本机开发，不要写进生产构建。
 
 ## 页面
 
 | 路由 | 页面 |
 |---|---|
+| `/login` | 登录 |
+| `/account` | 我的账号：本月用量与明细、修改密码 |
+| `/admin` | 客户管理（仅管理员）：客户工作区、每月额度、账号开通 / 停用 / 重置密码 |
 | `/` | 视频创作项目列表 |
 | `/projects/new` | 新建项目 |
 | `/projects/:id` | 项目工作台：选方案、编辑分镜、逐段生成与审核、成片播放下载与打分 |

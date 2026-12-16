@@ -1,0 +1,239 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from "vue";
+import {
+  createAccount,
+  createWorkspace,
+  listAccounts,
+  listWorkspaces,
+  updateAccount,
+  updateWorkspace,
+  workspaceCharges,
+} from "@/api/accountApi";
+import { extractApiError } from "@/api/webApi";
+import UsageCharges from "@/components/UsageCharges.vue";
+import { useAuthStore } from "@/stores/auth";
+import type { Account, UsageCharge, Workspace } from "@/types/account";
+
+const auth = useAuthStore();
+const workspaces = ref<Workspace[]>([]);
+const accounts = ref<Account[]>([]);
+const month = ref("");
+const error = ref("");
+const notice = ref("");
+const busy = ref(false);
+
+const budgets = reactive<Record<string, string>>({});
+const openCharges = ref("");
+const charges = ref<UsageCharge[]>([]);
+
+const newWs = reactive({ name: "", budget: "" });
+const newUser = reactive({ username: "", display_name: "", password: "", workspace_id: "", is_admin: false });
+
+const wsName = computed(() => Object.fromEntries(workspaces.value.map((w) => [w.id, w.name])));
+
+function flash(msg: string): void {
+  notice.value = msg;
+  error.value = "";
+}
+
+async function load(): Promise<void> {
+  try {
+    const data = await listWorkspaces();
+    workspaces.value = data.workspaces;
+    month.value = data.month;
+    for (const w of data.workspaces) budgets[w.id] = w.monthly_budget_cny === null ? "" : String(w.monthly_budget_cny);
+    accounts.value = await listAccounts();
+    if (!newUser.workspace_id) newUser.workspace_id = data.workspaces.find((w) => !w.is_default)?.id ?? "default";
+  } catch (err) {
+    error.value = extractApiError(err, "读取失败");
+  }
+}
+
+onMounted(load);
+
+async function run(fn: () => Promise<unknown>, done: string): Promise<void> {
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    await fn();
+    await load();
+    flash(done);
+  } catch (err) {
+    error.value = extractApiError(err, "操作失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function budgetValue(raw: string): number | null {
+  return raw.trim() === "" ? null : Number(raw);
+}
+
+function addWorkspace(): Promise<void> {
+  return run(async () => {
+    const w = await createWorkspace(newWs.name, budgetValue(newWs.budget));
+    newWs.name = "";
+    newWs.budget = "";
+    newUser.workspace_id = w.id;
+  }, "已新建客户，下一步给它开账号");
+}
+
+function saveBudget(w: Workspace): Promise<void> {
+  return run(() => updateWorkspace(w.id, { monthly_budget_cny: budgetValue(budgets[w.id] ?? "") }), `已保存「${w.name}」的每月额度`);
+}
+
+function toggleWorkspace(w: Workspace): Promise<void> {
+  if (!w.disabled && !confirm(`停用「${w.name}」？它的所有账号会立即退出，且不能再登录。`)) return Promise.resolve();
+  return run(() => updateWorkspace(w.id, { disabled: !w.disabled }), w.disabled ? "已启用" : "已停用");
+}
+
+async function showCharges(w: Workspace): Promise<void> {
+  if (openCharges.value === w.id) {
+    openCharges.value = "";
+    return;
+  }
+  try {
+    charges.value = (await workspaceCharges(w.id)).charges;
+    openCharges.value = w.id;
+  } catch (err) {
+    error.value = extractApiError(err, "读取明细失败");
+  }
+}
+
+function addUser(): Promise<void> {
+  return run(async () => {
+    await createAccount({ ...newUser });
+    newUser.username = "";
+    newUser.display_name = "";
+    newUser.password = "";
+    newUser.is_admin = false;
+  }, "账号已开通，把账号和密码告诉对方即可登录");
+}
+
+function resetPassword(a: Account): Promise<void> {
+  const pw = prompt(`给 ${a.username} 设一个新密码（至少 8 位，字母加数字）：`);
+  if (!pw) return Promise.resolve();
+  return run(() => updateAccount(a.id, { password: pw }), `已重置 ${a.username} 的密码，它在所有设备上已退出`);
+}
+
+function toggleUser(a: Account): Promise<void> {
+  return run(() => updateAccount(a.id, { disabled: !a.disabled }), a.disabled ? "已启用" : "已停用，已退出所有设备");
+}
+</script>
+
+<template>
+  <div class="max-w-5xl mx-auto space-y-5">
+    <div>
+      <h1 class="text-2xl font-semibold">客户管理</h1>
+      <p class="text-sm text-neutral-500 mt-1">
+        每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），留空表示不限额。
+      </p>
+    </div>
+    <p v-if="!auth.me?.is_admin" class="text-sm text-red-600">只有管理员能打开这个页面。</p>
+    <p v-if="error" data-testid="admin-error" class="text-sm text-red-600">{{ error }}</p>
+    <p v-if="notice" data-testid="admin-notice" class="text-sm text-emerald-700">{{ notice }}</p>
+
+    <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
+      <h2 class="font-semibold">客户（工作区）</h2>
+      <table class="w-full text-sm" data-testid="admin-workspaces">
+        <thead>
+          <tr class="text-left text-xs text-neutral-500 border-b border-neutral-100">
+            <th class="py-1.5 font-normal">名称</th>
+            <th class="py-1.5 font-normal">账号数</th>
+            <th class="py-1.5 font-normal">本月已用</th>
+            <th class="py-1.5 font-normal">每月额度（元）</th>
+            <th class="py-1.5 font-normal"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-for="w in workspaces" :key="w.id">
+            <tr class="border-b border-neutral-50" :class="w.disabled ? 'text-neutral-400' : ''">
+              <td class="py-2">
+                {{ w.name }}
+                <span v-if="w.is_default" class="text-xs text-neutral-400">（默认，原有数据都在这里）</span>
+                <span v-if="w.disabled" class="text-xs text-red-500">已停用</span>
+              </td>
+              <td class="py-2">{{ w.members }}</td>
+              <td class="py-2 tabular-nums">
+                <button type="button" class="underline decoration-dotted" @click="showCharges(w)">¥{{ (w.spent_cny ?? 0).toFixed(2) }}</button>
+              </td>
+              <td class="py-2">
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model="budgets[w.id]"
+                    :data-testid="`budget-${w.id}`"
+                    inputmode="decimal"
+                    placeholder="不限额"
+                    class="w-24 rounded border border-neutral-200 px-2 py-1 text-sm"
+                    @keyup.enter="saveBudget(w)"
+                  />
+                  <button type="button" class="text-xs text-[#0b57d0]" :disabled="busy" @click="saveBudget(w)">保存</button>
+                </div>
+              </td>
+              <td class="py-2 text-right">
+                <button v-if="!w.is_default" type="button" class="text-xs text-neutral-500 hover:text-red-600" :disabled="busy" @click="toggleWorkspace(w)">
+                  {{ w.disabled ? "启用" : "停用" }}
+                </button>
+              </td>
+            </tr>
+            <tr v-if="openCharges === w.id">
+              <td colspan="5" class="bg-neutral-50 px-3 py-2"><UsageCharges :charges="charges" /></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+      <form class="flex flex-wrap items-center gap-2 pt-2" @submit.prevent="addWorkspace">
+        <input v-model="newWs.name" data-testid="ws-name" placeholder="客户名称，例如：满杯奶茶" class="rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
+        <input v-model="newWs.budget" data-testid="ws-budget" inputmode="decimal" placeholder="每月额度（元，可留空）" class="w-44 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
+        <button type="submit" data-testid="ws-create" :disabled="busy || !newWs.name.trim()" class="px-3 py-1.5 rounded-lg bg-[#0b57d0] text-white text-sm disabled:opacity-60">新建客户</button>
+      </form>
+    </section>
+
+    <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
+      <h2 class="font-semibold">账号</h2>
+      <table class="w-full text-sm" data-testid="admin-accounts">
+        <thead>
+          <tr class="text-left text-xs text-neutral-500 border-b border-neutral-100">
+            <th class="py-1.5 font-normal">账号</th>
+            <th class="py-1.5 font-normal">工作区</th>
+            <th class="py-1.5 font-normal">最近登录</th>
+            <th class="py-1.5 font-normal"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="a in accounts" :key="a.id" class="border-b border-neutral-50" :class="a.disabled ? 'text-neutral-400' : ''">
+            <td class="py-2">
+              {{ a.username }} <span class="text-neutral-500">{{ a.display_name !== a.username ? `（${a.display_name}）` : "" }}</span>
+              <span v-if="a.is_admin" class="ml-1 text-xs rounded bg-amber-50 text-amber-700 px-1.5">管理员</span>
+              <span v-if="a.disabled" class="ml-1 text-xs text-red-500">已停用</span>
+            </td>
+            <td class="py-2">{{ wsName[a.workspace_id] ?? a.workspace_name }}</td>
+            <td class="py-2 text-neutral-500">{{ a.last_login_at ? a.last_login_at.slice(0, 16).replace("T", " ") : "从未" }}</td>
+            <td class="py-2 text-right space-x-3">
+              <button type="button" class="text-xs text-[#0b57d0]" :disabled="busy" @click="resetPassword(a)">重置密码</button>
+              <button v-if="a.id !== auth.me?.user_id" type="button" class="text-xs text-neutral-500 hover:text-red-600" :disabled="busy" @click="toggleUser(a)">
+                {{ a.disabled ? "启用" : "停用" }}
+              </button>
+            </td>
+          </tr>
+          <tr v-if="!accounts.length">
+            <td colspan="4" class="py-3 text-center text-neutral-400">还没有账号</td>
+          </tr>
+        </tbody>
+      </table>
+      <form class="grid sm:grid-cols-6 gap-2 pt-2" @submit.prevent="addUser">
+        <input v-model="newUser.username" data-testid="user-username" autocomplete="off" placeholder="账号名（小写字母/数字）" class="sm:col-span-2 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
+        <input v-model="newUser.display_name" placeholder="显示名（可选）" class="rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
+        <input v-model="newUser.password" data-testid="user-password" type="password" autocomplete="new-password" placeholder="初始密码" class="rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
+        <select v-model="newUser.workspace_id" data-testid="user-workspace" class="rounded-lg border border-neutral-200 px-2 py-1.5 text-sm">
+          <option v-for="w in workspaces" :key="w.id" :value="w.id">{{ w.name }}</option>
+        </select>
+        <button type="submit" data-testid="user-create" :disabled="busy || !newUser.username || !newUser.password" class="px-3 py-1.5 rounded-lg bg-[#0b57d0] text-white text-sm disabled:opacity-60">开通账号</button>
+        <label class="sm:col-span-6 flex items-center gap-2 text-xs text-neutral-600">
+          <input v-model="newUser.is_admin" type="checkbox" /> 设为管理员（能管理所有客户、账号和额度，只给自己人）
+        </label>
+      </form>
+    </section>
+  </div>
+</template>
