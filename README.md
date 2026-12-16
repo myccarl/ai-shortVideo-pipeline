@@ -34,7 +34,7 @@ Suitable content formats:
 - **Metering & rate limiting**: AOP aspect captures token / cost without code changes, aggregated by tenant.
 - **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 2.5 / 3.0 / 4.0 Flash, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou; image: Kling, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
 - **Safe result downloads**: every third-party backend downloads through one module (`safe_download`): https only, public addresses only, every redirect re-checked, API keys sent only to the provider's own host, size limits, MP4 / image header checks.
-- **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions and price tag (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps.
+- **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions and price tag (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps. Run it from the command line or from the **带货视频** page of the web workbench: upload photos, set a budget, watch progress, then play, download or resume.
 - **Post-publish feedback loop**: send the creator-dashboard export (Douyin / WeChat Channels, `.xlsx` / `.csv`) to the Feishu bot; rows are matched to generated videos by title, viral videos are flagged automatically and feed topic ranking (L1) and the structure library (L2). See [`docs/metrics-import.md`](docs/metrics-import.md).
 - **Production-ready**: SSE progress streaming, single-segment regeneration, rolling log archives.
 
@@ -136,7 +136,7 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173> in your browser.
+Open <http://localhost:5173> in your browser. The **带货视频** tab in the header makes e-commerce product videos from the same page (see below).
 > **Warning**: `WEB_FAKE_PIPELINE=1` replaces external LLM / Kling / TTS / BGM calls with deterministic local fakes and ffmpeg-synthesized MP4/JPG files. Never enable it in production.
 
 For Windows / macOS / Linux specific scripts, scenario presets, and troubleshooting, see [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md).
@@ -168,12 +168,12 @@ Core environment variables (full list in `.env.example`):
 
 ```
 myAiVideos/
-├── api/                  FastAPI routes (webhook, storyboard, clip, web workbench)
+├── api/                  FastAPI routes (webhook, storyboard, clip, web workbench, e-commerce jobs)
 ├── config/               Settings, Skill templates, characters, styles
 ├── core/                 trace context, langfuse client, logging, scheduler
 ├── db/                   SQLAlchemy models, Alembic migrations
 ├── integrations/         External model client wrappers
-├── services/             Channel-agnostic services: generation orchestrator, character assets, post-publish feedback
+├── services/             Channel-agnostic services: generation orchestrator, character assets, post-publish feedback, web e-commerce jobs
 ├── pipeline/             Standalone product-video pipelines (ecommerce_video, product_video)
 ├── skills/               Agent skills (short-video storyboard)
 ├── layers/               Seven-layer pipeline
@@ -264,6 +264,14 @@ python scripts/make_ecom_video.py --fake \
 ```
 
 Output goes to `output/ecommerce/<job_id>/` (`final.mp4`, `cover.jpg`, `report.json`). Re-running with the same `--job-id` resumes without paying again for finished clips.
+
+**From the web workbench**: open **带货视频** → **新建带货视频**, fill in the title and selling points, upload 1–6 photos (jpg / png / webp, ≤ 10 MB each), choose the video model and a budget (capped at ¥50), then submit.
+
+- The job page shows progress through 8 stages, then plays the video and offers a download, with per-item cost and warnings (stickers removed from photos, compliance flags, problems found in the final video).
+- A job that failed, is still waiting on the video API, or was cut off by a server restart has a **继续生成** button; it resumes from where it stopped without paying again for finished clips.
+- Jobs made with the command-line script are listed too (read-only). Only one generation runs at a time, shared with regular projects.
+- With `WEB_FAKE_PIPELINE=1` the whole flow runs locally at zero cost.
+- API: `/api/v1/web/ecom` (`options`, `jobs`, `jobs/{id}`, `jobs/{id}/resume`, `jobs/{id}/video`).
 
 ### Import post-publish metrics (`scripts/import_metrics.py`)
 

@@ -34,7 +34,7 @@ GitHub 为主仓库，AtomGit 单向同步 GitHub 的更新，方便国内开发
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
 - **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
-- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）
+- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
 - **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
 - **生产化能力**：SSE 实时进度、单段重生成、滚动日志归档
 
@@ -134,7 +134,7 @@ npm install
 npm run dev
 ```
 
-打开浏览器访问 <http://localhost:5173> 即可使用工作台。
+打开浏览器访问 <http://localhost:5173> 即可使用工作台。顶部「带货视频」可在同一页面做电商带货视频（见下文）。
 > **提示**：`WEB_FAKE_PIPELINE=1` 会将 LLM / 可灵 / TTS / BGM 替换为本地确定性模拟，并用 `ffmpeg` 现场合成可播放的 9:16 MP4 与封面图，仅用于本机演示与自动化测试，**严禁在生产环境开启**。
 
 详细步骤、不同场景启动方式、故障排查见 [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md)。
@@ -166,12 +166,12 @@ npm run dev
 
 ```
 myAiVideos/
-├── api/                  FastAPI 路由（webhook、storyboard、clip、网页工作台）
+├── api/                  FastAPI 路由（webhook、storyboard、clip、网页工作台、带货视频任务）
 ├── config/               配置、Skill 模板、角色、风格
 ├── core/                 trace context、langfuse 客户端、日志、调度
 ├── db/                   SQLAlchemy 模型、Alembic 迁移
 ├── integrations/         外部模型客户端封装
-├── services/             与渠道无关的服务：生成编排、角色资产、发布数据回流
+├── services/             与渠道无关的服务：生成编排、角色资产、发布数据回流、网页带货任务
 ├── pipeline/             独立的带货视频管线（ecommerce_video、product_video）
 ├── skills/               智能体技能（短视频分镜）
 ├── layers/               七层管线主体
@@ -268,6 +268,14 @@ python scripts/make_ecom_video.py --fake \
 ```
 
 产物在 `output/ecommerce/<job_id>/`（`final.mp4`、`cover.jpg`、`report.json`）。同一 `--job-id` 再次运行会断点续跑，已生成的付费镜头不会重复扣费。
+
+**网页工作台**：打开「带货视频」→「新建带货视频」，填标题和卖点，上传 1–6 张商品图（jpg / png / webp，单张 ≤ 10MB），选视频模型和预算（上限 50 元），提交即开始。
+
+- 详情页显示 8 个阶段的进度，完成后可播放、下载，并列出费用明细和提示（商品图上抹掉的贴纸、合规提示、成片检查问题）。
+- 失败、等待视频接口返回、或服务重启中断的任务有「继续生成」按钮，从中断处续跑，已生成的付费镜头不重复扣费。
+- 命令行脚本做的任务也会列出（只读）。同一时间只跑一个生成任务，与普通视频项目共用。
+- 开 `WEB_FAKE_PIPELINE=1` 时全流程在本机零成本跑通。
+- 接口：`/api/v1/web/ecom`（`options`、`jobs`、`jobs/{id}`、`jobs/{id}/resume`、`jobs/{id}/video`）。
 
 ### 导入发布数据（`scripts/import_metrics.py`）
 
