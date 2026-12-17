@@ -1,0 +1,53 @@
+# Publishes the project site to GitHub Pages: the landing page (site/) plus the workbench
+# in read-only demo mode (sl-vue built with VITE_DEMO=1, data from sl-vue/public/demo-data).
+# One-time setup: repository Settings → Pages → Source: "GitHub Actions".
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "sl-vue/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: sl-vue/package-lock.json
+      - name: Build the workbench demo
+        working-directory: sl-vue
+        env:
+          VITE_DEMO: "1"
+          VITE_BASE: /${{ github.event.repository.name }}/demo/
+        run: |
+          npm ci
+          npx vite build --outDir ../_site/demo
+      - name: Add the landing page
+        run: cp -R site/. _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

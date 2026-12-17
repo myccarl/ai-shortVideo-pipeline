@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400">
+  <defs>
+    <radialGradient id="v" cx="28%" cy="35%" r="55%">
+      <stop offset="0" stop-color="#8f7cff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#8f7cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g" cx="78%" cy="70%" r="50%">
+      <stop offset="0" stop-color="#f5c26b" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#f5c26b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="t" x1="0" x2="1">
+      <stop offset="0" stop-color="#f5c26b"/>
+      <stop offset=".45" stop-color="#ffe2ad"/>
+      <stop offset="1" stop-color="#b3a6ff"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity=".045"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="400" rx="24" fill="#07080c"/>
+  <rect width="1280" height="400" rx="24" fill="url(#grid)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#v)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#g)"/>
+  <g transform="translate(96 118)">
+    <rect width="56" height="56" rx="14" fill="#f5c26b"/>
+    <path d="M22 16l20 12-20 12z" fill="#07080c"/>
+    <text x="80" y="40" font-family="-apple-system, 'Segoe UI', 'PingFang SC', sans-serif" font-size="34" font-weight="700" fill="#eceef2">myAiVideos</text>
+  </g>
+  <text x="96" y="248" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="54" font-weight="800" fill="url(#t)">一句选题，一条能发布的短视频</text>
+  <text x="96" y="300" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" fill="#8b93a3">One topic in, a publish-ready short video out · 开源 · 可私有部署 · 为商用而做</text>
+  <!-- film strip -->
+  <g transform="translate(1012 70) rotate(8)" opacity=".9">
+    <rect width="150" height="266" rx="18" fill="#11141b" stroke="#ffffff" stroke-opacity=".12"/>
+    <rect x="12" y="12" width="126" height="242" rx="12" fill="#1a1e28"/>
+    <path d="M62 112l34 21-34 21z" fill="#f5c26b"/>
+  </g>
+  <g transform="translate(900 96) rotate(-6)" opacity=".55">
+    <rect width="130" height="230" rx="16" fill="#11141b" stroke="#ffffff" stroke-opacity=".1"/>
+    <rect x="10" y="10" width="110" height="210" rx="10" fill="#161a23"/>
+  </g>
+</svg>

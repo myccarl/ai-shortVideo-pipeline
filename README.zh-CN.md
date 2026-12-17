@@ -1,80 +1,49 @@
-# myAiVideos
+<div align="center">
 
-> 自动化短视频生产管线 —— 一条飞书指令，生成可发布的解说类成品视频。
+<img src="docs/media/banner.svg" alt="myAiVideos" width="100%">
 
-[English](README.md) | **简体中文**
+<h3>开源的 AI 短视频工厂：一句选题，出一条能发布的成片</h3>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml)
+<p>自己的角色 · 带货成片与品牌包 · 逐镜头审核重生成 · 每一分钱可追溯 · 多客户工作区</p>
 
-国内 AtomGit 托管：[ai-shortVideo-pipeline](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
+[![在线体验](https://img.shields.io/badge/在线体验-打开工作台-f5c26b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![官网](https://img.shields.io/badge/官网-作品与介绍-8f7cff?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/)
 
-GitHub 为主仓库，AtomGit 单向同步 GitHub 的更新，方便国内开发者访问。
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
-## 简介
+[English](README.md) · **简体中文** · [国内镜像（AtomGit）](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
 
-`myAiVideos` 是一套面向中文短视频内容生产的开源工程，覆盖**选题 → 创意 → 视觉 → 音频 → 后期 → 分发**全链路。以 FastAPI 为编排核心，Java 网关作中台治理层（鉴权 / 路由 / 熔断 / 计量 / 可观测），调度多种 AI 模型完成生成与质量门控。
+</div>
 
-适合的内容形态：
+## 🎬 作品
 
-- 热搜解说 / 新闻快评
-- 知识科普
-- 情感故事
-- 奇闻趣事
-- 社会观察
+<!-- SHOWCASE:START  样片由 scripts/demo 准备，视频上传到 GitHub 后替换这里 -->
+> 样片整理中，先到 [官网](https://myccarl.github.io/ai-shortVideo-pipeline/) 和 [在线体验](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) 看看工作台。
+<!-- SHOWCASE:END -->
 
-## 核心特性
+## ✨ 为什么用它
 
-- **七层管线架构**：选题（L1）→ 创意（L2）→ 视觉（L3）→ 音频（L4）→ 后期（L5）→ 分发（L6）→ 优化（L7），层间解耦、可独立替换
-- **多模型 failover + 熔断**：Java 网关聚合 DeepSeek / Qwen / GLM，Resilience4j 熔断保护，模型故障自动切换
-- **AI 一致性治理**
-  - Prompt 锚定：多段视频主体视觉一致性
-  - CLIP 图文一致性门控：拦截跑题关键帧
-  - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
-- **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
-- **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
-- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
-- **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
-- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
-- **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
-- **生产化能力**：SSE 实时进度、单段重生成、滚动日志归档
-
-## 技术栈
-
-| 层 | 组件 |
+| | |
 |---|---|
-| 编排（Python） | FastAPI · asyncio · Pydantic · SQLAlchemy(asyncpg) · Alembic · ARQ |
-| 网关（Java） | Spring Boot 3.5 · WebClient · Resilience4j · Caffeine · Prometheus |
-| 前端 | Vue 3 · Vite · Vue Flow · Pinia · Tailwind |
-| 数据 | PostgreSQL · Redis · MinIO |
-| 可观测 | Langfuse · trace context propagation |
-| AI 模型 | DeepSeek · Zhipu GLM-4V · 可灵（2.5 / 3.0 / 4.0 Flash）· 可选后端接入 Seedance 2.x 等 · 火山引擎 / MiniMax TTS · faster-whisper |
-| 容器 | Docker Compose |
+| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、价格牌、logo 与片尾，卖点逐条合规校验。 |
+| 🎞️ **逐镜头审核**<br>每段生成完先审，不满意写一句意见只重做这一段，历史版本随时切回。 | 💰 **成本看得见**<br>开拍前估价，每个镜头、每次配音都记账；单片预算、每月额度，超了就停。 |
+| 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **模型随便换**<br>可灵、Seedance 及多家聚合平台按配置切换并自动兜底，不支持的参数直接报错。 |
 
-## 架构总览
+<p align="center"><img src="docs/media/workbench.png" alt="工作台" width="92%"></p>
 
-```
-                +----------------+
-                |   前端 / 飞书  |
-                +--------+-------+
-                         |
-                +--------v-------+
-                |  Java Gateway  |  JWT / TraceId / Router / Breaker / Meter
-                +--------+-------+
-                         |
-                +--------v-------+
-                |  FastAPI 编排  |  webhook · session · 任务编排
-                +--+---------+---+
-                   |         |
-        +----------v---+   +-v-----------+
-        |  ARQ Worker  |   | 7 层流水线  |
-        +-----+--------+   +-+-----------+
-              |              |
-   +----------v--+    +------v-----------------+
-   | Redis(队列) |    | DeepSeek / Kling / TTS |
-   +-------------+    +------------------------+
-```
+## 🆚 和常见方案比
 
-更多细节见 [`architecture.md`](architecture.md)。
+| | myAiVideos | 通用一键成片工具 | 商业 SaaS |
+|---|:---:|:---:|:---:|
+| 私有部署，数据在自己手里 | ✅ | ✅ | — |
+| 自建角色，跨镜头长相一致 | ✅ | — | 部分 |
+| 逐镜头审核与重生成 | ✅ | — | 部分 |
+| 带货成片 + 品牌包 | ✅ | — | ✅ |
+| 多客户工作区与月度额度 | ✅ | — | ✅ |
+| 每一笔模型花费可追溯 | ✅ | — | 部分 |
+| 费用 | 只付模型调用费 | 只付模型调用费 | 按月订阅 |
+
+> 不想先部署？[在线体验](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) 用示例数据把每个页面都点一遍，不花钱。想不花钱跑通完整流程，本地设 `WEB_FAKE_PIPELINE=1` 即可（见下文）。
 
 ## 快速开始
 
@@ -161,6 +130,60 @@ npm run dev
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 链路观测（可选）|
 | `GATEWAY_AUTH_JWT_SECRET` | Java 网关 JWT 签名（≥ 32 字节）|
+
+## 功能详解
+
+- **七层管线架构**：选题（L1）→ 创意（L2）→ 视觉（L3）→ 音频（L4）→ 后期（L5）→ 分发（L6）→ 优化（L7），层间解耦、可独立替换
+- **多模型 failover + 熔断**：Java 网关聚合 DeepSeek / Qwen / GLM，Resilience4j 熔断保护，模型故障自动切换
+- **AI 一致性治理**
+  - Prompt 锚定：多段视频主体视觉一致性
+  - CLIP 图文一致性门控：拦截跑题关键帧
+  - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
+- **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
+- **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
+- **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
+- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
+- **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
+- **生产化能力**：SSE 实时进度、单段重生成、滚动日志归档
+
+## 技术栈
+
+| 层 | 组件 |
+|---|---|
+| 编排（Python） | FastAPI · asyncio · Pydantic · SQLAlchemy(asyncpg) · Alembic · ARQ |
+| 网关（Java） | Spring Boot 3.5 · WebClient · Resilience4j · Caffeine · Prometheus |
+| 前端 | Vue 3 · Vite · Vue Flow · Pinia · Tailwind |
+| 数据 | PostgreSQL · Redis · MinIO |
+| 可观测 | Langfuse · trace context propagation |
+| AI 模型 | DeepSeek · Zhipu GLM-4V · 可灵（2.5 / 3.0 / 4.0 Flash）· 可选后端接入 Seedance 2.x 等 · 火山引擎 / MiniMax TTS · faster-whisper |
+| 容器 | Docker Compose |
+
+## 架构总览
+
+```
+                +----------------+
+                |   前端 / 飞书  |
+                +--------+-------+
+                         |
+                +--------v-------+
+                |  Java Gateway  |  JWT / TraceId / Router / Breaker / Meter
+                +--------+-------+
+                         |
+                +--------v-------+
+                |  FastAPI 编排  |  webhook · session · 任务编排
+                +--+---------+---+
+                   |         |
+        +----------v---+   +-v-----------+
+        |  ARQ Worker  |   | 7 层流水线  |
+        +-----+--------+   +-+-----------+
+              |              |
+   +----------v--+    +------v-----------------+
+   | Redis(队列) |    | DeepSeek / Kling / TTS |
+   +-------------+    +------------------------+
+```
+
+更多细节见 [`architecture.md`](architecture.md)。
 
 ## 项目结构
 
@@ -302,6 +325,19 @@ docker compose exec -T orchestrator alembic upgrade head
 # 创建新迁移
 docker compose exec -T orchestrator alembic revision -m "your message"
 ```
+
+### 官网与在线体验（GitHub Pages）
+
+`site/` 是官网首页，工作台以只读演示模式（`VITE_DEMO=1`）打包在 `demo/` 下，数据是用假管线录好的一份快照，不连后端、不花钱。推到 main 后由 `.github/workflows/pages.yml` 自动发布；第一次需要在仓库 Settings → Pages 把 Source 设为「GitHub Actions」。
+
+```bash
+# 重新录演示数据（可用真实素材替换占位画面）
+python scripts/demo/record_snapshot.py --images <图片目录> --videos <视频目录>
+# 本地预览演示模式
+cd sl-vue && VITE_DEMO=1 npx vite
+```
+
+首页作品墙读取 `site/media/showcase.json`（`[{"src": "media/a.mp4", "poster": "media/a.jpg", "tag": "知识科普", "title": "…"}]`），第一条同时作为首屏视频。
 
 ## 贡献
 
