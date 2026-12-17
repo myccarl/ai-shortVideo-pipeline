@@ -17,17 +17,26 @@
 
 ## 🎬 Showcase
 
-<!-- SHOWCASE:START  sample videos are uploaded to GitHub and linked here -->
-> Samples are on their way. Meanwhile, see the [website](https://myccarl.github.io/ai-shortVideo-pipeline/) and the [live demo](https://myccarl.github.io/ai-shortVideo-pipeline/demo/).
+<!-- SHOWCASE:START  interim samples (3 shots, ~15 s each); full-length ones will replace them -->
+| Story · cast "Lin Zhiqiu" | Explainer · pour-over coffee | Same topic, run again · cast "Lin Wan" |
+|:---:|:---:|:---:|
+| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="Lin Zhiqiu">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="Pour-over coffee">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="Lin Wan">](site/media/dali-linwan.mp4) |
+
+<sub>Click to play. Made end to end by the pipeline: Kling Image 4.0 keyframes, Kling 4.0 Flash video, AI voiceover, music and captions. With no character picked, every video casts a new person (the two videos on the same topic got two different people). These are interim samples of 3 shots each.</sub>
+
+| Keyframe (Image 4.0) | Portraits of cast characters | |
+|:---:|:---:|:---:|
+| <img src="site/media/still-coffee.jpg" width="200" alt="coffee keyframe"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="Lin Zhiqiu"> | <img src="site/media/still-linwan.jpg" width="200" alt="Lin Wan"> |
 <!-- SHOWCASE:END -->
 
 ## ✨ Why it
 
 | | |
 |---|---|
-| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, price tag, logo and end card; every claim is compliance-checked. |
+| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, price tag, logo and end card; every claim is compliance-checked. |
 | 🎞️ **Per-shot review**<br>Each clip waits for your OK; a one-line note regenerates just that clip, and earlier takes stay one click away. | 💰 **Costs in plain sight**<br>An estimate before anything is generated, every clip and voice line on the bill, per-video budgets and monthly limits. |
-| 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Swap models freely**<br>Kling, Seedance and several aggregators by config, with ordered fallback; unsupported parameters fail loudly. |
+| 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Swap models freely**<br>Kling 4.0 Flash video and Image 4.0 keyframes by default; Seedance and several aggregators by config, with ordered fallback; unsupported parameters fail loudly. |
+| ✍️ **Research, then write**<br>Before writing, a fact sheet (facts, numbers, real cases) is gathered and only what is solid gets used; an editor pass scores drafts on specificity, information and freshness and strips stock phrases. | ⏱️ **Picture fits the voice**<br>Each line of narration is synthesized and timed first, and every shot is sized to it, so the video no longer ends before the voiceover. |
 
 <p align="center"><img src="docs/media/workbench.png" alt="Workbench" width="92%"></p>
 
@@ -121,8 +130,10 @@ Core environment variables (full list in `.env.example`):
 |---|---|
 | `DEEPSEEK_API_KEY` | Text LLM |
 | `GLM_API_KEY` | Multimodal moderation |
-| `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | Text-to-image / image-to-video |
-| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | Which image / video backend to use (default `kling`) |
+| `KLING_API_KEY` | Kling's new API (default video model 4.0 Flash, and 3.0) |
+| `KLING_IMAGE_API_KEY` | Kling Image 4.0 (images and video are billed separately, so it can be its own key; empty = `KLING_API_KEY`) |
+| `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | Kling's legacy API (2.5 Turbo and older), only for those models |
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | Which image / video backend to use (default `kling_image3` / `kling4_flash`) |
 | `VIDEO_PROVIDER_FALLBACK` | Video backends to try in order when the main one fails, e.g. `kling,atlascloud` (empty = no fallback) |
 | `DOWNLOAD_ALLOW_FAKE_IP_DNS` | Allow result downloads behind a local fake-IP proxy (198.18.0.0/15); set `false` if you don't use one |
 | `ATLASCLOUD_API_KEY` | Optional Atlas Cloud Media API backend when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `atlascloud` |
@@ -146,7 +157,7 @@ Core environment variables (full list in `.env.example`):
   - Audio-video sync auto-rescue: 4-tier strategy (audio tempo / video pad / narration rewrite)
 - **Full-stack observability**: `trace_id` propagated across Java/Python; Langfuse call-tree visibility.
 - **Metering & rate limiting**: AOP aspect captures token / cost without code changes, aggregated by tenant.
-- **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 2.5 / 3.0 / 4.0 Flash, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou; image: Kling, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
+- **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 4.0 Flash (default) / 3.0 / 2.5, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou; image: Kling Image 4.0 (default) / 3.0, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
 - **Safe result downloads**: every third-party backend downloads through one module (`safe_download`): https only, public addresses only, every redirect re-checked, API keys sent only to the provider's own host, size limits, MP4 / image header checks.
 - **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions and price tag (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps. Run it from the command line or from the **带货视频** page of the web workbench: upload photos, set a budget, watch progress, then play, download or resume.
 - **Post-publish feedback loop**: send the creator-dashboard export (Douyin / WeChat Channels, `.xlsx` / `.csv`) to the Feishu bot; rows are matched to generated videos by title, viral videos are flagged automatically and feed topic ranking (L1) and the structure library (L2). See [`docs/metrics-import.md`](docs/metrics-import.md).

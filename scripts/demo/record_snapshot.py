@@ -45,8 +45,8 @@ DEMO_PASSWORD = "demo-only-" + base64.urlsafe_b64encode(os.urandom(9)).decode()
 
 PROJECTS = [
     # (theme, how far to take it)
-    ("AI 正在重塑内容行业：普通人的三个机会", "done"),
-    ("一杯咖啡背后的全球供应链", "reviewing"),
+    ("一杯手冲咖啡是怎么做出来的", "done"),
+    ("35 岁辞职去大理开咖啡馆，一年后她怎么样了", "reviewing"),
     ("城市夜跑：给自己的 30 分钟", "planned"),
 ]
 CHARACTERS = [

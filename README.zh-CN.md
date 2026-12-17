@@ -17,17 +17,26 @@
 
 ## 🎬 作品
 
-<!-- SHOWCASE:START  样片由 scripts/demo 准备，视频上传到 GitHub 后替换这里 -->
-> 样片整理中，先到 [官网](https://myccarl.github.io/ai-shortVideo-pipeline/) 和 [在线体验](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) 看看工作台。
+<!-- SHOWCASE:START  临时样片（每条 3 个镜头、约 15 秒），完整长度的样片之后替换 -->
+| 情感故事 · 角色「林知秋」 | 知识科普 · 手冲咖啡 | 同一选题再跑一次 · 角色「林晚」 |
+|:---:|:---:|:---:|
+| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="林知秋">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="手冲咖啡">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="林晚">](site/media/dali-linwan.mp4) |
+
+<sub>点图片播放。全部由管线自动生成：可灵 Image 4.0 关键帧 + 可灵 4.0 Flash 视频 + AI 配音、配乐、字幕；没指定角色时每条视频现设计一个新人物（上面两条同一选题，出来是两个人）。目前是临时样片，每条只做了 3 个镜头。</sub>
+
+| 关键帧（Image 4.0） | 现设计角色的定妆照 | |
+|:---:|:---:|:---:|
+| <img src="site/media/still-coffee.jpg" width="200" alt="手冲咖啡关键帧"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="林知秋定妆照"> | <img src="site/media/still-linwan.jpg" width="200" alt="林晚定妆照"> |
 <!-- SHOWCASE:END -->
 
 ## ✨ 为什么用它
 
 | | |
 |---|---|
-| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、价格牌、logo 与片尾，卖点逐条合规校验。 |
+| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、价格牌、logo 与片尾，卖点逐条合规校验。 |
 | 🎞️ **逐镜头审核**<br>每段生成完先审，不满意写一句意见只重做这一段，历史版本随时切回。 | 💰 **成本看得见**<br>开拍前估价，每个镜头、每次配音都记账；单片预算、每月额度，超了就停。 |
-| 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **模型随便换**<br>可灵、Seedance 及多家聚合平台按配置切换并自动兜底，不支持的参数直接报错。 |
+| 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **模型随便换**<br>默认可灵 4.0 Flash 视频 + Image 4.0 关键帧；Seedance 及多家聚合平台按配置切换并自动兜底，不支持的参数直接报错。 |
+| ✍️ **先调研再写稿**<br>写稿前先整理素材卡（事实、数字、真实案例），只用有把握的内容；主编审稿按具体性、信息量、新意打分，去掉套话。 | ⏱️ **音画对齐**<br>先把每段旁白合成出来量真实时长，再定每个镜头多长，画面不再比配音短一截。 |
 
 <p align="center"><img src="docs/media/workbench.png" alt="工作台" width="92%"></p>
 
@@ -116,8 +125,10 @@ npm run dev
 |---|---|
 | `DEEPSEEK_API_KEY` | 文本 LLM |
 | `GLM_API_KEY` | 多模态审核 |
-| `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | 文生图 / 图生视频 |
-| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | 选用哪个文生图 / 视频后端（默认 `kling`）|
+| `KLING_API_KEY` | 可灵新版接口（默认视频模型 4.0 Flash，及 3.0）|
+| `KLING_IMAGE_API_KEY` | 可灵 Image 4.0 生图（图片和视频分开计费，可单独配；留空用 `KLING_API_KEY`）|
+| `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | 旧版可灵接口（2.5 Turbo 等），只在选用旧模型时需要 |
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | 选用哪个文生图 / 视频后端（默认 `kling_image3` / `kling4_flash`）|
 | `VIDEO_PROVIDER_FALLBACK` | 主视频后端失败后按顺序回退，如 `kling,atlascloud`（留空不回退）|
 | `DOWNLOAD_ALLOW_FAKE_IP_DNS` | 本机代理是假 IP 模式（198.18.0.0/15）时仍允许下载结果；不用这类代理可设 `false` |
 | `ATLASCLOUD_API_KEY` | 可选 Atlas Cloud Media API 后端；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `atlascloud` 时使用 |
@@ -141,7 +152,7 @@ npm run dev
   - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
 - **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
-- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 2.5 / 3.0 / 4.0 Flash、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
 - **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
 - **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
