@@ -86,3 +86,21 @@ def test_image_calls_use_the_separate_image_key(monkeypatch):
     assert kling3._headers(image=True)["Authorization"] == "Bearer image-key"
     monkeypatch.setattr(cfg, "kling_image_api_key", "")
     assert kling3._headers(image=True)["Authorization"] == "Bearer video-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("version", "path", "res"), [("4.0", "/image-generation/kling-4.0", "2k"),
+                                                       ("3.0", "/image-generation/kling-3.0", "1k")])
+async def test_image_version_picks_the_endpoint(monkeypatch, version, path, res):
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "kling_image_version", version)
+    sent = {}
+
+    async def fake_submit(p, payload, output_path, **kw):
+        sent.update(path=p, res=payload["settings"]["resolution"], kind=kw.get("output_type"))
+        return "u", "t", 0.0
+
+    monkeypatch.setattr(kling3, "_submit_and_wait", fake_submit)
+    await kling3.kling_image30_generate("a cafe", "/tmp/x.png")
+    assert sent == {"path": path, "res": res, "kind": "image"}

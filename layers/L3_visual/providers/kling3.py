@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 KLING30_PATH = "/image-to-video/kling-3.0"
 KLING_IMAGE30_PATH = "/image-generation/kling-3.0"
+KLING_IMAGE40_PATH = "/image-generation/kling-4.0"  # same body as 3.0; resolution 2k/4k/8k (2026-12-16 docs)
 KLING40_FLASH_PATH = "/omni-video/kling-4.0-flash"
 TASKS_PATH = "/tasks"
 
@@ -237,14 +238,25 @@ def build_image30_payload(*, prompt: str, ref_image_path: str | None, aspect_rat
     }
 
 
+def image_version() -> str:
+    """Which new-API image model to call: "4.0" (default) or "3.0". Their resource packs are not shared."""
+    v = str(get_settings().kling_image_version or "4.0").strip()
+    return "3.0" if v.startswith("3") else "4.0"
+
+
 async def kling_image30_generate(
     prompt: str, output_path: str, *, ref_image_path: str | None = None, aspect_ratio: str = "9:16",
     resolution: str = "1k",
 ) -> str:
-    """文生图 / 图生图（Kling Image 3.0），下载到 output_path。需要 KLING_API_KEY。"""
+    """文生图 / 图生图（Kling Image 4.0，KLING_IMAGE_VERSION=3.0 时用 3.0），下载到 output_path。
+    用 KLING_IMAGE_API_KEY，留空则用 KLING_API_KEY。"""
     payload = build_image30_payload(prompt=prompt, ref_image_path=ref_image_path, aspect_ratio=aspect_ratio,
                                     resolution=resolution)
-    await _submit_and_wait(KLING_IMAGE30_PATH, payload, output_path, timeout_sec=300, output_type="image")
+    path = KLING_IMAGE30_PATH
+    if image_version() == "4.0":
+        path = KLING_IMAGE40_PATH
+        payload["settings"]["resolution"] = "2k" if resolution == "1k" else resolution  # 4.0 starts at 2k
+    await _submit_and_wait(path, payload, output_path, timeout_sec=300, output_type="image")
     return output_path
 
 
@@ -280,7 +292,7 @@ async def text_to_image(
     character_ref_path: str | None = None,
     positive_suffix: str = "",
 ) -> ImageResult:
-    """Image backend ``kling_image3``: Kling Image 3.0 (the old ``kling-v1-5`` is offline).
+    """Image backend ``kling_image3``: Kling Image 4.0 or 3.0 (the old ``kling-v1-5`` is offline).
 
     Takes one reference image (the character's photo) to keep the face consistent. The API has
     no negative prompt, so ``negative_prompt`` is not sent.
@@ -293,8 +305,8 @@ async def text_to_image(
     return ImageResult(
         url=output_path,
         local_path=output_path,
-        model="kling-image-3.0/1k" + ("/ref" if ref else ""),
-        cost_usd=float(cfg.kling_image_cny) / rate if rate else None,
+        model=("kling-image-4.0/2k" if image_version() == "4.0" else "kling-image-3.0/1k") + ("/ref" if ref else ""),
+        cost_usd=float(cfg.kling_image40_cny if image_version() == "4.0" else cfg.kling_image_cny) / rate if rate else None,
     )
 
 
