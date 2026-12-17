@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myAiVideos · 开源的 AI 短视频工厂</title>
+<meta name="description" content="一句选题，生成可发布的短视频：自有角色、带货成片、逐段审核、多客户额度。开源、可私有部署。">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230b0d12'/><path d='M12 9l12 7-12 7z' fill='%23f5c26b'/></svg>">
+<style>
+  :root {
+    --bg: #07080c;
+    --panel: #0e1117;
+    --line: rgba(255,255,255,.08);
+    --text: #eceef2;
+    --muted: #8b93a3;
+    --gold: #f5c26b;
+    --violet: #8f7cff;
+    --radius: 18px;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body { background: var(--bg); color: var(--text); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 10; backdrop-filter: blur(14px); background: rgba(7,8,12,.72); border-bottom: 1px solid var(--line); }
+  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: .2px; }
+  .brand i { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, var(--gold), #e0894a); display: grid; place-items: center; }
+  .brand i::after { content: ""; border-left: 8px solid #0b0d12; border-top: 5px solid transparent; border-bottom: 5px solid transparent; margin-left: 2px; }
+  nav .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  nav .links a:hover { color: var(--text); }
+
+  /* hero */
+  .hero { position: relative; overflow: hidden; padding: 96px 0 72px; }
+  .hero::before { content: ""; position: absolute; inset: -40% -10% auto; height: 760px; background:
+      radial-gradient(40% 50% at 30% 40%, rgba(143,124,255,.22), transparent 70%),
+      radial-gradient(35% 45% at 75% 30%, rgba(245,194,107,.16), transparent 70%); pointer-events: none; }
+  .hero .wrap { position: relative; display: grid; grid-template-columns: 1.1fr .9fr; gap: 56px; align-items: center; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--gold); border: 1px solid rgba(245,194,107,.3); border-radius: 999px; padding: 5px 12px; background: rgba(245,194,107,.06); }
+  h1 { font-size: clamp(38px, 5.4vw, 64px); line-height: 1.08; letter-spacing: -1.5px; margin: 22px 0 20px; font-weight: 750; }
+  h1 em { font-style: normal; background: linear-gradient(90deg, var(--gold), #ffdfa8 40%, var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 18px; color: var(--muted); max-width: 540px; }
+  .cta { display: flex; gap: 14px; margin-top: 34px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 22px; border-radius: 12px; font-size: 15px; font-weight: 600; transition: transform .15s, background .15s; }
+  .btn:hover { transform: translateY(-1px); }
+  .btn.primary { background: var(--text); color: #0b0d12; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.03); }
+  .stats { display: flex; gap: 36px; margin-top: 44px; color: var(--muted); font-size: 13px; }
+  .stats b { display: block; font-size: 24px; color: var(--text); font-weight: 650; }
+
+  /* phone frame for the hero reel */
+  .reel { justify-self: center; position: relative; width: min(330px, 80vw); aspect-ratio: 9/16; border-radius: 34px; padding: 10px; background: linear-gradient(160deg, #23262f, #0c0e13); box-shadow: 0 40px 120px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.06) inset; }
+  .reel .screen { position: relative; width: 100%; height: 100%; border-radius: 26px; overflow: hidden; background: #000; }
+  .reel video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .soon { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 14px; background:
+      radial-gradient(70% 50% at 50% 30%, rgba(143,124,255,.25), transparent), radial-gradient(60% 40% at 50% 85%, rgba(245,194,107,.18), transparent), #0b0d12; }
+  .soon span { display: block; font-size: 12px; opacity: .7; margin-top: 4px; }
+
+  section { padding: 84px 0; border-top: 1px solid var(--line); }
+  .kicker { color: var(--gold); font-size: 13px; letter-spacing: 2px; text-transform: uppercase; }
+  h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.8px; margin: 10px 0 14px; font-weight: 700; }
+  .sub { color: var(--muted); max-width: 640px; }
+
+  /* video wall */
+  .wall { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 40px; }
+  .tile { position: relative; aspect-ratio: 9/16; border-radius: var(--radius); overflow: hidden; background: var(--panel); border: 1px solid var(--line); }
+  .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 14px 14px; background: linear-gradient(transparent, rgba(0,0,0,.85)); font-size: 13px; }
+  .tile .cap small { display: block; color: var(--gold); font-size: 11px; letter-spacing: 1px; margin-bottom: 2px; }
+
+  /* flow */
+  .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; margin-top: 44px; counter-reset: step; }
+  .flow div { position: relative; padding: 22px 18px 0 0; border-top: 1px solid var(--line); }
+  .flow div::before { counter-increment: step; content: "0" counter(step); position: absolute; top: -12px; left: 0; background: var(--bg); padding-right: 10px; color: var(--gold); font-size: 13px; font-weight: 600; }
+  .flow b { display: block; margin-bottom: 6px; }
+  .flow p { color: var(--muted); font-size: 14px; }
+
+  /* features */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 40px; }
+  .card { padding: 26px; border-radius: var(--radius); background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.01)); border: 1px solid var(--line); }
+  .card .ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: rgba(143,124,255,.14); color: #c7bdff; font-size: 18px; margin-bottom: 16px; }
+  .card h3 { font-size: 17px; margin-bottom: 8px; }
+  .card p { color: var(--muted); font-size: 14px; }
+
+  /* screenshot */
+  .shot { margin-top: 40px; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 30px 90px rgba(0,0,0,.5); background: var(--panel); }
+  .shot img { width: 100%; display: block; }
+  .shot .bar { height: 34px; display: flex; gap: 7px; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--line); }
+  .shot .bar i { width: 10px; height: 10px; border-radius: 50%; background: #2b2f39; }
+
+  /* compare */
+  table { width: 100%; border-collapse: collapse; margin-top: 36px; font-size: 14px; }
+  th, td { padding: 14px 16px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  td:first-child { color: var(--muted); }
+  td.us, th.us { background: rgba(245,194,107,.05); color: var(--text); }
+  .y { color: #7ee2a8; } .n { color: #5b6170; }
+
+  .final { text-align: center; padding: 100px 0; }
+  .final .cta { justify-content: center; }
+  footer { border-top: 1px solid var(--line); padding: 30px 0; color: var(--muted); font-size: 13px; }
+  footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+  @media (max-width: 900px) {
+    .hero .wrap { grid-template-columns: 1fr; }
+    .wall { grid-template-columns: repeat(2, 1fr); }
+    .grid { grid-template-columns: 1fr; }
+    .flow { grid-template-columns: 1fr; gap: 26px; }
+    nav .links { display: none; }
+    .stats { gap: 22px; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><i></i>myAiVideos</a>
+    <div class="links">
+      <a href="#showcase">作品</a>
+      <a href="#features">能力</a>
+      <a href="#compare">对比</a>
+      <a href="demo/">在线体验</a>
+      <a href="https://github.com/myccarl/ai-shortVideo-pipeline">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow">开源 · 可私有部署 · MIT</span>
+      <h1>一句选题，<br><em>一条能发布的短视频</em></h1>
+      <p class="lead">从选题、脚本、分镜、画面、配音到剪辑包装全自动完成。用你自己的角色和品牌，逐段审核不满意就重来，每一分钱花在哪都看得见。</p>
+      <div class="cta">
+        <a class="btn primary" href="demo/">在线体验工作台 →</a>
+        <a class="btn ghost" href="https://github.com/myccarl/ai-shortVideo-pipeline">在 GitHub 上查看</a>
+      </div>
+      <div class="stats">
+        <div><b>7 层</b>选题到分发的流水线</div>
+        <div><b>10+</b>可切换的视频与图片模型</div>
+        <div><b>¥0</b>本地假管线跑通全流程</div>
+      </div>
+    </div>
+    <div class="reel"><div class="screen" id="hero-reel">
+      <div class="soon"><div>样片即将上线<span>Showreel coming soon</span></div></div>
+    </div></div>
+  </div>
+</header>
+
+<section id="showcase">
+  <div class="wrap">
+    <div class="kicker">Showcase</div>
+    <h2>用它做出来的片子</h2>
+    <p class="sub">以下成片均由本项目生成，未经人工剪辑。</p>
+    <div class="wall" id="wall"></div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="kicker">How it works</div>
+    <h2>从一句话到成片</h2>
+    <div class="flow">
+      <div><b>选题</b><p>输入主题，或从热点榜挑一个；也可以丢一条参考视频。</p></div>
+      <div><b>方案</b><p>生成多套脚本方案并打分，挑一个，分镜可逐条改。</p></div>
+      <div><b>画面</b><p>按镜头生成首帧和视频，同一角色跨镜头保持长相一致。</p></div>
+      <div><b>审核</b><p>每段生成完先给你看，满意继续，不满意写一句意见重来。</p></div>
+      <div><b>成片</b><p>配音、字幕、转场、配乐、封面自动完成，可直接发布。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="kicker">Features</div>
+    <h2>为商用而做</h2>
+    <p class="sub">不是只能跑通一次的演示脚本，而是可以交给客户用的生产系统。</p>
+    <div class="grid">
+      <div class="card"><div class="ic">◐</div><h3>自己的角色</h3><p>品牌 IP、店主、主持人都可以建成角色，上传几张照片或一键生成三视图，所有镜头用同一张脸。</p></div>
+      <div class="card"><div class="ic">◈</div><h3>带货成片</h3><p>商品图加卖点，出 9:16 带货视频：配音、字幕、价格牌、品牌 logo 和片尾，卖点逐条合规校验。</p></div>
+      <div class="card"><div class="ic">◎</div><h3>逐段审核</h3><p>每个镜头单独审，单独重生成，历史版本随时切回；不必为一个镜头重跑整条片子。</p></div>
+      <div class="card"><div class="ic">¥</div><h3>成本看得见</h3><p>开拍前先估价，每个镜头、每次配音都记账；可设单片预算和每月额度，超了就停。</p></div>
+      <div class="card"><div class="ic">⧉</div><h3>多客户</h3><p>账号密码登录，每个客户一个工作区，数据互相隔离，额度分开算；生成按客户公平排队。</p></div>
+      <div class="card"><div class="ic">⇄</div><h3>模型随便换</h3><p>可灵、Seedance 及多家聚合平台，按配置切换并自动兜底；不支持的参数直接报错，不偷偷降级。</p></div>
+    </div>
+    <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="media/workbench.png" alt="工作台截图" loading="lazy" onerror="this.closest('.shot').style.display='none'"></div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <div class="kicker">Compare</div>
+    <h2>和常见方案比</h2>
+    <table>
+      <tr><th></th><th class="us">myAiVideos</th><th>通用一键成片工具</th><th>商业 SaaS</th></tr>
+      <tr><td>私有部署、数据在自己手里</td><td class="us y">✓</td><td class="y">✓</td><td class="n">—</td></tr>
+      <tr><td>自建角色，跨镜头长相一致</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
+      <tr><td>逐镜头审核与重生成</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
+      <tr><td>带货成片 + 品牌包</td><td class="us y">✓</td><td class="n">—</td><td class="y">✓</td></tr>
+      <tr><td>多客户工作区与月度额度</td><td class="us y">✓</td><td class="n">—</td><td class="y">✓</td></tr>
+      <tr><td>每一笔模型花费可追溯</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
+      <tr><td>费用</td><td class="us">只付模型调用费</td><td>只付模型调用费</td><td>按月订阅</td></tr>
+    </table>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <h2>先点一点，再决定要不要部署</h2>
+    <p class="sub" style="margin: 0 auto">在线体验用的是示例数据，只能浏览，不会真的生成，也不花钱。</p>
+    <div class="cta">
+      <a class="btn primary" href="demo/">打开在线体验 →</a>
+      <a class="btn ghost" href="https://github.com/myccarl/ai-shortVideo-pipeline#quick-start">部署指南</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>myAiVideos · MIT License</span>
+    <span>AI 生成内容请遵守发布平台规则与当地法规</span>
+  </div>
+</footer>
+
+<script>
+  // Videos are listed in media/showcase.json: [{"src": "media/x.mp4", "poster": "media/x.jpg", "tag": "知识科普", "title": "..."}]
+  // The first one also plays in the hero phone frame. Until it exists the page shows placeholders.
+  const placeholders = ["知识科普", "带货成片", "品牌故事", "热点解读"].map((tag) => ({ tag, title: "样片即将上线" }));
+  fetch("media/showcase.json").then((r) => (r.ok ? r.json() : [])).catch(() => []).then((items) => {
+    const list = items.length ? items : placeholders;
+    const wall = document.getElementById("wall");
+    for (const it of list) {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      tile.innerHTML = it.src
+        ? `<video src="${it.src}" ${it.poster ? `poster="${it.poster}"` : ""} muted loop playsinline preload="metadata"></video>`
+        : `<div class="soon"><div>样片即将上线<span>coming soon</span></div></div>`;
+      const cap = document.createElement("div");
+      cap.className = "cap";
+      cap.innerHTML = `<small></small><span></span>`;
+      cap.querySelector("small").textContent = it.tag || "";
+      cap.querySelector("span").textContent = it.title || "";
+      tile.appendChild(cap);
+      const v = tile.querySelector("video");
+      if (v) {
+        tile.addEventListener("mouseenter", () => v.play().catch(() => {}));
+        tile.addEventListener("mouseleave", () => v.pause());
+      }
+      wall.appendChild(tile);
+    }
+    if (items[0] && items[0].src) {
+      document.getElementById("hero-reel").innerHTML =
+        `<video src="${items[0].src}" ${items[0].poster ? `poster="${items[0].poster}"` : ""} autoplay muted loop playsinline></video>`;
+    }
+  });
+</script>
+</body>
+</html>

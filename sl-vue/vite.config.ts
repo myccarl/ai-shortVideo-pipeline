@@ -3,6 +3,8 @@ import vue from "@vitejs/plugin-vue";
 import path from "node:path";
 
 export default defineConfig({
+  // the online demo is served from a sub-path on GitHub Pages
+  base: process.env.VITE_BASE || "/",
   plugins: [vue()],
   resolve: {
     alias: {

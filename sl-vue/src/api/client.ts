@@ -1,5 +1,7 @@
 import axios, { type AxiosError, type AxiosInstance } from "axios";
 import { authHeaders } from "./token";
+import { installDemo } from "@/demo/adapter";
+import { DEMO_MODE } from "@/demo/mode";
 
 const GATEWAY_BASE = import.meta.env.VITE_GATEWAY_BASE || "http://localhost:8080";
 const PYTHON_BASE = import.meta.env.VITE_PYTHON_BASE || "http://localhost:8000";
@@ -8,6 +10,8 @@ const client: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_BACKEND_BASE || "",
   timeout: 15_000,
 });
+
+if (DEMO_MODE) installDemo(client);
 
 // every backend route needs the sign-in token; calls that set their own header keep it
 client.interceptors.request.use((config) => {

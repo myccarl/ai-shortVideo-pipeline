@@ -18,6 +18,7 @@ import type {
 } from "@/types/web";
 
 import { authHeaders, getWebToken, setWebToken } from "./token";
+import { demoAssetUrl } from "@/demo/mode";
 
 export { authHeaders, getWebToken, setWebToken };
 
@@ -28,6 +29,8 @@ function backendOrigin(): string {
 
 export function buildAuthorizedAssetUrl(url: string): string {
   if (!url) return "";
+  const demo = demoAssetUrl(url);
+  if (demo !== null) return demo;
   const full = url.startsWith("http") ? url : `${backendOrigin()}${url}`;
   const token = getWebToken();
   if (!token) return full;
