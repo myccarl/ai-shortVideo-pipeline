@@ -17,6 +17,7 @@ from core.dreaming_scheduler import read_generation_memory
 from integrations.llm_client import get_deepseek, get_glm, call_glm4v_multi
 from layers.L2_creative.style_engine import StyleTemplate
 from layers.L2_creative.character_manager import CharacterProfile
+from layers.L2_creative import script_craft
 
 log = logging.getLogger(__name__)
 
@@ -696,27 +697,27 @@ async def lobster_rewrite(source_text: str, style: StyleTemplate) -> str:
 VERTICAL_PROMPTS: dict[str, str] = {
     "hot_news_commentary": (
         "你现在是热搜解说博主。请围绕以下话题写一篇短视频解说稿：\n"
-        "要求：信息密度高、节奏快、有观点输出、数据说话。\n"
+        "要求：讲清楚这件事具体发生了什么、为什么重要、对普通人意味着什么；有自己的判断。\n"
         "语气：沉稳专业但不枯燥，像一个见多识广的朋友在跟你聊新闻。"
     ),
     "knowledge_explainer": (
         "你现在是知识科普博主。请围绕以下主题写一篇科普解说稿：\n"
-        "要求：用通俗语言讲清楚、有反常识的信息、让观众觉得涨知识了。\n"
+        "要求：用通俗语言把一个原理或过程讲清楚，讲到观众能复述、能用上。\n"
         "语气：知性但亲切，像一个学霸朋友在给你讲有趣的事。"
     ),
     "emotional_story": (
         "你现在是情感故事博主。请围绕以下主题写一篇情感故事稿：\n"
-        "要求：触动人心、有细节、有画面感、让人想转发。\n"
+        "要求：一个具体的人、一段具体的经历，用细节和动作推进，情绪克制，不说教。\n"
         "语气：温柔舒缓，像深夜电台主播在讲一个故事。"
     ),
     "curiosity_facts": (
         "你现在是奇闻猎奇博主。请围绕以下话题写一篇猎奇解说稿：\n"
-        "要求：制造好奇心、悬念层层递进、信息震撼。\n"
+        "要求：把这件怪事的来龙去脉讲清楚，靠具体细节让人觉得奇怪，最后给出靠谱的解释或现有的说法。\n"
         "语气：神秘感十足，像在讲一个不可思议的发现。"
     ),
     "social_insight": (
         "你现在是社会观察博主。请围绕以下话题写一篇观点输出稿：\n"
-        "要求：观点鲜明犀利、引发讨论、有真实案例支撑。\n"
+        "要求：从一个真实案例或数据出发，给出有理有据的判断，承认复杂性，不贴标签。\n"
         "语气：直白犀利但理性，像一个敢说真话的朋友。"
     ),
 }
@@ -724,7 +725,7 @@ VERTICAL_PROMPTS: dict[str, str] = {
 
 @observe(name="lobster_vertical", as_type="generation")
 async def lobster_vertical(
-    theme: str, style: StyleTemplate, vertical_key: str | None = None
+    theme: str, style: StyleTemplate, vertical_key: str | None = None, facts: str = ""
 ) -> str:
     log.info("[垂类链] theme=%s style=%s vertical=%s", theme, style.name, vertical_key)
     vertical_prompt = VERTICAL_PROMPTS.get(
@@ -737,14 +738,16 @@ async def lobster_vertical(
         f"{style.system_prompt(memory_block)}\n\n"
         f"{vertical_prompt}\n\n"
         "输出格式：3条JSON数组，每条含：\n"
-        "- angle: 切入角度\n"
-        "- hook: 前3秒文案\n"
+        "- angle: 切入角度（三条要明显不同，不是同一个意思换说法）\n"
+        "- hook: 开场第一句（就是正文第一句，不是额外的标题）\n"
         "- narration: 完整解说稿（200-400字）\n"
         "- scenes: [{\"scene_no\": 1, \"image_desc\": \"配图描述\", \"narration_segment\": \"对应旁白\"}]\n"
-        "- cta: 结尾引导语\n"
+        "- cta: 结尾一句（落在收获上，不求关注、不让观众评论）\n"
         "- tags: 话题标签\n\n"
-        "文案必须像真人写的，多用短句、反问、数字。"
+        f"{script_craft.WRITING_RULES}"
     )
+    if facts:
+        system_prompt += f"\n素材卡（只用这里的事实和数字）：\n{facts}\n"
     resp = await get_deepseek().chat.completions.create(
         model=get_settings().deepseek_model,
         messages=[

@@ -17,6 +17,21 @@ PUBLIC_TEST_IP = "93.184.216.34"
 
 
 @_pytest.fixture(autouse=True)
+def _no_real_script_craft(monkeypatch):
+    """Research and the editor pass call DeepSeek; tests get no research and drafts unchanged."""
+    from layers.L2_creative import script_craft
+
+    async def _no_research(theme):
+        return ""
+
+    async def _as_is(scripts_text, theme, facts=""):
+        return scripts_text
+
+    monkeypatch.setattr(script_craft, "research_topic", _no_research)
+    monkeypatch.setattr(script_craft, "edit_scripts", _as_is)
+
+
+@_pytest.fixture(autouse=True)
 def _hermetic_download_dns(monkeypatch):
     """Provider downloads check where a host resolves; answer that without the real network.
 
