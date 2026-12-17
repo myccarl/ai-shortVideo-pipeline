@@ -1014,7 +1014,22 @@ class GenerationOrchestrator:
         character_ref_path = None
         if character_key:
             character = char_mgr.get_character(character_key)
-        if not character:
+        if not character and bool(getattr(settings_mod.get_settings(), "auto_cast", False)):
+            from services.generation import casting
+
+            narration = " ".join(
+                str(c.get("narration_segment") or "") for c in plan.get("clips") or [] if isinstance(c, dict)
+            ).strip()
+            decided, character = await casting.cast_for_video(
+                str(current_theme or ""), narration or scripts_text, chains.get_voice_for_style(style_name)
+            )
+            if decided and not character:
+                await self.notifier.send_text(conversation_id, "选角：这条选题用物件和场景来讲，不放固定出镜人物")
+            elif character:
+                await self.notifier.send_text(
+                    conversation_id, f"选角：为这条视频新设计了角色「{character.display_name}」——{character.description}"
+                )
+        elif not character:
             character = char_mgr.resolve_operator_to_character(operator, style_name)
         if character:
             ref = character.best_ref_path()
@@ -1283,6 +1298,8 @@ class GenerationOrchestrator:
 
         total_clips = len(enriched_clips)
         voice_key = character.key if character else chains.get_voice_for_style(style_name)
+        if character and character.key.startswith("cast_") and character.voice.tts_id:
+            voice_key = character.voice.tts_id  # a per-video character has no voice preset of its own
         ref_image_paths = await self._character_ref_images(character, video_provider)
         review_state = {
             "choice_idx": choice_idx,

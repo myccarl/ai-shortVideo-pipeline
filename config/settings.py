@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     kling_image_api_key: str = ""
     # 新版生图用哪一版："4.0"（默认，2K，约 ¥0.4/张）或 "3.0"（1K，¥0.2/张）。两版资源包互不通用
     kling_image_version: str = "4.0"
+    # 用户没选角色时：每条视频由 LLM 现设计一个新角色并生成定妆照（不需要人物的选题就不放人）。
+    # false = 旧行为，回退到第一个示例角色
+    auto_cast: bool = True
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""

@@ -215,6 +215,7 @@ def golden_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         output_dir=output_root,
         enable_burn_captions=False,
         use_legacy_av_pipeline=False,
+        auto_cast=False,  # recorded messages predate per-video casting
     )
     import config.settings as settings_mod
 

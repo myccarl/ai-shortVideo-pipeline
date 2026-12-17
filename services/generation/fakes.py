@@ -772,6 +772,12 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         )
 
     _patch(char_mgr, "resolve_operator_to_character", lambda op, style_name="": None)
+    from services.generation import casting as casting_mod
+
+    async def _fake_design_cast(theme: str, script: str) -> casting_mod.CastDecision:
+        return casting_mod.CastDecision(needs_person=False)  # no LLM call, no portrait
+
+    _patch(casting_mod, "design_cast", _fake_design_cast)
     _patch(chains_mod, "lobster_vertical", _fake_script)
     _patch(chains_mod, "lobster_creative", _fake_script)
     _patch(chains_mod, "lobster_reference", _fake_script)
