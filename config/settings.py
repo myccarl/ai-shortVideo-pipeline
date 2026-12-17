@@ -114,9 +114,9 @@ class Settings(BaseSettings):
     # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
     download_allow_fake_ip_dns: bool = True
     # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
-    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
+    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou" | "imagineart"
     # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
-    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
+    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou" | "imagineart"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"
@@ -158,6 +158,18 @@ class Settings(BaseSettings):
     wanyou_poll_interval_sec: float = 5.0
     wanyou_cny_per_sec: float = 0.5
     wanyou_allow_fake_ip_dns: bool = True
+    # ImagineArt backend (optional): imagineart-2.0 images, Seedance/Kling video on one key
+    imagine_api_key: str = ""
+    imagine_base_url: str = "https://api.imagine.art/v1"
+    imagine_image_model: str = "imagineart-2.0"
+    imagine_video_model: str = "seedance-2.0-frames"
+    imagine_video_resolution: str = "720p"
+    imagine_video_generate_audio: bool = False
+    imagine_poll_timeout_sec: int = 900
+    imagine_poll_interval_sec: float = 3.0
+    # 预估单价（美元/秒）：seedance-2.0-frames 公开价为 480p 起 $0.06/秒，720p 实际更高，按账单校准
+    imagine_usd_per_sec: float = 0.06
+    imagine_allow_fake_ip_dns: bool = True
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜

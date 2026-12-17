@@ -104,6 +104,8 @@ def _canonical_name(name: str | None) -> str:
         return "openrouter"
     if key in {"lxmone", "lxmone.xyz", "lxmone_xyz"}:
         return "wanyou"
+    if key in {"imagine_art", "imagine-art"}:
+        return "imagineart"
     return key
 
 
@@ -350,7 +352,17 @@ def _ensure_builtin() -> None:
         return
     _BUILTIN_DONE = True
 
-    from layers.L3_visual.providers import atlascloud, fliq, kling3, kling_v3, muapi, openrouter, uberllm, wanyou
+    from layers.L3_visual.providers import (
+        atlascloud,
+        fliq,
+        imagineart,
+        kling3,
+        kling_v3,
+        muapi,
+        openrouter,
+        uberllm,
+        wanyou,
+    )
 
     async def _kling_legacy(**kw: Any) -> VideoResult:
         kw.pop("ref_image_paths", None)
@@ -519,4 +531,29 @@ def _ensure_builtin() -> None:
         _wanyou_video,
         _cny_per_sec("wanyou_cny_per_sec"),
         _has("wanyou_api_key"),
+    )
+
+    async def _imagineart_video(**kw: Any) -> VideoResult:
+        return await imagineart.image_to_video(**kw)
+
+    register(
+        ProviderCapabilities(
+            name="imagineart",
+            label="ImagineArt（Seedance / Kling 等多模型聚合）",
+            model=imagineart.DEFAULT_VIDEO_MODEL,
+            durations=imagineart.DURATIONS,
+            native_audio="optional",
+            verified=True,
+            price_verified=False,
+            strict_spec=True,
+            doc_url="https://platform.imagine.art/docs",
+            notes=(
+                "首帧图生视频，默认 seedance-2.0-frames，可在 IMAGINE_VIDEO_MODEL 换 Kling 等同 key 模型；"
+                "按 GET /models 声明的 inputs 组装请求，不支持的规格直接报错；任务 ID 落盘，轮询/下载失败重跑时续接原任务；"
+                "单价为估算（公开价 480p 起 $0.06/秒，720p 实际更高，按账单校准 IMAGINE_USD_PER_SEC）"
+            ),
+        ),
+        _imagineart_video,
+        _usd("imagine_usd_per_sec"),
+        _has("imagine_api_key"),
     )
