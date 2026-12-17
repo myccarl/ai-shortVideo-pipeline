@@ -303,6 +303,12 @@ def golden_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setattr(chains_mod, "lobster_vertical", _fake_lobster_vertical)
     monkeypatch.setattr(chains_mod, "lobster_review", _fake_lobster_review)
+    from layers.L2_creative import script_craft as _craft
+
+    async def _fake_edit_scripts(scripts: str, theme: str, facts: str = "") -> str:
+        return _fake_lobster_review(scripts, None)  # the editor pass replaced the review step
+
+    monkeypatch.setattr(_craft, "edit_scripts", _fake_edit_scripts)
     monkeypatch.setattr(chains_mod, "lobster_evaluate", _fake_lobster_evaluate)
     monkeypatch.setattr(chains_mod, "lobster_visual", _fake_lobster_visual)
     monkeypatch.setattr(chains_mod, "lobster_operation", _fake_lobster_operation)

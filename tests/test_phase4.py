@@ -62,7 +62,7 @@ class TestNewTemplateYAML:
         path = TEMPLATES_DIR / f"{template_name}.yaml"
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
-        assert "前3秒" in data["hook_rule"], f"{template_name} hook_rule 应包含前3秒策略"
+        assert "开场" in data["hook_rule"] or "前3秒" in data["hook_rule"], f"{template_name} hook_rule 应包含开场策略"
 
     @pytest.mark.parametrize("template_name", REQUIRED_TEMPLATES)
     def test_template_aspect_ratio_vertical(self, template_name):

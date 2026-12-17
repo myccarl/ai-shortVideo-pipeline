@@ -772,6 +772,16 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         )
 
     _patch(char_mgr, "resolve_operator_to_character", lambda op, style_name="": None)
+    from layers.L2_creative import script_craft as craft_mod
+
+    async def _fake_research(theme: str) -> str:
+        return ""
+
+    async def _fake_edit(scripts_text: str, theme: str, facts: str = "") -> str:
+        return scripts_text
+
+    _patch(craft_mod, "research_topic", _fake_research)
+    _patch(craft_mod, "edit_scripts", _fake_edit)
     _patch(chains_mod, "lobster_vertical", _fake_script)
     _patch(chains_mod, "lobster_creative", _fake_script)
     _patch(chains_mod, "lobster_reference", _fake_script)

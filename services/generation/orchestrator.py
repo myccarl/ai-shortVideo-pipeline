@@ -746,13 +746,18 @@ class GenerationOrchestrator:
             conversation_id,
             f"「{style.display_name}」模式启动，主题：{theme}...",
         )
-        scripts = await chains.lobster_vertical(theme, style, vertical_key)
+        from layers.L2_creative import script_craft
+
+        facts = await script_craft.research_topic(theme)
+        if facts:
+            await self.notifier.send_long(conversation_id, f"选题调研（素材卡）：\n{facts}")
+        scripts = await chains.lobster_vertical(theme, style, vertical_key, **({"facts": facts} if facts else {}))
         ok, reason = content_guard(scripts)
         if not ok:
             await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
             return None
 
-        review = chains.lobster_review(scripts, style)
+        review = await script_craft.edit_scripts(scripts, theme, facts)
         await self.notifier.send_long(conversation_id, f"解说稿审核完成：\n{review}")
 
         evaluation = await chains.lobster_evaluate(review)
