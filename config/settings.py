@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     kling_image_version: str = "4.0"
     # 规划镜头时长前先把每段旁白合成出来量真实时长（可选时长的模型才用）；false = 按字数估算
     measure_narration_before_planning: bool = True
+    # 用户没选角色时：每条视频由 LLM 现设计一个新角色并生成定妆照（不需要人物的选题就不放人）。
+    # false = 旧行为，回退到第一个示例角色
+    auto_cast: bool = True
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""
@@ -76,6 +79,9 @@ class Settings(BaseSettings):
     video_candidates: int = 1
     # 单项目预算上限（元），0 表示不限制
     project_budget_cny: float = 0.0
+    # 生成排队：全站同时生成几条（受视频模型账号并发上限约束），每个客户（工作区）最多占几条
+    generation_concurrency: int = 2
+    generation_per_workspace: int = 1
     # 旁白每秒字数上限（5s≈40 字、10s≈82 字 → 约 8.2 字/秒）
     narration_chars_per_sec: float = 8.2
     # 保留视频模型生成的原生环境声/音效，混在旁白和 BGM 下面（默认去掉）

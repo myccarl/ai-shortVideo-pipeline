@@ -1,3 +1,4 @@
+import type { GenerationQueueStatus } from "./web";
 // E-commerce product videos (backend: api/ecom_api.py, services/ecom/web_jobs.py)
 
 export type EcomJobStatus = "queued" | "running" | "done" | "failed" | "pending" | "interrupted";
@@ -96,6 +97,7 @@ export interface EcomJobSummary {
   source: "web" | "cli";
   status: EcomJobStatus;
   status_label: string;
+  queue?: GenerationQueueStatus | null;
   resumable: boolean;
   title: string;
   created_at: string;

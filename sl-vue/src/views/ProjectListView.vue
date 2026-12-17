@@ -111,7 +111,7 @@ const MODE_LABELS: Record<string, string> = {
             <span class="text-sm font-medium text-neutral-700/80 line-clamp-2">{{ proj.title }}</span>
           </div>
           <div class="absolute top-3 left-3">
-            <ProjectStatusBadge :status="proj.status" />
+            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" />
           </div>
           <div class="absolute top-3 right-3">
             <span class="px-2 py-0.5 rounded bg-white text-neutral-700 text-[11px] border border-neutral-200">

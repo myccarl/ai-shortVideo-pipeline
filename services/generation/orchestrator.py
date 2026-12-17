@@ -1019,7 +1019,22 @@ class GenerationOrchestrator:
         character_ref_path = None
         if character_key:
             character = char_mgr.get_character(character_key)
-        if not character:
+        if not character and bool(getattr(settings_mod.get_settings(), "auto_cast", False)):
+            from services.generation import casting
+
+            narration = " ".join(
+                str(c.get("narration_segment") or "") for c in plan.get("clips") or [] if isinstance(c, dict)
+            ).strip()
+            decided, character = await casting.cast_for_video(
+                str(current_theme or ""), narration or scripts_text, chains.get_voice_for_style(style_name)
+            )
+            if decided and not character:
+                await self.notifier.send_text(conversation_id, "选角：这条选题用物件和场景来讲，不放固定出镜人物")
+            elif character:
+                await self.notifier.send_text(
+                    conversation_id, f"选角：为这条视频新设计了角色「{character.display_name}」——{character.description}"
+                )
+        elif not character:
             character = char_mgr.resolve_operator_to_character(operator, style_name)
         if character:
             ref = character.best_ref_path()
@@ -1206,8 +1221,11 @@ class GenerationOrchestrator:
 
                 if flexible and getattr(cfg, "measure_narration_before_planning", False):
                     # size each clip to its real spoken length instead of a character count
-                    # the same voice the final voiceover uses (see voice_key below)
+                    # the same voice the final voiceover uses (see voice_key below); a per-video
+                    # cast character has no preset of its own and carries its narrator voice
                     planning_voice = character.key if character else chains.get_voice_for_style(style_name)
+                    if character and character.key.startswith("cast_") and character.voice.tts_id:
+                        planning_voice = character.voice.tts_id
                     measured = await narration_timing.measure_clip_narrations(
                         [str(c.get("narration_segment") or "") for c in enriched_clips], planning_voice
                     )
@@ -1300,17 +1318,20 @@ class GenerationOrchestrator:
         if gs_id:
             await self.persistence.lock_storyboard(
                 gs_id,
-                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{int(time.time())}",
+                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{uuid.uuid4().hex[:8]}",
                 plan_id=plan.get("plan_id"),
             )
             await self.persistence.update_generation_session(gs_id, status="in_progress")
 
+        # unique per run: several projects can generate at once (see services/generation/gate.py)
         ts = int(time.time())
-        output_dir = str(cfg.output_dir / f"job_{ts}")
+        output_dir = str(cfg.output_dir / f"job_{ts}_{uuid.uuid4().hex[:8]}")
         os.makedirs(output_dir, exist_ok=True)
 
         total_clips = len(enriched_clips)
         voice_key = character.key if character else chains.get_voice_for_style(style_name)
+        if character and character.key.startswith("cast_") and character.voice.tts_id:
+            voice_key = character.voice.tts_id  # a per-video character has no voice preset of its own
         ref_image_paths = await self._character_ref_images(character, video_provider)
         review_state = {
             "choice_idx": choice_idx,
@@ -2010,7 +2031,7 @@ class GenerationOrchestrator:
                     {"transition": transition_type, "error": str(xfade_exc)[:200]},
                 )
                 try:
-                    i2v_mod.concat_clips(clip_paths, final_path)
+                    await asyncio.to_thread(i2v_mod.concat_clips, clip_paths, final_path)
                 except Exception as exc:
                     log.error("[visual_review] concat failed: %s", exc)
                     quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})

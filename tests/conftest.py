@@ -17,6 +17,17 @@ PUBLIC_TEST_IP = "93.184.216.34"
 
 
 @_pytest.fixture(autouse=True)
+def _no_real_casting(monkeypatch):
+    """Per-video casting calls DeepSeek and Kling; tests get "no person needed" unless they patch it."""
+    from services.generation import casting
+
+    async def _none(theme, script):
+        return casting.CastDecision(needs_person=False)
+
+    monkeypatch.setattr(casting, "design_cast", _none)
+
+
+@_pytest.fixture(autouse=True)
 def _no_real_script_craft(monkeypatch):
     """Research and the editor pass call DeepSeek; tests get no research and drafts unchanged."""
     from layers.L2_creative import script_craft
@@ -71,3 +82,14 @@ def fake_download_dns(monkeypatch):
         monkeypatch.setattr(safe_download, "_resolve", _resolve)
 
     return _set
+
+
+@_pytest.fixture(autouse=True)
+def _fresh_generation_queue():
+    """Each test starts with an empty generation queue (it is process-wide, and a test that
+    collects background tasks without running them would leave its reservations behind)."""
+    from services.generation import gate
+
+    gate._queue.__init__()
+    yield
+    gate._queue.__init__()

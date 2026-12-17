@@ -63,10 +63,10 @@ async def test_prepare_storyboard_update_shot_and_start_generation(golden_harnes
 
     import api.webhooks as webhooks
     from db.models import Clip
-    from services.generation.gate import get_generation_semaphore
+    from services.generation.gate import get_generation_queue
     from services.generation.persistence import GenerationPersistence
 
-    assert webhooks._sem is get_generation_semaphore()
+    assert webhooks._queue is get_generation_queue()
 
     sf = golden_harness["session_factory"]
     notifier = RecordingNotifier()

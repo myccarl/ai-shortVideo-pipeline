@@ -139,7 +139,7 @@ def _patch_if_present(monkeypatch: pytest.MonkeyPatch, module: Any, attr: str, v
 
 def _normalize_text(text: str, output_root: Path) -> str:
     s = text.replace(str(output_root), "<OUTPUT_ROOT>")
-    s = re.sub(r"job_\d+", "job_<TS>", s)
+    s = re.sub(r"job_\d+(?:_[0-9a-f]{8})?", "job_<TS>", s)
     s = re.sub(r"视频ID：[A-F0-9]{10}", "视频ID：<VIDEO_ID>", s)
     return s
 
@@ -215,6 +215,7 @@ def golden_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         output_dir=output_root,
         enable_burn_captions=False,
         use_legacy_av_pipeline=False,
+        auto_cast=False,  # recorded messages predate per-video casting
     )
     import config.settings as settings_mod
 
