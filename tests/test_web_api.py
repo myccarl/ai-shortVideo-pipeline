@@ -28,7 +28,7 @@ import services.generation.web_notifier as web_notifier_mod
 from config.settings import get_settings
 from db.models import Base, WebAsset, WebProject, WebProjectEvent
 from services.generation.fakes import install_fake_pipeline, uninstall_fake_pipeline
-from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
+from services.generation.gate import BUSY_MESSAGE, get_generation_queue
 from services.generation.state import ConversationStateStore
 from services.generation.web_notifier import (
     InProcessEventBroadcaster,
@@ -664,11 +664,10 @@ async def test_unauth_mode_only_allows_loopback(web_env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_shared_concurrency_gate_returns_409(web_env):
-    """Holding the shared generation semaphore causes Web mutation endpoints to return 409."""
+async def test_busy_project_returns_409_but_other_projects_go_ahead(web_env):
+    """Work queued or running for one project blocks only that project, not the others."""
     client: httpx.AsyncClient = web_env["client"]
 
-    # Create a project while semaphore is free
     create_resp = await client.post(
         "/api/v1/web/projects",
         json={"theme": "并发门控测试", "mode": "vertical"},
@@ -676,18 +675,22 @@ async def test_shared_concurrency_gate_returns_409(web_env):
     assert create_resp.status_code == 201
     proj_id = create_resp.json()["id"]
 
-    sem = get_generation_semaphore()
-    await sem.acquire()
+    queue = get_generation_queue()
+    # held under another workspace, so the second project's own run is not stuck behind it
+    # (the test client waits for background work)
+    ticket = queue.claim(proj_id, "another-ws", "in flight")
     try:
+        assert (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["queue"]["state"] in ("running", "waiting")
+
         r_create = await client.post(
             "/api/v1/web/projects",
             json={"theme": "另一个项目", "mode": "vertical"},
         )
-        assert r_create.status_code == 409
-        assert BUSY_MESSAGE in r_create.json()["detail"]
+        assert r_create.status_code == 201
 
         r_select = await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
         assert r_select.status_code == 409
+        assert BUSY_MESSAGE in r_select.json()["detail"]
 
         r_gen = await client.post(f"/api/v1/web/projects/{proj_id}/generate")
         assert r_gen.status_code == 409
@@ -702,7 +705,8 @@ async def test_shared_concurrency_gate_returns_409(web_env):
         r_res = await client.post(f"/api/v1/web/projects/{proj_id}/resume")
         assert r_res.status_code == 409
     finally:
-        sem.release()
+        queue.drop(ticket)
+    assert (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["queue"] is None
 
 
 @pytest.mark.asyncio

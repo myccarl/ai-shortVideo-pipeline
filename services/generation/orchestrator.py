@@ -1272,13 +1272,14 @@ class GenerationOrchestrator:
         if gs_id:
             await self.persistence.lock_storyboard(
                 gs_id,
-                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{int(time.time())}",
+                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{uuid.uuid4().hex[:8]}",
                 plan_id=plan.get("plan_id"),
             )
             await self.persistence.update_generation_session(gs_id, status="in_progress")
 
+        # unique per run: several projects can generate at once (see services/generation/gate.py)
         ts = int(time.time())
-        output_dir = str(cfg.output_dir / f"job_{ts}")
+        output_dir = str(cfg.output_dir / f"job_{ts}_{uuid.uuid4().hex[:8]}")
         os.makedirs(output_dir, exist_ok=True)
 
         total_clips = len(enriched_clips)
@@ -1982,7 +1983,7 @@ class GenerationOrchestrator:
                     {"transition": transition_type, "error": str(xfade_exc)[:200]},
                 )
                 try:
-                    i2v_mod.concat_clips(clip_paths, final_path)
+                    await asyncio.to_thread(i2v_mod.concat_clips, clip_paths, final_path)
                 except Exception as exc:
                     log.error("[visual_review] concat failed: %s", exc)
                     quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})

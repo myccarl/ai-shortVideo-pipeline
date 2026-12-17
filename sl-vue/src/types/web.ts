@@ -93,8 +93,24 @@ export interface WebProjectSummary {
   cover_asset_id: string;
   cover_url: string;
   error: string;
+  /** set while the project waits for, or holds, a slot in the shared generation queue */
+  queue?: GenerationQueueStatus | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface GenerationQueueStatus {
+  state: "waiting" | "running";
+  /** runs waiting ahead of this one */
+  ahead: number;
+  running: number;
+  capacity: number;
+}
+
+/** "排队中 · 前面 2 个" while waiting for a generation slot, else "". */
+export function queueLabel(queue: GenerationQueueStatus | null | undefined): string {
+  if (!queue || queue.state !== "waiting") return "";
+  return queue.ahead > 0 ? `排队中 · 前面 ${queue.ahead} 个` : "排队中 · 下一个就是你";
 }
 
 export interface WebPlanClip {

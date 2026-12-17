@@ -1,6 +1,6 @@
 """Channel-agnostic video generation service package."""
 
-from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
+from services.generation.gate import BUSY_MESSAGE, get_generation_queue
 from services.generation.notifier import (
     FeishuNotifier,
     Notifier,
@@ -41,7 +41,7 @@ __all__ = [
     "RoutedNotifier",
     "WebNotifier",
     "get_event_broadcaster",
-    "get_generation_semaphore",
+    "get_generation_queue",
     "get_state_store",
     "mark_interrupted_projects",
 ]

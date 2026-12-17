@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
+import { queueLabel } from "@/types/web";
 import { listEcomJobs } from "@/api/ecomApi";
 import { ecomStatusClass, isEcomJobActive, type EcomJobSummary } from "@/types/ecom";
 import { formatTime } from "@/utils/time";
@@ -109,7 +110,7 @@ onBeforeUnmount(() => {
             class="absolute top-2 left-2 px-2 py-0.5 rounded border text-[11px] font-medium"
             :class="ecomStatusClass(job.status)"
           >
-            {{ job.status_label }}<template v-if="job.status === 'running'"> {{ job.percent }}%</template>
+            {{ queueLabel(job.queue) || job.status_label }}<template v-if="job.status === 'running'"> {{ job.percent }}%</template>
           </span>
           <span
             v-if="job.source === 'cli'"
