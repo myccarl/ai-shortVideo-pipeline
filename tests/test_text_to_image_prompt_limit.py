@@ -8,6 +8,10 @@ import pytest
 @pytest.mark.anyio
 async def test_generate_image_truncates_prompt_before_submit(monkeypatch, tmp_path):
     import layers.L3_visual.text_to_image as module
+    # pinned to the legacy Kling path this test was written for (the defaults moved to Kling 3.0 / Image 3.0)
+    from config.settings import get_settings as _gs
+    monkeypatch.setattr(_gs(), "visual_video_provider", "kling")
+    monkeypatch.setattr(_gs(), "visual_image_provider", "kling")
 
     captured = {}
 

@@ -110,8 +110,8 @@ def test_settings_preserve_kling_defaults(monkeypatch):
     monkeypatch.delenv("VISUAL_VIDEO_PROVIDER", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     s = Settings(_env_file=None)
-    assert s.visual_image_provider == "kling"
-    assert s.visual_video_provider == "kling"
+    assert s.visual_image_provider == "kling_image3"
+    assert s.visual_video_provider == "kling4_flash"
     assert s.openrouter_image_model == "black-forest-labs/flux.2-klein-4b"
     assert s.openrouter_video_model == "x-ai/grok-imagine-video-1.5-lite"
 

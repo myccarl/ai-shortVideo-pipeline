@@ -49,6 +49,9 @@ async def test_fake_pipeline_plan2_runs_real_postprod_transitions_loudnorm_capti
     settings = get_settings()
     orig_output = settings.output_dir
     settings.output_dir = tmp_path
+    # this test checks post-production on fixed 5s clips; newer models size each clip to its narration
+    orig_provider = settings.visual_video_provider
+    settings.visual_video_provider = "kling"
 
     install_fake_pipeline(force=True)
     observed_sources: list[str] = []
@@ -81,6 +84,7 @@ async def test_fake_pipeline_plan2_runs_real_postprod_transitions_loudnorm_capti
     finally:
         uninstall_fake_pipeline()
         settings.output_dir = orig_output
+        settings.visual_video_provider = orig_provider
 
     assert observed_sources == ["fresh", "fresh", "chain"]
 

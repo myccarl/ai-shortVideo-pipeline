@@ -29,8 +29,8 @@ operators:
 image_prompt_suffix: "dramatic cinematic lighting, speed lines, particle effects, epic battle scene, hero pose, dark atmosphere with highlights, high quality realistic render, beautiful young woman"
 kling_negative_prompt: "cute, chibi, cartoon, pastel colors, low quality, blurry, watermark"
 
-positive_realism_suffix: "realistic skin texture with visible pores, slight skin imperfections, natural under-eye shadows, asymmetric facial features, candid unposed expression, shot on iPhone 13 Pro, natural daylight, 35mm film grain, slight motion blur, raw photo unedited, documentary photography style"
-negative_prompt: "perfect skin, flawless, instagram filter, beauty filter, smooth skin, airbrushed, plastic, doll-like, symmetric, professional studio lighting, glossy, polished, retouched, hyperreal, CGI, 3D render, beauty cam, AI-generated look, oversaturated, plastic skin, mannequin"
+positive_realism_suffix: "photorealistic cinematic commercial photography, natural skin texture with fine detail, soft directional key light with gentle rim light, shallow depth of field, 35mm lens, subtle film color grade, rich but natural colors, high detail, sharp focus on the subject"
+negative_prompt: "plastic skin, waxy skin, airbrushed, beauty filter, doll-like, mannequin, oversaturated, cartoon, anime, CGI, 3D render, deformed hands, extra fingers, distorted face, blurry, low quality, jpeg artifacts, watermark, text, AI-generated look"
 
 aspect_ratio: "9:16"
 duration_range: [5, 15]

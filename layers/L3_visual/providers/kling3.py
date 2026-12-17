@@ -28,12 +28,14 @@ import os
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.image_backends import ImageBackend
 
 log = logging.getLogger(__name__)
 
 KLING30_PATH = "/image-to-video/kling-3.0"
 KLING_IMAGE30_PATH = "/image-generation/kling-3.0"
+KLING_IMAGE40_PATH = "/image-generation/kling-4.0"  # same body as 3.0; resolution 2k/4k/8k (2026-12-16 docs)
 KLING40_FLASH_PATH = "/omni-video/kling-4.0-flash"
 TASKS_PATH = "/tasks"
 
@@ -47,8 +49,9 @@ class KlingApiKeyMissing(RuntimeError):
     """The new Kling endpoints need KLING_API_KEY (Bearer), not AK/SK."""
 
 
-def _headers() -> dict[str, str]:
-    key = (get_settings().kling_api_key or "").strip()
+def _headers(*, image: bool = False) -> dict[str, str]:
+    cfg = get_settings()
+    key = ((cfg.kling_image_api_key if image else "") or cfg.kling_api_key or "").strip()
     if not key:
         raise KlingApiKeyMissing("KLING_API_KEY 未配置：可灵 3.0 / 4.0 新版接口只支持 API Key 鉴权")
     return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -119,7 +122,8 @@ async def _submit_and_wait(
 ) -> tuple[str, str, float]:
     base = _base_url()
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(f"{base}{path}", headers=_headers(), json=payload)
+        headers = _headers(image=output_type == "image")
+        resp = await client.post(f"{base}{path}", headers=headers, json=payload)
         data = resp.json()
         if data.get("code") != 0:
             raise RuntimeError(f"可灵提交失败 code={data.get('code')} msg={data.get('message')}")
@@ -134,7 +138,7 @@ async def _submit_and_wait(
             await asyncio.sleep(delay)
             elapsed += delay
             try:
-                st = await client.get(f"{base}{TASKS_PATH}", params={"task_ids": task_id}, headers=_headers())
+                st = await client.get(f"{base}{TASKS_PATH}", params={"task_ids": task_id}, headers=headers)
                 items = (st.json() or {}).get("data") or []
             except (httpx.HTTPError, ValueError) as exc:
                 log.warning("[KlingNext] 轮询异常 elapsed=%.0fs: %s", elapsed, exc)
@@ -234,14 +238,25 @@ def build_image30_payload(*, prompt: str, ref_image_path: str | None, aspect_rat
     }
 
 
+def image_version() -> str:
+    """Which new-API image model to call: "4.0" (default) or "3.0". Their resource packs are not shared."""
+    v = str(get_settings().kling_image_version or "4.0").strip()
+    return "3.0" if v.startswith("3") else "4.0"
+
+
 async def kling_image30_generate(
     prompt: str, output_path: str, *, ref_image_path: str | None = None, aspect_ratio: str = "9:16",
     resolution: str = "1k",
 ) -> str:
-    """文生图 / 图生图（Kling Image 3.0），下载到 output_path。需要 KLING_API_KEY。"""
+    """文生图 / 图生图（Kling Image 4.0，KLING_IMAGE_VERSION=3.0 时用 3.0），下载到 output_path。
+    用 KLING_IMAGE_API_KEY，留空则用 KLING_API_KEY。"""
     payload = build_image30_payload(prompt=prompt, ref_image_path=ref_image_path, aspect_ratio=aspect_ratio,
                                     resolution=resolution)
-    await _submit_and_wait(KLING_IMAGE30_PATH, payload, output_path, timeout_sec=300, output_type="image")
+    path = KLING_IMAGE30_PATH
+    if image_version() == "4.0":
+        path = KLING_IMAGE40_PATH
+        payload["settings"]["resolution"] = "2k" if resolution == "1k" else resolution  # 4.0 starts at 2k
+    await _submit_and_wait(path, payload, output_path, timeout_sec=300, output_type="image")
     return output_path
 
 
@@ -266,3 +281,34 @@ async def kling40_flash_refs_to_video(
         url=url, local_path=output_path, duration_sec=dur or float(duration_sec), task_id=task_id,
         model="kling-4.0-flash/720p/refs", has_audio=True, ref_images_used=n_refs,
     )
+
+
+async def text_to_image(
+    prompt: str,
+    output_path: str,
+    negative_prompt: str = "",
+    aspect_ratio: str = "9:16",
+    model: str = "",
+    character_ref_path: str | None = None,
+    positive_suffix: str = "",
+) -> ImageResult:
+    """Image backend ``kling_image3``: Kling Image 4.0 or 3.0 (the old ``kling-v1-5`` is offline).
+
+    Takes one reference image (the character's photo) to keep the face consistent. The API has
+    no negative prompt, so ``negative_prompt`` is not sent.
+    """
+    cfg = get_settings()
+    full = f"{prompt}, {positive_suffix.strip()}" if positive_suffix and positive_suffix.strip() else prompt
+    ref = character_ref_path if character_ref_path and os.path.isfile(character_ref_path) else None
+    await kling_image30_generate(full, output_path, ref_image_path=ref, aspect_ratio=aspect_ratio or "9:16")
+    rate = float(cfg.usd_cny_rate or 7.2)
+    return ImageResult(
+        url=output_path,
+        local_path=output_path,
+        model=("kling-image-4.0/2k" if image_version() == "4.0" else "kling-image-3.0/1k") + ("/ref" if ref else ""),
+        cost_usd=float(cfg.kling_image40_cny if image_version() == "4.0" else cfg.kling_image_cny) / rate if rate else None,
+    )
+
+
+# Picked when VISUAL_IMAGE_PROVIDER=kling_image3 (the default; see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"))

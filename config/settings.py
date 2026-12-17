@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     # ── Round 2：可灵新版 API（Kling 3.0 / 4.0 Flash），2026-12-10 按官方文档核实 ──
     # 新版接口只支持 API Key（Bearer）鉴权；旧 AK/SK 仅适用于旧版 /v1/videos/image2video。
     kling_api_key: str = ""
+    # 生图（Image 3.0）单独的 API Key：图片和视频在可灵分开计费，可用不同账号/资源包；留空则用 KLING_API_KEY
+    kling_image_api_key: str = ""
+    # 新版生图用哪一版："4.0"（默认，2K，约 ¥0.4/张）或 "3.0"（1K，¥0.2/张）。两版资源包互不通用
+    kling_image_version: str = "4.0"
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""
@@ -57,6 +61,7 @@ class Settings(BaseSettings):
     # 国内站人民币单价（>0 时优先于美元价）：4.0 Flash 720p ¥0.6/秒（2026-12-12 国内站定价页）
     kling40_flash_cny_per_sec: float = 0.6
     kling_image_cny: float = 0.2            # Kling Image 3.0 1K 单张（国内站定价页）
+    kling_image40_cny: float = 0.4          # Kling Image 4.0 2K 单张：16 units，3.0 为 8 units/¥0.2（2026-12-16 定价页）
     atlascloud_usd_per_sec: float = 0.081   # 官方页面数字互相矛盾（$0.022～$0.1），未核实
     muapi_cny_per_sec: float = 0.6          # 未核实
     uberllm_cny_per_sec: float = 0.6        # 未核实
@@ -100,8 +105,10 @@ class Settings(BaseSettings):
     # 第三方后端结果下载（providers/safe_download.py）：本机代理是假 IP 模式（域名都解析到
     # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
     download_allow_fake_ip_dns: bool = True
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
-    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
+    # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
+    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
+    # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
+    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"
