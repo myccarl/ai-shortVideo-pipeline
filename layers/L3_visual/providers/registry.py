@@ -199,10 +199,15 @@ async def generate_video(
                 ))
             refs = given_refs[: caps.max_ref_images]
         cam = camera_control if caps.camera_control else None
+        shot_prompt = prompt
+        if camera_control and cam is None:
+            move = describe_camera_move(camera_control)
+            if move and move.lower() not in prompt.lower():
+                shot_prompt = f"{prompt} {move}"
         try:
             result = await entry.fn(
                 image_path=image_path,
-                prompt=prompt,
+                prompt=shot_prompt,
                 output_path=output_path,
                 duration_sec=dur,
                 aspect_ratio=aspect_ratio,
@@ -298,6 +303,45 @@ def _legacy_adapter(get_fn: Callable[[], Callable[..., Awaitable[VideoResult]]])
 
 def _has(attr: str) -> Callable[[], bool]:
     return lambda: bool(str(getattr(get_settings(), attr, "") or "").strip())
+
+
+_NATIVE_MOVES = {
+    "down_back": "the camera tilts down while pulling back",
+    "forward_up": "the camera moves forward while tilting up",
+    "right_turn_forward": "the camera turns right while moving forward",
+    "left_turn_forward": "the camera turns left while moving forward",
+}
+_SIMPLE_MOVES = {
+    # config key: (word for a positive value, word for a negative value)
+    "zoom": ("pushes in", "pulls back"),
+    "horizontal": ("trucks right", "trucks left"),
+    "vertical": ("cranes up", "cranes down"),
+    "pan": ("pans right", "pans left"),
+    "tilt": ("tilts up", "tilts down"),
+    "roll": ("rolls clockwise", "rolls counter-clockwise"),
+}
+
+
+def describe_camera_move(camera_control: dict | None) -> str:
+    """The camera move as prompt words, for models without a camera_control parameter
+    (Kling 3.0 and most others), so the planned move is not silently lost."""
+    from layers.L3_visual.providers.kling_v3 import normalize_camera_control
+
+    cam = normalize_camera_control(camera_control)
+    if not cam:
+        return ""
+    if cam.get("type") in _NATIVE_MOVES:
+        return f"{_NATIVE_MOVES[cam['type']].capitalize()}."
+    moves = []
+    for key, (pos, neg) in _SIMPLE_MOVES.items():
+        try:
+            v = float((cam.get("config") or {}).get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if v:
+            pace = "smoothly" if abs(v) >= 5 else "slowly"
+            moves.append(f"{pos if v > 0 else neg} {pace}")
+    return f"The camera {' and '.join(moves)}." if moves else ""
 
 
 def _ensure_builtin() -> None:

@@ -100,8 +100,10 @@ class Settings(BaseSettings):
     # 第三方后端结果下载（providers/safe_download.py）：本机代理是假 IP 模式（域名都解析到
     # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
     download_allow_fake_ip_dns: bool = True
-    visual_image_provider: str = "kling"  # "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
-    visual_video_provider: str = "kling"  # "kling" | "kling3" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
+    # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
+    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
+    # 默认可灵 3.0（3～15 秒任意时长，画质明显好于 2.5 Turbo）；需要 KLING_API_KEY
+    visual_video_provider: str = "kling3"  # "kling3" | "kling" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"

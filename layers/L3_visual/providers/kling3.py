@@ -28,7 +28,8 @@ import os
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.image_backends import ImageBackend
 
 log = logging.getLogger(__name__)
 
@@ -266,3 +267,34 @@ async def kling40_flash_refs_to_video(
         url=url, local_path=output_path, duration_sec=dur or float(duration_sec), task_id=task_id,
         model="kling-4.0-flash/720p/refs", has_audio=True, ref_images_used=n_refs,
     )
+
+
+async def text_to_image(
+    prompt: str,
+    output_path: str,
+    negative_prompt: str = "",
+    aspect_ratio: str = "9:16",
+    model: str = "",
+    character_ref_path: str | None = None,
+    positive_suffix: str = "",
+) -> ImageResult:
+    """Image backend ``kling_image3``: Kling Image 3.0 (the old ``kling-v1-5`` is offline).
+
+    Takes one reference image (the character's photo) to keep the face consistent. The API has
+    no negative prompt, so ``negative_prompt`` is not sent.
+    """
+    cfg = get_settings()
+    full = f"{prompt}, {positive_suffix.strip()}" if positive_suffix and positive_suffix.strip() else prompt
+    ref = character_ref_path if character_ref_path and os.path.isfile(character_ref_path) else None
+    await kling_image30_generate(full, output_path, ref_image_path=ref, aspect_ratio=aspect_ratio or "9:16")
+    rate = float(cfg.usd_cny_rate or 7.2)
+    return ImageResult(
+        url=output_path,
+        local_path=output_path,
+        model="kling-image-3.0/1k" + ("/ref" if ref else ""),
+        cost_usd=float(cfg.kling_image_cny) / rate if rate else None,
+    )
+
+
+# Picked when VISUAL_IMAGE_PROVIDER=kling_image3 (the default; see providers/image_backends.py).
+IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"))

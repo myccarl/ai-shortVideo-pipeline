@@ -13,7 +13,7 @@ def test_sanitize_visual_prompt_removes_hud_and_panel_triggers():
 
     safe = sanitize_visual_prompt(prompt)
     lowered = safe.lower()
-    positive = lowered.split("premium cinematic scene", 1)[0]
+    positive = lowered.split("no readable text", 1)[0]
 
     for banned in [
         "hud",
@@ -162,8 +162,8 @@ async def test_generate_clip_sanitizes_final_image_and_video_prompts(tmp_path, m
 
     image_prompt = captured["image_prompt"].lower()
     kling_prompt = captured["kling_prompt"].lower()
-    image_positive = image_prompt.split("premium cinematic scene", 1)[0]
-    kling_positive = kling_prompt.split("premium cinematic scene", 1)[0]
+    image_positive = image_prompt.split("no readable text", 1)[0]
+    kling_positive = kling_prompt.split("no readable text", 1)[0]
 
     for banned in ["hud", "holographic", "toonheny", "transparent data panel", "screen text"]:
         assert banned not in image_positive

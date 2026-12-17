@@ -188,6 +188,10 @@ def _sample_evaluation() -> dict[str, Any]:
 
 @pytest.fixture
 def golden_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    # pinned to the legacy Kling path this test was written for (the defaults moved to Kling 3.0 / Image 3.0)
+    from config.settings import get_settings as _gs
+    monkeypatch.setattr(_gs(), "visual_video_provider", "kling")
+    monkeypatch.setattr(_gs(), "visual_image_provider", "kling")
     output_root = tmp_path / "output"
     output_root.mkdir(parents=True, exist_ok=True)
 

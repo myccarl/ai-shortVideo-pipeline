@@ -3,16 +3,16 @@ from __future__ import annotations
 import re
 
 
+# Only forbids text: earlier versions also asked for "abstract geometric light overlays, blank
+# glass", which pushed every frame toward empty abstract visuals.
 TEXTLESS_VISUAL_GUARD = (
-    "premium cinematic scene, abstract geometric light overlays only, blank glass and "
-    "unmarked surfaces, no readable text, no letters, no numbers, no subtitles, "
+    "no readable text, no letters, no numbers, no subtitles, "
     "no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, "
     "no gibberish letters, no mirrored text, no reversed text, no misspelled words"
 )
 
 TEXTLESS_VISUAL_GUARD_SHORT = (
-    "premium cinematic scene, text-free visuals, abstract light overlays only, "
-    "blank glass, no logos, no UI, no glyphs, no brand marks"
+    "no readable text, no logos, no UI, no glyphs, no brand marks"
 )
 
 TEXTLESS_NEGATIVE_PROMPT = (
