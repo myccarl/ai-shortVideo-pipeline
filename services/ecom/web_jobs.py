@@ -252,6 +252,16 @@ def _ensure_fakes() -> None:
         _FAKES_INSTALLED = True
 
 
+def queue_key(job_id: str) -> str:
+    return f"ecom:{job_id}"
+
+
+def _queue_status(job_id: str) -> dict | None:
+    from services.generation.gate import get_generation_queue
+
+    return get_generation_queue().status(queue_key(job_id))
+
+
 def is_running(job_id: str) -> bool:
     task = _TASKS.get(job_id)
     return task is not None and not task.done()
@@ -261,7 +271,7 @@ async def _run(job_id: str) -> None:
     from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
     from pipeline.ecommerce_video.models import ProductInput
     from pipeline.ecommerce_video.runner import run_ecom_video
-    from services.generation.gate import get_generation_semaphore
+    from services.generation.gate import get_generation_queue
 
     state = _read_json(job_dir(job_id) / "web_job.json")
     spec = EcomJobSpec(**state["spec"])
@@ -275,7 +285,8 @@ async def _run(job_id: str) -> None:
         category_hint=spec.category,
     )
     try:
-        async with get_generation_semaphore():
+        # waits its turn in the shared generation queue (status stays "queued" meanwhile)
+        async with get_generation_queue().slot(queue_key(job_id), state.get("workspace_id"), spec.title):
             _update_state(job_id, status="running", error="", resumable=False)
             _ensure_fakes()
             report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
@@ -463,6 +474,7 @@ def get_job(job_id: str) -> dict | None:
         "source": source,
         "status": status,
         "status_label": STATUS_LABELS.get(status, status),
+        "queue": _queue_status(job_id),
         "resumable": source == "web" and status in RESUMABLE,
         "error": state.get("error", ""),
         "title": spec.get("title", ""),
@@ -498,7 +510,7 @@ def list_jobs(limit: int = 50) -> list[dict]:
         if detail is None:
             continue
         out.append({k: detail[k] for k in (
-            "job_id", "source", "status", "status_label", "resumable", "title", "created_at",
+            "job_id", "source", "status", "status_label", "queue", "resumable", "title", "created_at",
             "updated_at", "cover_url", "duration_sec", "cost",
         )} | {"percent": detail["progress"]["percent"]})
         if len(out) >= limit:

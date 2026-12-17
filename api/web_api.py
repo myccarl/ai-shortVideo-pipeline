@@ -50,7 +50,7 @@ from services.accounts.context import SYSTEM, Principal, current_workspace
 from services.accounts.context import set_current as set_current_principal
 from services.characters import assets as char_assets
 from services.characters import store as char_store
-from services.generation.gate import BUSY_MESSAGE, get_generation_semaphore
+from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -257,6 +257,8 @@ def _project_summary_dict(
         "cover_asset_id": cover_asset_id,
         "cover_url": f"/api/v1/web/assets/{cover_asset_id}" if cover_asset_id else "",
         "error": proj.error or "",
+        # {"state": "waiting"|"running", "ahead": n, ...} while in the generation queue, else None
+        "queue": get_generation_queue().status(proj.id),
         "created_at": proj.created_at.isoformat() if proj.created_at else "",
         "updated_at": proj.updated_at.isoformat() if proj.updated_at else "",
     }
@@ -649,15 +651,25 @@ async def get_options() -> dict[str, Any]:
     }
 
 
+def _ensure_idle(project_id: str) -> None:
+    """409 when the project already has work queued or running (two runs would race on its state)."""
+    if get_generation_queue().holds(project_id):
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+
+def _queue_ticket(project_id: str, label: str = "", *, uses_slot: bool = True) -> Ticket:
+    """Take the project's place in the generation queue (see services/generation/gate.py)."""
+    try:
+        return get_generation_queue().claim(project_id, current_workspace(), label[:60], uses_slot=uses_slot)
+    except QueueBusy:
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+
 @router.post("/projects", status_code=201, dependencies=[Depends(require_web_auth)])
 async def create_project(
     body: CreateProjectRequest,
     bg: BackgroundTasks,
 ) -> dict[str, Any]:
-    sem = get_generation_semaphore()
-    if sem.locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
-
     video_provider = (body.video_provider or "").strip().lower() or None
     if video_provider:
         try:
@@ -705,8 +717,10 @@ async def create_project(
         if char is None:
             raise HTTPException(status_code=400, detail=f"角色 '{body.character}' 不存在")
 
+    ticket = _queue_ticket(project_id, theme)
+
     async def _run_script_bg() -> None:
-        async with sem:
+        async with get_generation_queue().run(ticket):
             try:
                 evaluation = await orch.start_script(
                     conv_id,
@@ -784,12 +798,10 @@ async def get_project(project_id: str) -> dict[str, Any]:
 @router.post("/projects/{project_id}/plans/{choice}/select", dependencies=[Depends(require_web_auth)])
 async def select_plan(project_id: str, choice: int) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
-    sem = get_generation_semaphore()
-    if sem.locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    ticket = _queue_ticket(project_id, uses_slot=False)
 
     orch = _build_orchestrator(project_id)
-    async with sem:
+    async with get_generation_queue().run(ticket):
         try:
             review = await orch.prepare_storyboard(proj.conversation_id, choice=choice)
         except Exception as exc:
@@ -840,9 +852,7 @@ async def start_project_generation(
     bg: BackgroundTasks,
 ) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
-    sem = get_generation_semaphore()
-    if sem.locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    _ensure_idle(project_id)
 
     state = await _get_state_store().get(proj.conversation_id)
     prepared = state.payload.get("prepared_storyboard")
@@ -860,8 +870,10 @@ async def start_project_generation(
     await update_project_fields(project_id, status="generating", error="")
     orch = _build_orchestrator(project_id)
 
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+
     async def _gen_bg() -> None:
-        async with sem:
+        async with get_generation_queue().run(ticket):
             try:
                 await orch.start_generation(proj.conversation_id)
             except Exception as exc:
@@ -890,9 +902,7 @@ async def review_project_clip(
     bg: BackgroundTasks,
 ) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
-    sem = get_generation_semaphore()
-    if sem.locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    _ensure_idle(project_id)
 
     state = await _get_state_store().get(proj.conversation_id)
     review = state.payload.get("pending_visual_clip_review")
@@ -935,8 +945,10 @@ async def review_project_clip(
     )
     orch = _build_orchestrator(project_id)
 
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+
     async def _review_bg() -> None:
-        async with sem:
+        async with get_generation_queue().run(ticket):
             try:
                 await orch.review_clip(
                     proj.conversation_id,
@@ -972,9 +984,7 @@ async def resume_project(
     if proj.status != "interrupted":
         raise HTTPException(status_code=400, detail=f"仅 interrupted 状态的项目支持续跑（当前：{proj.status}）")
 
-    sem = get_generation_semaphore()
-    if sem.locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    _ensure_idle(project_id)
 
     state = await _get_state_store().get(proj.conversation_id)
     payload = state.payload or {}
@@ -996,8 +1006,10 @@ async def resume_project(
         next_status = "postprod" if resume_index >= total_clips else "generating"
         await update_project_fields(project_id, status=next_status, error="")
 
+        ticket = _queue_ticket(project_id, proj.title or proj.theme)
+
         async def _resume_bg() -> None:
-            async with sem:
+            async with get_generation_queue().run(ticket):
                 try:
                     if resume_index >= total_clips:
                         await orch.finalize(proj.conversation_id, review)
@@ -1020,8 +1032,10 @@ async def resume_project(
 
     await update_project_fields(project_id, status="generating", error="")
 
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+
     async def _resume_start_bg() -> None:
-        async with sem:
+        async with get_generation_queue().run(ticket):
             try:
                 await orch.start_generation(proj.conversation_id, review=prepared)
             except Exception as exc:
@@ -1608,8 +1622,7 @@ async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> d
 async def select_clip_version(project_id: str, index: int, version: int) -> dict[str, Any]:
     """Round W2: switch the clip under review to an earlier take (free, no regeneration)."""
     proj = await _load_project_or_404(project_id)
-    if get_generation_semaphore().locked():
-        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    _ensure_idle(project_id)
     orch = _build_orchestrator(project_id)
     try:
         await orch.select_clip_version(proj.conversation_id, index, version)

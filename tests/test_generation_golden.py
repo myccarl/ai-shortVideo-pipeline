@@ -139,7 +139,7 @@ def _patch_if_present(monkeypatch: pytest.MonkeyPatch, module: Any, attr: str, v
 
 def _normalize_text(text: str, output_root: Path) -> str:
     s = text.replace(str(output_root), "<OUTPUT_ROOT>")
-    s = re.sub(r"job_\d+", "job_<TS>", s)
+    s = re.sub(r"job_\d+(?:_[0-9a-f]{8})?", "job_<TS>", s)
     s = re.sub(r"视频ID：[A-F0-9]{10}", "视频ID：<VIDEO_ID>", s)
     return s
 

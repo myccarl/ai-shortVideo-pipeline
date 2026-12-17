@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     video_candidates: int = 1
     # 单项目预算上限（元），0 表示不限制
     project_budget_cny: float = 0.0
+    # 生成排队：全站同时生成几条（受视频模型账号并发上限约束），每个客户（工作区）最多占几条
+    generation_concurrency: int = 2
+    generation_per_workspace: int = 1
     # 旁白每秒字数上限（5s≈40 字、10s≈82 字 → 约 8.2 字/秒）
     narration_chars_per_sec: float = 8.2
     # 保留视频模型生成的原生环境声/音效，混在旁白和 BGM 下面（默认去掉）

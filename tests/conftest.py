@@ -45,3 +45,14 @@ def fake_download_dns(monkeypatch):
         monkeypatch.setattr(safe_download, "_resolve", _resolve)
 
     return _set
+
+
+@_pytest.fixture(autouse=True)
+def _fresh_generation_queue():
+    """Each test starts with an empty generation queue (it is process-wide, and a test that
+    collects background tasks without running them would leave its reservations behind)."""
+    from services.generation import gate
+
+    gate._queue.__init__()
+    yield
+    gate._queue.__init__()
