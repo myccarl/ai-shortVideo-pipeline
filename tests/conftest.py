@@ -17,6 +17,17 @@ PUBLIC_TEST_IP = "93.184.216.34"
 
 
 @_pytest.fixture(autouse=True)
+def _no_real_casting(monkeypatch):
+    """Per-video casting calls DeepSeek and Kling; tests get "no person needed" unless they patch it."""
+    from services.generation import casting
+
+    async def _none(theme, script):
+        return casting.CastDecision(needs_person=False)
+
+    monkeypatch.setattr(casting, "design_cast", _none)
+
+
+@_pytest.fixture(autouse=True)
 def _no_real_script_craft(monkeypatch):
     """Research and the editor pass call DeepSeek; tests get no research and drafts unchanged."""
     from layers.L2_creative import script_craft
