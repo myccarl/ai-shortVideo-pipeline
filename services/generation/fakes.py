@@ -778,6 +778,16 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         return casting_mod.CastDecision(needs_person=False)  # no LLM call, no portrait
 
     _patch(casting_mod, "design_cast", _fake_design_cast)
+    from layers.L2_creative import script_craft as craft_mod
+
+    async def _fake_research(theme: str) -> str:
+        return ""
+
+    async def _fake_edit(scripts_text: str, theme: str, facts: str = "") -> str:
+        return scripts_text
+
+    _patch(craft_mod, "research_topic", _fake_research)
+    _patch(craft_mod, "edit_scripts", _fake_edit)
     _patch(chains_mod, "lobster_vertical", _fake_script)
     _patch(chains_mod, "lobster_creative", _fake_script)
     _patch(chains_mod, "lobster_reference", _fake_script)

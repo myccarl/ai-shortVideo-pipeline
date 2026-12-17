@@ -746,13 +746,18 @@ class GenerationOrchestrator:
             conversation_id,
             f"「{style.display_name}」模式启动，主题：{theme}...",
         )
-        scripts = await chains.lobster_vertical(theme, style, vertical_key)
+        from layers.L2_creative import script_craft
+
+        facts = await script_craft.research_topic(theme)
+        if facts:
+            await self.notifier.send_long(conversation_id, f"选题调研（素材卡）：\n{facts}")
+        scripts = await chains.lobster_vertical(theme, style, vertical_key, **({"facts": facts} if facts else {}))
         ok, reason = content_guard(scripts)
         if not ok:
             await self.notifier.send_text(conversation_id, f"内容被拦截：{reason}")
             return None
 
-        review = chains.lobster_review(scripts, style)
+        review = await script_craft.edit_scripts(scripts, theme, facts)
         await self.notifier.send_long(conversation_id, f"解说稿审核完成：\n{review}")
 
         evaluation = await chains.lobster_evaluate(review)
@@ -1287,13 +1292,14 @@ class GenerationOrchestrator:
         if gs_id:
             await self.persistence.lock_storyboard(
                 gs_id,
-                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{int(time.time())}",
+                storyboard_id=storyboard_id or plan.get("plan_id") or f"plan_{uuid.uuid4().hex[:8]}",
                 plan_id=plan.get("plan_id"),
             )
             await self.persistence.update_generation_session(gs_id, status="in_progress")
 
+        # unique per run: several projects can generate at once (see services/generation/gate.py)
         ts = int(time.time())
-        output_dir = str(cfg.output_dir / f"job_{ts}")
+        output_dir = str(cfg.output_dir / f"job_{ts}_{uuid.uuid4().hex[:8]}")
         os.makedirs(output_dir, exist_ok=True)
 
         total_clips = len(enriched_clips)
@@ -1999,7 +2005,7 @@ class GenerationOrchestrator:
                     {"transition": transition_type, "error": str(xfade_exc)[:200]},
                 )
                 try:
-                    i2v_mod.concat_clips(clip_paths, final_path)
+                    await asyncio.to_thread(i2v_mod.concat_clips, clip_paths, final_path)
                 except Exception as exc:
                     log.error("[visual_review] concat failed: %s", exc)
                     quality_report.warn("CONCAT_FAILED", "片段拼接失败，已退回仅使用第 1 段", {"error": str(exc)[:200]})

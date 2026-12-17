@@ -37,7 +37,7 @@ POST /webhook/feishu   /api/v1/web/*                │                         
      v                     v                        v                         v
   +-------------------------------------------------------+        直接调用管线模块
   |        FastAPI orchestrator  (main_v2:app, 8000)       |
-  |  进程内后台任务 —— 全局生成信号量，同一时间只跑一个生成      |
+  |  进程内后台任务 —— 生成排队：全站限并发、每个客户限份额    |
   +------+------------------+-----------------------+-----+
          | enqueue          |                       |
          v                  v                       v
@@ -104,7 +104,7 @@ POST /webhook/feishu   /api/v1/web/*                │                         
 13. 数据回流：发布后导入平台数据 → video_metrics（见 3.3）
 ```
 
-编排代码在 `services/generation/`：`orchestrator.py`（主流程）、`gate.py`（全局生成信号量，忙时返回提示）、`notifier.py` / `web_notifier.py`（飞书与网页两种进度推送）、`persistence.py`、`cost.py`。
+编排代码在 `services/generation/`：`orchestrator.py`（主流程）、`gate.py`（生成排队）、`notifier.py` / `web_notifier.py`（飞书与网页两种进度推送）、`persistence.py`、`cost.py`。
 
 ### 3.2 电商带货管线
 
@@ -129,7 +129,7 @@ assemble    字幕、价格牌、BGM、封面 → final.mp4 + report.json
 ```
 
 - 每一步写入 `output/ecommerce/<job_id>/manifest.json`，同一任务再跑会从断点续，已生成的付费镜头不重复扣费。
-- 网页入口由 `services/ecom/web_jobs.py` 管理：校验、后台运行（与七层管线共用生成信号量）、按 manifest 推算进度、服务重启后标记「已中断」可续跑。
+- 网页入口由 `services/ecom/web_jobs.py` 管理：校验、后台运行（与七层管线共用生成队列）、按 manifest 推算进度、服务重启后标记「已中断」可续跑。
 - 商家素材（`services/ecom/library.py`）：商品库存在 `output/products/<id>/`，品牌包存在 `output/brand_kits/<id>/`，都是文件、软删除。任务可以直接引用商品库的图。
 - 品牌包套用（`services/ecom/branding.py`）：成片完成后在本机用 ffmpeg 叠 logo、接片尾，写到 `final_branded.mp4` / `cover_branded.jpg`，管线产出的 `final.mp4` 不动；换品牌包或去掉品牌都不重新生成、不花钱。
 - 原 `pipeline/product_video` 保留不动。
@@ -204,7 +204,13 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 
 ### 4.6 任务执行
 
-- **进程内后台任务**：飞书与网页触发的生成在 FastAPI 进程内运行。`services/generation/gate.py` 的全局信号量保证同一时间只跑一个生成（含带货视频），忙时直接提示。
+- **进程内后台任务**：飞书与网页触发的生成在 FastAPI 进程内运行，都经过 `services/generation/gate.py` 的生成队列（含带货视频）：
+  - 全站同时最多跑 `GENERATION_CONCURRENCY` 个（默认 2），不能超过视频模型账号的并发上限；
+  - 每个客户（工作区）最多占 `GENERATION_PER_WORKSPACE` 个（默认 1），一个客户排了很多项目时，后来的其他客户照样先上；
+  - 其余先到先得。网页项目和带货作业的接口返回 `queue`（`waiting` / `running`、前面还有几个），页面显示「排队中 · 前面 N 个」；飞书排队时回一条消息；
+  - 同一个项目（或飞书会话）同一时间只能有一个任务在排队或进行，重复提交返回 409；
+  - 队列在进程内，重启后排队和进行中的任务按原有逻辑标记为「已中断」，可续跑。ARQ worker 是另一个进程，有自己的队列。
+  - 每次生成的输出目录带随机后缀（`job_<时间>_<8 位随机>`），并发时互不覆盖。
 - **ARQ + Redis**：批量生成、单段重生成、热搜抓取等排队任务由 worker 执行（`max_jobs=1`，单任务超时 30 分钟），定义在 `core/scheduler.py`。
 - **进度推送**：网页项目用 SSE（`/api/v1/web/projects/{id}/events`），带货视频由前端轮询任务详情，飞书用消息推送。
 - **零成本假管线**：`WEB_FAKE_PIPELINE=1` 时 LLM / 视频 / TTS 换成本地模拟，用 FFmpeg 合成可播放成片，用于本机演示和自动化测试，严禁在生产开启。

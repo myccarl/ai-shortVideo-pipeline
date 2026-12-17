@@ -28,6 +28,21 @@ def _no_real_casting(monkeypatch):
 
 
 @_pytest.fixture(autouse=True)
+def _no_real_script_craft(monkeypatch):
+    """Research and the editor pass call DeepSeek; tests get no research and drafts unchanged."""
+    from layers.L2_creative import script_craft
+
+    async def _no_research(theme):
+        return ""
+
+    async def _as_is(scripts_text, theme, facts=""):
+        return scripts_text
+
+    monkeypatch.setattr(script_craft, "research_topic", _no_research)
+    monkeypatch.setattr(script_craft, "edit_scripts", _as_is)
+
+
+@_pytest.fixture(autouse=True)
 def _hermetic_download_dns(monkeypatch):
     """Provider downloads check where a host resolves; answer that without the real network.
 
@@ -56,3 +71,14 @@ def fake_download_dns(monkeypatch):
         monkeypatch.setattr(safe_download, "_resolve", _resolve)
 
     return _set
+
+
+@_pytest.fixture(autouse=True)
+def _fresh_generation_queue():
+    """Each test starts with an empty generation queue (it is process-wide, and a test that
+    collects background tasks without running them would leave its reservations behind)."""
+    from services.generation import gate
+
+    gate._queue.__init__()
+    yield
+    gate._queue.__init__()

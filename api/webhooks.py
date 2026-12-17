@@ -12,6 +12,7 @@ import os
 import secrets
 import shutil
 import tempfile
+import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
@@ -37,7 +38,7 @@ from layers.L5_postprod.captions import burn_captions  # noqa: F401
 from layers.L5_postprod.cover import generate_cover  # noqa: F401
 from layers.L5_postprod.editor import compress  # noqa: F401
 from layers.L5_postprod.multi_ratio import generate_all_ratios  # noqa: F401
-from services.generation.gate import get_generation_semaphore
+from services.generation.gate import Ticket, get_generation_queue
 from services.generation.notifier import FeishuNotifier, Notifier
 from services.generation.orchestrator import (
     GenerationOrchestrator,
@@ -56,7 +57,25 @@ from services.generation.state import ConversationStateStore, get_state_store
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["webhook"])
-_sem = get_generation_semaphore()
+_queue = get_generation_queue()
+
+
+def _chat_key(cid: str) -> str:
+    return f"feishu:{cid}"
+
+
+def _queue_ticket(cid: str, label: str = "") -> Ticket:
+    """Reserve the chat's place in the shared generation queue (one run per chat)."""
+    return _queue.claim(_chat_key(cid), label=label[:60])
+
+
+def _wait_notice(cid: str):
+    """Tell the chat it is queued, if its run has to wait for a slot."""
+
+    async def notice(st: dict) -> None:
+        await _notifier.send_text(cid, f"现在生成的人多，已排队（前面还有 {st.get('ahead', 0)} 个在等），轮到时自动开始")
+
+    return notice
 _notifier: Notifier = FeishuNotifier()
 _state_store: ConversationStateStore = get_state_store()
 
@@ -195,12 +214,13 @@ async def webhook(request: Request, bg: BackgroundTasks):
                 bg.add_task(feishu_ops.handle_metrics_file, cid, _notifier, msg_id, file_key, file_name)
             return {"ok": True}
         if file_key and msg_id:
-            if _sem.locked():
-                bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候...")
+            if _queue.holds(_chat_key(cid)):
+                bg.add_task(_notifier.send_text, cid, "你的上一个任务还在排队或进行中，请稍候")
                 return {"ok": True}
+            ticket = _queue_ticket(cid)
 
             async def _handle_feishu_video():
-                async with _sem:
+                async with _queue.run(ticket, _wait_notice(cid)):
                     try:
                         await _run_rewrite_vlm_from_feishu(cid, msg_id, file_key, msg_type)
                     except Exception as e:
@@ -247,12 +267,13 @@ async def webhook(request: Request, bg: BackgroundTasks):
 
     # ── 逐段视觉审核回复（复用上方已读取的 conv_state，避免重复查库）──
     if conv_state.get("pending_visual_clip_review"):
-        if _sem.locked():
-            bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候")
+        if _queue.holds(_chat_key(cid)):
+            bg.add_task(_notifier.send_text, cid, "你的上一个任务还在排队或进行中，请稍候")
             return {"ok": True}
+        ticket = _queue_ticket(cid)
 
         async def handle_visual_clip_review():
-            async with _sem:
+            async with _queue.run(ticket, _wait_notice(cid)):
                 try:
                     handled = await _handle_visual_clip_review(cid, text)
                     if not handled:
@@ -269,12 +290,13 @@ async def webhook(request: Request, bg: BackgroundTasks):
 
     # ── 确认（触发端到端视频生成）──
     if text == "确认" or text.startswith("确认 "):
-        if _sem.locked():
-            bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候")
+        if _queue.holds(_chat_key(cid)):
+            bg.add_task(_notifier.send_text, cid, "你的上一个任务还在排队或进行中，请稍候")
             return {"ok": True}
+        ticket = _queue_ticket(cid)
 
         async def confirm_chain():
-            async with _sem:
+            async with _queue.run(ticket, _wait_notice(cid)):
                 try:
                     await _handle_confirm(cid, text)
                 except Exception as e:
@@ -286,12 +308,13 @@ async def webhook(request: Request, bg: BackgroundTasks):
         return {"ok": True}
 
     # ── 龙虾链（占 Semaphore）──
-    if _sem.locked():
-        bg.add_task(_notifier.send_text, cid, "有任务进行中，请稍候（发「计划」查看进度）")
+    if _queue.holds(_chat_key(cid)):
+        bg.add_task(_notifier.send_text, cid, "你的上一个任务还在排队或进行中，请稍候（发「计划」查看进度）")
         return {"ok": True}
+    ticket = _queue_ticket(cid)
 
     async def guarded_chain():
-        async with _sem:
+        async with _queue.run(ticket, _wait_notice(cid)):
             try:
                 await _dispatch_chain(cid, text)
             except Exception as e:
@@ -586,7 +609,7 @@ async def run_auto_video_job(
     job_id: str | None = None,
 ) -> dict:
     """Worker-safe helper: generate a video end-to-end without manual confirm."""
-    async with _sem:
+    async with _queue.slot(f"auto:{job_id or uuid.uuid4().hex}", label=theme[:60]):
         return await _get_orchestrator().run_auto_job(
             chat_id,
             theme,

@@ -90,7 +90,7 @@ function stepSelect(delta: number): void {
       <div class="min-w-0">
         <div class="flex items-center gap-2">
           <h1 class="text-[15px] font-semibold truncate" data-testid="studio-title">{{ project.title }}</h1>
-          <ProjectStatusBadge :status="project.status" />
+          <ProjectStatusBadge :status="project.status" :queue="project.queue" />
         </div>
         <div class="text-[11px] text-neutral-500 truncate">{{ project.theme }}</div>
       </div>

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
+import { queueLabel } from "@/types/web";
 import { applyJobBrand, fetchEcomJob, listBrandKits, resumeEcomJob, saveJobAsProduct } from "@/api/ecomApi";
 import {
   SHOT_ROLE_LABELS,
@@ -133,7 +134,7 @@ onBeforeUnmount(() => {
           class="px-2 py-0.5 rounded border text-xs font-medium"
           :class="ecomStatusClass(job.status)"
         >
-          {{ job.status_label }}
+          {{ queueLabel(job.queue) || job.status_label }}
         </span>
         <span v-if="job?.source === 'cli'" class="text-xs text-neutral-500">命令行创建（只读）</span>
       </div>
