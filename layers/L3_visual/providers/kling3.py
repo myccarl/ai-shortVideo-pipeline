@@ -48,8 +48,9 @@ class KlingApiKeyMissing(RuntimeError):
     """The new Kling endpoints need KLING_API_KEY (Bearer), not AK/SK."""
 
 
-def _headers() -> dict[str, str]:
-    key = (get_settings().kling_api_key or "").strip()
+def _headers(*, image: bool = False) -> dict[str, str]:
+    cfg = get_settings()
+    key = ((cfg.kling_image_api_key if image else "") or cfg.kling_api_key or "").strip()
     if not key:
         raise KlingApiKeyMissing("KLING_API_KEY 未配置：可灵 3.0 / 4.0 新版接口只支持 API Key 鉴权")
     return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -120,7 +121,8 @@ async def _submit_and_wait(
 ) -> tuple[str, str, float]:
     base = _base_url()
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(f"{base}{path}", headers=_headers(), json=payload)
+        headers = _headers(image=output_type == "image")
+        resp = await client.post(f"{base}{path}", headers=headers, json=payload)
         data = resp.json()
         if data.get("code") != 0:
             raise RuntimeError(f"可灵提交失败 code={data.get('code')} msg={data.get('message')}")
@@ -135,7 +137,7 @@ async def _submit_and_wait(
             await asyncio.sleep(delay)
             elapsed += delay
             try:
-                st = await client.get(f"{base}{TASKS_PATH}", params={"task_ids": task_id}, headers=_headers())
+                st = await client.get(f"{base}{TASKS_PATH}", params={"task_ids": task_id}, headers=headers)
                 items = (st.json() or {}).get("data") or []
             except (httpx.HTTPError, ValueError) as exc:
                 log.warning("[KlingNext] 轮询异常 elapsed=%.0fs: %s", elapsed, exc)

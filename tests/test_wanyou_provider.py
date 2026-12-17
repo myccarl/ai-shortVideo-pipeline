@@ -111,7 +111,7 @@ def test_settings_preserve_kling_defaults(monkeypatch):
     monkeypatch.delenv("WANYOU_API_KEY", raising=False)
     s = Settings(_env_file=None)
     assert s.visual_image_provider == "kling_image3"
-    assert s.visual_video_provider == "kling3"
+    assert s.visual_video_provider == "kling4_flash"
     assert s.wanyou_base_url == "https://lxmone.xyz/v1"
     assert s.wanyou_image_model == "gpt-image-2"
     assert s.wanyou_video_model == "seedance2.5-720s"

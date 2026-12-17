@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     # ── Round 2：可灵新版 API（Kling 3.0 / 4.0 Flash），2026-12-10 按官方文档核实 ──
     # 新版接口只支持 API Key（Bearer）鉴权；旧 AK/SK 仅适用于旧版 /v1/videos/image2video。
     kling_api_key: str = ""
+    # 生图（Image 3.0）单独的 API Key：图片和视频在可灵分开计费，可用不同账号/资源包；留空则用 KLING_API_KEY
+    kling_image_api_key: str = ""
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""
@@ -102,8 +104,8 @@ class Settings(BaseSettings):
     download_allow_fake_ip_dns: bool = True
     # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
     visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou"
-    # 默认可灵 3.0（3～15 秒任意时长，画质明显好于 2.5 Turbo）；需要 KLING_API_KEY
-    visual_video_provider: str = "kling3"  # "kling3" | "kling" | "kling4_flash" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
+    # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
+    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"

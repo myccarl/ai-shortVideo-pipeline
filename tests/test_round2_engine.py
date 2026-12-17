@@ -200,7 +200,7 @@ async def test_budget_blocks_generation_before_any_spend(web_env, monkeypatch):
 async def test_legacy_provider_keeps_5_10_durations(web_env, monkeypatch):
     from config.settings import get_settings
 
-    monkeypatch.setattr(get_settings(), "visual_video_provider", "kling")  # the default is now Kling 3.0
+    monkeypatch.setattr(get_settings(), "visual_video_provider", "kling")  # the default is now Kling 4.0 Flash
     client: httpx.AsyncClient = web_env["client"]
     detail = await _create_and_select(client)
     assert detail["video"]["name"] == "kling"

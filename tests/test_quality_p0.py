@@ -12,11 +12,11 @@ from layers.L3_visual.providers import kling3, registry
 from layers.L3_visual.providers.base import VideoResult
 
 
-def test_defaults_are_kling3_video_and_image3(monkeypatch):
+def test_defaults_are_kling4_flash_video_and_image3(monkeypatch):
     monkeypatch.delenv("VISUAL_IMAGE_PROVIDER", raising=False)
     monkeypatch.delenv("VISUAL_VIDEO_PROVIDER", raising=False)
     s = Settings(_env_file=None)
-    assert (s.visual_video_provider, s.visual_image_provider) == ("kling3", "kling_image3")
+    assert (s.visual_video_provider, s.visual_image_provider) == ("kling4_flash", "kling_image3")
 
 
 @pytest.mark.parametrize(
@@ -74,3 +74,15 @@ def test_style_templates_no_longer_ask_for_an_amateur_or_abstract_look():
         assert "iPhone" not in data["positive_realism_suffix"], path
         assert "professional studio lighting" not in data["negative_prompt"], path
     assert "abstract geometric" not in sanitize_visual_prompt("a barista pouring coffee")
+
+
+def test_image_calls_use_the_separate_image_key(monkeypatch):
+    from config.settings import get_settings
+
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "kling_api_key", "video-key")
+    monkeypatch.setattr(cfg, "kling_image_api_key", "image-key")
+    assert kling3._headers()["Authorization"] == "Bearer video-key"
+    assert kling3._headers(image=True)["Authorization"] == "Bearer image-key"
+    monkeypatch.setattr(cfg, "kling_image_api_key", "")
+    assert kling3._headers(image=True)["Authorization"] == "Bearer video-key"

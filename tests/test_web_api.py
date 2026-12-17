@@ -270,7 +270,7 @@ async def test_options_response_contract(web_env):
         "styles", "characters", "skills", "modes",
         "video_providers", "default_video_provider", "narration_chars_per_sec", "budget_cny",
     }
-    assert opts["default_video_provider"] == "kling3"
+    assert opts["default_video_provider"] == "kling4_flash"
     names = {p["name"] for p in opts["video_providers"]}
     assert {"kling", "kling3", "kling4_flash", "atlascloud"} <= names
     for prov in opts["video_providers"]:

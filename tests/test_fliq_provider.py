@@ -309,8 +309,8 @@ def test_download_size_limit(tmp_path, fake):
 # ── 注册表 ──
 
 
-def test_registry_default_is_kling3():
-    assert registry.default_provider_name() == "kling3"
+def test_registry_default_is_kling4_flash():
+    assert registry.default_provider_name() == "kling4_flash"
     caps = registry.get_capabilities("fliq")
     assert caps.strict_spec and min(caps.durations) == 4 and max(caps.durations) == 30
 
