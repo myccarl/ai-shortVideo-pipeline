@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     kling_image_api_key: str = ""
     # 新版生图用哪一版："4.0"（默认，2K，约 ¥0.4/张）或 "3.0"（1K，¥0.2/张）。两版资源包互不通用
     kling_image_version: str = "4.0"
+    # 规划镜头时长前先把每段旁白合成出来量真实时长（可选时长的模型才用）；false = 按字数估算
+    measure_narration_before_planning: bool = True
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""

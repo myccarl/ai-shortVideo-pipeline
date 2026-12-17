@@ -103,17 +103,29 @@ def plan_clip_durations(
     speed_factor: float = 1.0,
     strict: bool = False,
     allowed_durations: tuple[int, ...] | list[int] | None = None,
+    measured_audio_sec: list[float] | None = None,
+    overlap_sec: float = 0.0,
 ) -> list[ClipPlan]:
-    """批量规划每个 clip 的视频时长（基于 narration 估时），不修改输入 clips。"""
+    """批量规划每个 clip 的视频时长，不修改输入 clips。
+
+    ``measured_audio_sec``：每段旁白实测时长（预合成得到），有就用它，没有才按字数估算。
+    ``overlap_sec``：相邻两段转场叠化吃掉的时长，除最后一段外每段都要多留这么多。
+    """
     out: list[ClipPlan] = []
-    for clip in clips:
+    n = len(clips)
+    for idx, clip in enumerate(clips):
         clip_no = int(clip.get("clip_no", len(out) + 1))
         narration = (clip.get("narration_segment") or "").strip()
-        est_audio = estimate_narration_audio_sec(
-            narration,
-            chars_per_sec=chars_per_sec,
-            speed_factor=speed_factor,
-        )
+        if measured_audio_sec is not None and idx < len(measured_audio_sec):
+            est_audio = float(measured_audio_sec[idx])
+        else:
+            est_audio = estimate_narration_audio_sec(
+                narration,
+                chars_per_sec=chars_per_sec,
+                speed_factor=speed_factor,
+            )
+        if idx < n - 1:
+            est_audio += max(0.0, float(overlap_sec))
         flexible = bool(allowed_durations) and sorted(set(allowed_durations)) != [5, 10]
         if strict and not flexible and est_audio > VIDEO_10S_THRESHOLD:
             raise NarrationTooLongError(narration=narration, est_audio_sec=est_audio)

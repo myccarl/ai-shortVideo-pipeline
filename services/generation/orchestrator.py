@@ -1199,8 +1199,31 @@ class GenerationOrchestrator:
         provider_caps = video_registry.get_capabilities(video_provider)
         if not cfg.use_legacy_av_pipeline:
             try:
+                measured = None
+                overlap = 0.0
+                flexible = sorted(set(provider_caps.durations or ())) not in ([], [5, 10])
+                from layers.L4_audio import narration_timing
+
+                if flexible and getattr(cfg, "measure_narration_before_planning", False):
+                    # size each clip to its real spoken length instead of a character count
+                    # the same voice the final voiceover uses (see voice_key below)
+                    planning_voice = character.key if character else chains.get_voice_for_style(style_name)
+                    measured = await narration_timing.measure_clip_narrations(
+                        [str(c.get("narration_segment") or "") for c in enriched_clips], planning_voice
+                    )
+                    overlap = float(
+                        getattr(style, "transition_duration_sec", None)
+                        if getattr(style, "transition_duration_sec", None) is not None
+                        else cfg.default_transition_duration_sec
+                    )
                 clip_plans = visual_planner_mod.plan_clip_durations(
-                    enriched_clips, allowed_durations=provider_caps.durations
+                    enriched_clips,
+                    allowed_durations=provider_caps.durations,
+                    measured_audio_sec=measured,
+                    overlap_sec=overlap,
+                    # no measurement: estimate at the rate the voices were measured at, not 7.5/s
+                    **({} if measured or not flexible else
+                       {"chars_per_sec": narration_timing.MEASURED_CHARS_PER_SEC}),
                 )
                 for idx, plan_item in enumerate(clip_plans):
                     if idx < len(enriched_clips):
