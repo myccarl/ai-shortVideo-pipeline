@@ -177,11 +177,11 @@ async def run_smoke(
         review = _cap_review_clips(review, clips)
         enriched_clips = review["enriched_clips"]
         plan_quality = str((review.get("plan") or {}).get("quality") or "standard")
-        est_cost = cost_mod.estimate_clips_total_cost(
-            enriched_clips,
-            model="kling-v2-5-turbo",
-            quality=plan_quality,
-        )
+        # priced for the provider that will actually run (the old line always used Turbo's price,
+        # so a 4.0 Flash plan of ~¥47 was shown as ¥8)
+        from services.generation import cost as gen_cost
+
+        est_cost = gen_cost.estimate_plan_cost(enriched_clips, review.get("video_provider")).total
         if est_cost > max_cost:
             raise RuntimeError(
                 f"分镜实际预估成本 ¥{est_cost:.2f}（{len(enriched_clips)} 段，{plan_quality}）"

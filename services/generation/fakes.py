@@ -788,6 +788,12 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
 
     _patch(craft_mod, "research_topic", _fake_research)
     _patch(craft_mod, "edit_scripts", _fake_edit)
+    from layers.L4_audio import narration_timing as timing_mod
+
+    async def _fake_measure(texts, voice, **kw):
+        return None  # plan from the estimate, no TTS call
+
+    _patch(timing_mod, "measure_clip_narrations", _fake_measure)
     _patch(chains_mod, "lobster_vertical", _fake_script)
     _patch(chains_mod, "lobster_creative", _fake_script)
     _patch(chains_mod, "lobster_reference", _fake_script)

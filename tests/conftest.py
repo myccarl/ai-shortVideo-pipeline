@@ -43,6 +43,17 @@ def _no_real_script_craft(monkeypatch):
 
 
 @_pytest.fixture(autouse=True)
+def _no_real_narration_timing(monkeypatch):
+    """Measuring narration synthesizes speech; tests plan from the estimate unless they patch it."""
+    from layers.L4_audio import narration_timing
+
+    async def _none(texts, voice, **kw):
+        return None
+
+    monkeypatch.setattr(narration_timing, "measure_clip_narrations", _none)
+
+
+@_pytest.fixture(autouse=True)
 def _hermetic_download_dns(monkeypatch):
     """Provider downloads check where a host resolves; answer that without the real network.
 

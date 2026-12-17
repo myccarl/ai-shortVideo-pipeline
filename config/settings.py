@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     kling_image_api_key: str = ""
     # 新版生图用哪一版："4.0"（默认，2K，约 ¥0.4/张）或 "3.0"（1K，¥0.2/张）。两版资源包互不通用
     kling_image_version: str = "4.0"
+    # 规划镜头时长前先把每段旁白合成出来量真实时长（可选时长的模型才用）；false = 按字数估算
+    measure_narration_before_planning: bool = True
     # 用户没选角色时：每条视频由 LLM 现设计一个新角色并生成定妆照（不需要人物的选题就不放人）。
     # false = 旧行为，回退到第一个示例角色
     auto_cast: bool = True

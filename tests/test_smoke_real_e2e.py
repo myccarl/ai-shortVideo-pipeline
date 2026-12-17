@@ -54,7 +54,7 @@ async def test_smoke_fake_mode_produces_video_and_quality_reports(tmp_path: Path
         style="hot_news_commentary",
         clips=3,
         choice=2,
-        max_cost=5.0,
+        max_cost=20.0,  # 3 clips priced for the default Kling 4.0 Flash, not the old Turbo price
         output_dir=str(tmp_path),
         fake=True,
     )
