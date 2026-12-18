@@ -152,8 +152,8 @@ async def _poll(
 ) -> dict[str, Any]:
     deadline = asyncio.get_running_loop().time() + timeout_sec
     while True:
-        resp = await client.get(f"{_base_url()}/generations/{gen_id}/status", headers=_headers())
-        if resp.status_code == 429:
+        resp = await client.get(f"{_base_url()}/generations/{quote(gen_id, safe='')}/status", headers=_headers())
+        if resp.status_code == 429 or resp.status_code >= 500:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError(f"ImagineArt generation timed out for id {gen_id}")
@@ -225,7 +225,7 @@ async def _upload_image(client: httpx.AsyncClient, path: str, *, poll_interval_s
 
     deadline = asyncio.get_running_loop().time() + 60
     while True:
-        status_resp = await client.get(f"{_base_url()}/assets/files/{upload_id}/status", headers=_headers())
+        status_resp = await client.get(f"{_base_url()}/assets/files/{quote(upload_id, safe='')}/status", headers=_headers())
         if status_resp.status_code >= 500 and asyncio.get_running_loop().time() < deadline:
             # The docs note the status can briefly answer 500 while processing.
             await asyncio.sleep(min(poll_interval_sec, 2.0))
@@ -329,6 +329,16 @@ _NAME_TO_SEMANTIC = {name: semantic for semantic, names in _VIDEO_INPUT_NAMES.it
 
 def _build_video_input(model_id: str, declared: list[Any], values: dict[str, Any]) -> dict[str, Any]:
     """Assemble the submit input from the model's declared inputs only."""
+    # Audio is an explicit opt-in (IMAGINE_VIDEO_GENERATE_AUDIO): a model
+    # that cannot generate it must say so, not silently ship a silent clip.
+    if values.get("generate_audio") and not any(
+        isinstance(spec, dict) and _NAME_TO_SEMANTIC.get(str(spec.get("name") or "")) == "generate_audio"
+        for spec in declared
+    ):
+        raise ProviderSpecError(
+            f"ImagineArt model {model_id} does not declare a generate_audio input; "
+            "unset IMAGINE_VIDEO_GENERATE_AUDIO or pick a model that takes it"
+        )
     model_input: dict[str, Any] = {}
     for spec in declared:
         if not isinstance(spec, dict):
@@ -344,9 +354,17 @@ def _build_video_input(model_id: str, declared: list[Any], values: dict[str, Any
             continue
         allowed = spec.get("values")
         if isinstance(allowed, list) and allowed and value not in allowed:
-            raise ProviderSpecError(
-                f"ImagineArt model {model_id} input {name}={value!r} is not one of {allowed}"
+            # The catalog spells enums its own way (Seedance resolution is
+            # "720P", Kling duration is the string "5"): send its spelling
+            # when the value matches apart from case or type.
+            match = next(
+                (a for a in allowed if str(a).lower() == str(value).lower()), None
             )
+            if match is None:
+                raise ProviderSpecError(
+                    f"ImagineArt model {model_id} input {name}={value!r} is not one of {allowed}"
+                )
+            value = match
         if semantic == "duration":
             for bound in ("min", "max"):
                 limit = spec.get(bound)

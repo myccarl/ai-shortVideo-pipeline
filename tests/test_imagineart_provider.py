@@ -104,9 +104,8 @@ _SEEDANCE_INPUTS = [
     {"name": "prompt", "kind": "string", "required": True, "max_length": 2000},
     {"name": "image_url", "kind": "url", "required": True},
     {"name": "duration", "kind": "int", "required": False, "min": 4, "max": 15},
-    {"name": "aspect_ratio", "kind": "enum", "required": False, "values": ["16:9", "9:16", "1:1"]},
-    {"name": "resolution", "kind": "enum", "required": False, "values": ["480p", "720p", "1080p"]},
-    {"name": "generate_audio", "kind": "bool", "required": False},
+    {"name": "aspect_ratio", "kind": "enum", "required": False, "values": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"]},
+    {"name": "resolution", "kind": "enum", "required": False, "values": ["480P", "720P", "1080P"]},
 ]
 
 
@@ -308,8 +307,7 @@ async def test_image_to_video_builds_input_from_catalog(monkeypatch, tmp_path):
             "image_url": ASSET_URL,
             "duration": 5,
             "aspect_ratio": "9:16",
-            "resolution": "720p",
-            "generate_audio": False,
+            "resolution": "720P",
         },
     }
     receipt = json.loads((tmp_path / "clip.mp4.imagineart.json").read_text())
@@ -342,6 +340,30 @@ def test_build_video_input_maps_partner_input_names():
         "duration_seconds": 8,
         "ratio": "9:16",
     }
+
+
+def test_build_video_input_sends_the_catalog_enum_spelling():
+    from layers.L3_visual.providers.imagineart import _build_video_input
+
+    # Live catalog spellings: Seedance resolution is "720P" (the configured
+    # default is "720p") and Kling declares duration as an enum of strings.
+    declared = [
+        {"name": "prompt", "kind": "string", "required": True},
+        {"name": "image_url", "kind": "url", "required": True},
+        {"name": "duration", "kind": "enum", "required": False, "values": ["5", "10"]},
+        {"name": "resolution", "kind": "enum", "required": False, "values": ["480P", "720P", "1080P"]},
+    ]
+    values = {"prompt": "pan", "image_url": ASSET_URL, "duration": 5, "resolution": "720p"}
+    assert _build_video_input("seedance-2.0-frames", declared, values) == {
+        "prompt": "pan",
+        "image_url": ASSET_URL,
+        "duration": "5",
+        "resolution": "720P",
+    }
+    # Asking for generated audio on a model that cannot do it is a spec
+    # error, not a silently silent clip.
+    with pytest.raises(ProviderSpecError, match="generate_audio"):
+        _build_video_input("seedance-2.0-frames", declared, {**values, "generate_audio": True})
 
 
 def test_build_video_input_rejects_unsuppliable_and_undeclared_specs():
