@@ -318,6 +318,24 @@ export async function reshootProjectClip(
   return resp.data;
 }
 
+/** 给一个镜头先出 1–4 张首帧，挑好再拍视频 */
+export async function makeFrameOptions(
+  projectId: string,
+  index: number,
+  payload: { n: number; note?: string },
+): Promise<{ project_id: string; index: number; status: string; estimated_cost_cny: number }> {
+  const resp = await client.post<{ project_id: string; index: number; status: string; estimated_cost_cny: number }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames`,
+    payload,
+  );
+  return resp.data;
+}
+
+/** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
+export async function pickFrameOption(projectId: string, index: number, n: number): Promise<void> {
+  await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n });
+}
+
 /** 成片之后换了镜头版本：按各镜头当前版本重新合成成片 */
 export async function recomposeProject(projectId: string): Promise<{ project_id: string; status: string }> {
   const resp = await client.post<{ project_id: string; status: string }>(

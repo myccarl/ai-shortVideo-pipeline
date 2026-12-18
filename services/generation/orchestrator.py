@@ -32,6 +32,7 @@ import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
+import services.generation.shot_params as shot_params_mod
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1386,8 +1387,13 @@ class GenerationOrchestrator:
         narration: str | None = None,
         visual_prompt: str | None = None,
         duration_sec: int | None = None,
+        shot_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Edit an ungenerated shot (0-based index) and sync changes to ConversationState and Clip table."""
+        """Edit an ungenerated shot (0-based index) and sync changes to ConversationState and Clip table.
+
+        ``shot_params`` (size / angle / move, see shot_params.py) replaces the shot's camera
+        settings; ``{}`` clears them, ``None`` leaves them as they are.
+        """
         state = await self.state_store.get(conversation_id)
         review_key = "pending_visual_clip_review"
         review = state.payload.get("pending_visual_clip_review")
@@ -1432,8 +1438,15 @@ class GenerationOrchestrator:
                 f"旁白字数（{len(target_narration)} 字）超过 {target_duration}s 片段上限 {char_limit} 字，请精简后再保存"
             )
 
+        cleaned_params = shot_params_mod.validate(shot_params) if shot_params is not None else None
+
         clip["duration_sec"] = target_duration
         clip["narration_segment"] = target_narration
+        if cleaned_params is not None:
+            if cleaned_params:
+                clip["shot_params"] = cleaned_params
+            else:
+                clip.pop("shot_params", None)
 
         if visual_prompt is not None:
             cleaned_visual = visual_prompt.strip()
@@ -1552,6 +1565,10 @@ class GenerationOrchestrator:
                 prev_clip=prev_clip,
                 prev_tail_frame=prev_tail_frame,
             )
+            picked_frame = self.picked_frame_path(clip)
+            if picked_frame:
+                # the reviewer picked this shot's opening image beforehand: use it as is
+                ff_source, chosen_first_frame = "picked", picked_frame
             clip["first_frame_source"] = ff_source
             # which take of the previous clip this one continues from: when that clip is later
             # switched to another take, this clip no longer lines up (see chain_stale)
@@ -1590,15 +1607,15 @@ class GenerationOrchestrator:
                 return
             started_at = time.monotonic()
             video_result = await i2v_mod.generate_clip(
-                image_prompt=clip["image_prompt"],
-                kling_prompt=clip["kling_prompt"],
+                image_prompt=shot_params_mod.image_prompt(clip),
+                kling_prompt=shot_params_mod.video_prompt(clip),
                 output_path=out_path,
                 style=style,
                 duration_sec=clip["duration_sec"],
                 quality=clip["quality"],
                 character_ref_path=character_ref_path,
                 first_frame_path=chosen_first_frame,
-                camera_control=clip.get("camera_control"),
+                camera_control=shot_params_mod.camera_control(clip),
                 storyboard_id=review.get("storyboard_id")
                 or (review.get("plan") or {}).get("plan_id")
                 or review.get("generation_session_id"),
@@ -1868,6 +1885,116 @@ class GenerationOrchestrator:
                 else {"type": transition_type, "duration_sec": transition_dur}
             )
         return out
+
+    # ── Phase 1: pick the opening image before paying for the video ────────
+
+    @staticmethod
+    def picked_frame_path(clip: dict[str, Any]) -> str:
+        """Path of the first frame the reviewer picked for this shot ('' when none / missing)."""
+        n = clip.get("frame_pick")
+        if not n:
+            return ""
+        for opt in clip.get("frame_options") or []:
+            if int(opt.get("n") or 0) == int(n):
+                path = str(opt.get("path") or "")
+                return path if path and os.path.isfile(path) else ""
+        return ""
+
+    async def _frame_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
+        state = await self.state_store.get(conversation_id)
+        for key in ("prepared_storyboard", "pending_visual_clip_review"):
+            review = state.payload.get(key)
+            if review:
+                return key, review
+        raise ValueError("当前没有可以挑首帧的分镜")
+
+    @staticmethod
+    def _check_frame_changeable(key: str, review: dict[str, Any], index: int) -> dict[str, Any]:
+        clips = review.get("enriched_clips") or []
+        if not 0 <= index < len(clips):
+            raise ValueError(f"没有第 {index + 1} 段")
+        if key == "pending_visual_clip_review" and index < int(review.get("current_index", 0)):
+            raise ValueError(f"第 {index + 1} 段已经通过了，要换画面请用重拍")
+        return clips[index]
+
+    @staticmethod
+    def frame_options_cost(n: int) -> float:
+        return round(float(settings_mod.get_settings().image_cost_cny) * max(0, int(n)), 2)
+
+    async def generate_frame_options(
+        self, conversation_id: str, index: int, n: int = 4, note: str = ""
+    ) -> dict[str, Any]:
+        """Make ``n`` opening images for a shot that has not been shot yet (or the one under
+        review), side by side, so the reviewer picks one before the video is paid for.
+
+        Earlier options are kept; new ones are numbered after them.
+        """
+        key, review = await self._frame_review(conversation_id)
+        clip = self._check_frame_changeable(key, review, index)
+        n = max(1, min(4, int(n or 1)))
+        spent = float(review.get("spent_cny") or 0.0)
+        gen_cost.check_budget(self.frame_options_cost(n), spent=spent)
+        note = (note or "").strip()
+        prompt = shot_params_mod.image_prompt(clip)
+        if note:
+            prompt = f"{prompt}, {note}"
+        options = list(clip.get("frame_options") or [])
+        start_n = max([int(o.get("n") or 0) for o in options] or [0]) + 1
+        await _refresh_custom_characters()
+        records = await i2v_mod.generate_first_frame_options(
+            prompt,
+            n=n,
+            style=get_template(review.get("style_name", DEFAULT_STYLE)),
+            output_dir=review["output_dir"],
+            clip_no=int(clip.get("clip_no") or index + 1),
+            start_n=start_n,
+            character_ref_path=review.get("character_ref_path"),
+            storyboard_id=review.get("storyboard_id"),
+        )
+        unit = self.frame_options_cost(1)
+        stamp = datetime.now().isoformat(timespec="seconds")
+        for r in records:
+            r.update(note=note, cost_cny=unit, created_at=stamp)
+        clip["frame_options"] = options + records
+        review["spent_cny"] = round(spent + unit * len(records), 4)
+        await self.state_store.save(conversation_id, **{key: review})
+        if not records:
+            raise RuntimeError(f"第 {index + 1} 段的首帧全部生成失败")
+        await self.notifier.send_text(
+            conversation_id,
+            f"第 {clip.get('clip_no', index + 1)} 段出了 {len(records)} 张首帧，挑一张后再拍视频。",
+        )
+        return dict(clip)
+
+    async def pick_frame(self, conversation_id: str, index: int, n: int) -> dict[str, Any]:
+        """Use option ``n`` as the shot's first frame (0 = back to automatic). No API cost.
+
+        Every pick is logged with the scores of the options shown, so automatic scoring can
+        later be checked against what people actually chose.
+        """
+        key, review = await self._frame_review(conversation_id)
+        clip = self._check_frame_changeable(key, review, index)
+        options = clip.get("frame_options") or []
+        if n:
+            target = next((o for o in options if int(o.get("n") or 0) == int(n)), None)
+            if not target or not os.path.isfile(str(target.get("path") or "")):
+                raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
+            clip["frame_pick"] = int(n)
+            review.setdefault("frame_picks", []).append(
+                {
+                    "clip_no": int(clip.get("clip_no") or index + 1),
+                    "picked": int(n),
+                    "shown": [
+                        {"n": int(o.get("n") or 0), "score": o.get("score"), "artifact": bool(o.get("artifact"))}
+                        for o in options
+                    ],
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                }
+            )
+        else:
+            clip.pop("frame_pick", None)
+        await self.state_store.save(conversation_id, **{key: review})
+        return dict(clip)
 
     async def _editable_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
         """The review state whose clips can still be changed: the one under review, or the

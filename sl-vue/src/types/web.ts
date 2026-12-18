@@ -72,6 +72,8 @@ export interface WebOptionsResponse {
   default_video_provider: string;
   narration_chars_per_sec: number;
   budget_cny: number;
+  /** 镜头参数的可选项（景别 / 角度构图 / 运镜） */
+  shot_params?: ShotParamOptions;
 }
 
 /** 分镜旁白字数上限：5s/10s 保持 40/82 字，其余按每秒字数线性（与后端 get_shot_narration_char_limit 一致） */
@@ -147,6 +149,18 @@ export interface WebShotVersion {
   url: string;
 }
 
+/** 拍视频之前先出的几张首帧，挑一张再拍（图比视频便宜得多） */
+export interface WebFrameOption {
+  n: number;
+  url: string;
+  /** 自动打分（和画面描述的贴合度等），仅供参考 */
+  score: number | null;
+  /** 疑似有文字 / 水印 */
+  artifact: boolean;
+  note: string;
+  cost_cny: number;
+}
+
 export interface WebShot {
   /** Round W2：每次生成都保留的版本（v1 = 初版） */
   versions?: WebShotVersion[];
@@ -172,8 +186,17 @@ export interface WebShot {
   preview_url: string;
   /** first frame image the clip was generated from ("" when not generated yet or chained) */
   first_frame_url?: string;
-  /** "fresh" = new image, "chain" = previous clip's last frame */
+  /** "fresh" = new image, "chain" = previous clip's last frame, "picked" = 人挑的首帧 */
   first_frame_source?: string;
+  frame_options?: WebFrameOption[];
+  /** 挑中的首帧编号（0 = 自动） */
+  frame_pick?: number;
+  /** 还能出图 / 挑图：还没拍，或正在审核的这一镜 */
+  frame_pickable?: boolean;
+  /** 每张首帧的单价 */
+  frame_unit_cost_cny?: number;
+  /** 景别 / 角度构图 / 运镜（没设的项由模型自己决定） */
+  shot_params?: ShotParams;
   estimated_cost_cny: number;
 }
 
@@ -349,7 +372,13 @@ export interface UpdateShotPayload {
   narration?: string;
   visual_prompt?: string;
   duration_sec?: number;
+  /** 景别 / 角度构图 / 运镜；{} = 全部自动 */
+  shot_params?: ShotParams;
 }
+
+export type ShotParamKey = "size" | "angle" | "move";
+export type ShotParams = Partial<Record<ShotParamKey, string>>;
+export type ShotParamOptions = Record<ShotParamKey, { value: string; label: string }[]>;
 
 export interface ReshootClipPayload {
   /** rechain 时可以不填 */

@@ -52,6 +52,7 @@ from services.characters import assets as char_assets
 from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
+import services.generation.shot_params as shot_params_mod
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
 from services.generation.web_notifier import (
@@ -225,6 +226,8 @@ class UpdateShotRequest(BaseModel):
     narration: str | None = None
     visual_prompt: str | None = None
     duration_sec: int | None = None
+    # shot size / angle / camera move (see services/generation/shot_params.py); {} clears
+    shot_params: dict[str, str] | None = None
 
 
 class ReviewClipRequest(BaseModel):
@@ -422,9 +425,39 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             # first frame the clip was generated from (canvas shows it as the image node);
             # a chained clip starts from the previous clip's last frame instead
             first_frame_source = str(clip.get("first_frame_source") or "")
+            # opening images made for picking before the video is shot (phase 1)
+            frame_options_out: list[dict[str, Any]] = []
+            option_asset_by_n: dict[int, WebAsset] = {}
+            for opt in clip.get("frame_options") or []:
+                opath = str(opt.get("path") or "")
+                if not opath or not os.path.isfile(opath):
+                    continue
+                otitle = os.path.basename(opath)
+                oasset = asset_by_title.get(otitle)
+                if oasset is None:
+                    oasset = await register_project_asset(proj.id, opath, title=otitle, kind="image")
+                    if oasset is not None:
+                        asset_by_title[otitle] = oasset
+                if oasset is None:
+                    continue
+                on = int(opt.get("n") or 0)
+                option_asset_by_n[on] = oasset
+                frame_options_out.append(
+                    {
+                        "n": on,
+                        "url": f"/api/v1/web/assets/{oasset.id}",
+                        "score": opt.get("score"),
+                        "artifact": bool(opt.get("artifact")),
+                        "note": str(opt.get("note") or ""),
+                        "cost_cny": float(opt.get("cost_cny") or 0),
+                    }
+                )
+            frame_pick = int(clip.get("frame_pick") or 0)
             frame_title = f"clip_{clip_no:02d}_first_frame.png"
             frame_asset = asset_by_title.get(frame_title)
-            if frame_asset is None and output_dir and first_frame_source != "chain":
+            if first_frame_source == "picked" or (frame_pick and status in ("pending", "dirty")):
+                frame_asset = option_asset_by_n.get(frame_pick) or frame_asset
+            if frame_asset is None and output_dir and first_frame_source not in ("chain", "picked"):
                 frame_path = os.path.join(output_dir, frame_title)
                 if os.path.isfile(frame_path):
                     frame_asset = await register_project_asset(
@@ -493,6 +526,15 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
                     "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
                     "first_frame_source": first_frame_source,
+                    "frame_options": frame_options_out,
+                    "frame_pick": frame_pick,
+                    "shot_params": dict(clip.get("shot_params") or {}),
+                    "frame_unit_cost_cny": GenerationOrchestrator.frame_options_cost(1),
+                    # options can still be made / picked: not shot yet, or the shot under review
+                    "frame_pickable": (
+                        bool(payload.get("prepared_storyboard"))
+                        or (is_active_review and current_index is not None and idx >= int(current_index))
+                    ),
                     # the take in use started from a previous-clip take that is no longer in use
                     "chain_stale": status in ("locked", "done", "waiting_review")
                     and GenerationOrchestrator.chain_stale(review["enriched_clips"], idx),
@@ -695,6 +737,7 @@ async def get_options() -> dict[str, Any]:
         "default_video_provider": video_registry.default_provider_name(),
         "narration_chars_per_sec": float(_get_settings().narration_chars_per_sec),
         "budget_cny": float(_get_settings().project_budget_cny or 0),
+        "shot_params": shot_params_mod.options(),
     }
 
 
@@ -885,6 +928,7 @@ async def update_shot(
             narration=body.narration,
             visual_prompt=body.visual_prompt,
             duration_sec=body.duration_sec,
+            shot_params=body.shot_params,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1756,6 +1800,80 @@ async def reshoot_project_clip(
         )
     )
     return {"project_id": project_id, "index": index, "status": "generating"}
+
+
+class FrameOptionsRequest(BaseModel):
+    n: int = Field(4, ge=1, le=4)
+    note: str = Field("", max_length=300)
+
+
+class FramePickRequest(BaseModel):
+    n: int = Field(..., ge=0)  # 0 = back to automatic
+
+
+def _frame_review_or_400(payload: dict[str, Any], index: int) -> dict[str, Any]:
+    review = payload.get("prepared_storyboard") or payload.get("pending_visual_clip_review")
+    if not review:
+        raise HTTPException(status_code=400, detail="只有分镜就绪或审核中的项目可以挑首帧")
+    clips = review.get("enriched_clips") or []
+    if not 0 <= index < len(clips):
+        raise HTTPException(status_code=404, detail=f"没有第 {index + 1} 段")
+    if payload.get("pending_visual_clip_review") and index < int(review.get("current_index", 0)):
+        raise HTTPException(status_code=400, detail=f"第 {index + 1} 段已经通过了，要换画面请用重拍")
+    return review
+
+
+@router.post(
+    "/projects/{project_id}/clips/{index}/frames",
+    status_code=202,
+    dependencies=[Depends(require_web_auth)],
+)
+async def make_frame_options(
+    project_id: str, index: int, body: FrameOptionsRequest, bg: BackgroundTasks
+) -> dict[str, Any]:
+    """Make 1–4 opening images for a shot so one can be picked before the video is paid for."""
+    proj = await _load_project_or_404(project_id)
+    _ensure_idle(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    _frame_review_or_400(payload, index)
+    cost = GenerationOrchestrator.frame_options_cost(body.n)
+    await _reserve_or_402("frame_options", project_id, cost, title=proj.title or proj.theme)
+    restore = proj.status
+    await update_project_fields(project_id, status="generating", error="")
+    note = body.note.strip()
+    await append_project_event(
+        project_id,
+        "user",
+        {"text": f"@镜头{index + 1} 出 {body.n} 张首帧" + (f"：{note}" if note else ""), "clip_index": index, "action": "frames"},
+    )
+    orch = _build_orchestrator(project_id)
+    bg.add_task(
+        _run_in_background(
+            project_id,
+            proj,
+            "frames",
+            restore,
+            lambda: orch.generate_frame_options(proj.conversation_id, index, body.n, note),
+        )
+    )
+    return {"project_id": project_id, "index": index, "status": "generating", "estimated_cost_cny": cost}
+
+
+@router.post(
+    "/projects/{project_id}/clips/{index}/frames/pick",
+    dependencies=[Depends(require_web_auth)],
+)
+async def pick_frame_option(project_id: str, index: int, body: FramePickRequest) -> dict[str, Any]:
+    """Use one of the shot's opening images (no API cost); n=0 goes back to automatic."""
+    proj = await _load_project_or_404(project_id)
+    _ensure_idle(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    _frame_review_or_400(payload, index)
+    try:
+        await _build_orchestrator(project_id).pick_frame(proj.conversation_id, index, body.n)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"project_id": project_id, "index": index, "frame_pick": body.n}
 
 
 @router.post(
