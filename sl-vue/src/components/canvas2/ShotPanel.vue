@@ -16,17 +16,22 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "save", payload: UpdateShotPayload): void;
-  (e: "regenerate", note: string): void;
+  (e: "regenerate", note: string, candidates: number): void;
   (e: "continue"): void;
   (e: "use-version", n: number): void;
+  (e: "compare"): void;
   (e: "close"): void;
 }>();
+
+/** 一次出几版；每版都按单价计费 */
+const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
 
 const visualOf = (s: StudioShot): string => s.raw.kling_prompt || s.raw.image_prompt || s.scene;
 
 const draft = reactive({ narration: "", visual: "", duration: 5 });
 const note = ref("");
 const confirming = ref(false);
+const candidates = ref(1);
 
 watch(
   () => [props.shot.index, props.shot.narration, visualOf(props.shot), props.shot.duration] as const,
@@ -54,7 +59,8 @@ const dirty = computed(
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
 const canUseVersion = computed(() => reviewing.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
-const cost = computed(() => props.shot.raw.estimated_cost_cny || 0);
+const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
+const cost = computed(() => unitCost.value * candidates.value);
 
 function applyHint(h: string): void {
   if (editable.value) {
@@ -76,7 +82,7 @@ function regenerate(): void {
     return;
   }
   confirming.value = false;
-  emit("regenerate", note.value.trim());
+  emit("regenerate", note.value.trim(), candidates.value);
   note.value = "";
 }
 </script>
@@ -91,7 +97,16 @@ function regenerate(): void {
       <span class="text-sm font-semibold text-neutral-800">镜头 {{ shot.no }}</span>
       <span>{{ formatClipStatus(shot.status) }}</span>
       <span v-if="viewedVersion">· 查看 v{{ viewedVersion.n }}<template v-if="viewedVersion.n === shot.currentVersion">（当前）</template></span>
-      <button type="button" class="ml-auto w-7 h-7 rounded-full hover:bg-black/5" title="关闭（Esc）" @click="emit('close')">✕</button>
+      <button
+        v-if="shot.versions.length > 1"
+        type="button"
+        class="ml-auto px-3 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
+        data-testid="cv-compare-open"
+        @click="emit('compare')"
+      >
+        ▦ 并排对比 {{ shot.versions.length }} 版
+      </button>
+      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-black/5', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
     </div>
 
     <!-- 还没生成：直接改文案，不花钱 -->
@@ -164,6 +179,19 @@ function regenerate(): void {
         >
           改用 v{{ viewedVersion.n }}
         </button>
+        <div class="flex items-center rounded-full bg-neutral-100 p-0.5 text-xs" title="一次出几版，出完并排挑；每版单独计费" data-testid="cv-candidates">
+          <span class="pl-2 pr-1 text-neutral-500">出</span>
+          <button
+            v-for="c in CANDIDATE_CHOICES"
+            :key="c"
+            type="button"
+            :class="['w-6 h-6 rounded-full', candidates === c ? 'bg-white shadow text-neutral-900' : 'text-neutral-500']"
+            @click="candidates = c; confirming = false"
+          >
+            {{ c }}
+          </button>
+          <span class="pl-1 pr-2 text-neutral-500">版</span>
+        </div>
         <button
           type="button"
           :disabled="submitting || !note.trim()"
@@ -171,7 +199,7 @@ function regenerate(): void {
           data-testid="cv-regenerate"
           @click="regenerate"
         >
-          {{ confirming ? `确认重拍 · 约 ¥${cost.toFixed(2)}` : "重拍一版" }}
+          {{ confirming ? `确认${candidates > 1 ? `出 ${candidates} 版` : "重拍"} · 约 ¥${cost.toFixed(2)}` : candidates > 1 ? `重拍 ${candidates} 版` : "重拍一版" }}
         </button>
         <button v-if="confirming" type="button" class="px-2 py-1.5 text-xs text-neutral-500" @click="confirming = false">取消</button>
         <button

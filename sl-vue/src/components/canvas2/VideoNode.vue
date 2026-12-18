@@ -17,6 +17,7 @@ defineProps<{ data: VideoNodeData; selected?: boolean }>();
       <span class="shrink-0">▶ 镜头 {{ data.shot.no }}</span>
       <template v-if="data.version">
         <span class="shrink-0 font-medium text-neutral-700">v{{ data.version.n }}</span>
+        <span v-if="data.version.batch" class="shrink-0 px-1 rounded bg-violet-100 text-violet-700 text-[10px]">候选</span>
         <span class="truncate" :title="data.version.note">{{ data.version.note }}</span>
       </template>
     </div>

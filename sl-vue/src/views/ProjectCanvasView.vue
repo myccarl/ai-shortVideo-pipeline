@@ -11,10 +11,12 @@ import FrameNode from "@/components/canvas2/FrameNode.vue";
 import VideoNode from "@/components/canvas2/VideoNode.vue";
 import FinalNode from "@/components/canvas2/FinalNode.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
+import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import { statusDotClass } from "@/components/canvas2/shotStatus";
 import {
   buildCanvasGraph,
   clearPositions,
+  isVertical,
   loadPositions,
   savePositions,
   shotIndexOf,
@@ -22,7 +24,7 @@ import {
   videoId,
   type SavedPositions,
 } from "@/components/canvas2/canvasGraph";
-import { toStudioShots } from "@/components/studio/studioTypes";
+import { latestBatch, toStudioShots } from "@/components/studio/studioTypes";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
 import type { UpdateShotPayload } from "@/types/web";
@@ -37,11 +39,16 @@ const selectedNodeId = ref<string | null>(null);
 const positions = reactive<SavedPositions>({});
 const showList = ref(true);
 const confirmStart = ref(false);
+/** 正在并排对比的镜头下标 */
+const compareIndex = ref<number | null>(null);
 let fittedFor = "";
 
 function resetLocal(): void {
   selectedNodeId.value = null;
   confirmStart.value = false;
+  compareIndex.value = null;
+  seenBatches.clear();
+  batchBaselineFor = "";
   fittedFor = "";
   for (const k of Object.keys(positions)) delete positions[k];
   Object.assign(positions, loadPositions(props.id));
@@ -76,6 +83,38 @@ const selectedVersionN = computed(() => {
   const m = selectedNodeId.value ? /^video-\d+-(\d+)$/.exec(selectedNodeId.value) : null;
   return m ? Number(m[1]) : null;
 });
+
+const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
+
+// 一批候选生成完（项目回到审核态）就自动打开并排对比。
+// 进页面时已有的批次只当基线记下，不自动弹；之后新出现的批次才弹，每批只弹一次。
+const seenBatches = new Set<string>();
+let batchBaselineFor = "";
+watch(
+  () => {
+    const p = project.value;
+    if (!p) return "";
+    let key = "";
+    if (p.status === "reviewing" && p.current_review_index != null) {
+      const shot = shots.value.find((s) => s.index === p.current_review_index);
+      const batch = shot ? latestBatch(shot) : [];
+      if (shot && batch.length) key = `${shot.index}:${batch[0].batch}`;
+    }
+    return `${p.id}|${key}`;
+  },
+  (token) => {
+    const [pid, key] = token.split("|");
+    if (!pid) return;
+    if (batchBaselineFor !== pid) {
+      batchBaselineFor = pid;
+      if (key) seenBatches.add(key);
+      return;
+    }
+    if (!key || seenBatches.has(key)) return;
+    seenBatches.add(key);
+    compareIndex.value = Number(key.split(":")[0]);
+  },
+);
 
 // ── 视口 ──
 function fitAll(): void {
@@ -142,6 +181,7 @@ function resetLayout(): void {
 function onKeydown(e: KeyboardEvent): void {
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+  if (compareIndex.value != null) return;
   if (e.key === "Escape") selectedNodeId.value = null;
   else if (e.key === "f" || e.key === "F") fitAll();
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -162,15 +202,15 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 async function saveShot(payload: UpdateShotPayload): Promise<void> {
   if (selectedShot.value) await store.saveShot(selectedShot.value.index, payload);
 }
-async function regenerate(note: string): Promise<void> {
-  if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "regenerate", note });
+async function regenerate(note: string, candidates: number): Promise<void> {
+  if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "regenerate", note, candidates });
 }
 async function continueShot(): Promise<void> {
   if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "continue" });
 }
-async function useVersion(n: number): Promise<void> {
-  const shot = selectedShot.value;
-  if (shot && (await store.selectVersion(shot.index, n))) selectedNodeId.value = videoId(shot.index, n);
+async function useVersion(n: number, shotIndex = selectedShot.value?.index): Promise<void> {
+  if (shotIndex == null) return;
+  if (await store.selectVersion(shotIndex, n)) selectedNodeId.value = videoId(shotIndex, n);
 }
 async function startGeneration(): Promise<void> {
   confirmStart.value = false;
@@ -298,9 +338,20 @@ async function startGeneration(): Promise<void> {
           @regenerate="regenerate"
           @continue="continueShot"
           @use-version="useVersion"
+          @compare="compareIndex = selectedShot.index"
           @close="selectedNodeId = null"
         />
       </div>
+
+      <CompareOverlay
+        v-if="compareShot"
+        :shot="compareShot"
+        :vertical="isVertical(aspectRatio)"
+        :can-pick="compareShot.isReviewing"
+        :submitting="store.submitting"
+        @pick="(n) => useVersion(n, compareShot!.index)"
+        @close="compareIndex = null"
+      />
       </div>
     </div>
 

@@ -783,3 +783,44 @@ async def test_interrupted_recovery_and_resume(web_env):
     assert final_detail["status"] == "completed"
     assert final_detail["final_video"] is not None
     assert final_detail["final_video"]["asset_id"]
+
+
+@pytest.mark.asyncio
+async def test_regenerate_with_several_candidates_keeps_every_take(web_env):
+    """Canvas side-by-side pick: one regenerate request shoots N takes, all kept as one batch."""
+    client: httpx.AsyncClient = web_env["client"]
+    proj_id = (
+        await client.post("/api/v1/web/projects", json={"theme": "多候选并排挑", "mode": "vertical"})
+    ).json()["id"]
+    await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    shot = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["shots"][0]
+    assert len(shot["versions"]) == 1
+    assert shot["versions"][0]["batch"] == ""
+
+    too_many = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "regenerate", "note": "光线暖一点", "candidates": 5},
+    )
+    assert too_many.status_code == 422
+
+    resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "regenerate", "note": "光线暖一点", "candidates": 3},
+    )
+    assert resp.status_code == 202
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 0
+    shot = detail["shots"][0]
+    assert [v["n"] for v in shot["versions"]] == [1, 2, 3, 4]
+    batches = {v["batch"] for v in shot["versions"][1:]}
+    assert len(batches) == 1 and "" not in batches
+    assert shot["current_version"] == 4
+    assert shot["regen_count"] >= 3
+
+    # picking an earlier take of the batch is free and sticks
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/2/select")
+    assert pick.status_code == 200
+    assert (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["shots"][0]["current_version"] == 2

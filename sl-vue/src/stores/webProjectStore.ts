@@ -190,7 +190,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const res = await reviewProjectClip(currentProject.value.id, index, payload);
       currentProject.value.status = res.status as WebProjectStatus;
       if (payload.action === "regenerate") {
-        progressMessage.value = `正在重新生成第 ${index + 1} 段...`;
+        const n = payload.candidates ?? 1;
+        progressMessage.value = n > 1 ? `正在为第 ${index + 1} 段生成 ${n} 个候选...` : `正在重新生成第 ${index + 1} 段...`;
       } else if (payload.action === "continue") {
         progressMessage.value =
           res.status === "postprod" ? "所有片段已锁定，正在后期合成..." : `正在生成下一段...`;

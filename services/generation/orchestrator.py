@@ -1781,6 +1781,8 @@ class GenerationOrchestrator:
                 "hints": list(clip.get("last_hints") or []),
                 "cost_cny": round(float(cost or 0), 2),
                 "created_at": datetime.now().isoformat(timespec="seconds"),
+                # takes shot together by one multi-candidate regenerate share a batch id
+                "batch": str(clip.get("version_batch") or ""),
             }
         )
         clip["versions"] = versions
@@ -1814,8 +1816,13 @@ class GenerationOrchestrator:
         note: str = "",
         *,
         hints: list[str] | None = None,
+        candidates: int = 1,
     ) -> bool:
-        """Process a clip review decision: 'continue' | 'regenerate' | 'cancel'."""
+        """Process a clip review decision: 'continue' | 'regenerate' | 'cancel'.
+
+        ``candidates`` > 1 (regenerate only) shoots that many takes in a row; every take is kept
+        as a version of the same batch and the reviewer picks one side by side.
+        """
         if action not in ("continue", "regenerate", "cancel"):
             return False
 
@@ -1894,7 +1901,23 @@ class GenerationOrchestrator:
                 prompt=current_clip["image_prompt"],
                 kling_prompt=current_clip["kling_prompt"],
             )
-            await self.generate_next_clip(conversation_id, review, start_index=current_index)
+            takes = max(1, min(4, int(candidates or 1)))
+            current_clip["version_batch"] = (
+                f"b{int(current_clip['regen_count'])}-{datetime.now().strftime('%H%M%S')}" if takes > 1 else ""
+            )
+            for take in range(takes):
+                before = len(current_clip.get("versions") or [])
+                if take:
+                    await self.notifier.emit_progress(
+                        conversation_id, "generating", 50, f"正在生成第 {take + 1}/{takes} 个候选"
+                    )
+                await self.generate_next_clip(conversation_id, review, start_index=current_index)
+                if len(current_clip.get("versions") or []) <= before:
+                    break  # stopped (budget, failure): don't keep spending
+                if take + 1 < takes:
+                    current_clip["regen_count"] = int(current_clip.get("regen_count", 0)) + 1
+            current_clip.pop("version_batch", None)
+            await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             return True
 
         current_clip["status"] = "locked"

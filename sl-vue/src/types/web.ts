@@ -138,6 +138,8 @@ export interface WebShotVersion {
   hints: string[];
   cost_cny: number;
   created_at: string;
+  /** takes shot together by one multi-candidate regenerate share a batch id ("" = single take) */
+  batch?: string;
   url: string;
 }
 
@@ -341,6 +343,8 @@ export interface ReviewClipPayload {
   action: "continue" | "regenerate" | "cancel";
   note?: string;
   hints?: string[];
+  /** regenerate only: how many takes to shoot (1–4), each one costs */
+  candidates?: number;
 }
 
 export interface ScoreResponse {

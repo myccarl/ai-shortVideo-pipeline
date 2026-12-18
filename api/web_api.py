@@ -231,6 +231,8 @@ class ReviewClipRequest(BaseModel):
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
     hints: list[str] = Field(default_factory=list)
+    # regenerate only: shoot several takes in one go and pick one side by side (each one costs)
+    candidates: int = Field(1, ge=1, le=4)
 
 
 class ScoreRequest(BaseModel):
@@ -449,6 +451,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "hints": list(v.get("hints") or []),
                         "cost_cny": float(v.get("cost_cny") or 0),
                         "created_at": str(v.get("created_at") or ""),
+                        "batch": str(v.get("batch") or ""),
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
                 )
@@ -939,7 +942,9 @@ async def review_project_clip(
         clips = review.get("enriched_clips") or []
         clip = clips[current_index] if current_index < len(clips) else {}
         regen_cost = gen_cost.estimate_plan_cost([clip], review.get("video_provider")).total if clip else 0.0
-        await _reserve_or_402("clip_regen", project_id, regen_cost, title=proj.title or proj.theme)
+        await _reserve_or_402(
+            "clip_regen", project_id, round(regen_cost * body.candidates, 2), title=proj.title or proj.theme
+        )
 
     total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
     if body.action == "cancel":
@@ -950,8 +955,9 @@ async def review_project_clip(
         next_status = "generating"
 
     await update_project_fields(project_id, status=next_status, error="")
+    regen_text = f"@镜头{index + 1} {note}" + (f"（出 {body.candidates} 版）" if body.candidates > 1 else "")
     user_text = {
-        "regenerate": f"@镜头{index + 1} {note}",
+        "regenerate": regen_text,
         "continue": f"@镜头{index + 1} 用这版",
         "cancel": "取消后续生成",
     }[body.action]
@@ -970,6 +976,7 @@ async def review_project_clip(
                     body.action,
                     note,
                     hints=body.hints,
+                    candidates=body.candidates if body.action == "regenerate" else 1,
                 )
             except Exception as exc:
                 log.error("[web_api] review_clip failed project=%s: %s", project_id, exc, exc_info=True)

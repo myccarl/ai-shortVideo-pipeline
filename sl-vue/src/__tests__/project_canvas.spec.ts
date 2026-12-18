@@ -2,7 +2,8 @@ import { mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildCanvasGraph, FINAL_ID, loadPositions, savePositions, shotIndexOf } from "@/components/canvas2/canvasGraph";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
-import { toStudioShots } from "@/components/studio/studioTypes";
+import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
+import { latestBatch, toStudioShots } from "@/components/studio/studioTypes";
 import type { WebProjectDetail, WebShot } from "@/types/web";
 
 function shot(index: number, extra: Partial<WebShot> = {}): WebShot {
@@ -54,7 +55,7 @@ function project(shots: WebShot[], extra: Partial<WebProjectDetail> = {}): WebPr
   };
 }
 
-const v = (n: number) => ({ n, note: n === 1 ? "初版" : "更近", hints: [], cost_cny: 1.2, created_at: "", url: `/api/v1/web/assets/v${n}` });
+const v = (n: number, batch = "") => ({ n, note: n === 1 ? "初版" : "更近", hints: [], cost_cny: 1.2, created_at: "", batch, url: `/api/v1/web/assets/v${n}` });
 
 describe("buildCanvasGraph", () => {
   const shots = toStudioShots(
@@ -125,7 +126,28 @@ describe("ShotPanel", () => {
     expect(w.emitted("regenerate")).toBeUndefined();
     expect(btn.text()).toContain("¥1.50");
     await btn.trigger("click");
-    expect(w.emitted("regenerate")![0]).toEqual(["人物近一点"]);
+    expect(w.emitted("regenerate")![0]).toEqual(["人物近一点", 1]);
+  });
+
+  it("shoots several takes at once and quotes the price for all of them", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    await w.get("[data-testid=cv-note]").setValue("光线暖一点");
+    await w.get("[data-testid=cv-candidates]").findAll("button").find((b) => b.text() === "3")!.trigger("click");
+    const btn = w.get("[data-testid=cv-regenerate]");
+    expect(btn.text()).toBe("重拍 3 版");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("出 3 版");
+    expect(btn.text()).toContain("¥4.50");
+    await btn.trigger("click");
+    expect(w.emitted("regenerate")![0]).toEqual(["光线暖一点", 3]);
+  });
+
+  it("offers side-by-side compare once a shot has several versions", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    await w.get("[data-testid=cv-compare-open]").trigger("click");
+    expect(w.emitted("compare")).toHaveLength(1);
+    const single = mount(ShotPanel, { props: { ...base, shot: pending, versionN: null } });
+    expect(single.find("[data-testid=cv-compare-open]").exists()).toBe(false);
   });
 
   it("offers switching only to a non-current version of the shot under review", async () => {
@@ -136,5 +158,41 @@ describe("ShotPanel", () => {
     expect(onOld.emitted("use-version")![0]).toEqual([1]);
     await onOld.get("[data-testid=cv-continue]").trigger("click");
     expect(onOld.emitted("continue")).toHaveLength(1);
+  });
+});
+
+describe("candidate batches", () => {
+  const [batched] = toStudioShots(
+    project([shot(0, { status: "waiting_review", editable: false, versions: [v(1), v(2, "b1"), v(3, "b1"), v(4, "b1")], current_version: 4 })]),
+  );
+
+  it("latestBatch returns the takes of the last multi-candidate run only", () => {
+    expect(latestBatch(batched).map((x) => x.n)).toEqual([2, 3, 4]);
+    const [single] = toStudioShots(project([shot(0, { versions: [v(1), v(2)], current_version: 2 })]));
+    expect(latestBatch(single)).toEqual([]);
+  });
+
+  it("compares the latest batch side by side and picks by click or number key", async () => {
+    const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: true, submitting: false }, attachTo: document.body });
+    expect(w.findAll("[data-testid^=cv-compare-v]").map((x) => x.attributes("data-testid"))).toEqual(["cv-compare-v2", "cv-compare-v3", "cv-compare-v4"]);
+    await w.get("[data-testid=cv-compare-v2] button").trigger("click");
+    expect(w.emitted("pick")![0]).toEqual([2]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
+    expect(w.emitted("pick")![1]).toEqual([3]);
+    // the current take can't be "picked" again
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "3" }));
+    expect(w.emitted("pick")).toHaveLength(2);
+    await w.get("[data-testid=cv-compare-all]").trigger("click");
+    expect(w.findAll("[data-testid^=cv-compare-v]")).toHaveLength(4);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(w.emitted("close")).toHaveLength(1);
+    w.unmount();
+  });
+
+  it("is view-only for a shot that is not under review", async () => {
+    const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: false, submitting: false } });
+    await w.get("[data-testid=cv-compare-v2] button").trigger("click");
+    expect(w.emitted("pick")).toBeUndefined();
+    w.unmount();
   });
 });
