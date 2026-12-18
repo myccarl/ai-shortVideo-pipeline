@@ -754,7 +754,7 @@ def _probe_clip_info(video_path: str) -> dict:
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,width,height:format=duration",
+            "stream=codec_type,width,height,r_frame_rate:format=duration",
             "-of",
             "json",
             video_path,
@@ -767,11 +767,17 @@ def _probe_clip_info(video_path: str) -> dict:
     duration = float((data.get("format") or {}).get("duration") or 0.0)
     width = 0
     height = 0
+    fps = 0.0
     has_audio = False
     for st in data.get("streams") or []:
         if st.get("codec_type") == "video" and width == 0:
             width = int(st.get("width") or 0)
             height = int(st.get("height") or 0)
+            num, _, den = str(st.get("r_frame_rate") or "0/1").partition("/")
+            try:
+                fps = float(num) / float(den or 1) if float(den or 1) else 0.0
+            except ValueError:
+                fps = 0.0
         elif st.get("codec_type") == "audio":
             has_audio = True
     if duration <= 0 or width <= 0 or height <= 0:
@@ -779,7 +785,13 @@ def _probe_clip_info(video_path: str) -> dict:
     # Ensure even dimensions for yuv420p H.264
     width = max(2, width - (width % 2))
     height = max(2, height - (height % 2))
-    return {"duration": duration, "width": width, "height": height, "has_audio": has_audio}
+    return {
+        "duration": duration,
+        "width": width,
+        "height": height,
+        "has_audio": has_audio,
+        "fps": fps if 10 <= fps <= 120 else 0.0,
+    }
 
 
 def _normalize_transition(spec: Any, default_type: str = "fade", default_dur: float = 0.3) -> tuple[str, float]:
@@ -823,16 +835,24 @@ def compute_total_duration_after_transitions(
     return round(max(0.1, total), 3)
 
 
+# near-lossless working copy: captions and the delivery compress re-encode it afterwards
+# (same values as layers/L5_postprod/encoding.py; layers stay independent)
+_CONCAT_VIDEO_ARGS: list[str] = ["-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p"]
+
+
 def concat_with_transitions(
     clip_paths: list[str],
     transitions: list[Any] | None,
     output_path: str,
     *,
-    target_fps: int = 24,
+    target_fps: float | None = None,
     default_type: str = "fade",
     default_dur: float = 0.3,
 ) -> tuple[str, float]:
     """Concatenate clips with unified encoding and xfade/acrossfade transitions.
+
+    ``target_fps`` defaults to the first clip's own frame rate (no frame dropping or
+    duplication); ``cut`` boundaries are real hard cuts, also between faded ones.
 
     Returns:
         (abs_output_path, actual_duration_sec)
@@ -853,6 +873,8 @@ def concat_with_transitions(
 
     target_w = infos[0]["width"]
     target_h = infos[0]["height"]
+    fps_val = float(target_fps or infos[0].get("fps") or 24)
+    fps_str = f"{fps_val:.3f}".rstrip("0").rstrip(".")
     all_have_audio = all(info["has_audio"] for info in infos)
     n = len(abs_paths)
 
@@ -876,44 +898,59 @@ def concat_with_transitions(
         filter_parts.append(
             f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
             f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
-            f"fps={target_fps},format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[v{idx}]"
+            f"fps={fps_str},format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[v{idx}]"
         )
         if all_have_audio:
             filter_parts.append(
                 f"[{idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{idx}]"
             )
 
-    all_cut = all(t_type == "cut" or t_dur <= 0 for t_type, t_dur in parsed_trans)
-    if all_cut:
-        v_inputs = "".join(f"[v{i}]" for i in range(n))
-        if all_have_audio:
-            a_inputs = "".join(f"[a{i}]" for i in range(n))
-            filter_parts.append(f"{v_inputs}concat=n={n}:v=1:a=0[vout]")
-            filter_parts.append(f"{a_inputs}concat=n={n}:v=0:a=1[aout]")
+    # clips joined by hard cuts form a group (plain concat); groups are joined by xfade
+    groups: list[list[int]] = [[0]]
+    for idx in range(1, n):
+        t_type, t_dur = parsed_trans[idx - 1]
+        if t_type == "cut" or t_dur <= 0:
+            groups[-1].append(idx)
         else:
-            filter_parts.append(f"{v_inputs}concat=n={n}:v=1:a=0[vout]")
+            groups.append([idx])
+    group_v: list[str] = []
+    group_a: list[str] = []
+    group_dur: list[float] = []
+    for g_idx, members in enumerate(groups):
+        group_dur.append(sum(infos[i]["duration"] for i in members))
+        if len(members) == 1:
+            group_v.append(f"[v{members[0]}]")
+            group_a.append(f"[a{members[0]}]")
+            continue
+        filter_parts.append("".join(f"[v{i}]" for i in members) + f"concat=n={len(members)}:v=1:a=0[gv{g_idx}]")
+        group_v.append(f"[gv{g_idx}]")
+        if all_have_audio:
+            filter_parts.append("".join(f"[a{i}]" for i in members) + f"concat=n={len(members)}:v=0:a=1[ga{g_idx}]")
+        group_a.append(f"[ga{g_idx}]")
+
+    if len(groups) == 1:
+        filter_parts.append(f"{group_v[0]}null[vout]")
+        if all_have_audio:
+            filter_parts.append(f"{group_a[0]}anull[aout]")
     else:
-        cur_v = "[v0]"
-        cur_a = "[a0]"
-        cum_dur = infos[0]["duration"]
-        for idx in range(1, n):
-            t_type, t_dur = parsed_trans[idx - 1]
-            # For mixed cut inside xfade chain, use minimal 0.04s fade or true xfade
-            eff_type = "fade" if t_type == "cut" else t_type
-            eff_dur = max(0.04, t_dur) if t_type == "cut" else t_dur
-            offset = max(0.0, round(cum_dur - eff_dur, 3))
-            next_v = f"[vx{idx}]" if idx < n - 1 else "[vout]"
+        cur_v = group_v[0]
+        cur_a = group_a[0]
+        cum_dur = group_dur[0]
+        for g_idx in range(1, len(groups)):
+            # the transition into this group is the one before its first clip
+            t_type, t_dur = parsed_trans[groups[g_idx][0] - 1]
+            offset = max(0.0, round(cum_dur - t_dur, 3))
+            last = g_idx == len(groups) - 1
+            next_v = "[vout]" if last else f"[vx{g_idx}]"
             filter_parts.append(
-                f"{cur_v}[v{idx}]xfade=transition={eff_type}:duration={eff_dur:.3f}:offset={offset:.3f}{next_v}"
+                f"{cur_v}{group_v[g_idx]}xfade=transition={t_type}:duration={t_dur:.3f}:offset={offset:.3f}{next_v}"
             )
             cur_v = next_v
             if all_have_audio:
-                next_a = f"[ax{idx}]" if idx < n - 1 else "[aout]"
-                filter_parts.append(
-                    f"{cur_a}[a{idx}]acrossfade=d={eff_dur:.3f}:c1=tri:c2=tri{next_a}"
-                )
+                next_a = "[aout]" if last else f"[ax{g_idx}]"
+                filter_parts.append(f"{cur_a}{group_a[g_idx]}acrossfade=d={t_dur:.3f}:c1=tri:c2=tri{next_a}")
                 cur_a = next_a
-            cum_dur = cum_dur + infos[idx]["duration"] - eff_dur
+            cum_dur = cum_dur + group_dur[g_idx] - t_dur
 
     cmd = [
         "ffmpeg", "-y",
@@ -926,7 +963,7 @@ def concat_with_transitions(
     else:
         cmd.append("-an")
     cmd.extend([
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        *_CONCAT_VIDEO_ARGS,
         "-movflags", "+faststart",
         abs_output,
     ])

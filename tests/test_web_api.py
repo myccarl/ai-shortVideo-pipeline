@@ -970,3 +970,30 @@ async def test_switching_a_take_flags_the_chained_next_shot_and_rechain_fixes_it
     pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/versions/{new_take['n']}/select")
     assert pick.json()["shots"][1]["chain_stale"] is False
     assert pick.json()["final_stale"] is True
+
+
+def test_chained_shots_get_hard_cuts_and_scene_changes_keep_the_style_transition():
+    from services.generation.orchestrator import GenerationOrchestrator as GO
+
+    def clip(no: int, src: str, chained_from=None, current=1) -> dict:
+        return {
+            "clip_no": no,
+            "first_frame_source": src,
+            "current_version": current,
+            "versions": [{"n": 1, "first_frame_source": src, "chained_from": chained_from}]
+            + ([{"n": 2, "first_frame_source": "fresh"}] if current == 2 else []),
+        }
+
+    clips = [clip(1, "fresh"), clip(2, "chain", 1), clip(3, "fresh"), clip(4, "chain", 1)]
+    paths = [f"/o/clip_{i:02d}.mp4" for i in (1, 2, 3, 4)]
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, paths, "fade", 0.3)]
+    assert kinds == ["cut", "fade", "cut"]
+
+    # shot 2 failed and is missing: shot 3 is not glued to shot 1 by a cut
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, [paths[0], paths[2], paths[3]], "fade", 0.3)]
+    assert kinds == ["fade", "cut"]
+
+    # shot 1 switched to v2 after shot 2 chained from v1: frames differ, keep the fade
+    clips[0] = clip(1, "fresh", current=2)
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, paths, "fade", 0.3)]
+    assert kinds == ["fade", "fade", "cut"]

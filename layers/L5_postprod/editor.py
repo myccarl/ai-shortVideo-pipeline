@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
+from layers.L5_postprod.encoding import INTERMEDIATE_VIDEO_ARGS, delivery_scale_filter
+
 logger = logging.getLogger(__name__)
 
 CompressPreset = Literal["preview", "douyin", "bilibili", "hd"]
@@ -20,25 +22,29 @@ CompressPreset = Literal["preview", "douyin", "bilibili", "hd"]
 _COMPRESS_PRESETS: dict[str, dict] = {
     "preview": {
         "crf": 32,
-        "scale": "480:-2",
+        "short_side": 480,
         "audio_bitrate": "64k",
         "desc": "预览级，小文件快速查看",
     },
     "douyin": {
-        "crf": 23,
-        "scale": "1080:-2",
+        # platforms re-compress uploads: give them a clean source, capped so a 1-minute
+        # video stays around 60MB at most (measured 2026-12-17: SSIM +0.013 at equal size)
+        "crf": 21,
+        "maxrate": "8M",
+        "short_side": 1080,
         "audio_bitrate": "128k",
-        "desc": "抖音/小红书竖屏，1080p，<50MB",
+        "desc": "抖音/小红书，短边 1080，码率上限 8Mbps（1 分钟约 ≤60MB）",
     },
     "bilibili": {
-        "crf": 20,
-        "scale": "1080:-2",
+        "crf": 19,
+        "maxrate": "12M",
+        "short_side": 1080,
         "audio_bitrate": "192k",
         "desc": "B站高画质，1080p",
     },
     "hd": {
-        "crf": 18,
-        "scale": "1920:-2",
+        "crf": 17,
+        "short_side": 1080,
         "audio_bitrate": "256k",
         "desc": "高清存档，接近无损",
     },
@@ -61,8 +67,13 @@ async def compress(
         "ffmpeg", "-y",
         "-i", str(input_path),
         "-vcodec", "libx264",
+        "-preset", "slow",
+        "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
         "-crf", str(params["crf"]),
-        "-vf", f"scale={params['scale']}",
+        *(["-maxrate", params["maxrate"], "-bufsize", f"{int(params['maxrate'][:-1]) * 2}M"] if params.get("maxrate") else []),
+        # short side to the target (landscape no longer shrinks), Lanczos upscale
+        "-vf", delivery_scale_filter(params["short_side"]),
         "-acodec", "aac",
         "-b:a", params["audio_bitrate"],
         "-movflags", "+faststart",
@@ -238,7 +249,7 @@ async def apply_film_grain(
         "ffmpeg", "-y",
         "-i", str(input_path),
         "-vf", vf,
-        "-c:v", "libx264", "-crf", "20",
+        *INTERMEDIATE_VIDEO_ARGS,
         "-c:a", "copy",
         str(output_path),
     ]

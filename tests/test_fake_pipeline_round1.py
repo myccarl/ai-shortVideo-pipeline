@@ -118,5 +118,7 @@ async def test_fake_pipeline_plan2_runs_real_postprod_transitions_loudnorm_capti
     assert metrics["caption_source"] == "tts_timestamps"
     assert metrics["caption_count"] >= 2
     assert "fade" in str(metrics["transition_type"])
-    assert abs(float(metrics["video_duration_after_transitions_sec"]) - 14.4) <= 0.25
+    # clip 3 continues from clip 2's last frame: hard cut there, one 0.3s fade between 1 and 2
+    assert metrics["hard_cuts_on_chained_shots"] == 1
+    assert abs(float(metrics["video_duration_after_transitions_sec"]) - 14.7) <= 0.25
     assert -15.0 <= float(metrics["loudness_lufs"]) <= -13.0

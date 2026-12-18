@@ -1833,6 +1833,42 @@ class GenerationOrchestrator:
             log.warning("[tail] 抽第 %s 段尾帧失败：%s", clip.get("clip_no"), exc)
         return None
 
+    @classmethod
+    def _boundary_transitions(
+        cls,
+        clips: list[dict[str, Any]], clip_paths: list[str], transition_type: str, transition_dur: float
+    ) -> list[dict[str, Any]]:
+        """One transition per boundary between ``clip_paths``.
+
+        A clip that continues from the previous clip's last frame (first_frame_source
+        ``chain``) gets a hard cut: the two frames match, and a fade would only ghost the
+        motion and eat time — unless the previous clip has since been switched to another
+        take (``chain_stale``): then the frames differ and the style's transition hides it.
+        Every other boundary uses the style's transition.
+        """
+        by_no = {int(c.get("clip_no") or 0): c for c in clips}
+        nos: list[int | None] = []
+        for p in clip_paths:
+            m = re.search(r"clip_(\d+)\.mp4$", os.path.basename(str(p)))
+            nos.append(int(m.group(1)) if m else None)
+        out: list[dict[str, Any]] = []
+        for i in range(1, len(clip_paths)):
+            cur = by_no.get(nos[i]) if nos[i] is not None else None
+            prev_no = nos[i - 1]
+            chained = bool(
+                cur
+                and cur.get("first_frame_source") == "chain"
+                and prev_no is not None
+                and nos[i] == prev_no + 1  # only when the clip it continues is really right before it
+                and not cls.chain_stale(clips, clips.index(cur))
+            )
+            out.append(
+                {"type": "cut", "duration_sec": 0.0}
+                if chained
+                else {"type": transition_type, "duration_sec": transition_dur}
+            )
+        return out
+
     async def _editable_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
         """The review state whose clips can still be changed: the one under review, or the
         snapshot kept after the final video was made (``completed_review``)."""
@@ -2212,10 +2248,12 @@ class GenerationOrchestrator:
         if len(clip_paths) == 1:
             final_path = clip_paths[0]
         else:
-            transitions = [
-                {"type": transition_type, "duration_sec": float(transition_dur)}
-                for _ in range(len(clip_paths) - 1)
-            ]
+            transitions = self._boundary_transitions(
+                review.get("enriched_clips") or [], clip_paths, transition_type, float(transition_dur)
+            )
+            quality_report.metric(
+                "hard_cuts_on_chained_shots", sum(1 for t in transitions if t["type"] == "cut")
+            )
             try:
                 final_path, effective_video_duration_sec = await asyncio.to_thread(
                     i2v_mod.concat_with_transitions,
