@@ -141,5 +141,85 @@
   ],
   "default_video_provider": "kling",
   "narration_chars_per_sec": 8.2,
-  "budget_cny": 0.0
+  "budget_cny": 0.0,
+  "shot_params": {
+    "size": [
+      {
+        "value": "wide",
+        "label": "远景"
+      },
+      {
+        "value": "full",
+        "label": "全景"
+      },
+      {
+        "value": "medium",
+        "label": "中景"
+      },
+      {
+        "value": "close",
+        "label": "近景"
+      },
+      {
+        "value": "detail",
+        "label": "特写"
+      }
+    ],
+    "angle": [
+      {
+        "value": "eye",
+        "label": "平视"
+      },
+      {
+        "value": "high",
+        "label": "俯拍"
+      },
+      {
+        "value": "low",
+        "label": "仰拍"
+      },
+      {
+        "value": "top",
+        "label": "顶拍平铺"
+      },
+      {
+        "value": "center",
+        "label": "居中对称"
+      },
+      {
+        "value": "thirds",
+        "label": "三分构图"
+      }
+    ],
+    "move": [
+      {
+        "value": "static",
+        "label": "固定"
+      },
+      {
+        "value": "push_in",
+        "label": "推近"
+      },
+      {
+        "value": "pull_out",
+        "label": "拉远"
+      },
+      {
+        "value": "pan_left",
+        "label": "左摇"
+      },
+      {
+        "value": "pan_right",
+        "label": "右摇"
+      },
+      {
+        "value": "orbit",
+        "label": "环绕"
+      },
+      {
+        "value": "follow",
+        "label": "跟拍"
+      }
+    ]
+  }
 }

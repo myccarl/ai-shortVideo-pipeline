@@ -818,6 +818,23 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     _patch(t2i_mod, "generate_image", _fake_generate_image)
     _patch(i2v_mod, "generate_image", _fake_generate_image)
     _patch(i2v_mod, "generate_clip", _fake_generate_clip)
+
+    async def _fake_frame_options(image_prompt: str, *, n: int, style, output_dir: str, clip_no: int,
+                                  start_n: int = 1, **kwargs) -> list[dict]:
+        # opening images to pick from: no real text-artifact check or CLIP scoring (both cost / load models)
+        os.makedirs(output_dir, exist_ok=True)
+        records = []
+        for k in range(max(1, int(n))):
+            num = int(start_n) + k
+            path = os.path.join(output_dir, f"clip_{int(clip_no):02d}_frame_v{num}.png")
+            await asyncio.to_thread(
+                _synthesize_image, path, color_hex=_PALETTE[(int(clip_no) + num) % len(_PALETTE)],
+                label=f"CLIP #{clip_no} 首帧 {num}", scene_hint=image_prompt[:24],
+            )
+            records.append({"n": num, "path": path, "score": round(0.5 + 0.1 * (num % 4), 3), "artifact": False})
+        return records
+
+    _patch(i2v_mod, "generate_first_frame_options", _fake_frame_options)
     video_registry._ensure_builtin()
     for _name, _entry in list(video_registry._REGISTRY.items()):
         _patch(_entry, "fn", _make_fake_provider(_name))

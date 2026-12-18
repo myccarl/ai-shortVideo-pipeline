@@ -8,6 +8,8 @@ import {
   listProjects,
   recomposeProject,
   reshootProjectClip,
+  makeFrameOptions,
+  pickFrameOption,
   resumeProject,
   reviewProjectClip,
   scoreProject,
@@ -245,6 +247,41 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  /** 先出几张首帧，挑一张再拍视频 */
+  async function makeFrames(index: number, n: number, note = ""): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    notice.value = null;
+    try {
+      const res = await makeFrameOptions(currentProject.value.id, index, { n, note });
+      currentProject.value.status = res.status as WebProjectStatus;
+      progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "出首帧失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function pickFrame(index: number, n: number): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    try {
+      await pickFrameOption(currentProject.value.id, index, n);
+      await loadProject(currentProject.value.id, true);
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "挑首帧失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   /** 成片之后换了镜头版本，按当前版本重新合成 */
   async function recompose(): Promise<boolean> {
     if (!currentProject.value) return false;
@@ -388,6 +425,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     reviewClip,
     selectVersion,
     reshootClip,
+    makeFrames,
+    pickFrame,
     recompose,
     resume,
     submitScore,

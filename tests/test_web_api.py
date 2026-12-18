@@ -268,7 +268,7 @@ async def test_options_response_contract(web_env):
 
     assert set(opts.keys()) == {
         "styles", "characters", "skills", "modes",
-        "video_providers", "default_video_provider", "narration_chars_per_sec", "budget_cny",
+        "video_providers", "default_video_provider", "narration_chars_per_sec", "budget_cny", "shot_params",
     }
     assert opts["default_video_provider"] == "kling4_flash"
     names = {p["name"] for p in opts["video_providers"]}
@@ -997,3 +997,96 @@ def test_chained_shots_get_hard_cuts_and_scene_changes_keep_the_style_transition
     clips[0] = clip(1, "fresh", current=2)
     kinds = [t["type"] for t in GO._boundary_transitions(clips, paths, "fade", 0.3)]
     assert kinds == ["fade", "fade", "cut"]
+
+
+@pytest.mark.asyncio
+async def test_pick_first_frame_before_shooting_the_video(web_env):
+    """Phase 1: make several opening images for a shot, pick one, then the video starts from it."""
+    client: httpx.AsyncClient = web_env["client"]
+    store = web_env["store"]
+    proj_id = (await client.post("/api/v1/web/projects", json={"theme": "先挑图再拍视频", "mode": "vertical"})).json()["id"]
+    detail = (await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")).json()
+    assert detail["status"] == "storyboard_ready"
+    assert [s["frame_pickable"] for s in detail["shots"]] == [True, True]
+    assert detail["shots"][0]["frame_options"] == [] and detail["shots"][0]["frame_pick"] == 0
+
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames", json={"n": 5})).status_code == 422
+    resp = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames", json={"n": 3})
+    assert resp.status_code == 202
+    assert resp.json()["estimated_cost_cny"] > 0
+    more = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames", json={"n": 1, "note": "暖色"})
+    assert more.status_code == 202
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "storyboard_ready"  # back where it was
+    opts = detail["shots"][0]["frame_options"]
+    assert [o["n"] for o in opts] == [1, 2, 3, 4]
+    assert opts[3]["note"] == "暖色"
+    assert all(o["url"].startswith("/api/v1/web/assets/") for o in opts)
+
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames/pick", json={"n": 9})).status_code == 400
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames/pick", json={"n": 2})).status_code == 200
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot0 = detail["shots"][0]
+    assert shot0["frame_pick"] == 2
+    assert shot0["first_frame_url"] == opts[1]["url"]
+
+    # the video of shot 1 is shot from the picked image
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot0 = detail["shots"][0]
+    assert shot0["status"] == "waiting_review"
+    assert shot0["first_frame_source"] == "picked"
+    assert shot0["versions"][0]["first_frame_source"] == "picked"
+    assert shot0["first_frame_url"] == opts[1]["url"]
+    assert [s["frame_pickable"] for s in detail["shots"]] == [True, True]
+
+    # every pick is kept with the scores shown, for checking automatic scoring later
+    proj = await web_api._load_project_or_404(proj_id)
+    picks = (await store.get(proj.conversation_id)).payload["pending_visual_clip_review"]["frame_picks"]
+    assert picks[-1]["picked"] == 2 and len(picks[-1]["shown"]) == 4
+
+    # once a shot has passed, its opening image is changed by re-shooting instead
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/review", json={"action": "continue"})).status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert [s["frame_pickable"] for s in detail["shots"]] == [False, True]
+    late = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/frames", json={"n": 1})
+    assert late.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_shot_params_are_saved_and_used_when_shooting(web_env, monkeypatch):
+    client: httpx.AsyncClient = web_env["client"]
+    opts = (await client.get("/api/v1/web/options")).json()
+    assert {o["value"] for o in opts["shot_params"]["size"]} >= {"close", "detail"}
+
+    proj_id = (await client.post("/api/v1/web/projects", json={"theme": "镜头参数", "mode": "vertical"})).json()["id"]
+    await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    bad = await client.patch(f"/api/v1/web/projects/{proj_id}/shots/0", json={"shot_params": {"size": "huge"}})
+    assert bad.status_code == 400
+    ok = await client.patch(
+        f"/api/v1/web/projects/{proj_id}/shots/0", json={"shot_params": {"size": "detail", "move": "push_in"}}
+    )
+    assert ok.status_code == 200
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["shots"][0]["shot_params"] == {"size": "detail", "move": "push_in"}
+    assert detail["shots"][1]["shot_params"] == {}
+
+    seen: list[dict] = []
+    import layers.L3_visual.image_to_video as i2v_mod
+
+    orig = i2v_mod.generate_clip
+
+    async def spy(**kwargs):
+        seen.append(kwargs)
+        return await orig(**kwargs)
+
+    monkeypatch.setattr(i2v_mod, "generate_clip", spy)
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    assert "macro" in seen[0]["image_prompt"] and "push-in" in seen[0]["kling_prompt"]
+    assert seen[0]["camera_control"]["type"] == "push_in"
+
+    # clearing them is allowed while the shot is not shot yet
+    cleared = await client.patch(f"/api/v1/web/projects/{proj_id}/shots/1", json={"shot_params": {}})
+    assert cleared.status_code == 200

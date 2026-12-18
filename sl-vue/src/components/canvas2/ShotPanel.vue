@@ -4,7 +4,14 @@
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
-import { formatClipStatus, shotNarrationLimit, type UpdateShotPayload } from "@/types/web";
+import {
+  formatClipStatus,
+  shotNarrationLimit,
+  type ShotParamKey,
+  type ShotParamOptions,
+  type ShotParams,
+  type UpdateShotPayload,
+} from "@/types/web";
 
 const props = defineProps<{
   shot: StudioShot;
@@ -17,6 +24,8 @@ const props = defineProps<{
   nextChained?: boolean;
   /** 已经出过成片：换版本后要重新合成才生效 */
   finalMade?: boolean;
+  /** 景别 / 角度构图 / 运镜的可选项（来自 /options） */
+  shotParamOptions?: ShotParamOptions;
 }>();
 
 const emit = defineEmits<{
@@ -35,17 +44,27 @@ const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
 
 const visualOf = (s: StudioShot): string => s.raw.kling_prompt || s.raw.image_prompt || s.scene;
 
-const draft = reactive({ narration: "", visual: "", duration: 5 });
+const draft = reactive({ narration: "", visual: "", duration: 5, params: {} as ShotParams });
+const PARAM_KEYS: { key: ShotParamKey; label: string }[] = [
+  { key: "size", label: "景别" },
+  { key: "angle", label: "角度构图" },
+  { key: "move", label: "运镜" },
+];
+const paramsKey = (p: ShotParams | undefined): string =>
+  PARAM_KEYS.map(({ key }) => `${key}=${p?.[key] ?? ""}`).join("&");
+const cleanParams = (p: ShotParams): ShotParams =>
+  Object.fromEntries(Object.entries(p).filter(([, v]) => !!v)) as ShotParams;
 const note = ref("");
 const confirming = ref(false);
 const candidates = ref(1);
 
 watch(
-  () => [props.shot.index, props.shot.narration, visualOf(props.shot), props.shot.duration] as const,
+  () => [props.shot.index, props.shot.narration, visualOf(props.shot), props.shot.duration, paramsKey(props.shot.raw.shot_params)] as const,
   () => {
     draft.narration = props.shot.narration;
     draft.visual = visualOf(props.shot);
     draft.duration = props.shot.duration;
+    draft.params = { ...(props.shot.raw.shot_params ?? {}) };
   },
   { immediate: true },
 );
@@ -75,8 +94,13 @@ function rechain(): void {
 }
 const limit = computed(() => shotNarrationLimit(draft.duration, props.charsPerSec));
 const narrationLen = computed(() => draft.narration.replace(/\s+/g, "").length);
+const paramsDirty = computed(() => paramsKey(draft.params) !== paramsKey(props.shot.raw.shot_params));
 const dirty = computed(
-  () => draft.narration !== props.shot.narration || draft.visual !== visualOf(props.shot) || draft.duration !== props.shot.duration,
+  () =>
+    draft.narration !== props.shot.narration ||
+    draft.visual !== visualOf(props.shot) ||
+    draft.duration !== props.shot.duration ||
+    paramsDirty.value,
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
@@ -93,7 +117,9 @@ function applyHint(h: string): void {
 
 function save(): void {
   if (!dirty.value || narrationLen.value > limit.value) return;
-  emit("save", { narration: draft.narration, visual_prompt: draft.visual, duration_sec: draft.duration });
+  const payload: UpdateShotPayload = { narration: draft.narration, visual_prompt: draft.visual, duration_sec: draft.duration };
+  if (paramsDirty.value) payload.shot_params = cleanParams(draft.params);
+  emit("save", payload);
 }
 
 function regenerate(): void {
@@ -111,7 +137,7 @@ function regenerate(): void {
 
 <template>
   <div
-    class="w-[min(680px,calc(100vw-2rem))] rounded-2xl bg-white/95 backdrop-blur border border-black/10 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-3.5 space-y-2.5"
+    class="pointer-events-auto w-full max-w-[680px] max-h-[60vh] overflow-y-auto rounded-2xl bg-white/95 backdrop-blur border border-black/10 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-3.5 space-y-2.5"
     data-testid="cv-panel"
     @keydown.stop
   >
@@ -141,6 +167,19 @@ function regenerate(): void {
         <label class="block">
           <span class="text-[11px] text-neutral-500">画面描述</span>
           <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-visual" />
+        </label>
+      </div>
+      <div v-if="shotParamOptions" class="flex flex-wrap items-center gap-2" data-testid="cv-shot-params">
+        <label v-for="p in PARAM_KEYS" :key="p.key" class="flex items-center gap-1 text-[11px] text-neutral-500">
+          {{ p.label }}
+          <select
+            v-model="draft.params[p.key]"
+            :class="['rounded-full border px-2.5 py-1 text-xs bg-white', draft.params[p.key] ? 'border-[#0b57d0] text-[#0b57d0]' : 'border-neutral-200 text-neutral-700']"
+            :data-testid="`cv-param-${p.key}`"
+          >
+            <option :value="undefined">自动</option>
+            <option v-for="o in shotParamOptions[p.key]" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
         </label>
       </div>
     </template>

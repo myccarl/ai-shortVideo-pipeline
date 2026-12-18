@@ -15,7 +15,16 @@ export interface TextNodeData {
 export interface FrameNodeData {
   kind: "frame";
   shot: StudioShot;
+  /** "" = 还没有首帧（还能先出几张挑） */
   url: string;
+  /** 出过几张可挑的首帧 */
+  optionCount: number;
+  /** 还没挑时在节点里平铺的缩略图（最近 4 张） */
+  optionUrls: string[];
+  /** 挑中的是第几张（0 = 自动） */
+  picked: number;
+  /** 还能出图 / 挑图 */
+  pickable: boolean;
 }
 
 export interface VideoNodeData {
@@ -77,7 +86,9 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
   const edges: Edge[] = [];
   const place = (id: string, x: number, y: number) => saved[id] ?? { x, y };
 
-  const hasAnyFrame = input.shots.some((s) => !!s.raw.first_frame_url);
+  const showsFrame = (s: StudioShot): boolean =>
+    !!s.raw.first_frame_url || !!s.raw.frame_pickable || !!s.raw.frame_options?.length;
+  const hasAnyFrame = input.shots.some(showsFrame);
   const videoX0 = TEXT_W + GAP_X + (hasAnyFrame ? FRAME_W + GAP_X : 0);
   let maxVersions = 1;
   const currentNodeByShot = new Map<number, string>();
@@ -88,13 +99,21 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     nodes.push({ id: tId, type: "text", position: place(tId, 0, y), data: { kind: "text", shot } });
 
     let source = tId;
-    if (shot.raw.first_frame_url) {
+    if (showsFrame(shot)) {
       const fId = frameId(shot.index);
       nodes.push({
         id: fId,
         type: "frame",
         position: place(fId, TEXT_W + GAP_X, y),
-        data: { kind: "frame", shot, url: buildAuthorizedAssetUrl(shot.raw.first_frame_url) },
+        data: {
+          kind: "frame",
+          shot,
+          url: shot.raw.first_frame_url ? buildAuthorizedAssetUrl(shot.raw.first_frame_url) : "",
+          optionCount: shot.raw.frame_options?.length ?? 0,
+          optionUrls: (shot.raw.frame_options ?? []).slice(-4).map((o) => buildAuthorizedAssetUrl(o.url)),
+          picked: shot.raw.frame_pick ?? 0,
+          pickable: !!shot.raw.frame_pickable,
+        },
       });
       edges.push({ id: `e-${tId}-${fId}`, source: tId, target: fId, type: "smoothstep" });
       source = fId;

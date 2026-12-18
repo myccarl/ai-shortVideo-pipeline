@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { buildCanvasGraph, FINAL_ID, loadPositions, savePositions, shotIndexOf } from "@/components/canvas2/canvasGraph";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
+import FramePanel from "@/components/canvas2/FramePanel.vue";
 import { latestBatch, toStudioShots } from "@/components/studio/studioTypes";
 import type { WebProjectDetail, WebShot } from "@/types/web";
 
@@ -272,5 +273,90 @@ describe("next shot no longer lines up after the previous one changed take", () 
   it("says nothing when the shot still lines up", () => {
     const w = mount(ShotPanel, { props: { ...base, shot: shots[0], versionN: 2 } });
     expect(w.find("[data-testid=cv-chain-stale]").exists()).toBe(false);
+  });
+});
+
+
+describe("pick the first frame before shooting the video", () => {
+  const opt = (n: number, score: number | null, artifact = false) => ({ n, url: `/api/v1/web/assets/f${n}`, score, artifact, note: "", cost_cny: 0.2 });
+
+  it("shows a frame node for shots that can still pick one, even before any image exists", () => {
+    const shots = toStudioShots(
+      project([shot(0, { frame_pickable: true }), shot(1, { frame_pickable: true, frame_options: [opt(1, 0.5), opt(2, 0.7)] })], {
+        status: "storyboard_ready",
+        current_review_index: null,
+      }),
+    );
+    const { nodes, edges } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16" });
+    const f0 = nodes.find((n) => n.id === "frame-0")!;
+    const f1 = nodes.find((n) => n.id === "frame-1")!;
+    expect(f0.data).toMatchObject({ url: "", optionCount: 0, picked: 0, pickable: true });
+    expect(f1.data).toMatchObject({ optionCount: 2, picked: 0 });
+    expect((f1.data as { optionUrls: string[] }).optionUrls).toHaveLength(2);
+    expect(edges.some((e) => e.source === "frame-0" && e.target.startsWith("video-0"))).toBe(true);
+  });
+
+  it("quotes the price and asks once before making images", async () => {
+    const [s] = toStudioShots(project([shot(0, { frame_pickable: true, frame_unit_cost_cny: 0.2 })], { status: "storyboard_ready" }));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    await w.findAll("button").find((b) => b.text() === "2 张")!.trigger("click");
+    await w.get("[data-testid=cv-frame-note]").setValue("商品放正中");
+    const btn = w.get("[data-testid=cv-frame-make]");
+    expect(btn.text()).toContain("¥0.40");
+    await btn.trigger("click");
+    expect(w.emitted("make")).toBeUndefined();
+    await btn.trigger("click");
+    expect(w.emitted("make")![0]).toEqual([2, "商品放正中"]);
+  });
+
+  it("picks by click, marks the best-scored clean image, and un-picks on a second click", async () => {
+    const [s] = toStudioShots(
+      project([shot(0, { frame_pickable: true, frame_options: [opt(1, 0.5), opt(2, 0.9, true), opt(3, 0.7)], frame_pick: 1 })]),
+    );
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: true } });
+    expect(w.get("[data-testid=cv-frame-option-3]").text()).toContain("推荐"); // #2 scores higher but has text
+    expect(w.get("[data-testid=cv-frame-option-2]").text()).toContain("疑似有字");
+    expect(w.text()).toContain("不接上一镜的结尾画面");
+    await w.get("[data-testid=cv-frame-option-3]").trigger("click");
+    await w.get("[data-testid=cv-frame-option-1]").trigger("click");
+    expect(w.emitted("pick")).toEqual([[3], [0]]);
+  });
+
+  it("is view-only once the shot has passed", () => {
+    const [s] = toStudioShots(project([shot(0, { status: "locked", frame_pickable: false, frame_options: [opt(1, 0.5)], frame_pick: 1 })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.find("[data-testid=cv-frame-make]").exists()).toBe(false);
+    expect((w.get("[data-testid=cv-frame-option-1]").element as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("per-shot camera settings", () => {
+  const paramOptions = {
+    size: [{ value: "close", label: "近景" }, { value: "detail", label: "特写" }],
+    angle: [{ value: "top", label: "顶拍平铺" }],
+    move: [{ value: "push_in", label: "推近" }],
+  };
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false, versionN: null, shotParamOptions: paramOptions };
+
+  it("saves shot size and camera move with the shot, and only sends them when changed", async () => {
+    const [s] = toStudioShots(project([shot(0)], { status: "storyboard_ready", current_review_index: null }));
+    const w = mount(ShotPanel, { props: { ...base, shot: s } });
+    await w.get("[data-testid=cv-param-size]").setValue("detail");
+    await w.get("[data-testid=cv-param-move]").setValue("push_in");
+    await w.get("[data-testid=cv-save]").trigger("click");
+    expect(w.emitted("save")![0][0]).toEqual({
+      narration: "旁白0",
+      visual_prompt: "视频0",
+      duration_sec: 5,
+      shot_params: { size: "detail", move: "push_in" },
+    });
+  });
+
+  it("shows the saved settings and hides them for shots already shot", () => {
+    const [s] = toStudioShots(project([shot(0, { shot_params: { size: "close" } })], { status: "storyboard_ready", current_review_index: null }));
+    const w = mount(ShotPanel, { props: { ...base, shot: s } });
+    expect((w.get("[data-testid=cv-param-size]").element as HTMLSelectElement).value).toBe("close");
+    const [r] = toStudioShots(project([shot(0, { status: "waiting_review", editable: false })]));
+    expect(mount(ShotPanel, { props: { ...base, shot: r } }).find("[data-testid=cv-shot-params]").exists()).toBe(false);
   });
 });

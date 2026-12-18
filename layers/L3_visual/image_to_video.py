@@ -233,6 +233,63 @@ async def _first_frame_from_candidates(
     return records
 
 
+async def generate_first_frame_options(
+    image_prompt: str,
+    *,
+    n: int,
+    style: StyleTemplate,
+    output_dir: str,
+    clip_no: int,
+    start_n: int = 1,
+    character_ref_path: str | None = None,
+    storyboard_id: str | None = None,
+) -> list[dict]:
+    """Generate ``n`` first-frame options for a shot so a person can pick one before
+    paying for the video (images are far cheaper than video).
+
+    Uses the same prompt treatment as :func:`generate_clip`. Nothing is dropped: every
+    image is kept as ``clip_NN_frame_vK.png`` with a score and a text-artifact flag, so the
+    reviewer sees them all. Returns one record per image that was generated.
+    """
+    from layers.L3_visual import validators
+
+    prompt = _fit_prompt_length(sanitize_visual_prompt(style.enrich_image_prompt(image_prompt)))
+    os.makedirs(output_dir, exist_ok=True)
+    records: list[dict] = []
+    for k in range(max(1, int(n))):
+        num = int(start_n) + k
+        path = os.path.join(output_dir, f"clip_{int(clip_no):02d}_frame_v{num}.png")
+        try:
+            await generate_image(
+                prompt=prompt,
+                output_path=path,
+                negative_prompt=style.get_negative_prompt(TEXTLESS_NEGATIVE_PROMPT),
+                aspect_ratio=style.aspect_ratio,
+                character_ref_path=character_ref_path,
+                storyboard_id=storyboard_id,
+                clip_no=clip_no,
+            )
+        except Exception as exc:  # noqa: BLE001 - one failed image is not fatal
+            log.warning("[frames] 第 %s 段首帧第 %d 张生成失败：%s", clip_no, num, exc)
+            continue
+        if not os.path.isfile(path):
+            continue
+        artifact = False
+        try:
+            report = await asyncio.to_thread(inspect_text_artifacts, path)
+            artifact = bool(report.has_artifacts)
+        except Exception as exc:  # noqa: BLE001 - the check is advisory
+            log.warning("[frames] 文字伪影检查失败 %s：%s", path, exc)
+        score: float | None = None
+        try:
+            vs = await asyncio.to_thread(validators.composite_score, path, prompt, character_ref_path)
+            score = round(float(vs.composite_score), 3)
+        except Exception as exc:  # noqa: BLE001 - scoring is advisory
+            log.warning("[frames] 打分失败 %s：%s", path, exc)
+        records.append({"n": num, "path": path, "score": score, "artifact": artifact})
+    return records
+
+
 def _middle_frame(video_path: str, out_png: str) -> str | None:
     try:
         dur = _probe_clip_info(video_path).get("duration") or 2.0

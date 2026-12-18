@@ -11,6 +11,7 @@ import FrameNode from "@/components/canvas2/FrameNode.vue";
 import VideoNode from "@/components/canvas2/VideoNode.vue";
 import FinalNode from "@/components/canvas2/FinalNode.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
+import FramePanel from "@/components/canvas2/FramePanel.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import { statusDotClass } from "@/components/canvas2/shotStatus";
 import {
@@ -84,6 +85,19 @@ const selectedVersionN = computed(() => {
   const m = selectedNodeId.value ? /^video-\d+-(\d+)$/.exec(selectedNodeId.value) : null;
   return m ? Number(m[1]) : null;
 });
+
+/** 选中的是首帧节点、并且这一镜还能出图 / 挑图（或已经出过图）：显示首帧面板 */
+const framePanelShot = computed(() => {
+  const s = selectedShot.value;
+  if (!s || !selectedNodeId.value?.startsWith("frame-")) return null;
+  return s.raw.frame_pickable || s.raw.frame_options?.length ? s : null;
+});
+async function makeFrames(n: number, note: string): Promise<void> {
+  if (selectedShot.value) await store.makeFrames(selectedShot.value.index, n, note);
+}
+async function pickFrame(n: number): Promise<void> {
+  if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
+}
 
 const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
 
@@ -365,7 +379,17 @@ async function startGeneration(): Promise<void> {
       <div v-if="!selectedShot" class="absolute left-1/2 -translate-x-1/2 bottom-3 text-[11px] text-neutral-400 hidden md:block">拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示 · Esc 取消选中</div>
 
       <!-- 底部：选中镜头的生成面板 -->
-      <div v-if="selectedShot" class="absolute left-1/2 -translate-x-1/2 bottom-3 z-10">
+      <div v-if="framePanelShot" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+        <FramePanel
+          :shot="framePanelShot"
+          :submitting="store.submitting || busy"
+          :after-first="shots.findIndex((s) => s.index === framePanelShot!.index) > 0"
+          @make="makeFrames"
+          @pick="pickFrame"
+          @close="selectedNodeId = null"
+        />
+      </div>
+      <div v-else-if="selectedShot" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
         <ShotPanel
           :shot="selectedShot"
           :version-n="selectedVersionN"
@@ -374,6 +398,7 @@ async function startGeneration(): Promise<void> {
           :submitting="store.submitting"
           :next-chained="nextChained(selectedShot.index)"
           :final-made="!!finalUrl"
+          :shot-param-options="store.options?.shot_params"
           @save="saveShot"
           @regenerate="regenerate"
           @reshoot="reshoot"
