@@ -1,0 +1,445 @@
+<script setup lang="ts">
+// 项目画布（v2，对标 libtv 的节点画布）：
+// 每个镜头一行 文案 → 首帧 → 视频版本（分叉），右侧汇成成片；选中节点后底部浮出面板直接改 / 重拍 / 换版本。
+// 数据和操作与工作台完全相同（同一个 store、同一套后端接口），只是换了一种看法。
+import { computed, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
+import { useRouter } from "vue-router";
+import { VueFlow, useVueFlow, type NodeDragEvent, type NodeMouseEvent } from "@vue-flow/core";
+import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
+import TextNode from "@/components/canvas2/TextNode.vue";
+import FrameNode from "@/components/canvas2/FrameNode.vue";
+import VideoNode from "@/components/canvas2/VideoNode.vue";
+import FinalNode from "@/components/canvas2/FinalNode.vue";
+import ShotPanel from "@/components/canvas2/ShotPanel.vue";
+import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
+import { statusDotClass } from "@/components/canvas2/shotStatus";
+import {
+  buildCanvasGraph,
+  clearPositions,
+  isVertical,
+  loadPositions,
+  savePositions,
+  shotIndexOf,
+  textId,
+  videoId,
+  type SavedPositions,
+} from "@/components/canvas2/canvasGraph";
+import { toStudioShots } from "@/components/studio/studioTypes";
+import { buildAuthorizedAssetUrl } from "@/api/webApi";
+import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
+import type { UpdateShotPayload } from "@/types/web";
+
+const props = defineProps<{ id: string }>();
+const router = useRouter();
+
+const FLOW_ID = "project-canvas";
+const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport } = useVueFlow(FLOW_ID);
+
+const selectedNodeId = ref<string | null>(null);
+const positions = reactive<SavedPositions>({});
+const showList = ref(true);
+const confirmStart = ref(false);
+const confirmRecompose = ref(false);
+/** 正在并排对比的镜头下标 */
+const compareIndex = ref<number | null>(null);
+let fittedFor = "";
+
+function resetLocal(): void {
+  selectedNodeId.value = null;
+  confirmStart.value = false;
+  compareIndex.value = null;
+  seenCounts.clear();
+  countsBaselineFor = "";
+  fittedFor = "";
+  for (const k of Object.keys(positions)) delete positions[k];
+  Object.assign(positions, loadPositions(props.id));
+}
+
+const { store, connectionState } = useStudioProject(toRef(props, "id"), resetLocal);
+
+const project = computed(() => store.currentProject);
+const shots = computed(() => (project.value ? toStudioShots(project.value) : []));
+const finalUrl = computed(() => (project.value?.final_video?.url ? buildAuthorizedAssetUrl(project.value.final_video.url) : ""));
+const aspectRatio = computed(() => {
+  const style = store.options?.styles.find((s) => s.value === project.value?.preferences?.style_name);
+  return style?.aspect_ratio || "9:16";
+});
+const graph = computed(() =>
+  buildCanvasGraph({ shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
+);
+const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId.value })));
+
+const status = computed(() => project.value?.status ?? "");
+const busy = computed(() => ["generating", "postprod", "scripting"].includes(status.value));
+const beforeStoryboard = computed(() => status.value === "scripting" || status.value === "planned");
+const estimate = computed(() => project.value?.cost?.estimated_total_cny ?? 0);
+const overBudget = computed(() => !!project.value?.cost?.over_budget);
+const durations = computed(() => (project.value?.video?.durations?.length ? project.value.video.durations : [5, 10]));
+
+const selectedShot = computed(() => {
+  const idx = selectedNodeId.value ? shotIndexOf(selectedNodeId.value) : null;
+  return idx == null ? null : shots.value.find((s) => s.index === idx) ?? null;
+});
+const selectedVersionN = computed(() => {
+  const m = selectedNodeId.value ? /^video-\d+-(\d+)$/.exec(selectedNodeId.value) : null;
+  return m ? Number(m[1]) : null;
+});
+
+const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
+
+// 新版本生成完（项目不再忙）就自动打开并排对比：一次出了多版，或已通过的镜头重拍出了新版。
+// 审核中镜头的普通单版重拍不弹（直接在节点上看）。进页面时已有的版本只当基线，不弹。
+const seenCounts = new Map<number, number>();
+let countsBaselineFor = "";
+watch(
+  () => {
+    const p = project.value;
+    if (!p) return "";
+    if (["generating", "postprod", "scripting"].includes(p.status)) return `${p.id}|busy`;
+    return `${p.id}|${shots.value.map((s) => `${s.index}:${s.versions.length}`).join(",")}`;
+  },
+  (token) => {
+    const [pid, body] = token.split("|");
+    if (!pid || body === "busy") return;
+    const counts = (body ? body.split(",") : []).map((x) => x.split(":").map(Number) as [number, number]);
+    if (countsBaselineFor !== pid) {
+      countsBaselineFor = pid;
+      seenCounts.clear();
+      for (const [idx, n] of counts) seenCounts.set(idx, n);
+      return;
+    }
+    let open: number | null = null;
+    for (const [idx, n] of counts) {
+      const prev = seenCounts.get(idx) ?? n;
+      seenCounts.set(idx, n);
+      const shot = shots.value.find((x) => x.index === idx);
+      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing)) open = idx;
+    }
+    if (open != null) compareIndex.value = open;
+  },
+);
+
+// ── 视口 ──
+function fitAll(): void {
+  void fitView({ padding: 0.15, duration: 300 });
+}
+
+/** 把某个镜头的整行放进视野，并往上让出底部面板的位置 */
+async function fitShot(index: number, duration = 300): Promise<void> {
+  const ids = graph.value.nodes.filter((n) => shotIndexOf(n.id) === index).map((n) => n.id);
+  await fitView({ nodes: ids, padding: 0.3, duration, maxZoom: 1 });
+  const vp = getViewport();
+  await setViewport({ ...vp, y: vp.y - PANEL_LIFT }, { duration: duration ? 150 : 0 });
+}
+const PANEL_LIFT = 110;
+
+function focusShot(index: number): void {
+  if (!shots.value.some((s) => s.index === index)) return;
+  selectedNodeId.value = textId(index);
+  void fitShot(index);
+}
+
+function onNodesInitialized(): void {
+  if (fittedFor === props.id) return;
+  fittedFor = props.id;
+  const p = project.value;
+  if (p?.status === "reviewing" && p.current_review_index != null) {
+    const shot = shots.value.find((s) => s.index === p.current_review_index);
+    if (shot) {
+      selectedNodeId.value = videoId(shot.index, shot.versions.length ? shot.currentVersion : null);
+      void fitShot(shot.index, 0);
+      return;
+    }
+  }
+  void fitView({ padding: 0.15 });
+}
+
+// 审核推进到下一个镜头时，跟过去
+watch(
+  () => project.value?.current_review_index,
+  (idx, prev) => {
+    if (idx != null && prev != null && idx !== prev) {
+      const shot = shots.value.find((s) => s.index === idx);
+      if (shot) selectedNodeId.value = videoId(shot.index, shot.versions.length ? shot.currentVersion : null);
+    }
+  },
+);
+
+// ── 交互 ──
+function onNodeClick({ node }: NodeMouseEvent): void {
+  selectedNodeId.value = node.id;
+}
+
+function onNodeDragStop({ nodes: dragged }: NodeDragEvent): void {
+  for (const n of dragged) positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+  savePositions(props.id, { ...positions });
+}
+
+function resetLayout(): void {
+  for (const k of Object.keys(positions)) delete positions[k];
+  clearPositions(props.id);
+  setTimeout(fitAll, 50);
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  const t = e.target as HTMLElement | null;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+  if (compareIndex.value != null) return;
+  if (e.key === "Escape") selectedNodeId.value = null;
+  else if (e.key === "f" || e.key === "F") fitAll();
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!shots.value.length) return;
+    const cur = selectedShot.value ? shots.value.findIndex((s) => s.index === selectedShot.value!.index) : -1;
+    const next = shots.value[Math.max(0, Math.min(shots.value.length - 1, cur + (e.key === "ArrowDown" ? 1 : -1)))];
+    if (next) {
+      e.preventDefault();
+      focusShot(next.index);
+    }
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onUnmounted(() => window.removeEventListener("keydown", onKeydown));
+
+// ── 操作（与工作台同一套 store 动作）──
+async function saveShot(payload: UpdateShotPayload): Promise<void> {
+  if (selectedShot.value) await store.saveShot(selectedShot.value.index, payload);
+}
+/** 下一镜的首帧是不是接这一镜结尾画面 */
+function nextChained(index: number): boolean {
+  const i = shots.value.findIndex((s) => s.index === index);
+  return shots.value[i + 1]?.raw.first_frame_source === "chain";
+}
+async function reshoot(note: string, candidates: number): Promise<void> {
+  if (selectedShot.value) await store.reshootClip(selectedShot.value.index, { note, candidates });
+}
+async function recompose(): Promise<void> {
+  confirmRecompose.value = false;
+  await store.recompose();
+}
+async function regenerate(note: string, candidates: number): Promise<void> {
+  if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "regenerate", note, candidates });
+}
+async function continueShot(): Promise<void> {
+  if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "continue" });
+}
+async function useVersion(n: number, shotIndex = selectedShot.value?.index): Promise<void> {
+  if (shotIndex == null) return;
+  if (!(await store.selectVersion(shotIndex, n))) return;
+  selectedNodeId.value = videoId(shotIndex, n);
+  // 下一镜是接这一镜结尾拍的、现在接不上了：直接跳过去，面板里一键按新结尾重拍
+  const pos = shots.value.findIndex((s) => s.index === shotIndex);
+  const next = shots.value[pos + 1];
+  if (next?.raw.chain_stale) {
+    compareIndex.value = null;
+    focusShot(next.index);
+  }
+}
+async function rechain(candidates: number): Promise<void> {
+  const shot = selectedShot.value;
+  if (!shot) return;
+  if (shot.isReviewing) await store.reviewClip(shot.index, { action: "regenerate", note: RECHAIN_NOTE, candidates });
+  else await store.reshootClip(shot.index, { rechain: true, candidates });
+}
+const RECHAIN_NOTE = "接上一段新的结尾画面";
+async function startGeneration(): Promise<void> {
+  confirmStart.value = false;
+  await store.startGenerate();
+}
+</script>
+
+<template>
+  <div class="fixed inset-0 z-40 flex flex-col bg-[#f4f4f5] text-neutral-900 outline-none">
+    <!-- 顶栏 -->
+    <div class="h-12 shrink-0 flex items-center gap-3 px-4 border-b border-black/[0.06] bg-white">
+      <button type="button" class="w-8 h-8 rounded-full hover:bg-black/5 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
+      <template v-if="project">
+        <h1 class="text-[14px] font-semibold truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
+        <ProjectStatusBadge :status="project.status" :queue="project.queue" />
+        <span class="text-[11px] text-neutral-400 hidden md:inline">{{ shots.length }} 个镜头 · {{ shots.reduce((a, s) => a + s.duration, 0) }}s</span>
+      </template>
+      <div class="ml-auto flex items-center gap-2 text-xs">
+        <span class="flex items-center gap-1 text-neutral-500">
+          <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ CONNECTION_LABELS[connectionState] ?? "连接中" }}
+        </span>
+        <template v-if="status === 'storyboard_ready'">
+          <template v-if="confirmStart">
+            <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
+            <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmStart = false">取消</button>
+          </template>
+          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
+        </template>
+        <template v-if="project?.final_stale && status === 'completed'">
+          <template v-if="confirmRecompose">
+            <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
+            <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmRecompose = false">取消</button>
+          </template>
+          <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
+        </template>
+        <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
+        <button type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
+      </div>
+    </div>
+    <div v-if="busy" class="h-0.5 bg-neutral-200 shrink-0">
+      <div class="h-full bg-[#0b57d0] transition-all duration-500" :style="{ width: `${Math.max(4, store.progressPercent)}%` }" />
+    </div>
+    <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-4 py-1.5 text-xs text-rose-700 flex items-center justify-between">
+      <span>{{ store.error }}</span>
+      <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
+    </div>
+    <div v-else-if="store.notice" class="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 py-1.5 text-xs text-emerald-700 flex items-center justify-between">
+      <span>{{ store.notice }}</span>
+      <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
+    </div>
+
+    <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">正在加载项目…</div>
+
+    <div v-else-if="project && beforeStoryboard" class="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-neutral-500">
+      <div>{{ status === "scripting" ? store.progressMessage || "正在写稿…" : "先在工作台选一个方案，分镜出来后就能在画布上编辑。" }}</div>
+      <button type="button" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs" @click="router.push({ name: 'workbench', params: { id } })">去工作台</button>
+    </div>
+
+    <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
+      <!-- 左侧镜头列表（独立一栏，不压住节点） -->
+      <aside v-if="showList && shots.length" class="w-56 shrink-0 border-r border-black/[0.06] bg-white flex flex-col min-h-0" data-testid="cv-list">
+        <div class="flex items-center px-3 pt-3 pb-2 text-xs font-medium text-neutral-700">
+          镜头
+          <button type="button" class="ml-auto text-neutral-400 hover:text-neutral-700" title="收起" @click="showList = false">⟨</button>
+        </div>
+        <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
+          <button
+            v-for="s in shots"
+            :key="s.index"
+            type="button"
+            :class="['w-full flex items-center gap-2 rounded-xl p-1.5 text-left hover:bg-neutral-100', selectedShot?.index === s.index ? 'bg-[#0b57d0]/10' : '']"
+            @click="focusShot(s.index)"
+          >
+            <div class="w-9 h-9 shrink-0 rounded-lg overflow-hidden bg-neutral-200">
+              <video v-if="s.thumbUrl" :src="s.thumbUrl" class="w-full h-full object-cover" muted preload="metadata" />
+              <img v-else-if="s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" class="w-full h-full object-cover" alt="" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1 text-[12px] text-neutral-800">
+                <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />镜头 {{ s.no }}
+                <span class="text-neutral-400">· {{ s.versions.length }} 版</span>
+                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-50 text-rose-600 text-[10px]" title="上一镜换了版本，这一镜接的还是旧结尾">接不上</span>
+              </div>
+              <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
+            </div>
+          </button>
+        </div>
+      </aside>
+      <div class="flex-1 min-w-0 relative">
+      <VueFlow
+        :id="FLOW_ID"
+        :nodes="nodes"
+        :edges="graph.edges"
+        :min-zoom="0.1"
+        :max-zoom="2"
+        :nodes-connectable="false"
+        :elements-selectable="false"
+        :delete-key-code="null"
+        :zoom-on-double-click="false"
+        class="cv-flow"
+        @node-click="onNodeClick"
+        @node-drag-stop="onNodeDragStop"
+        @pane-click="selectedNodeId = null"
+        @nodes-initialized="onNodesInitialized"
+      >
+        <template #node-text="p"><TextNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-frame="p"><FrameNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-video="p"><VideoNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-final="p"><FinalNode :data="p.data" :selected="p.selected" /></template>
+      </VueFlow>
+
+      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-full bg-white border border-black/10 text-xs shadow-sm" @click="showList = true">☰ 镜头</button>
+
+      <!-- 左下：视图控制 -->
+      <div class="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-white border border-black/10 shadow-sm px-1.5 py-1 text-xs text-neutral-600">
+        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="缩小" @click="zoomOut()">−</button>
+        <span class="w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
+        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="放大" @click="zoomIn()">＋</button>
+        <button type="button" class="px-2 h-7 rounded-full hover:bg-neutral-100" title="全部显示（F）" @click="fitAll">全部</button>
+        <button type="button" class="px-2 h-7 rounded-full hover:bg-neutral-100" title="恢复默认排列" data-testid="cv-reset-layout" @click="resetLayout">整理</button>
+      </div>
+      <div v-if="!selectedShot" class="absolute left-1/2 -translate-x-1/2 bottom-3 text-[11px] text-neutral-400 hidden md:block">拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示 · Esc 取消选中</div>
+
+      <!-- 底部：选中镜头的生成面板 -->
+      <div v-if="selectedShot" class="absolute left-1/2 -translate-x-1/2 bottom-3 z-10">
+        <ShotPanel
+          :shot="selectedShot"
+          :version-n="selectedVersionN"
+          :durations="durations"
+          :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
+          :submitting="store.submitting"
+          :next-chained="nextChained(selectedShot.index)"
+          :final-made="!!finalUrl"
+          @save="saveShot"
+          @regenerate="regenerate"
+          @reshoot="reshoot"
+          @rechain="rechain"
+          @continue="continueShot"
+          @use-version="useVersion"
+          @compare="compareIndex = selectedShot.index"
+          @close="selectedNodeId = null"
+        />
+      </div>
+
+      <CompareOverlay
+        v-if="compareShot"
+        :shot="compareShot"
+        :vertical="isVertical(aspectRatio)"
+        :can-pick="compareShot.isReviewing || !!compareShot.raw.reshootable"
+        :submitting="store.submitting"
+        @pick="(n) => useVersion(n, compareShot!.index)"
+        @close="compareIndex = null"
+      />
+      </div>
+    </div>
+
+    <div v-else class="flex-1 flex items-center justify-center text-neutral-500 text-sm">项目不存在或已被删除</div>
+  </div>
+</template>
+
+<style>
+.cv-flow {
+  background-color: #f4f4f5;
+  background-image: radial-gradient(circle, rgba(0, 0, 0, 0.09) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.cv-flow .vue-flow__node {
+  cursor: grab;
+}
+.cv-flow .vue-flow__handle {
+  width: 8px;
+  height: 8px;
+  background: #fff;
+  border: 1.5px solid #a3a3a3;
+}
+.cv-flow .vue-flow__edge-path {
+  stroke: #b5b5b5;
+  stroke-width: 1.5;
+}
+.cv-flow .edge-current .vue-flow__edge-path {
+  stroke: #10b981;
+  stroke-width: 2;
+}
+.cv-flow .edge-final .vue-flow__edge-path {
+  stroke: #0b57d0;
+}
+.cv-flow .edge-pending .vue-flow__edge-path {
+  stroke: #d4d4d4;
+  stroke-dasharray: 4 4;
+}
+.cv-flow .edge-chain .vue-flow__edge-path {
+  stroke: #f59e0b;
+  stroke-dasharray: 6 4;
+}
+.cv-flow .edge-chain-stale .vue-flow__edge-path {
+  stroke: #e11d48;
+  stroke-width: 2;
+}
+.cv-flow .edge-chain-stale .vue-flow__edge-text {
+  fill: #e11d48;
+}
+</style>

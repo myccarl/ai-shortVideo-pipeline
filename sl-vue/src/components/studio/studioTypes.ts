@@ -8,6 +8,8 @@ export interface StudioVersion {
   url: string;
   costCny: number;
   createdAt: string;
+  /** 同一次「出几版」生成的候选共享一个批次号；单独生成的为空 */
+  batch: string;
 }
 
 export interface StudioShot {
@@ -35,10 +37,11 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
       url: buildAuthorizedAssetUrl(v.url),
       costCny: v.cost_cny,
       createdAt: v.created_at,
+      batch: v.batch ?? "",
     }));
     // 旧项目没有版本记录：把当前预览当作 v1
     if (!versions.length && s.preview_url) {
-      versions = [{ n: 1, note: "初版", url: buildAuthorizedAssetUrl(s.preview_url), costCny: s.estimated_cost_cny, createdAt: "" }];
+      versions = [{ n: 1, note: "初版", url: buildAuthorizedAssetUrl(s.preview_url), costCny: s.estimated_cost_cny, createdAt: "", batch: "" }];
     }
     const currentVersion = s.current_version || versions[versions.length - 1]?.n || 0;
     const current = versions.find((v) => v.n === currentVersion) ?? versions[versions.length - 1];
@@ -56,6 +59,14 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
       isReviewing: project.status === "reviewing" && project.current_review_index === s.index,
     };
   });
+}
+
+/** 最近一批「出几版」的候选（至少 2 个才算一批）；没有则为空 */
+export function latestBatch(shot: StudioShot): StudioVersion[] {
+  const last = shot.versions[shot.versions.length - 1];
+  if (!last?.batch) return [];
+  const batch = shot.versions.filter((v) => v.batch === last.batch);
+  return batch.length > 1 ? batch : [];
 }
 
 export const QUICK_HINTS = [

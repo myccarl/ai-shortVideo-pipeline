@@ -1,0 +1,276 @@
+import { mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it } from "vitest";
+import { buildCanvasGraph, FINAL_ID, loadPositions, savePositions, shotIndexOf } from "@/components/canvas2/canvasGraph";
+import ShotPanel from "@/components/canvas2/ShotPanel.vue";
+import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
+import { latestBatch, toStudioShots } from "@/components/studio/studioTypes";
+import type { WebProjectDetail, WebShot } from "@/types/web";
+
+function shot(index: number, extra: Partial<WebShot> = {}): WebShot {
+  return {
+    index,
+    clip_no: index + 1,
+    clip_id: `c${index}`,
+    narration_segment: `旁白${index}`,
+    narration_limit: 40,
+    scene_summary: "",
+    image_prompt: `图${index}`,
+    kling_prompt: `视频${index}`,
+    duration_sec: 5,
+    status: "pending",
+    regen_count: 0,
+    dirty_reason: "",
+    editable: true,
+    preview_asset_id: "",
+    preview_url: "",
+    estimated_cost_cny: 1.5,
+    ...extra,
+  };
+}
+
+function project(shots: WebShot[], extra: Partial<WebProjectDetail> = {}): WebProjectDetail {
+  return {
+    id: "P1",
+    title: "t",
+    theme: "",
+    mode: "vertical",
+    status: "reviewing",
+    conversation_id: "web:P1",
+    storyboard_id: "SB1",
+    last_video_id: null,
+    cover_asset_id: "",
+    cover_url: "",
+    error: "",
+    created_at: "",
+    updated_at: "",
+    preferences: { style_name: "", character_key: "", skill_id: "" },
+    plans: [],
+    selected_choice: 1,
+    shots,
+    current_review_index: 0,
+    final_video: null,
+    cost: { estimated_total_cny: 3, spent_cny: 0 },
+    events: [],
+    ...extra,
+  };
+}
+
+const v = (n: number, batch = "") => ({ n, note: n === 1 ? "初版" : "更近", hints: [], cost_cny: 1.2, created_at: "", batch, url: `/api/v1/web/assets/v${n}` });
+
+describe("buildCanvasGraph", () => {
+  const shots = toStudioShots(
+    project([
+      shot(0, { status: "waiting_review", editable: false, versions: [v(1), v(2)], current_version: 2, first_frame_url: "/api/v1/web/assets/f0", first_frame_source: "fresh" }),
+      shot(1, { first_frame_source: "chain" }),
+    ]),
+  );
+
+  it("lays out text → frame → one node per version, plus a final node", () => {
+    const { nodes, edges } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16" });
+    const ids = nodes.map((n) => n.id);
+    expect(ids).toEqual(["text-0", "frame-0", "video-0-1", "video-0-2", "text-1", "video-1-pending", FINAL_ID]);
+    // the frame fans out to every version
+    expect(edges.filter((e) => e.source === "frame-0").map((e) => e.target)).toEqual(["video-0-1", "video-0-2"]);
+    // shot 1 has no frame: text links straight to its placeholder
+    expect(edges.some((e) => e.source === "text-1" && e.target === "video-1-pending")).toBe(true);
+    // only the current version is highlighted and feeds the final video
+    expect(edges.find((e) => e.target === "video-0-2")?.class).toBe("edge-current");
+    expect(edges.some((e) => e.source === "video-0-2" && e.target === FINAL_ID)).toBe(true);
+    expect(edges.some((e) => e.source === "video-0-1" && e.target === FINAL_ID)).toBe(false);
+    // chained first frame draws a link from the previous shot's current version
+    expect(edges.some((e) => e.id.startsWith("chain-") && e.source === "video-0-2" && e.target === "video-1-pending")).toBe(true);
+  });
+
+  it("puts each shot on its own row and honours saved positions", () => {
+    const { nodes } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16", positions: { "text-1": { x: 5, y: 7 } } });
+    const y = (id: string) => nodes.find((n) => n.id === id)!.position.y;
+    expect(y("video-0-2")).toBe(y("text-0"));
+    expect(nodes.find((n) => n.id === "text-1")!.position).toEqual({ x: 5, y: 7 });
+  });
+
+  it("maps node ids back to shot indexes", () => {
+    expect(shotIndexOf("video-12-3")).toBe(12);
+    expect(shotIndexOf("frame-2")).toBe(2);
+    expect(shotIndexOf(FINAL_ID)).toBeNull();
+  });
+});
+
+describe("canvas layout storage", () => {
+  beforeEach(() => localStorage.clear());
+  it("round-trips positions per project", () => {
+    savePositions("P1", { "text-0": { x: 1, y: 2 } });
+    expect(loadPositions("P1")).toEqual({ "text-0": { x: 1, y: 2 } });
+    expect(loadPositions("P2")).toEqual({});
+  });
+});
+
+describe("ShotPanel", () => {
+  const [reviewing] = toStudioShots(project([shot(0, { status: "waiting_review", editable: false, versions: [v(1), v(2)], current_version: 2 })]));
+  const [pending] = toStudioShots(project([shot(0)], { status: "storyboard_ready", current_review_index: null }));
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("edits a not-yet-generated shot for free", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: pending, versionN: null } });
+    await w.get("[data-testid=cv-visual]").setValue("深夜书桌");
+    await w.findAll("button").find((b) => b.text() === "暖色调")!.trigger("click");
+    await w.get("[data-testid=cv-save]").trigger("click");
+    expect(w.emitted("save")![0][0]).toEqual({ narration: "旁白0", visual_prompt: "深夜书桌，暖色调", duration_sec: 5 });
+    expect(w.find("[data-testid=cv-regenerate]").exists()).toBe(false);
+  });
+
+  it("asks for confirmation with the price before re-shooting", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    await w.findAll("button").find((b) => b.text() === "人物近一点")!.trigger("click");
+    const btn = w.get("[data-testid=cv-regenerate]");
+    await btn.trigger("click");
+    expect(w.emitted("regenerate")).toBeUndefined();
+    expect(btn.text()).toContain("¥1.50");
+    await btn.trigger("click");
+    expect(w.emitted("regenerate")![0]).toEqual(["人物近一点", 1]);
+  });
+
+  it("shoots several takes at once and quotes the price for all of them", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    await w.get("[data-testid=cv-note]").setValue("光线暖一点");
+    await w.get("[data-testid=cv-candidates]").findAll("button").find((b) => b.text() === "3")!.trigger("click");
+    const btn = w.get("[data-testid=cv-regenerate]");
+    expect(btn.text()).toBe("重拍 3 版");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("出 3 版");
+    expect(btn.text()).toContain("¥4.50");
+    await btn.trigger("click");
+    expect(w.emitted("regenerate")![0]).toEqual(["光线暖一点", 3]);
+  });
+
+  it("offers side-by-side compare once a shot has several versions", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    await w.get("[data-testid=cv-compare-open]").trigger("click");
+    expect(w.emitted("compare")).toHaveLength(1);
+    const single = mount(ShotPanel, { props: { ...base, shot: pending, versionN: null } });
+    expect(single.find("[data-testid=cv-compare-open]").exists()).toBe(false);
+  });
+
+  it("offers switching only to a non-current version of the shot under review", async () => {
+    const onCurrent = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 2 } });
+    expect(onCurrent.find("[data-testid=cv-use-version]").exists()).toBe(false);
+    const onOld = mount(ShotPanel, { props: { ...base, shot: reviewing, versionN: 1 } });
+    await onOld.get("[data-testid=cv-use-version]").trigger("click");
+    expect(onOld.emitted("use-version")![0]).toEqual([1]);
+    await onOld.get("[data-testid=cv-continue]").trigger("click");
+    expect(onOld.emitted("continue")).toHaveLength(1);
+  });
+});
+
+describe("candidate batches", () => {
+  const [batched] = toStudioShots(
+    project([shot(0, { status: "waiting_review", editable: false, versions: [v(1), v(2, "b1"), v(3, "b1"), v(4, "b1")], current_version: 4 })]),
+  );
+
+  it("latestBatch returns the takes of the last multi-candidate run only", () => {
+    expect(latestBatch(batched).map((x) => x.n)).toEqual([2, 3, 4]);
+    const [single] = toStudioShots(project([shot(0, { versions: [v(1), v(2)], current_version: 2 })]));
+    expect(latestBatch(single)).toEqual([]);
+  });
+
+  it("compares the latest batch side by side and picks by click or number key", async () => {
+    const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: true, submitting: false }, attachTo: document.body });
+    expect(w.findAll("[data-testid^=cv-compare-v]").map((x) => x.attributes("data-testid"))).toEqual(["cv-compare-v2", "cv-compare-v3", "cv-compare-v4"]);
+    await w.get("[data-testid=cv-compare-v2] button").trigger("click");
+    expect(w.emitted("pick")![0]).toEqual([2]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
+    expect(w.emitted("pick")![1]).toEqual([3]);
+    // the current take can't be "picked" again
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "3" }));
+    expect(w.emitted("pick")).toHaveLength(2);
+    await w.get("[data-testid=cv-compare-all]").trigger("click");
+    expect(w.findAll("[data-testid^=cv-compare-v]")).toHaveLength(4);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(w.emitted("close")).toHaveLength(1);
+    w.unmount();
+  });
+
+  it("is view-only for a shot that is not under review", async () => {
+    const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: false, submitting: false } });
+    await w.get("[data-testid=cv-compare-v2] button").trigger("click");
+    expect(w.emitted("pick")).toBeUndefined();
+    w.unmount();
+  });
+});
+
+describe("re-shooting a shot that was already locked", () => {
+  const p = project(
+    [
+      shot(0, { status: "locked", editable: false, reshootable: true, versions: [v(1), v(2)], current_version: 1 }),
+      shot(1, { status: "waiting_review", editable: false, versions: [v(1)], current_version: 1, first_frame_source: "chain" }),
+    ],
+    { current_review_index: 1 },
+  );
+  const [locked] = toStudioShots(p);
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("re-shoots with a price check and never offers 'continue'", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: locked, versionN: 1 } });
+    expect(w.find("[data-testid=cv-continue]").exists()).toBe(false);
+    await w.get("[data-testid=cv-note]").setValue("人物再近一点");
+    await w.get("[data-testid=cv-candidates]").findAll("button").find((b) => b.text() === "2")!.trigger("click");
+    const btn = w.get("[data-testid=cv-regenerate]");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("¥3.00");
+    await btn.trigger("click");
+    expect(w.emitted("reshoot")![0]).toEqual(["人物再近一点", 2]);
+    expect(w.emitted("regenerate")).toBeUndefined();
+  });
+
+  it("switches a locked shot to another take and warns about the chained next shot", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: locked, versionN: 2, nextChained: true, finalMade: true } });
+    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("按新结尾重拍");
+    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("重新合成成片");
+    await w.get("[data-testid=cv-use-version]").trigger("click");
+    expect(w.emitted("use-version")![0]).toEqual([2]);
+  });
+
+  it("stays read-only for a locked shot that cannot be re-shot", () => {
+    const [plain] = toStudioShots(
+      project([shot(0, { status: "locked", editable: false, versions: [v(1), v(2)], current_version: 1 }), shot(1)], { current_review_index: 1 }),
+    );
+    const w = mount(ShotPanel, { props: { ...base, shot: plain, versionN: 2 } });
+    expect(w.find("[data-testid=cv-regenerate]").exists()).toBe(false);
+    expect(w.find("[data-testid=cv-use-version]").exists()).toBe(false);
+    expect(w.text()).toContain("已通过");
+  });
+});
+
+describe("next shot no longer lines up after the previous one changed take", () => {
+  const p = project(
+    [
+      shot(0, { status: "locked", editable: false, reshootable: true, versions: [v(1), v(2)], current_version: 2 }),
+      shot(1, { status: "locked", editable: false, reshootable: true, versions: [v(1)], current_version: 1, first_frame_source: "chain", chain_stale: true }),
+    ],
+    { status: "completed", current_review_index: null },
+  );
+  const shots = toStudioShots(p);
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("draws the chain edge as broken", () => {
+    const { edges } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16", positions: {} });
+    const chain = edges.find((e) => e.id.startsWith("chain-"))!;
+    expect(String(chain.class)).toContain("edge-chain-stale");
+    expect(chain.label).toContain("接不上");
+  });
+
+  it("re-shoots from the new last frame after a price check, without a note", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: shots[1], versionN: 1 } });
+    expect(w.find("[data-testid=cv-note]").exists()).toBe(true); // a normal re-shoot stays possible
+    const btn = w.get("[data-testid=cv-rechain]");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("¥1.50");
+    expect(w.emitted("rechain")).toBeUndefined();
+    await btn.trigger("click");
+    expect(w.emitted("rechain")![0]).toEqual([1]);
+  });
+
+  it("says nothing when the shot still lines up", () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: shots[0], versionN: 2 } });
+    expect(w.find("[data-testid=cv-chain-stale]").exists()).toBe(false);
+  });
+});

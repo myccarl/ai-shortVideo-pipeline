@@ -34,6 +34,13 @@ const routes: RouteRecordRaw[] = [
     meta: { workbench: true },
   },
   {
+    path: "/projects/:id/canvas",
+    name: "project-canvas",
+    component: () => import("@/views/ProjectCanvasView.vue"),
+    props: true,
+    meta: { workbench: true },
+  },
+  {
     path: "/projects/:id",
     name: "workbench",
     component: () => import("@/views/WorkbenchView.vue"),

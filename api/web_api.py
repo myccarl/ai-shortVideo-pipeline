@@ -10,7 +10,7 @@ import re
 import secrets
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Awaitable, Callable, Literal
 from urllib.parse import quote
 
 from fastapi import (
@@ -231,6 +231,8 @@ class ReviewClipRequest(BaseModel):
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
     hints: list[str] = Field(default_factory=list)
+    # regenerate only: shoot several takes in one go and pick one side by side (each one costs)
+    candidates: int = Field(1, ge=1, le=4)
 
 
 class ScoreRequest(BaseModel):
@@ -383,8 +385,16 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                 final_video_asset_id = a.id
                 break
 
-    review = payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+    review = (
+        payload.get("pending_visual_clip_review")
+        or payload.get("prepared_storyboard")
+        or payload.get("completed_review")
+    )
     is_active_review = bool(payload.get("pending_visual_clip_review"))
+    # after the final video: clips and their takes are kept so single shots can still change
+    is_completed_snapshot = not is_active_review and not payload.get("prepared_storyboard") and bool(
+        payload.get("completed_review")
+    )
     current_index = review.get("current_index") if (review and is_active_review) else None
 
     clip_db_by_seq = {c.seq: c for c in clips_db}
@@ -409,6 +419,19 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     preview_asset = await register_project_asset(
                         proj.id, cand_path, title=preview_title, kind="video"
                     )
+            # first frame the clip was generated from (canvas shows it as the image node);
+            # a chained clip starts from the previous clip's last frame instead
+            first_frame_source = str(clip.get("first_frame_source") or "")
+            frame_title = f"clip_{clip_no:02d}_first_frame.png"
+            frame_asset = asset_by_title.get(frame_title)
+            if frame_asset is None and output_dir and first_frame_source != "chain":
+                frame_path = os.path.join(output_dir, frame_title)
+                if os.path.isfile(frame_path):
+                    frame_asset = await register_project_asset(
+                        proj.id, frame_path, title=frame_title, kind="image"
+                    )
+                    if frame_asset is not None:
+                        asset_by_title[frame_title] = frame_asset
             clip_cost = gen_cost.estimate_clip_cost(
                 project_provider,
                 dur,
@@ -436,6 +459,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "hints": list(v.get("hints") or []),
                         "cost_cny": float(v.get("cost_cny") or 0),
                         "created_at": str(v.get("created_at") or ""),
+                        "batch": str(v.get("batch") or ""),
+                        "first_frame_source": str(v.get("first_frame_source") or ""),
+                        "chained_from": v.get("chained_from"),
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
                 )
@@ -456,8 +482,20 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "regen_count": int(clip.get("regen_count") or 0),
                     "dirty_reason": str(clip.get("dirty_reason") or ""),
                     "editable": editable,
+                    # a locked clip can be re-shot / switched on its own (earlier clip during review,
+                    # or any clip after the final video)
+                    "reshootable": status in ("locked", "done")
+                    and (
+                        is_completed_snapshot
+                        or (is_active_review and current_index is not None and idx < int(current_index))
+                    ),
                     "preview_asset_id": preview_asset.id if preview_asset else "",
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
+                    "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
+                    "first_frame_source": first_frame_source,
+                    # the take in use started from a previous-clip take that is no longer in use
+                    "chain_stale": status in ("locked", "done", "waiting_review")
+                    and GenerationOrchestrator.chain_stale(review["enriched_clips"], idx),
                     "estimated_cost_cny": clip_cost,
                 }
             )
@@ -537,6 +575,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "shots": shots,
             "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,
             "final_video": final_video,
+            # a shot of the finished video was switched to another take: the final video is old
+            "final_stale": bool(is_completed_snapshot and (review or {}).get("final_stale")),
+            "recompose_cost_cny": _recompose_cost(review, project_provider) if is_completed_snapshot else 0.0,
             "cost": {
                 "estimated_total_cny": est_total,
                 "spent_cny": spent_cny,
@@ -564,6 +605,12 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         }
     )
     return base
+
+
+def _recompose_cost(review: dict[str, Any] | None, provider: str) -> float:
+    """Making the final video again re-synthesises the narration and re-runs the critic."""
+    est = gen_cost.estimate_plan_cost((review or {}).get("enriched_clips") or [], provider)
+    return round(sum(c.tts for c in est.clips) + est.postprod, 2)
 
 
 async def _load_project_or_404(project_id: str) -> WebProject:
@@ -924,7 +971,9 @@ async def review_project_clip(
         clips = review.get("enriched_clips") or []
         clip = clips[current_index] if current_index < len(clips) else {}
         regen_cost = gen_cost.estimate_plan_cost([clip], review.get("video_provider")).total if clip else 0.0
-        await _reserve_or_402("clip_regen", project_id, regen_cost, title=proj.title or proj.theme)
+        await _reserve_or_402(
+            "clip_regen", project_id, round(regen_cost * body.candidates, 2), title=proj.title or proj.theme
+        )
 
     total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
     if body.action == "cancel":
@@ -935,8 +984,9 @@ async def review_project_clip(
         next_status = "generating"
 
     await update_project_fields(project_id, status=next_status, error="")
+    regen_text = f"@镜头{index + 1} {note}" + (f"（出 {body.candidates} 版）" if body.candidates > 1 else "")
     user_text = {
-        "regenerate": f"@镜头{index + 1} {note}",
+        "regenerate": regen_text,
         "continue": f"@镜头{index + 1} 用这版",
         "cancel": "取消后续生成",
     }[body.action]
@@ -955,6 +1005,7 @@ async def review_project_clip(
                     body.action,
                     note,
                     hints=body.hints,
+                    candidates=body.candidates if body.action == "regenerate" else 1,
                 )
             except Exception as exc:
                 log.error("[web_api] review_clip failed project=%s: %s", project_id, exc, exc_info=True)
@@ -1615,12 +1666,131 @@ async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> d
     return _asset_public(asset)
 
 
+class ReshootClipRequest(BaseModel):
+    # may be empty only with rechain (re-shoot from the previous clip's new last frame)
+    note: str = Field("", max_length=500)
+    rechain: bool = False
+    hints: list[str] = Field(default_factory=list)
+    candidates: int = Field(1, ge=1, le=4)
+
+
+def _run_in_background(
+    project_id: str, proj: WebProject, stage: str, restore_status: str, work: Callable[[], Awaitable[Any]]
+) -> Callable[[], Awaitable[None]]:
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+
+    async def _bg() -> None:
+        async with get_generation_queue().run(ticket):
+            try:
+                await work()
+                await update_project_fields(project_id, status=restore_status, error="")
+                await append_project_event(project_id, "status", {"status": restore_status})
+            except Exception as exc:
+                log.error("[web_api] %s failed project=%s: %s", stage, project_id, exc, exc_info=True)
+                # the shot that was being changed is untouched: go back to where the project was
+                await update_project_fields(project_id, status=restore_status, error=str(exc)[:500])
+                await append_project_event(
+                    project_id, "status", {"status": restore_status, "message": f"处理失败：{str(exc)[:200]}"}
+                )
+
+    return _bg
+
+
+@router.post(
+    "/projects/{project_id}/clips/{index}/reshoot",
+    status_code=202,
+    dependencies=[Depends(require_web_auth)],
+)
+async def reshoot_project_clip(
+    project_id: str, index: int, body: ReshootClipRequest, bg: BackgroundTasks
+) -> dict[str, Any]:
+    """Re-shoot a shot that was already locked, without going back in the review.
+
+    The locked take stays in use until another one is picked; after the final video,
+    picking another take marks the final video stale (see ``/recompose``).
+    """
+    proj = await _load_project_or_404(project_id)
+    _ensure_idle(project_id)
+    if proj.status not in ("reviewing", "completed"):
+        raise HTTPException(status_code=400, detail="只有审核中或已出成片的项目可以单独重拍镜头")
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = payload.get("pending_visual_clip_review") or payload.get("completed_review")
+    clips = (review or {}).get("enriched_clips") or []
+    if not 0 <= index < len(clips):
+        raise HTTPException(status_code=404, detail=f"没有第 {index + 1} 段")
+    clip = clips[index]
+    if clip.get("status") not in ("locked", "done") or (
+        payload.get("pending_visual_clip_review") and index >= int(review.get("current_index", 0))
+    ):
+        raise HTTPException(status_code=400, detail="只能重拍已经通过的镜头；正在审核的镜头请直接重新生成")
+    if not body.note.strip() and not body.rechain:
+        raise HTTPException(status_code=422, detail="重拍时请写清楚要怎么改")
+    if body.rechain and (index == 0 or clip.get("first_frame_source") != "chain"):
+        raise HTTPException(status_code=400, detail=f"第 {index + 1} 段不是接上一段结尾拍的")
+    unit = gen_cost.estimate_plan_cost([clip], (review or {}).get("video_provider")).total
+    await _reserve_or_402(
+        "clip_reshoot", project_id, round(unit * body.candidates, 2), title=proj.title or proj.theme
+    )
+    restore = proj.status
+    await update_project_fields(project_id, status="generating", error="")
+    what = body.note.strip() or "接上一段新的结尾画面"
+    text = (f"@镜头{index + 1} 按新结尾重拍" if body.rechain else f"@镜头{index + 1} 重拍：{what}") + (
+        f"（出 {body.candidates} 版）" if body.candidates > 1 else ""
+    )
+    await append_project_event(project_id, "user", {"text": text, "clip_index": index, "action": "reshoot"})
+    orch = _build_orchestrator(project_id)
+    bg.add_task(
+        _run_in_background(
+            project_id,
+            proj,
+            "reshoot",
+            restore,
+            lambda: orch.reshoot_clip(
+                proj.conversation_id,
+                index,
+                body.note,
+                hints=body.hints,
+                candidates=body.candidates,
+                rechain=body.rechain,
+            ),
+        )
+    )
+    return {"project_id": project_id, "index": index, "status": "generating"}
+
+
+@router.post(
+    "/projects/{project_id}/recompose",
+    status_code=202,
+    dependencies=[Depends(require_web_auth)],
+)
+async def recompose_project_final(project_id: str, bg: BackgroundTasks) -> dict[str, Any]:
+    """Make the final video again from every shot's current take (after shots were changed)."""
+    proj = await _load_project_or_404(project_id)
+    _ensure_idle(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = payload.get("completed_review")
+    if proj.status != "completed" or not review:
+        raise HTTPException(status_code=400, detail="还没有成片，不需要重新合成")
+    cost = _recompose_cost(review, _project_provider(proj, payload, review))
+    await _reserve_or_402("recompose", project_id, cost, title=proj.title or proj.theme)
+    await update_project_fields(project_id, status="postprod", error="")
+    await append_project_event(project_id, "user", {"text": "重新合成成片", "action": "recompose"})
+    orch = _build_orchestrator(project_id)
+    bg.add_task(
+        _run_in_background(
+            project_id, proj, "recompose", "completed", lambda: orch.recompose_final(proj.conversation_id)
+        )
+    )
+    return {"project_id": project_id, "status": "postprod"}
+
+
 @router.post(
     "/projects/{project_id}/clips/{index}/versions/{version}/select",
     dependencies=[Depends(require_web_auth)],
 )
 async def select_clip_version(project_id: str, index: int, version: int) -> dict[str, Any]:
-    """Round W2: switch the clip under review to an earlier take (free, no regeneration)."""
+    """Switch a clip to another of its takes (free). Also for locked clips and after the final
+    video — the final video is then marked stale until ``/recompose``."""
     proj = await _load_project_or_404(project_id)
     _ensure_idle(project_id)
     orch = _build_orchestrator(project_id)

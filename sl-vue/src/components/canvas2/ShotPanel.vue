@@ -1,0 +1,259 @@
+<script setup lang="ts">
+// 画布底部浮动面板：选中某个镜头的节点后，在这里改文案、按预设重拍、挑版本。
+// 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
+// 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
+import { computed, reactive, ref, watch } from "vue";
+import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
+import { formatClipStatus, shotNarrationLimit, type UpdateShotPayload } from "@/types/web";
+
+const props = defineProps<{
+  shot: StudioShot;
+  /** 选中的视频版本号（选中的是文案 / 首帧节点时为 null） */
+  versionN: number | null;
+  durations: number[];
+  charsPerSec: number;
+  submitting: boolean;
+  /** 下一镜是接这一镜尾帧拍的：换版本后衔接处可能会跳 */
+  nextChained?: boolean;
+  /** 已经出过成片：换版本后要重新合成才生效 */
+  finalMade?: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: "save", payload: UpdateShotPayload): void;
+  (e: "regenerate", note: string, candidates: number): void;
+  (e: "reshoot", note: string, candidates: number): void;
+  (e: "rechain", candidates: number): void;
+  (e: "continue"): void;
+  (e: "use-version", n: number): void;
+  (e: "compare"): void;
+  (e: "close"): void;
+}>();
+
+/** 一次出几版；每版都按单价计费 */
+const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
+
+const visualOf = (s: StudioShot): string => s.raw.kling_prompt || s.raw.image_prompt || s.scene;
+
+const draft = reactive({ narration: "", visual: "", duration: 5 });
+const note = ref("");
+const confirming = ref(false);
+const candidates = ref(1);
+
+watch(
+  () => [props.shot.index, props.shot.narration, visualOf(props.shot), props.shot.duration] as const,
+  () => {
+    draft.narration = props.shot.narration;
+    draft.visual = visualOf(props.shot);
+    draft.duration = props.shot.duration;
+  },
+  { immediate: true },
+);
+watch(
+  () => props.shot.index,
+  () => {
+    note.value = "";
+    confirming.value = false;
+    confirmingRechain.value = false;
+  },
+);
+
+const editable = computed(() => props.shot.raw.editable);
+const reviewing = computed(() => props.shot.isReviewing);
+const reshootable = computed(() => !reviewing.value && !!props.shot.raw.reshootable);
+const canShoot = computed(() => reviewing.value || reshootable.value);
+/** 在用的版本接的是上一镜旧版本的结尾，上一镜换过版本 */
+const chainStale = computed(() => canShoot.value && !!props.shot.raw.chain_stale);
+const confirmingRechain = ref(false);
+function rechain(): void {
+  if (!confirmingRechain.value) {
+    confirmingRechain.value = true;
+    return;
+  }
+  confirmingRechain.value = false;
+  emit("rechain", candidates.value);
+}
+const limit = computed(() => shotNarrationLimit(draft.duration, props.charsPerSec));
+const narrationLen = computed(() => draft.narration.replace(/\s+/g, "").length);
+const dirty = computed(
+  () => draft.narration !== props.shot.narration || draft.visual !== visualOf(props.shot) || draft.duration !== props.shot.duration,
+);
+const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
+const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
+const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
+const cost = computed(() => unitCost.value * candidates.value);
+
+function applyHint(h: string): void {
+  if (editable.value) {
+    draft.visual = draft.visual ? `${draft.visual}，${h}` : h;
+  } else {
+    note.value = note.value ? `${note.value}，${h}` : h;
+  }
+}
+
+function save(): void {
+  if (!dirty.value || narrationLen.value > limit.value) return;
+  emit("save", { narration: draft.narration, visual_prompt: draft.visual, duration_sec: draft.duration });
+}
+
+function regenerate(): void {
+  if (!note.value.trim()) return;
+  if (!confirming.value) {
+    confirming.value = true;
+    return;
+  }
+  confirming.value = false;
+  if (reviewing.value) emit("regenerate", note.value.trim(), candidates.value);
+  else emit("reshoot", note.value.trim(), candidates.value);
+  note.value = "";
+}
+</script>
+
+<template>
+  <div
+    class="w-[min(680px,calc(100vw-2rem))] rounded-2xl bg-white/95 backdrop-blur border border-black/10 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-3.5 space-y-2.5"
+    data-testid="cv-panel"
+    @keydown.stop
+  >
+    <div class="flex items-center gap-2 text-xs text-neutral-500">
+      <span class="text-sm font-semibold text-neutral-800">镜头 {{ shot.no }}</span>
+      <span>{{ formatClipStatus(shot.status) }}</span>
+      <span v-if="viewedVersion">· 查看 v{{ viewedVersion.n }}<template v-if="viewedVersion.n === shot.currentVersion">（当前）</template></span>
+      <button
+        v-if="shot.versions.length > 1"
+        type="button"
+        class="ml-auto px-3 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
+        data-testid="cv-compare-open"
+        @click="emit('compare')"
+      >
+        ▦ 并排对比 {{ shot.versions.length }} 版
+      </button>
+      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-black/5', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
+    </div>
+
+    <!-- 还没生成：直接改文案，不花钱 -->
+    <template v-if="editable">
+      <div class="grid grid-cols-2 gap-3">
+        <label class="block">
+          <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
+          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-narration" />
+        </label>
+        <label class="block">
+          <span class="text-[11px] text-neutral-500">画面描述</span>
+          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-visual" />
+        </label>
+      </div>
+    </template>
+
+    <!-- 审核中 / 已通过：说一句话重拍 -->
+    <template v-else-if="canShoot">
+      <textarea
+        v-model="note"
+        rows="2"
+        :placeholder="reviewing ? '想怎么改？例如：人物近一点，光线暖一点' : '这个镜头已通过。想怎么重拍？新版本出来后挑一个换上，原版本一直保留'"
+        class="w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]"
+        data-testid="cv-note"
+      />
+      <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
+        <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后会带你到下一镜，按新结尾重拍接上。</template>
+        <template v-if="finalMade">换版本后点顶部「重新合成成片」才会生效。</template>
+      </p>
+    </template>
+
+    <p v-else class="text-[13px] text-neutral-500 leading-5">
+      <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
+      <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
+    </p>
+
+    <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
+    <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
+      <span class="flex-1 leading-4">这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。</span>
+      <button
+        type="button"
+        :disabled="submitting"
+        :class="['shrink-0 px-3 py-1.5 rounded-full text-xs text-white disabled:opacity-40', confirmingRechain ? 'bg-orange-500' : 'bg-rose-600']"
+        data-testid="cv-rechain"
+        @click="rechain"
+      >
+        {{ confirmingRechain ? `确认${candidates > 1 ? `出 ${candidates} 版` : ""} · 约 ¥${cost.toFixed(2)}` : "按新结尾重拍" }}
+      </button>
+      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-500" @click="confirmingRechain = false">取消</button>
+    </div>
+
+    <div v-if="editable || canShoot" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
+      <button
+        v-for="h in QUICK_HINTS"
+        :key="h"
+        type="button"
+        class="shrink-0 px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-[12px] text-neutral-700"
+        @click="applyHint(h)"
+      >
+        {{ h }}
+      </button>
+    </div>
+
+    <div class="flex items-center gap-2 pt-1">
+      <template v-if="editable">
+        <select v-model.number="draft.duration" class="rounded-full border border-neutral-200 px-3 py-1.5 text-xs bg-white" data-testid="cv-duration">
+          <option v-for="d in durations" :key="d" :value="d">{{ d }} 秒</option>
+        </select>
+        <span class="text-[11px] text-neutral-400">改文案不花钱，生成时才用上</span>
+        <button
+          type="button"
+          :disabled="submitting || !dirty || narrationLen > limit"
+          class="ml-auto px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-40"
+          data-testid="cv-save"
+          @click="save"
+        >
+          保存镜头
+        </button>
+      </template>
+
+      <template v-else-if="canShoot">
+        <button
+          v-if="canUseVersion && viewedVersion"
+          type="button"
+          :disabled="submitting"
+          class="px-3 py-1.5 rounded-full border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
+          data-testid="cv-use-version"
+          @click="emit('use-version', viewedVersion.n)"
+        >
+          改用 v{{ viewedVersion.n }}
+        </button>
+        <div class="flex items-center rounded-full bg-neutral-100 p-0.5 text-xs" title="一次出几版，出完并排挑；每版单独计费" data-testid="cv-candidates">
+          <span class="pl-2 pr-1 text-neutral-500">出</span>
+          <button
+            v-for="c in CANDIDATE_CHOICES"
+            :key="c"
+            type="button"
+            :class="['w-6 h-6 rounded-full', candidates === c ? 'bg-white shadow text-neutral-900' : 'text-neutral-500']"
+            @click="candidates = c; confirming = false; confirmingRechain = false"
+          >
+            {{ c }}
+          </button>
+          <span class="pl-1 pr-2 text-neutral-500">版</span>
+        </div>
+        <button
+          type="button"
+          :disabled="submitting || !note.trim()"
+          :class="['px-4 py-1.5 rounded-full text-xs disabled:opacity-40', confirming ? 'bg-orange-500 text-white' : 'bg-neutral-900 text-white']"
+          data-testid="cv-regenerate"
+          @click="regenerate"
+        >
+          {{ confirming ? `确认${candidates > 1 ? `出 ${candidates} 版` : "重拍"} · 约 ¥${cost.toFixed(2)}` : candidates > 1 ? `重拍 ${candidates} 版` : "重拍一版" }}
+        </button>
+        <button v-if="confirming" type="button" class="px-2 py-1.5 text-xs text-neutral-500" @click="confirming = false">取消</button>
+        <button
+          v-if="reviewing"
+          type="button"
+          :disabled="submitting"
+          class="ml-auto px-4 py-1.5 rounded-full bg-emerald-600 text-white text-xs disabled:opacity-40"
+          data-testid="cv-continue"
+          @click="emit('continue')"
+        >
+          用当前版，继续 →
+        </button>
+      </template>
+    </div>
+  </div>
+</template>

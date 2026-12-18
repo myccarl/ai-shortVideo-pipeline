@@ -15,6 +15,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from layers.L5_postprod.encoding import INTERMEDIATE_VIDEO_ARGS
 from layers.L5_postprod.text_normalizer import to_simplified_zh
 from functools import lru_cache
 from typing import Literal
@@ -177,7 +178,7 @@ async def _burn_captions_with_pillow_overlay(
             "-filter_complex", ";".join(filter_parts),
             "-map", cur_label,
             "-map", "0:a?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            *INTERMEDIATE_VIDEO_ARGS,
             "-c:a", "copy",
             str(output_path),
         ]
@@ -429,6 +430,7 @@ async def burn_captions(
         "ffmpeg", "-y",
         "-i", str(video_path),
         "-vf", vf,
+        *INTERMEDIATE_VIDEO_ARGS,
         "-c:a", "copy",
         str(output_path),
     ]
@@ -887,6 +889,7 @@ async def burn_captions_from_word_timestamps(
             "ffmpeg", "-y",
             "-i", str(video_path),
             "-vf", f"ass={ass_path_ffmpeg}",
+            *INTERMEDIATE_VIDEO_ARGS,
             "-c:a", "copy",
             str(output_path),
         ]

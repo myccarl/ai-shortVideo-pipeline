@@ -29,6 +29,7 @@ const emit = defineEmits<{
   (e: "pick-version", index: number, n: number): void;
   (e: "resume"): void;
   (e: "open", name: "canvas" | "grid"): void;
+  (e: "open-canvas"): void;
 }>();
 
 const status = computed(() => props.project.status);
@@ -99,6 +100,7 @@ function stepSelect(delta: number): void {
           <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ connectionLabel }}
         </span>
         <button v-if="project.status === 'interrupted'" type="button" :disabled="submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="emit('resume')">从中断处续跑</button>
+        <button type="button" class="px-3 py-1.5 rounded-full bg-neutral-900 text-white" data-testid="open-project-canvas" @click="emit('open-canvas')">画布</button>
         <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="emit('open', 'grid')">分镜网格</button>
         <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="emit('open', 'canvas')">审核画布</button>
       </div>

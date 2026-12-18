@@ -387,6 +387,12 @@ async def test_web_full_e2e_flow(web_env):
     assert detail["shots"][0]["status"] == "waiting_review"
     assert detail["shots"][1]["status"] == "pending"
     assert detail["shots"][0]["preview_asset_id"]
+    # canvas image node: the generated first frame is exposed as an opaque asset URL
+    assert detail["shots"][0]["first_frame_url"].startswith("/api/v1/web/assets/")
+    assert detail["shots"][0]["first_frame_source"] == "fresh"
+    assert detail["shots"][1]["first_frame_url"] == ""
+    frame_resp = await client.get(detail["shots"][0]["first_frame_url"])
+    assert frame_resp.status_code == 200
 
     # 6. Regenerate clip 0 with hint
     regen_resp = await client.post(
@@ -777,3 +783,217 @@ async def test_interrupted_recovery_and_resume(web_env):
     assert final_detail["status"] == "completed"
     assert final_detail["final_video"] is not None
     assert final_detail["final_video"]["asset_id"]
+
+
+@pytest.mark.asyncio
+async def test_regenerate_with_several_candidates_keeps_every_take(web_env):
+    """Canvas side-by-side pick: one regenerate request shoots N takes, all kept as one batch."""
+    client: httpx.AsyncClient = web_env["client"]
+    proj_id = (
+        await client.post("/api/v1/web/projects", json={"theme": "多候选并排挑", "mode": "vertical"})
+    ).json()["id"]
+    await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    shot = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["shots"][0]
+    assert len(shot["versions"]) == 1
+    assert shot["versions"][0]["batch"] == ""
+
+    too_many = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "regenerate", "note": "光线暖一点", "candidates": 5},
+    )
+    assert too_many.status_code == 422
+
+    resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/review",
+        json={"action": "regenerate", "note": "光线暖一点", "candidates": 3},
+    )
+    assert resp.status_code == 202
+
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 0
+    shot = detail["shots"][0]
+    assert [v["n"] for v in shot["versions"]] == [1, 2, 3, 4]
+    batches = {v["batch"] for v in shot["versions"][1:]}
+    assert len(batches) == 1 and "" not in batches
+    assert shot["current_version"] == 4
+    assert shot["regen_count"] >= 3
+
+    # picking an earlier take of the batch is free and sticks
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/2/select")
+    assert pick.status_code == 200
+    assert (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["shots"][0]["current_version"] == 2
+
+
+async def _project_reviewing_second_shot(client: httpx.AsyncClient, theme: str) -> str:
+    proj_id = (await client.post("/api/v1/web/projects", json={"theme": theme, "mode": "vertical"})).json()["id"]
+    await client.post(f"/api/v1/web/projects/{proj_id}/plans/1/select")
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    resp = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/review", json={"action": "continue"})
+    assert resp.status_code == 202
+    return proj_id
+
+
+@pytest.mark.asyncio
+async def test_reshoot_locked_shot_during_review_keeps_review_position(web_env):
+    client: httpx.AsyncClient = web_env["client"]
+    output_dir: Path = web_env["output_dir"]
+    proj_id = await _project_reviewing_second_shot(client, "锁定镜头单独重拍")
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["current_review_index"] == 1
+    assert [s["reshootable"] for s in detail["shots"]] == [True, False]
+    locked_v = detail["shots"][0]["current_version"]
+
+    # the shot under review is regenerated the normal way, not re-shot
+    bad = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/reshoot", json={"note": "近一点"})
+    assert bad.status_code == 400
+
+    resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"note": "光线暖一点", "candidates": 2}
+    )
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "reviewing"
+    assert detail["current_review_index"] == 1
+    shot0, shot1 = detail["shots"]
+    assert shot0["status"] == "locked"
+    assert len(shot0["versions"]) == locked_v + 2
+    assert shot0["current_version"] == locked_v  # the locked take stays until one is picked
+    assert len({v["batch"] for v in shot0["versions"][-2:]}) == 1
+    assert shot1["status"] == "waiting_review"
+
+    # picking a new take of the locked shot puts that file in place, free of charge
+    new_v = shot0["versions"][-1]["n"]
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/{new_v}/select")
+    assert pick.status_code == 200
+    assert pick.json()["shots"][0]["current_version"] == new_v
+    clip_files = sorted(output_dir.rglob("clip_01.mp4"))
+    version_files = sorted(output_dir.rglob(f"clip_01_v{new_v}.mp4"))
+    assert clip_files and version_files
+    assert clip_files[0].read_bytes() == version_files[0].read_bytes()
+
+    # review carries on where it was
+    cont = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "continue"})
+    assert cont.status_code == 202
+    assert (await client.get(f"/api/v1/web/projects/{proj_id}")).json()["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_reshoot_after_final_video_then_recompose(web_env):
+    client: httpx.AsyncClient = web_env["client"]
+    proj_id = await _project_reviewing_second_shot(client, "成片后改镜头")
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "continue"})
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    # the shots and their takes survive the final video
+    assert all(s["versions"] for s in detail["shots"])
+    assert [s["reshootable"] for s in detail["shots"]] == [True, True]
+    assert detail["final_stale"] is False
+    assert detail["recompose_cost_cny"] >= 0
+    first_video = detail["final_video"]["video_id"]
+
+    # nothing changed yet: recompose is allowed but switching to the same take keeps it fresh
+    resp = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/reshoot", json={"note": "镜头远一点"})
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    shot1 = detail["shots"][1]
+    assert len(shot1["versions"]) == 2
+    assert shot1["current_version"] == 1
+    assert detail["final_stale"] is False
+
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/versions/2/select")
+    assert pick.status_code == 200
+    assert pick.json()["final_stale"] is True
+
+    rec = await client.post(f"/api/v1/web/projects/{proj_id}/recompose")
+    assert rec.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    assert detail["final_stale"] is False
+    assert detail["shots"][1]["current_version"] == 2
+    assert detail["final_video"]["video_id"] and detail["final_video"]["video_id"] != first_video
+
+
+@pytest.mark.asyncio
+async def test_switching_a_take_flags_the_chained_next_shot_and_rechain_fixes_it(web_env, monkeypatch):
+    client: httpx.AsyncClient = web_env["client"]
+    monkeypatch.setattr(get_settings(), "first_frame_strategy", "chain")
+    proj_id = await _project_reviewing_second_shot(client, "下一镜接新尾帧")
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot0, shot1 = detail["shots"]
+    assert shot1["first_frame_source"] == "chain"
+    assert shot1["versions"][0]["chained_from"] == 1
+    assert shot1["chain_stale"] is False
+
+    # rechain is only for a shot that continues the previous one, and never for shot 1
+    bad = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"rechain": True})
+    assert bad.status_code == 400
+    # a plain re-shoot still needs a note
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={})).status_code == 422
+
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"note": "暖一点"})
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/2/select")
+    assert pick.status_code == 200
+    detail = pick.json()
+    # shot 2 is under review and still starts from v1's last frame
+    assert detail["shots"][1]["chain_stale"] is True
+
+    # regenerating the shot under review chains from the new last frame
+    resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "regenerate", "note": "接上一段新的结尾画面"}
+    )
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot1 = detail["shots"][1]
+    assert shot1["current_version"] == 2
+    assert shot1["versions"][-1]["chained_from"] == 2
+    assert shot1["chain_stale"] is False
+
+    # after the final video: switch shot 1 back, shot 2 no longer lines up; rechain shoots a new take
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "continue"})
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/1/select")
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    assert detail["shots"][1]["chain_stale"] is True
+    prompt_before = detail["shots"][1]["kling_prompt"]
+
+    resp = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/reshoot", json={"rechain": True})
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot1 = detail["shots"][1]
+    new_take = shot1["versions"][-1]
+    assert new_take["chained_from"] == 1 and new_take["note"] == "接上一段新的结尾画面"
+    assert shot1["kling_prompt"] == prompt_before  # prompts are left alone
+    assert shot1["chain_stale"] is True  # still on the old take until it is picked
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/versions/{new_take['n']}/select")
+    assert pick.json()["shots"][1]["chain_stale"] is False
+    assert pick.json()["final_stale"] is True
+
+
+def test_chained_shots_get_hard_cuts_and_scene_changes_keep_the_style_transition():
+    from services.generation.orchestrator import GenerationOrchestrator as GO
+
+    def clip(no: int, src: str, chained_from=None, current=1) -> dict:
+        return {
+            "clip_no": no,
+            "first_frame_source": src,
+            "current_version": current,
+            "versions": [{"n": 1, "first_frame_source": src, "chained_from": chained_from}]
+            + ([{"n": 2, "first_frame_source": "fresh"}] if current == 2 else []),
+        }
+
+    clips = [clip(1, "fresh"), clip(2, "chain", 1), clip(3, "fresh"), clip(4, "chain", 1)]
+    paths = [f"/o/clip_{i:02d}.mp4" for i in (1, 2, 3, 4)]
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, paths, "fade", 0.3)]
+    assert kinds == ["cut", "fade", "cut"]
+
+    # shot 2 failed and is missing: shot 3 is not glued to shot 1 by a cut
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, [paths[0], paths[2], paths[3]], "fade", 0.3)]
+    assert kinds == ["fade", "cut"]
+
+    # shot 1 switched to v2 after shot 2 chained from v1: frames differ, keep the fade
+    clips[0] = clip(1, "fresh", current=2)
+    kinds = [t["type"] for t in GO._boundary_transitions(clips, paths, "fade", 0.3)]
+    assert kinds == ["fade", "fade", "cut"]
