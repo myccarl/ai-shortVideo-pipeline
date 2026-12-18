@@ -140,6 +140,10 @@ export interface WebShotVersion {
   created_at: string;
   /** takes shot together by one multi-candidate regenerate share a batch id ("" = single take) */
   batch?: string;
+  /** "chain" = 这一版从上一镜某个版本的结尾画面接着拍 */
+  first_frame_source?: string;
+  /** 接的是上一镜的第几版 */
+  chained_from?: number | null;
   url: string;
 }
 
@@ -162,6 +166,8 @@ export interface WebShot {
   editable: boolean;
   /** 已通过的镜头可单独重拍 / 换版本（审核中排在前面的镜头，或成片之后任意镜头） */
   reshootable?: boolean;
+  /** 在用的这一版接的是上一镜旧版本的结尾画面（上一镜换过版本），衔接处会跳 */
+  chain_stale?: boolean;
   preview_asset_id: string;
   preview_url: string;
   /** first frame image the clip was generated from ("" when not generated yet or chained) */
@@ -346,7 +352,10 @@ export interface UpdateShotPayload {
 }
 
 export interface ReshootClipPayload {
-  note: string;
+  /** rechain 时可以不填 */
+  note?: string;
+  /** 只按上一镜新的结尾画面重拍，不改画面描述 */
+  rechain?: boolean;
   hints?: string[];
   /** 1–4 takes, each one costs */
   candidates?: number;

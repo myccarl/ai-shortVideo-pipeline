@@ -223,7 +223,7 @@ describe("re-shooting a shot that was already locked", () => {
 
   it("switches a locked shot to another take and warns about the chained next shot", async () => {
     const w = mount(ShotPanel, { props: { ...base, shot: locked, versionN: 2, nextChained: true, finalMade: true } });
-    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("衔接处可能会跳");
+    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("按新结尾重拍");
     expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("重新合成成片");
     await w.get("[data-testid=cv-use-version]").trigger("click");
     expect(w.emitted("use-version")![0]).toEqual([2]);
@@ -237,5 +237,40 @@ describe("re-shooting a shot that was already locked", () => {
     expect(w.find("[data-testid=cv-regenerate]").exists()).toBe(false);
     expect(w.find("[data-testid=cv-use-version]").exists()).toBe(false);
     expect(w.text()).toContain("已通过");
+  });
+});
+
+describe("next shot no longer lines up after the previous one changed take", () => {
+  const p = project(
+    [
+      shot(0, { status: "locked", editable: false, reshootable: true, versions: [v(1), v(2)], current_version: 2 }),
+      shot(1, { status: "locked", editable: false, reshootable: true, versions: [v(1)], current_version: 1, first_frame_source: "chain", chain_stale: true }),
+    ],
+    { status: "completed", current_review_index: null },
+  );
+  const shots = toStudioShots(p);
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("draws the chain edge as broken", () => {
+    const { edges } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16", positions: {} });
+    const chain = edges.find((e) => e.id.startsWith("chain-"))!;
+    expect(String(chain.class)).toContain("edge-chain-stale");
+    expect(chain.label).toContain("接不上");
+  });
+
+  it("re-shoots from the new last frame after a price check, without a note", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: shots[1], versionN: 1 } });
+    expect(w.find("[data-testid=cv-note]").exists()).toBe(true); // a normal re-shoot stays possible
+    const btn = w.get("[data-testid=cv-rechain]");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("¥1.50");
+    expect(w.emitted("rechain")).toBeUndefined();
+    await btn.trigger("click");
+    expect(w.emitted("rechain")![0]).toEqual([1]);
+  });
+
+  it("says nothing when the shot still lines up", () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: shots[0], versionN: 2 } });
+    expect(w.find("[data-testid=cv-chain-stale]").exists()).toBe(false);
   });
 });

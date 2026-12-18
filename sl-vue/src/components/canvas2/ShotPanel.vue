@@ -23,6 +23,7 @@ const emit = defineEmits<{
   (e: "save", payload: UpdateShotPayload): void;
   (e: "regenerate", note: string, candidates: number): void;
   (e: "reshoot", note: string, candidates: number): void;
+  (e: "rechain", candidates: number): void;
   (e: "continue"): void;
   (e: "use-version", n: number): void;
   (e: "compare"): void;
@@ -53,6 +54,7 @@ watch(
   () => {
     note.value = "";
     confirming.value = false;
+    confirmingRechain.value = false;
   },
 );
 
@@ -60,6 +62,17 @@ const editable = computed(() => props.shot.raw.editable);
 const reviewing = computed(() => props.shot.isReviewing);
 const reshootable = computed(() => !reviewing.value && !!props.shot.raw.reshootable);
 const canShoot = computed(() => reviewing.value || reshootable.value);
+/** 在用的版本接的是上一镜旧版本的结尾，上一镜换过版本 */
+const chainStale = computed(() => canShoot.value && !!props.shot.raw.chain_stale);
+const confirmingRechain = ref(false);
+function rechain(): void {
+  if (!confirmingRechain.value) {
+    confirmingRechain.value = true;
+    return;
+  }
+  confirmingRechain.value = false;
+  emit("rechain", candidates.value);
+}
 const limit = computed(() => shotNarrationLimit(draft.duration, props.charsPerSec));
 const narrationLen = computed(() => draft.narration.replace(/\s+/g, "").length);
 const dirty = computed(
@@ -142,7 +155,7 @@ function regenerate(): void {
         data-testid="cv-note"
       />
       <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
-        <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后衔接处可能会跳。</template>
+        <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后会带你到下一镜，按新结尾重拍接上。</template>
         <template v-if="finalMade">换版本后点顶部「重新合成成片」才会生效。</template>
       </p>
     </template>
@@ -151,6 +164,21 @@ function regenerate(): void {
       <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
+
+    <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
+    <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
+      <span class="flex-1 leading-4">这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。</span>
+      <button
+        type="button"
+        :disabled="submitting"
+        :class="['shrink-0 px-3 py-1.5 rounded-full text-xs text-white disabled:opacity-40', confirmingRechain ? 'bg-orange-500' : 'bg-rose-600']"
+        data-testid="cv-rechain"
+        @click="rechain"
+      >
+        {{ confirmingRechain ? `确认${candidates > 1 ? `出 ${candidates} 版` : ""} · 约 ¥${cost.toFixed(2)}` : "按新结尾重拍" }}
+      </button>
+      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-500" @click="confirmingRechain = false">取消</button>
+    </div>
 
     <div v-if="editable || canShoot" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
       <button
@@ -199,7 +227,7 @@ function regenerate(): void {
             :key="c"
             type="button"
             :class="['w-6 h-6 rounded-full', candidates === c ? 'bg-white shadow text-neutral-900' : 'text-neutral-500']"
-            @click="candidates = c; confirming = false"
+            @click="candidates = c; confirming = false; confirmingRechain = false"
           >
             {{ c }}
           </button>

@@ -914,3 +914,59 @@ async def test_reshoot_after_final_video_then_recompose(web_env):
     assert detail["final_stale"] is False
     assert detail["shots"][1]["current_version"] == 2
     assert detail["final_video"]["video_id"] and detail["final_video"]["video_id"] != first_video
+
+
+@pytest.mark.asyncio
+async def test_switching_a_take_flags_the_chained_next_shot_and_rechain_fixes_it(web_env, monkeypatch):
+    client: httpx.AsyncClient = web_env["client"]
+    monkeypatch.setattr(get_settings(), "first_frame_strategy", "chain")
+    proj_id = await _project_reviewing_second_shot(client, "下一镜接新尾帧")
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot0, shot1 = detail["shots"]
+    assert shot1["first_frame_source"] == "chain"
+    assert shot1["versions"][0]["chained_from"] == 1
+    assert shot1["chain_stale"] is False
+
+    # rechain is only for a shot that continues the previous one, and never for shot 1
+    bad = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"rechain": True})
+    assert bad.status_code == 400
+    # a plain re-shoot still needs a note
+    assert (await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={})).status_code == 422
+
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"note": "暖一点"})
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/2/select")
+    assert pick.status_code == 200
+    detail = pick.json()
+    # shot 2 is under review and still starts from v1's last frame
+    assert detail["shots"][1]["chain_stale"] is True
+
+    # regenerating the shot under review chains from the new last frame
+    resp = await client.post(
+        f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "regenerate", "note": "接上一段新的结尾画面"}
+    )
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot1 = detail["shots"][1]
+    assert shot1["current_version"] == 2
+    assert shot1["versions"][-1]["chained_from"] == 2
+    assert shot1["chain_stale"] is False
+
+    # after the final video: switch shot 1 back, shot 2 no longer lines up; rechain shoots a new take
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/review", json={"action": "continue"})
+    await client.post(f"/api/v1/web/projects/{proj_id}/clips/0/versions/1/select")
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    assert detail["status"] == "completed"
+    assert detail["shots"][1]["chain_stale"] is True
+    prompt_before = detail["shots"][1]["kling_prompt"]
+
+    resp = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/reshoot", json={"rechain": True})
+    assert resp.status_code == 202
+    detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
+    shot1 = detail["shots"][1]
+    new_take = shot1["versions"][-1]
+    assert new_take["chained_from"] == 1 and new_take["note"] == "接上一段新的结尾画面"
+    assert shot1["kling_prompt"] == prompt_before  # prompts are left alone
+    assert shot1["chain_stale"] is True  # still on the old take until it is picked
+    pick = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/versions/{new_take['n']}/select")
+    assert pick.json()["shots"][1]["chain_stale"] is False
+    assert pick.json()["final_stale"] is True

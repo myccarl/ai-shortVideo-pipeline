@@ -460,6 +460,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "cost_cny": float(v.get("cost_cny") or 0),
                         "created_at": str(v.get("created_at") or ""),
                         "batch": str(v.get("batch") or ""),
+                        "first_frame_source": str(v.get("first_frame_source") or ""),
+                        "chained_from": v.get("chained_from"),
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
                 )
@@ -491,6 +493,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
                     "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
                     "first_frame_source": first_frame_source,
+                    # the take in use started from a previous-clip take that is no longer in use
+                    "chain_stale": status in ("locked", "done", "waiting_review")
+                    and GenerationOrchestrator.chain_stale(review["enriched_clips"], idx),
                     "estimated_cost_cny": clip_cost,
                 }
             )
@@ -1662,7 +1667,9 @@ async def adopt_turnaround_candidate(key: str, body: AdoptCandidateRequest) -> d
 
 
 class ReshootClipRequest(BaseModel):
-    note: str = Field(..., min_length=1, max_length=500)
+    # may be empty only with rechain (re-shoot from the previous clip's new last frame)
+    note: str = Field("", max_length=500)
+    rechain: bool = False
     hints: list[str] = Field(default_factory=list)
     candidates: int = Field(1, ge=1, le=4)
 
@@ -1716,13 +1723,20 @@ async def reshoot_project_clip(
         payload.get("pending_visual_clip_review") and index >= int(review.get("current_index", 0))
     ):
         raise HTTPException(status_code=400, detail="只能重拍已经通过的镜头；正在审核的镜头请直接重新生成")
+    if not body.note.strip() and not body.rechain:
+        raise HTTPException(status_code=422, detail="重拍时请写清楚要怎么改")
+    if body.rechain and (index == 0 or clip.get("first_frame_source") != "chain"):
+        raise HTTPException(status_code=400, detail=f"第 {index + 1} 段不是接上一段结尾拍的")
     unit = gen_cost.estimate_plan_cost([clip], (review or {}).get("video_provider")).total
     await _reserve_or_402(
         "clip_reshoot", project_id, round(unit * body.candidates, 2), title=proj.title or proj.theme
     )
     restore = proj.status
     await update_project_fields(project_id, status="generating", error="")
-    text = f"@镜头{index + 1} 重拍：{body.note.strip()}" + (f"（出 {body.candidates} 版）" if body.candidates > 1 else "")
+    what = body.note.strip() or "接上一段新的结尾画面"
+    text = (f"@镜头{index + 1} 按新结尾重拍" if body.rechain else f"@镜头{index + 1} 重拍：{what}") + (
+        f"（出 {body.candidates} 版）" if body.candidates > 1 else ""
+    )
     await append_project_event(project_id, "user", {"text": text, "clip_index": index, "action": "reshoot"})
     orch = _build_orchestrator(project_id)
     bg.add_task(
@@ -1732,7 +1746,12 @@ async def reshoot_project_clip(
             "reshoot",
             restore,
             lambda: orch.reshoot_clip(
-                proj.conversation_id, index, body.note, hints=body.hints, candidates=body.candidates
+                proj.conversation_id,
+                index,
+                body.note,
+                hints=body.hints,
+                candidates=body.candidates,
+                rechain=body.rechain,
             ),
         )
     )

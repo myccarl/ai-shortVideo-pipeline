@@ -225,8 +225,23 @@ async function continueShot(): Promise<void> {
 }
 async function useVersion(n: number, shotIndex = selectedShot.value?.index): Promise<void> {
   if (shotIndex == null) return;
-  if (await store.selectVersion(shotIndex, n)) selectedNodeId.value = videoId(shotIndex, n);
+  if (!(await store.selectVersion(shotIndex, n))) return;
+  selectedNodeId.value = videoId(shotIndex, n);
+  // 下一镜是接这一镜结尾拍的、现在接不上了：直接跳过去，面板里一键按新结尾重拍
+  const pos = shots.value.findIndex((s) => s.index === shotIndex);
+  const next = shots.value[pos + 1];
+  if (next?.raw.chain_stale) {
+    compareIndex.value = null;
+    focusShot(next.index);
+  }
 }
+async function rechain(candidates: number): Promise<void> {
+  const shot = selectedShot.value;
+  if (!shot) return;
+  if (shot.isReviewing) await store.reviewClip(shot.index, { action: "regenerate", note: RECHAIN_NOTE, candidates });
+  else await store.reshootClip(shot.index, { rechain: true, candidates });
+}
+const RECHAIN_NOTE = "接上一段新的结尾画面";
 async function startGeneration(): Promise<void> {
   confirmStart.value = false;
   await store.startGenerate();
@@ -307,6 +322,7 @@ async function startGeneration(): Promise<void> {
               <div class="flex items-center gap-1 text-[12px] text-neutral-800">
                 <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />镜头 {{ s.no }}
                 <span class="text-neutral-400">· {{ s.versions.length }} 版</span>
+                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-50 text-rose-600 text-[10px]" title="上一镜换了版本，这一镜接的还是旧结尾">接不上</span>
               </div>
               <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
             </div>
@@ -361,6 +377,7 @@ async function startGeneration(): Promise<void> {
           @save="saveShot"
           @regenerate="regenerate"
           @reshoot="reshoot"
+          @rechain="rechain"
           @continue="continueShot"
           @use-version="useVersion"
           @compare="compareIndex = selectedShot.index"
@@ -417,5 +434,12 @@ async function startGeneration(): Promise<void> {
 .cv-flow .edge-chain .vue-flow__edge-path {
   stroke: #f59e0b;
   stroke-dasharray: 6 4;
+}
+.cv-flow .edge-chain-stale .vue-flow__edge-path {
+  stroke: #e11d48;
+  stroke-width: 2;
+}
+.cv-flow .edge-chain-stale .vue-flow__edge-text {
+  fill: #e11d48;
 }
 </style>

@@ -1553,6 +1553,13 @@ class GenerationOrchestrator:
                 prev_tail_frame=prev_tail_frame,
             )
             clip["first_frame_source"] = ff_source
+            # which take of the previous clip this one continues from: when that clip is later
+            # switched to another take, this clip no longer lines up (see chain_stale)
+            clip["chained_from"] = (
+                int(prev_clip.get("current_version") or len(prev_clip.get("versions") or []) or 0)
+                if (ff_source == "chain" and prev_clip is not None)
+                else None
+            )
             clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
             # Round 2：项目选了非默认模型 / 有多参考图时才传新参数（默认路径的调用参数保持不变）
@@ -1784,10 +1791,47 @@ class GenerationOrchestrator:
                 "created_at": datetime.now().isoformat(timespec="seconds"),
                 # takes shot together by one multi-candidate regenerate share a batch id
                 "batch": str(clip.get("version_batch") or ""),
+                "first_frame_source": str(clip.get("first_frame_source") or ""),
+                "chained_from": clip.get("chained_from"),
             }
         )
         clip["versions"] = versions
         clip["current_version"] = n
+
+    @staticmethod
+    def chain_stale(clips: list[dict[str, Any]], index: int) -> bool:
+        """True when clip ``index``'s take in use started from the last frame of a take of the
+        previous clip that is no longer the one in use — the cut between them may jump."""
+        if index <= 0 or index >= len(clips):
+            return False
+        clip = clips[index]
+        cur = int(clip.get("current_version") or 0)
+        take = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == cur), None)
+        if not take or take.get("first_frame_source") != "chain" or not take.get("chained_from"):
+            return False  # takes from before this was recorded count as fine
+        prev = clips[index - 1]
+        prev_cur = int(prev.get("current_version") or len(prev.get("versions") or []) or 0)
+        return int(take["chained_from"]) != prev_cur
+
+    @staticmethod
+    def _sync_take_fields(clip: dict[str, Any], take: dict[str, Any] | None) -> None:
+        """Clip-level first-frame fields follow the take in use (older takes may not have them)."""
+        if take and take.get("first_frame_source"):
+            clip["first_frame_source"] = take["first_frame_source"]
+            clip["chained_from"] = take.get("chained_from")
+
+    def _refresh_tail(self, review: dict[str, Any], index: int) -> str | None:
+        """Extract clip ``index``'s current last frame (the start of a chained next clip)."""
+        clip = review["enriched_clips"][index]
+        src = self._clip_file(review, clip)
+        out = os.path.join(review["output_dir"], f"tail_{int(clip['clip_no']):02d}.png")
+        try:
+            if os.path.isfile(src):
+                i2v_mod.extract_last_frame(src, out)
+                return out
+        except Exception as exc:
+            log.warning("[tail] 抽第 %s 段尾帧失败：%s", clip.get("clip_no"), exc)
+        return None
 
     async def _editable_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
         """The review state whose clips can still be changed: the one under review, or the
@@ -1834,10 +1878,16 @@ class GenerationOrchestrator:
             shutil.copy2(target["path"], dest)
         changed = int(clip.get("current_version") or 0) != int(version)
         clip["current_version"] = int(version)
+        self._sync_take_fields(clip, target)
         if key == "completed_review" and changed:
             review["final_stale"] = True
+        # the clip right before the one under review: its regenerations chain from this take now
+        if key == "pending_visual_clip_review" and changed and index == int(review.get("current_index", 0)) - 1:
+            review["prev_tail_frame"] = self._refresh_tail(review, index)
         await self.state_store.save(conversation_id, **{key: review})
         msg = f"第 {clip['clip_no']} 段已切换到 v{version}（{target['note']}）。"
+        if changed and self.chain_stale(review["enriched_clips"], index + 1):
+            msg += f"第 {clip['clip_no'] + 1} 段是接它的结尾画面拍的，可以按新结尾重拍一版接上。"
         if key == "completed_review" and changed:
             msg += "成片还是旧的，点「重新合成成片」后生效。"
         await self.notifier.send_text(conversation_id, msg)
@@ -1851,8 +1901,12 @@ class GenerationOrchestrator:
         *,
         hints: list[str] | None = None,
         candidates: int = 1,
+        rechain: bool = False,
     ) -> bool:
         """Re-shoot a clip that was already locked (during review or after the final video).
+
+        ``rechain``: only re-shoot it from the previous clip's new last frame, prompts unchanged
+        (after the previous clip was switched to another take).
 
         Shoots 1–4 new takes kept as versions; the locked take stays in use until the user
         picks another one, and the review position does not move. The clip starts from the
@@ -1863,33 +1917,26 @@ class GenerationOrchestrator:
         if key == "pending_visual_clip_review" and index == int(review.get("current_index", 0)):
             raise ValueError("正在审核的镜头请直接重新生成")
         note = (note or "").strip()
+        if rechain:
+            if index == 0 or clip.get("first_frame_source") != "chain":
+                raise ValueError(f"第 {clip['clip_no']} 段不是接上一段结尾拍的")
+            note = note or "接上一段新的结尾画面"
         if not note:
             raise ValueError("重拍时请写清楚要怎么改")
         enriched = review["enriched_clips"]
-        output_dir = review["output_dir"]
         kept = {k: review.get(k) for k in ("current_index", "current_clip", "current_clip_path", "clip_paths", "prev_tail_frame")}
         kept_status = [c.get("status") for c in enriched]
         locked_version = int(clip.get("current_version") or len(clip.get("versions") or []) or 0)
 
         # chain from the previous clip as it is now (its version may have changed since)
-        prev_tail = None
-        if index > 0:
-            prev = enriched[index - 1]
-            prev_file = self._clip_file(review, prev)
-            tail_out = os.path.join(output_dir, f"tail_{int(prev['clip_no']):02d}.png")
-            try:
-                if os.path.isfile(prev_file):
-                    i2v_mod.extract_last_frame(prev_file, tail_out)
-                    prev_tail = tail_out
-            except Exception as exc:
-                log.warning("[reshoot] 抽第 %s 段尾帧失败，改为重新出首帧：%s", prev.get("clip_no"), exc)
-        review["prev_tail_frame"] = prev_tail
+        review["prev_tail_frame"] = self._refresh_tail(review, index - 1) if index > 0 else None
 
         clip["regen_count"] = int(clip.get("regen_count", 0)) + 1
         clip["dirty_reason"] = note
         clip["last_hints"] = list(hints or [])
-        clip["image_prompt"] = f"{clip.get('image_prompt', '')}, user revision: {note}"
-        clip["kling_prompt"] = f"{clip.get('kling_prompt', '')}, user revision: {note}"
+        if not rechain:
+            clip["image_prompt"] = f"{clip.get('image_prompt', '')}, user revision: {note}"
+            clip["kling_prompt"] = f"{clip.get('kling_prompt', '')}, user revision: {note}"
         takes = max(1, min(4, int(candidates or 1)))
         clip["version_batch"] = f"r{clip['regen_count']}-{datetime.now().strftime('%H%M%S')}"
         made = 0
@@ -1915,6 +1962,7 @@ class GenerationOrchestrator:
             if locked and os.path.isfile(locked["path"]):
                 shutil.copy2(locked["path"], self._clip_file(review, clip))
             clip["current_version"] = locked_version
+            self._sync_take_fields(clip, locked)
             if key == "completed_review":
                 await self.state_store.pop_keys(conversation_id, "pending_visual_clip_review")
             await self.state_store.save(conversation_id, **{key: review})

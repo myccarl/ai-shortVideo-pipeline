@@ -131,8 +131,8 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
           source: prev,
           target: cur,
           type: "default",
-          class: "edge-chain",
-          label: "尾帧接续",
+          class: shot.raw.chain_stale ? "edge-chain edge-chain-stale" : "edge-chain",
+          label: shot.raw.chain_stale ? "接不上 · 上一镜换了版本" : "尾帧接续",
         });
       }
     }
