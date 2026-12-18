@@ -1367,6 +1367,7 @@ class GenerationOrchestrator:
             "prev_tail_frame": None,
             "quality_report": prepare_qr.to_dict(),
         }
+        await self.state_store.pop_keys(conversation_id, "completed_review")
         await self.state_store.save(conversation_id, prepared_storyboard=review_state)
         await self.notifier.emit_progress(
             conversation_id,
@@ -1788,26 +1789,156 @@ class GenerationOrchestrator:
         clip["versions"] = versions
         clip["current_version"] = n
 
-    async def select_clip_version(self, conversation_id: str, index: int, version: int) -> dict[str, Any]:
-        """Round W2: switch the clip under review back to an earlier take (no API cost)."""
+    async def _editable_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
+        """The review state whose clips can still be changed: the one under review, or the
+        snapshot kept after the final video was made (``completed_review``)."""
         state = await self.state_store.get(conversation_id)
-        review = state.payload.get("pending_visual_clip_review")
-        if not review:
-            raise ValueError("当前没有待审核的片段")
-        current_index = int(review.get("current_index", 0))
-        if index != current_index:
-            raise ValueError(f"只能切换正在审核的第 {current_index + 1} 段的版本")
-        clip = review["enriched_clips"][index]
+        for key in ("pending_visual_clip_review", "completed_review"):
+            review = state.payload.get(key)
+            if review:
+                return key, review
+        raise ValueError("当前没有可修改的片段")
+
+    @staticmethod
+    def _clip_file(review: dict[str, Any], clip: dict[str, Any]) -> str:
+        return os.path.join(review["output_dir"], f"clip_{int(clip['clip_no']):02d}.mp4")
+
+    @staticmethod
+    def _check_changeable(key: str, review: dict[str, Any], index: int) -> dict[str, Any]:
+        clips = review.get("enriched_clips") or []
+        if not 0 <= index < len(clips):
+            raise ValueError(f"没有第 {index + 1} 段")
+        clip = clips[index]
+        if key == "pending_visual_clip_review":
+            current_index = int(review.get("current_index", 0))
+            if index > current_index or (index < current_index and clip.get("status") != "locked"):
+                raise ValueError(f"第 {index + 1} 段还没生成，轮到它时再改")
+        elif clip.get("status") not in ("locked", "done"):
+            raise ValueError(f"第 {index + 1} 段没有已完成的版本")
+        return clip
+
+    async def select_clip_version(self, conversation_id: str, index: int, version: int) -> dict[str, Any]:
+        """Round W2: switch a clip to another take (no API cost).
+
+        Works for the clip under review, for clips already locked, and after the final video
+        was made — then the final video is marked stale until it is re-composed.
+        """
+        key, review = await self._editable_review(conversation_id)
+        clip = self._check_changeable(key, review, index)
         target = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == int(version)), None)
         if not target or not os.path.isfile(target["path"]):
             raise ValueError(f"第 {clip['clip_no']} 段没有 v{version}")
-        current_path = review.get("current_clip_path")
-        if current_path:
-            shutil.copy2(target["path"], current_path)
+        is_reviewing = key == "pending_visual_clip_review" and index == int(review.get("current_index", 0))
+        dest = review.get("current_clip_path") if is_reviewing else self._clip_file(review, clip)
+        if dest:
+            shutil.copy2(target["path"], dest)
+        changed = int(clip.get("current_version") or 0) != int(version)
         clip["current_version"] = int(version)
-        await self.state_store.save(conversation_id, pending_visual_clip_review=review)
-        await self.notifier.send_text(conversation_id, f"第 {clip['clip_no']} 段已切换到 v{version}（{target['note']}）。")
+        if key == "completed_review" and changed:
+            review["final_stale"] = True
+        await self.state_store.save(conversation_id, **{key: review})
+        msg = f"第 {clip['clip_no']} 段已切换到 v{version}（{target['note']}）。"
+        if key == "completed_review" and changed:
+            msg += "成片还是旧的，点「重新合成成片」后生效。"
+        await self.notifier.send_text(conversation_id, msg)
         return dict(clip)
+
+    async def reshoot_clip(
+        self,
+        conversation_id: str,
+        index: int,
+        note: str,
+        *,
+        hints: list[str] | None = None,
+        candidates: int = 1,
+    ) -> bool:
+        """Re-shoot a clip that was already locked (during review or after the final video).
+
+        Shoots 1–4 new takes kept as versions; the locked take stays in use until the user
+        picks another one, and the review position does not move. The clip starts from the
+        previous clip's current last frame when the first-frame strategy chains it.
+        """
+        key, review = await self._editable_review(conversation_id)
+        clip = self._check_changeable(key, review, index)
+        if key == "pending_visual_clip_review" and index == int(review.get("current_index", 0)):
+            raise ValueError("正在审核的镜头请直接重新生成")
+        note = (note or "").strip()
+        if not note:
+            raise ValueError("重拍时请写清楚要怎么改")
+        enriched = review["enriched_clips"]
+        output_dir = review["output_dir"]
+        kept = {k: review.get(k) for k in ("current_index", "current_clip", "current_clip_path", "clip_paths", "prev_tail_frame")}
+        kept_status = [c.get("status") for c in enriched]
+        locked_version = int(clip.get("current_version") or len(clip.get("versions") or []) or 0)
+
+        # chain from the previous clip as it is now (its version may have changed since)
+        prev_tail = None
+        if index > 0:
+            prev = enriched[index - 1]
+            prev_file = self._clip_file(review, prev)
+            tail_out = os.path.join(output_dir, f"tail_{int(prev['clip_no']):02d}.png")
+            try:
+                if os.path.isfile(prev_file):
+                    i2v_mod.extract_last_frame(prev_file, tail_out)
+                    prev_tail = tail_out
+            except Exception as exc:
+                log.warning("[reshoot] 抽第 %s 段尾帧失败，改为重新出首帧：%s", prev.get("clip_no"), exc)
+        review["prev_tail_frame"] = prev_tail
+
+        clip["regen_count"] = int(clip.get("regen_count", 0)) + 1
+        clip["dirty_reason"] = note
+        clip["last_hints"] = list(hints or [])
+        clip["image_prompt"] = f"{clip.get('image_prompt', '')}, user revision: {note}"
+        clip["kling_prompt"] = f"{clip.get('kling_prompt', '')}, user revision: {note}"
+        takes = max(1, min(4, int(candidates or 1)))
+        clip["version_batch"] = f"r{clip['regen_count']}-{datetime.now().strftime('%H%M%S')}"
+        made = 0
+        try:
+            for take in range(takes):
+                before = len(clip.get("versions") or [])
+                await self.notifier.emit_progress(
+                    conversation_id, "generating", 50, f"正在重拍第 {clip['clip_no']} 段（{take + 1}/{takes}）"
+                )
+                await self.generate_next_clip(conversation_id, review, start_index=index)
+                if len(clip.get("versions") or []) <= before:
+                    break  # stopped (budget, failure): don't keep spending
+                made += 1
+                if take + 1 < takes:
+                    clip["regen_count"] = int(clip.get("regen_count", 0)) + 1
+        finally:
+            clip.pop("version_batch", None)
+            # put everything back: review position, statuses, and the locked take on disk
+            review.update(kept)
+            for c, st in zip(enriched, kept_status):
+                c["status"] = st
+            locked = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == locked_version), None)
+            if locked and os.path.isfile(locked["path"]):
+                shutil.copy2(locked["path"], self._clip_file(review, clip))
+            clip["current_version"] = locked_version
+            if key == "completed_review":
+                await self.state_store.pop_keys(conversation_id, "pending_visual_clip_review")
+            await self.state_store.save(conversation_id, **{key: review})
+            await self.persistence.update_clip_state(
+                review.get("storyboard_id"),
+                clip_no=int(clip["clip_no"]),
+                clip_id=clip.get("clip_id"),
+                status=str(clip.get("status") or "locked"),
+            )
+        await self.notifier.send_text(
+            conversation_id,
+            f"第 {clip['clip_no']} 段重拍了 {made} 版，原来的 v{locked_version} 仍在使用，挑一个满意的换上。",
+        )
+        return made > 0
+
+    async def recompose_final(self, conversation_id: str) -> dict[str, Any] | None:
+        """Make the final video again from the clips' current takes (after shots were changed)."""
+        state = await self.state_store.get(conversation_id)
+        review = state.payload.get("completed_review")
+        if not review:
+            raise ValueError("还没有成片，不需要重新合成")
+        review["final_stale"] = False
+        await self.notifier.emit_progress(conversation_id, "postprod", 75, "正在重新合成成片")
+        return await self.finalize(conversation_id, review)
 
     async def review_clip(
         self,
@@ -2462,8 +2593,11 @@ class GenerationOrchestrator:
         await self.state_store.pop_keys(
             conversation_id, "pending_visual_clip_review", "pending_visual_review"
         )
+        # keep the clips and their takes so single shots can still be re-shot / swapped later
+        review["final_stale"] = False
         await self.state_store.save(
             conversation_id,
+            completed_review=review,
             last_video_path=final_output,
             last_title=title,
             last_tags=tags if isinstance(tags, list) else [],

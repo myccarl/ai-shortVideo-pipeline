@@ -24,7 +24,7 @@ import {
   videoId,
   type SavedPositions,
 } from "@/components/canvas2/canvasGraph";
-import { latestBatch, toStudioShots } from "@/components/studio/studioTypes";
+import { toStudioShots } from "@/components/studio/studioTypes";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
 import type { UpdateShotPayload } from "@/types/web";
@@ -39,6 +39,7 @@ const selectedNodeId = ref<string | null>(null);
 const positions = reactive<SavedPositions>({});
 const showList = ref(true);
 const confirmStart = ref(false);
+const confirmRecompose = ref(false);
 /** 正在并排对比的镜头下标 */
 const compareIndex = ref<number | null>(null);
 let fittedFor = "";
@@ -47,8 +48,8 @@ function resetLocal(): void {
   selectedNodeId.value = null;
   confirmStart.value = false;
   compareIndex.value = null;
-  seenBatches.clear();
-  batchBaselineFor = "";
+  seenCounts.clear();
+  countsBaselineFor = "";
   fittedFor = "";
   for (const k of Object.keys(positions)) delete positions[k];
   Object.assign(positions, loadPositions(props.id));
@@ -86,33 +87,35 @@ const selectedVersionN = computed(() => {
 
 const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
 
-// 一批候选生成完（项目回到审核态）就自动打开并排对比。
-// 进页面时已有的批次只当基线记下，不自动弹；之后新出现的批次才弹，每批只弹一次。
-const seenBatches = new Set<string>();
-let batchBaselineFor = "";
+// 新版本生成完（项目不再忙）就自动打开并排对比：一次出了多版，或已通过的镜头重拍出了新版。
+// 审核中镜头的普通单版重拍不弹（直接在节点上看）。进页面时已有的版本只当基线，不弹。
+const seenCounts = new Map<number, number>();
+let countsBaselineFor = "";
 watch(
   () => {
     const p = project.value;
     if (!p) return "";
-    let key = "";
-    if (p.status === "reviewing" && p.current_review_index != null) {
-      const shot = shots.value.find((s) => s.index === p.current_review_index);
-      const batch = shot ? latestBatch(shot) : [];
-      if (shot && batch.length) key = `${shot.index}:${batch[0].batch}`;
-    }
-    return `${p.id}|${key}`;
+    if (["generating", "postprod", "scripting"].includes(p.status)) return `${p.id}|busy`;
+    return `${p.id}|${shots.value.map((s) => `${s.index}:${s.versions.length}`).join(",")}`;
   },
   (token) => {
-    const [pid, key] = token.split("|");
-    if (!pid) return;
-    if (batchBaselineFor !== pid) {
-      batchBaselineFor = pid;
-      if (key) seenBatches.add(key);
+    const [pid, body] = token.split("|");
+    if (!pid || body === "busy") return;
+    const counts = (body ? body.split(",") : []).map((x) => x.split(":").map(Number) as [number, number]);
+    if (countsBaselineFor !== pid) {
+      countsBaselineFor = pid;
+      seenCounts.clear();
+      for (const [idx, n] of counts) seenCounts.set(idx, n);
       return;
     }
-    if (!key || seenBatches.has(key)) return;
-    seenBatches.add(key);
-    compareIndex.value = Number(key.split(":")[0]);
+    let open: number | null = null;
+    for (const [idx, n] of counts) {
+      const prev = seenCounts.get(idx) ?? n;
+      seenCounts.set(idx, n);
+      const shot = shots.value.find((x) => x.index === idx);
+      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing)) open = idx;
+    }
+    if (open != null) compareIndex.value = open;
   },
 );
 
@@ -202,6 +205,18 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 async function saveShot(payload: UpdateShotPayload): Promise<void> {
   if (selectedShot.value) await store.saveShot(selectedShot.value.index, payload);
 }
+/** 下一镜的首帧是不是接这一镜结尾画面 */
+function nextChained(index: number): boolean {
+  const i = shots.value.findIndex((s) => s.index === index);
+  return shots.value[i + 1]?.raw.first_frame_source === "chain";
+}
+async function reshoot(note: string, candidates: number): Promise<void> {
+  if (selectedShot.value) await store.reshootClip(selectedShot.value.index, { note, candidates });
+}
+async function recompose(): Promise<void> {
+  confirmRecompose.value = false;
+  await store.recompose();
+}
 async function regenerate(note: string, candidates: number): Promise<void> {
   if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "regenerate", note, candidates });
 }
@@ -238,6 +253,13 @@ async function startGeneration(): Promise<void> {
             <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmStart = false">取消</button>
           </template>
           <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
+        </template>
+        <template v-if="project?.final_stale && status === 'completed'">
+          <template v-if="confirmRecompose">
+            <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
+            <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmRecompose = false">取消</button>
+          </template>
+          <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
         </template>
         <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
         <button type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
@@ -334,8 +356,11 @@ async function startGeneration(): Promise<void> {
           :durations="durations"
           :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
           :submitting="store.submitting"
+          :next-chained="nextChained(selectedShot.index)"
+          :final-made="!!finalUrl"
           @save="saveShot"
           @regenerate="regenerate"
+          @reshoot="reshoot"
           @continue="continueShot"
           @use-version="useVersion"
           @compare="compareIndex = selectedShot.index"
@@ -347,7 +372,7 @@ async function startGeneration(): Promise<void> {
         v-if="compareShot"
         :shot="compareShot"
         :vertical="isVertical(aspectRatio)"
-        :can-pick="compareShot.isReviewing"
+        :can-pick="compareShot.isReviewing || !!compareShot.raw.reshootable"
         :submitting="store.submitting"
         @pick="(n) => useVersion(n, compareShot!.index)"
         @close="compareIndex = null"

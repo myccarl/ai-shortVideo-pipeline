@@ -8,6 +8,7 @@ import type {
   CostEstimateResponse,
   CreateProjectPayload,
   TurnaroundResponse,
+  ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
   UpdateShotPayload,
@@ -300,6 +301,27 @@ export async function adoptTurnaroundCandidate(
     `/api/v1/web/characters/${encodeURIComponent(key)}/candidates/adopt`,
     { candidate, view },
     { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+/** 已通过的镜头单独重拍（不回退审核进度）；新版本出来后要自己挑一个换上 */
+export async function reshootProjectClip(
+  projectId: string,
+  index: number,
+  payload: ReshootClipPayload,
+): Promise<{ project_id: string; index: number; status: string }> {
+  const resp = await client.post<{ project_id: string; index: number; status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/reshoot`,
+    payload,
+  );
+  return resp.data;
+}
+
+/** 成片之后换了镜头版本：按各镜头当前版本重新合成成片 */
+export async function recomposeProject(projectId: string): Promise<{ project_id: string; status: string }> {
+  const resp = await client.post<{ project_id: string; status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/recompose`,
   );
   return resp.data;
 }

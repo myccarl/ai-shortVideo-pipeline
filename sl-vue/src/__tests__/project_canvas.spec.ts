@@ -196,3 +196,46 @@ describe("candidate batches", () => {
     w.unmount();
   });
 });
+
+describe("re-shooting a shot that was already locked", () => {
+  const p = project(
+    [
+      shot(0, { status: "locked", editable: false, reshootable: true, versions: [v(1), v(2)], current_version: 1 }),
+      shot(1, { status: "waiting_review", editable: false, versions: [v(1)], current_version: 1, first_frame_source: "chain" }),
+    ],
+    { current_review_index: 1 },
+  );
+  const [locked] = toStudioShots(p);
+  const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("re-shoots with a price check and never offers 'continue'", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: locked, versionN: 1 } });
+    expect(w.find("[data-testid=cv-continue]").exists()).toBe(false);
+    await w.get("[data-testid=cv-note]").setValue("人物再近一点");
+    await w.get("[data-testid=cv-candidates]").findAll("button").find((b) => b.text() === "2")!.trigger("click");
+    const btn = w.get("[data-testid=cv-regenerate]");
+    await btn.trigger("click");
+    expect(btn.text()).toContain("¥3.00");
+    await btn.trigger("click");
+    expect(w.emitted("reshoot")![0]).toEqual(["人物再近一点", 2]);
+    expect(w.emitted("regenerate")).toBeUndefined();
+  });
+
+  it("switches a locked shot to another take and warns about the chained next shot", async () => {
+    const w = mount(ShotPanel, { props: { ...base, shot: locked, versionN: 2, nextChained: true, finalMade: true } });
+    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("衔接处可能会跳");
+    expect(w.get("[data-testid=cv-reshoot-note]").text()).toContain("重新合成成片");
+    await w.get("[data-testid=cv-use-version]").trigger("click");
+    expect(w.emitted("use-version")![0]).toEqual([2]);
+  });
+
+  it("stays read-only for a locked shot that cannot be re-shot", () => {
+    const [plain] = toStudioShots(
+      project([shot(0, { status: "locked", editable: false, versions: [v(1), v(2)], current_version: 1 }), shot(1)], { current_review_index: 1 }),
+    );
+    const w = mount(ShotPanel, { props: { ...base, shot: plain, versionN: 2 } });
+    expect(w.find("[data-testid=cv-regenerate]").exists()).toBe(false);
+    expect(w.find("[data-testid=cv-use-version]").exists()).toBe(false);
+    expect(w.text()).toContain("已通过");
+  });
+});

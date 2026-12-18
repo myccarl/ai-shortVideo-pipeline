@@ -160,6 +160,8 @@ export interface WebShot {
   regen_count: number;
   dirty_reason: string;
   editable: boolean;
+  /** 已通过的镜头可单独重拍 / 换版本（审核中排在前面的镜头，或成片之后任意镜头） */
+  reshootable?: boolean;
   preview_asset_id: string;
   preview_url: string;
   /** first frame image the clip was generated from ("" when not generated yet or chained) */
@@ -215,6 +217,10 @@ export interface WebProjectDetail extends WebProjectSummary {
   shots: WebShot[];
   current_review_index: number | null;
   final_video: WebFinalVideo | null;
+  /** 成片之后改过镜头：成片还是旧的，需要重新合成 */
+  final_stale?: boolean;
+  /** 重新合成成片的预估费用（重新配音 + 成片评审） */
+  recompose_cost_cny?: number;
   cost: {
     estimated_total_cny: number;
     spent_cny: number;
@@ -337,6 +343,13 @@ export interface UpdateShotPayload {
   narration?: string;
   visual_prompt?: string;
   duration_sec?: number;
+}
+
+export interface ReshootClipPayload {
+  note: string;
+  hints?: string[];
+  /** 1–4 takes, each one costs */
+  candidates?: number;
 }
 
 export interface ReviewClipPayload {

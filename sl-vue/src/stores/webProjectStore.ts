@@ -6,6 +6,8 @@ import {
   fetchProject,
   fetchWebOptions,
   listProjects,
+  recomposeProject,
+  reshootProjectClip,
   resumeProject,
   reviewProjectClip,
   scoreProject,
@@ -16,6 +18,7 @@ import {
 } from "@/api/webApi";
 import type {
   CreateProjectPayload,
+  ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
   UpdateShotPayload,
@@ -222,6 +225,45 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  /** 已通过的镜头单独重拍；新版本出来后在并排对比里挑 */
+  async function reshootClip(index: number, payload: ReshootClipPayload): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    notice.value = null;
+    try {
+      const res = await reshootProjectClip(currentProject.value.id, index, payload);
+      currentProject.value.status = res.status as WebProjectStatus;
+      const n = payload.candidates ?? 1;
+      progressMessage.value = `正在重拍第 ${index + 1} 段${n > 1 ? `（${n} 版）` : ""}...`;
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "重拍失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 成片之后换了镜头版本，按当前版本重新合成 */
+  async function recompose(): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    notice.value = null;
+    try {
+      const res = await recomposeProject(currentProject.value.id);
+      currentProject.value.status = res.status as WebProjectStatus;
+      progressMessage.value = "正在重新合成成片...";
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "重新合成失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   async function resume(): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
@@ -345,6 +387,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     startGenerate,
     reviewClip,
     selectVersion,
+    reshootClip,
+    recompose,
     resume,
     submitScore,
     applyEvent,

@@ -125,7 +125,7 @@ function submit(): void {
     if (!t.isReviewing) {
       return say(
         t.status === "locked"
-          ? `镜头 ${t.no} 已经锁定。目前只能修改正在审核的镜头（第 ${(props.project.current_review_index ?? 0) + 1} 段），锁定后单独重拍会在后续版本支持。`
+          ? `镜头 ${t.no} 已经锁定。这里只能改正在审核的镜头（第 ${(props.project.current_review_index ?? 0) + 1} 段）；要单独重拍它，请到顶部「画布」里选中这个镜头。`
           : `镜头 ${t.no} 还没生成，轮到它时再改。`,
       );
     }
@@ -133,7 +133,7 @@ function submit(): void {
     return;
   }
   if (status.value === "completed") {
-    say("成片已经完成。成片后再单独改某个镜头、重新合成，会在后续版本支持；现在可以在「报告」里打分。");
+    say("成片已经完成。要单独重拍某个镜头、换版本后重新合成，请到顶部「画布」里操作；也可以在「报告」里打分。");
   }
 }
 

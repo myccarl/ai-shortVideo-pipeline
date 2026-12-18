@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 画布底部浮动面板：选中某个镜头的节点后，在这里改文案、按预设重拍、挑版本。
-// 规则和工作台一致：没生成的镜头可以改文案；只有正在审核的镜头能重拍 / 换版本 / 通过。
+// 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
+// 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
 import { formatClipStatus, shotNarrationLimit, type UpdateShotPayload } from "@/types/web";
@@ -12,11 +13,16 @@ const props = defineProps<{
   durations: number[];
   charsPerSec: number;
   submitting: boolean;
+  /** 下一镜是接这一镜尾帧拍的：换版本后衔接处可能会跳 */
+  nextChained?: boolean;
+  /** 已经出过成片：换版本后要重新合成才生效 */
+  finalMade?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "save", payload: UpdateShotPayload): void;
   (e: "regenerate", note: string, candidates: number): void;
+  (e: "reshoot", note: string, candidates: number): void;
   (e: "continue"): void;
   (e: "use-version", n: number): void;
   (e: "compare"): void;
@@ -52,13 +58,15 @@ watch(
 
 const editable = computed(() => props.shot.raw.editable);
 const reviewing = computed(() => props.shot.isReviewing);
+const reshootable = computed(() => !reviewing.value && !!props.shot.raw.reshootable);
+const canShoot = computed(() => reviewing.value || reshootable.value);
 const limit = computed(() => shotNarrationLimit(draft.duration, props.charsPerSec));
 const narrationLen = computed(() => draft.narration.replace(/\s+/g, "").length);
 const dirty = computed(
   () => draft.narration !== props.shot.narration || draft.visual !== visualOf(props.shot) || draft.duration !== props.shot.duration,
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
-const canUseVersion = computed(() => reviewing.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
+const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
 const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
 const cost = computed(() => unitCost.value * candidates.value);
 
@@ -82,7 +90,8 @@ function regenerate(): void {
     return;
   }
   confirming.value = false;
-  emit("regenerate", note.value.trim(), candidates.value);
+  if (reviewing.value) emit("regenerate", note.value.trim(), candidates.value);
+  else emit("reshoot", note.value.trim(), candidates.value);
   note.value = "";
 }
 </script>
@@ -123,23 +132,27 @@ function regenerate(): void {
       </div>
     </template>
 
-    <!-- 审核中：说一句话重拍 -->
-    <template v-else-if="reviewing">
+    <!-- 审核中 / 已通过：说一句话重拍 -->
+    <template v-else-if="canShoot">
       <textarea
         v-model="note"
         rows="2"
-        placeholder="想怎么改？例如：人物近一点，光线暖一点"
+        :placeholder="reviewing ? '想怎么改？例如：人物近一点，光线暖一点' : '这个镜头已通过。想怎么重拍？新版本出来后挑一个换上，原版本一直保留'"
         class="w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]"
         data-testid="cv-note"
       />
+      <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
+        <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后衔接处可能会跳。</template>
+        <template v-if="finalMade">换版本后点顶部「重新合成成片」才会生效。</template>
+      </p>
     </template>
 
     <p v-else class="text-[13px] text-neutral-500 leading-5">
-      <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过锁定。目前只能重拍正在审核的镜头，锁定后单独重拍会在后续版本支持。</template>
+      <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
 
-    <div v-if="editable || reviewing" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
+    <div v-if="editable || canShoot" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
       <button
         v-for="h in QUICK_HINTS"
         :key="h"
@@ -168,7 +181,7 @@ function regenerate(): void {
         </button>
       </template>
 
-      <template v-else-if="reviewing">
+      <template v-else-if="canShoot">
         <button
           v-if="canUseVersion && viewedVersion"
           type="button"
@@ -203,6 +216,7 @@ function regenerate(): void {
         </button>
         <button v-if="confirming" type="button" class="px-2 py-1.5 text-xs text-neutral-500" @click="confirming = false">取消</button>
         <button
+          v-if="reviewing"
           type="button"
           :disabled="submitting"
           class="ml-auto px-4 py-1.5 rounded-full bg-emerald-600 text-white text-xs disabled:opacity-40"
