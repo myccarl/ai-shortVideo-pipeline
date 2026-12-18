@@ -28,7 +28,7 @@ import os
 import tempfile
 import uuid
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -154,11 +154,14 @@ async def _poll(
     while True:
         resp = await client.get(f"{_base_url()}/generations/{gen_id}/status", headers=_headers())
         if resp.status_code == 429:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError(f"ImagineArt generation timed out for id {gen_id}")
             try:
                 wait = float(resp.headers.get("retry-after") or poll_interval_sec)
             except (TypeError, ValueError):
                 wait = poll_interval_sec
-            await asyncio.sleep(min(max(wait, poll_interval_sec), 60.0))
+            await asyncio.sleep(min(max(wait, poll_interval_sec), 60.0, remaining))
             continue
         data = _data(resp, "generation status")
         if not isinstance(data, dict):
@@ -230,6 +233,13 @@ async def _upload_image(client: httpx.AsyncClient, path: str, *, poll_interval_s
         asset = _data(status_resp, "asset status")
         status = str(asset.get("status", "")).lower() if isinstance(asset, dict) else ""
         if status == "finished":
+            if isinstance(asset, dict):
+                for key in ("url", "asset_url", "public_url"):
+                    asset_url = asset.get(key)
+                    if isinstance(asset_url, str) and asset_url.startswith("https://"):
+                        return asset_url
+            # Documented stable pattern when the status carries no URL:
+            # https://platform.imagine.art/docs (Uploads, step 3).
             return f"https://asset.imagine.art/processed/{upload_id}"
         if status == "error":
             raise RuntimeError(f"ImagineArt asset {upload_id} could not be processed")
@@ -353,7 +363,7 @@ def _build_video_input(model_id: str, declared: list[Any], values: dict[str, Any
 async def _fetch_model_inputs(client: httpx.AsyncClient, model_id: str) -> list[Any]:
     cursor: str | None = None
     for _ in range(10):
-        url = f"{_base_url()}/models?limit=100" + (f"&cursor={cursor}" if cursor else "")
+        url = f"{_base_url()}/models?limit=100" + (f"&cursor={quote(str(cursor), safe='')}" if cursor else "")
         resp = await client.get(url, headers=_headers())
         body = resp.json() if resp.status_code < 400 else {}
         data = body.get("data") if isinstance(body, dict) else None

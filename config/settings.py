@@ -167,8 +167,9 @@ class Settings(BaseSettings):
     imagine_video_generate_audio: bool = False
     imagine_poll_timeout_sec: int = 900
     imagine_poll_interval_sec: float = 3.0
-    # 预估单价（美元/秒）：seedance-2.0-frames 公开价为 480p 起 $0.06/秒，720p 实际更高，按账单校准
-    imagine_usd_per_sec: float = 0.06
+    # 预估单价（美元/秒）：seedance-2.0-frames 默认 720p 保守估算（公开成本表 43 credits/秒，
+    # 按 $0.003/credit 约 $0.129/秒，向上取整）；未经真实账单校准，宁可高估不要低估
+    imagine_usd_per_sec: float = 0.13
     imagine_allow_fake_ip_dns: bool = True
 
     # ── 带货视频 product_video ──

@@ -77,7 +77,7 @@ def _settings(**overrides):
         "imagine_video_generate_audio": False,
         "imagine_poll_timeout_sec": 60,
         "imagine_poll_interval_sec": 0.01,
-        "imagine_usd_per_sec": 0.06,
+        "imagine_usd_per_sec": 0.13,
         "imagine_allow_fake_ip_dns": True,
         "usd_cny_rate": 7.2,
     }
@@ -130,6 +130,7 @@ def test_settings_preserve_kling_defaults_and_read_imagine_env(monkeypatch):
     assert s.imagine_base_url == BASE
     assert s.imagine_image_model == "imagineart-2.0"
     assert s.imagine_video_model == "seedance-2.0-frames"
+    assert s.imagine_usd_per_sec == 0.13
 
     monkeypatch.setenv("IMAGINE_API_KEY", "from-env")
     assert Settings(_env_file=None).imagine_api_key == "from-env"
@@ -438,6 +439,7 @@ async def test_registry_and_text_to_image_dispatch(monkeypatch, tmp_path):
     caps = registry.get_capabilities("imagineart")
     assert caps.name == "imagineart"
     assert caps.strict_spec is True
+    assert caps.verified is False
     assert caps.price_verified is False
     assert caps.durations == tuple(range(4, 16))
     assert registry.get_capabilities("imagine_art").name == "imagineart"
@@ -474,7 +476,7 @@ async def test_registry_and_text_to_image_dispatch(monkeypatch, tmp_path):
         lambda: SimpleNamespace(
             visual_video_provider="imagineart",
             video_provider_fallback="",
-            imagine_usd_per_sec=0.06,
+            imagine_usd_per_sec=0.13,
             usd_cny_rate=7.2,
             imagine_api_key="test-imagine-token",
         ),
@@ -487,6 +489,69 @@ async def test_registry_and_text_to_image_dispatch(monkeypatch, tmp_path):
         provider="imagineart",
     )
     assert vid_res.provider == "imagineart"
-    # Estimate filled by the registry: 0.06 USD/s * 7.2 * 5s, never 0.
-    assert vid_res.cost_cny == pytest.approx(2.16)
+    # Estimate filled by the registry: 0.13 USD/s * 7.2 * 5s, never 0.
+    assert vid_res.cost_cny == pytest.approx(4.68)
     assert called["i2v"]["duration_sec"] == 5
+
+
+@pytest.mark.anyio
+async def test_poll_429_respects_deadline(monkeypatch):
+    import layers.L3_visual.providers.imagineart as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    routes = {
+        ("GET", f"{BASE}/generations/gen-1/status"): [
+            FakeResponse(status_code=429, headers={"retry-after": "30"})
+        ]
+    }
+    client = FakeAsyncClient(routes=routes)
+    with pytest.raises(TimeoutError, match="gen-1"):
+        await module._poll(client, "gen-1", timeout_sec=0, poll_interval_sec=0.01)
+
+
+@pytest.mark.anyio
+async def test_fetch_model_inputs_url_encodes_cursor(monkeypatch):
+    import layers.L3_visual.providers.imagineart as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    routes = {
+        ("GET", f"{BASE}/models?limit=100"): [
+            FakeResponse(
+                {
+                    "status": "success",
+                    "data": [],
+                    "pagination": {"next_cursor": "a+b/c=?"},
+                }
+            )
+        ],
+        ("GET", f"{BASE}/models?limit=100&cursor=a%2Bb%2Fc%3D%3F"): [
+            _catalog(_SEEDANCE_INPUTS)
+        ],
+    }
+    client = FakeAsyncClient(routes=routes)
+    inputs = await module._fetch_model_inputs(client, "seedance-2.0-frames")
+    assert inputs == _SEEDANCE_INPUTS
+    assert client.gets[1][0].endswith("cursor=a%2Bb%2Fc%3D%3F")
+
+
+@pytest.mark.anyio
+async def test_upload_image_prefers_asset_url_from_status(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.imagineart as module
+
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module, "check_url", lambda *args, **kwargs: None)
+    frame = tmp_path / "frame.png"
+    frame.write_bytes(png_bytes())
+    routes = _upload_routes()
+    routes[("GET", f"{BASE}/assets/files/asset-1/status")] = [
+        _ok(
+            {
+                "id": "asset-1",
+                "status": "finished",
+                "url": "https://assets.example.com/frame.png",
+            }
+        )
+    ]
+    client = FakeAsyncClient(routes=routes)
+    url = await module._upload_image(client, str(frame), poll_interval_sec=0.01)
+    assert url == "https://assets.example.com/frame.png"

@@ -543,14 +543,14 @@ def _ensure_builtin() -> None:
             model=imagineart.DEFAULT_VIDEO_MODEL,
             durations=imagineart.DURATIONS,
             native_audio="optional",
-            verified=True,
+            verified=False,
             price_verified=False,
             strict_spec=True,
             doc_url="https://platform.imagine.art/docs",
             notes=(
                 "首帧图生视频，默认 seedance-2.0-frames，可在 IMAGINE_VIDEO_MODEL 换 Kling 等同 key 模型；"
                 "按 GET /models 声明的 inputs 组装请求，不支持的规格直接报错；任务 ID 落盘，轮询/下载失败重跑时续接原任务；"
-                "单价为估算（公开价 480p 起 $0.06/秒，720p 实际更高，按账单校准 IMAGINE_USD_PER_SEC）"
+                "单价为保守估算（默认 720p 按 $0.13/秒预留，未经真实账单校准，按账单校准 IMAGINE_USD_PER_SEC）"
             ),
         ),
         _imagineart_video,
