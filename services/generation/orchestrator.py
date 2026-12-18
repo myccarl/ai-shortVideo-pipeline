@@ -33,6 +33,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
+from services.generation import subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1334,7 +1335,11 @@ class GenerationOrchestrator:
         if character and character.key.startswith("cast_") and character.voice.tts_id:
             voice_key = character.voice.tts_id  # a per-video character has no voice preset of its own
         ref_image_paths = await self._character_ref_images(character, video_provider)
+        products = session.get("subjects") or []
+        for clip in enriched_clips:
+            clip["subject_refs"] = subjects.default_refs(products)
         review_state = {
+            "subjects": products,
             "choice_idx": choice_idx,
             "generation_session_id": gs_id,
             "storyboard_id": storyboard_id,
@@ -1388,6 +1393,7 @@ class GenerationOrchestrator:
         visual_prompt: str | None = None,
         duration_sec: int | None = None,
         shot_params: dict[str, Any] | None = None,
+        subject_refs: list[str] | None = None,
     ) -> dict[str, Any]:
         """Edit an ungenerated shot (0-based index) and sync changes to ConversationState and Clip table.
 
@@ -1440,6 +1446,10 @@ class GenerationOrchestrator:
 
         cleaned_params = shot_params_mod.validate(shot_params) if shot_params is not None else None
 
+        refs = subjects.resolve_refs(review.get("subjects") or [], subject_refs, visual_prompt)
+        if refs is not None and refs != clip.get("subject_refs", []):
+            clip.pop("frame_pick", None)
+            clip["subject_refs"] = refs
         clip["duration_sec"] = target_duration
         clip["narration_segment"] = target_narration
         if cleaned_params is not None:
@@ -1551,7 +1561,6 @@ class GenerationOrchestrator:
         enriched_clips = review["enriched_clips"]
         clip_paths = review.get("clip_paths", [])
         prev_tail_frame = review.get("prev_tail_frame")
-        character_ref_path = review.get("character_ref_path")
         total_clips = int(review.get("total_clips", len(enriched_clips)))
 
         ff_strategy = str(getattr(settings_mod.get_settings(), "first_frame_strategy", "auto") or "auto")
@@ -1565,6 +1574,8 @@ class GenerationOrchestrator:
                 prev_clip=prev_clip,
                 prev_tail_frame=prev_tail_frame,
             )
+            products = subjects.selected(review, clip)
+            used_versions = subjects.versions(products)
             picked_frame = self.picked_frame_path(clip)
             if picked_frame:
                 # the reviewer picked this shot's opening image beforehand: use it as is
@@ -1584,8 +1595,12 @@ class GenerationOrchestrator:
             extra_clip_kwargs: dict[str, Any] = {}
             if video_provider != video_registry.default_provider_name():
                 extra_clip_kwargs["provider"] = video_provider
-            if review.get("ref_image_paths"):
-                extra_clip_kwargs["ref_image_paths"] = list(review["ref_image_paths"])
+            refs = subjects.video_refs(
+                products, review.get("ref_image_paths") or [],
+                video_registry.get_capabilities(video_provider).max_ref_images if products else 0,
+            )
+            if refs:
+                extra_clip_kwargs["ref_image_paths"] = refs
             spent_so_far = float(review.get("spent_cny") or 0.0)
             clip_estimate = gen_cost.estimate_clip_cost(
                 video_provider,
@@ -1607,13 +1622,15 @@ class GenerationOrchestrator:
                 return
             started_at = time.monotonic()
             video_result = await i2v_mod.generate_clip(
-                image_prompt=shot_params_mod.image_prompt(clip),
-                kling_prompt=shot_params_mod.video_prompt(clip),
+                image_prompt=subjects.prompt(shot_params_mod.image_prompt(clip), products),
+                kling_prompt=subjects.prompt(shot_params_mod.video_prompt(clip), products),
                 output_path=out_path,
                 style=style,
                 duration_sec=clip["duration_sec"],
                 quality=clip["quality"],
-                character_ref_path=character_ref_path,
+                character_ref_path=subjects.frame_ref(
+                    products, review, settings_mod.get_settings().product_ref_in_first_frame
+                ),
                 first_frame_path=chosen_first_frame,
                 camera_control=shot_params_mod.camera_control(clip),
                 storyboard_id=review.get("storyboard_id")
@@ -1700,7 +1717,7 @@ class GenerationOrchestrator:
                 else unit_cost
             )
             review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
-            self._archive_clip_version(clip, out_path, output_dir, clip_cost)
+            self._archive_clip_version(clip, out_path, output_dir, clip_cost, used_versions)
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
@@ -1788,7 +1805,10 @@ class GenerationOrchestrator:
         )
 
     @staticmethod
-    def _archive_clip_version(clip: dict[str, Any], out_path: str, output_dir: str, cost: float) -> None:
+    def _archive_clip_version(
+        clip: dict[str, Any], out_path: str, output_dir: str, cost: float,
+        subject_versions: dict[str, str] | None = None,
+    ) -> None:
         """Round W2: keep every generated take as clip_XX_vN.mp4 so regenerating never loses the old one."""
         versions = list(clip.get("versions") or [])
         n = len(versions) + 1
@@ -1810,10 +1830,28 @@ class GenerationOrchestrator:
                 "batch": str(clip.get("version_batch") or ""),
                 "first_frame_source": str(clip.get("first_frame_source") or ""),
                 "chained_from": clip.get("chained_from"),
+                "subject_versions": subject_versions or {},
             }
         )
         clip["versions"] = versions
         clip["current_version"] = n
+
+    @staticmethod
+    def subject_stale(
+        review: dict[str, Any], index: int, latest: dict[str, str] | None = None,
+    ) -> list[str]:
+        """Compare the active take to the library, never just to the refreshed snapshot."""
+        clips = review.get("enriched_clips") or []
+        if not 0 <= index < len(clips):
+            return []
+        clip = clips[index]
+        versions = clip.get("versions") or []
+        current = int(clip.get("current_version") or len(versions))
+        take = next((v for v in versions if int(v.get("n", 0)) == current), {})
+        used = take.get("subject_versions") or {}
+        if latest is None:
+            latest = subjects.latest_versions(review.get("subjects") or [])
+        return [pid for pid, version in used.items() if pid in latest and latest[pid] != version]
 
     @staticmethod
     def chain_stale(clips: list[dict[str, Any]], index: int) -> bool:
@@ -1935,7 +1973,8 @@ class GenerationOrchestrator:
         spent = float(review.get("spent_cny") or 0.0)
         gen_cost.check_budget(self.frame_options_cost(n), spent=spent)
         note = (note or "").strip()
-        prompt = shot_params_mod.image_prompt(clip)
+        products = subjects.selected(review, clip)
+        prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
         if note:
             prompt = f"{prompt}, {note}"
         options = list(clip.get("frame_options") or [])
@@ -1948,7 +1987,9 @@ class GenerationOrchestrator:
             output_dir=review["output_dir"],
             clip_no=int(clip.get("clip_no") or index + 1),
             start_n=start_n,
-            character_ref_path=review.get("character_ref_path"),
+            character_ref_path=subjects.frame_ref(
+                products, review, settings_mod.get_settings().product_ref_in_first_frame
+            ),
             storyboard_id=review.get("storyboard_id"),
         )
         unit = self.frame_options_cost(1)
@@ -2086,6 +2127,7 @@ class GenerationOrchestrator:
             note = note or "接上一段新的结尾画面"
         if not note:
             raise ValueError("重拍时请写清楚要怎么改")
+        subjects.refresh(review, clip.get("subject_refs") or [])
         enriched = review["enriched_clips"]
         kept = {k: review.get(k) for k in ("current_index", "current_clip", "current_clip_path", "clip_paths", "prev_tail_frame")}
         kept_status = [c.get("status") for c in enriched]
@@ -2226,6 +2268,7 @@ class GenerationOrchestrator:
                     "请用「2.重新生成: 你的改动意见」告诉我怎么改。",
                 )
                 return True
+            subjects.refresh(review, current_clip.get("subject_refs") or [])
             current_clip["status"] = "dirty"
             current_clip["dirty_reason"] = note
             current_clip["regen_count"] = current_clip.get("regen_count", 0) + 1

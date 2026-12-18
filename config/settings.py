@@ -228,6 +228,7 @@ class Settings(BaseSettings):
     default_transition_type: str = "fade"
     default_transition_duration_sec: float = 0.3
     # ── 首帧策略与一致性守卫（第 1 轮）──
+    product_ref_in_first_frame: bool = True  # 无角色参考图时，用商品主图辅助首帧
     first_frame_strategy: str = "auto"  # auto | chain | fresh
     text_artifact_guard_blocking: bool = True
     text_artifact_max_retries: int = 2

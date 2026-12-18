@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
+import ProductPicker from "@/components/ProductPicker.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import type { ModeOption } from "@/types/web";
 
@@ -8,6 +9,7 @@ const router = useRouter();
 const store = useWebProjectStore();
 
 const theme = ref("");
+const productIds = ref<string[]>([]);
 const mode = ref<ModeOption["value"]>("vertical");
 const styleName = ref("");
 const character = ref("");
@@ -57,6 +59,7 @@ async function handleSubmit(): Promise<void> {
   if (!cleaned) return;
   const created = await store.createNewProject({
     theme: cleaned,
+    ...(productIds.value.length ? { product_ids: productIds.value } : {}),
     mode: mode.value,
     style_name: styleName.value || null,
     character: character.value || null,
@@ -122,6 +125,8 @@ async function handleSubmit(): Promise<void> {
           </button>
         </div>
       </div>
+
+      <ProductPicker v-model="productIds" />
 
       <!-- Mode -->
       <div class="space-y-2">

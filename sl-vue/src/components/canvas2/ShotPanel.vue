@@ -3,10 +3,12 @@
 // 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
+import { productImageUrl } from "@/api/webApi";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
 import {
   formatClipStatus,
   shotNarrationLimit,
+  type ProductSubject,
   type ShotParamKey,
   type ShotParamOptions,
   type ShotParams,
@@ -15,6 +17,7 @@ import {
 
 const props = defineProps<{
   shot: StudioShot;
+  subjects?: ProductSubject[];
   /** 选中的视频版本号（选中的是文案 / 首帧节点时为 null） */
   versionN: number | null;
   durations: number[];
@@ -44,7 +47,7 @@ const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
 
 const visualOf = (s: StudioShot): string => s.raw.kling_prompt || s.raw.image_prompt || s.scene;
 
-const draft = reactive({ narration: "", visual: "", duration: 5, params: {} as ShotParams });
+const draft = reactive({ narration: "", visual: "", duration: 5, refs: [] as string[], params: {} as ShotParams });
 const PARAM_KEYS: { key: ShotParamKey; label: string }[] = [
   { key: "size", label: "景别" },
   { key: "angle", label: "角度构图" },
@@ -57,10 +60,16 @@ const cleanParams = (p: ShotParams): ShotParams =>
 const note = ref("");
 const confirming = ref(false);
 const candidates = ref(1);
+const confirmingProduct = ref(false);
+const savedRefs = computed(() => props.shot.raw.subject_refs ?? []);
+const refsDirty = computed(() => draft.refs.join() !== savedRefs.value.join());
 
 watch(
-  () => [props.shot.index, props.shot.narration, visualOf(props.shot), props.shot.duration, paramsKey(props.shot.raw.shot_params)] as const,
+  // A background reload of unchanged project data must not erase a local selection.
+  [() => props.shot.index, () => props.shot.narration, () => visualOf(props.shot), () => props.shot.duration,
+    () => paramsKey(props.shot.raw.shot_params), () => savedRefs.value.join()],
   () => {
+    draft.refs = [...savedRefs.value];
     draft.narration = props.shot.narration;
     draft.visual = visualOf(props.shot);
     draft.duration = props.shot.duration;
@@ -85,6 +94,7 @@ const canShoot = computed(() => reviewing.value || reshootable.value);
 const chainStale = computed(() => canShoot.value && !!props.shot.raw.chain_stale);
 const confirmingRechain = ref(false);
 function rechain(): void {
+  confirmingProduct.value = false;
   if (!confirmingRechain.value) {
     confirmingRechain.value = true;
     return;
@@ -100,7 +110,7 @@ const dirty = computed(
     draft.narration !== props.shot.narration ||
     draft.visual !== visualOf(props.shot) ||
     draft.duration !== props.shot.duration ||
-    paramsDirty.value,
+    paramsDirty.value || refsDirty.value,
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
@@ -118,11 +128,33 @@ function applyHint(h: string): void {
 function save(): void {
   if (!dirty.value || narrationLen.value > limit.value) return;
   const payload: UpdateShotPayload = { narration: draft.narration, visual_prompt: draft.visual, duration_sec: draft.duration };
+  // Merely changing a checkbox must not copy the video prompt over a distinct image prompt.
+  if (props.subjects?.length && draft.visual === visualOf(props.shot)) delete payload.visual_prompt;
+  if (refsDirty.value) payload.subject_refs = [...draft.refs];
   if (paramsDirty.value) payload.shot_params = cleanParams(draft.params);
   emit("save", payload);
 }
 
+watch(
+  () => [props.shot.index, props.shot.currentVersion, reviewing.value, cost.value, candidates.value,
+    props.shot.raw.subject_stale?.join(), props.subjects?.map((p) => p.latest_version).join()].join("|"),
+  () => { confirmingProduct.value = false; },
+);
+
+function replaceProduct(): void {
+  if (!confirmingProduct.value) {
+    confirming.value = confirmingRechain.value = false;
+    confirmingProduct.value = true;
+    return;
+  }
+  confirmingProduct.value = false;
+  const reason = "换成商品的新图";
+  if (reviewing.value) emit("regenerate", reason, candidates.value);
+  else emit("reshoot", reason, candidates.value);
+}
+
 function regenerate(): void {
+  confirmingProduct.value = false;
   if (!note.value.trim()) return;
   if (!confirming.value) {
     confirming.value = true;
@@ -169,6 +201,14 @@ function regenerate(): void {
           <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-visual" />
         </label>
       </div>
+      <fieldset v-if="subjects?.length" class="flex flex-wrap items-center gap-2 text-xs">
+        <legend class="mb-1.5 text-neutral-500">用到的商品 · 也可以在画面描述里写 @商品标题</legend>
+        <label v-for="p in subjects" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-500 bg-blue-50' : 'border-neutral-200']">
+          <input v-model="draft.refs" type="checkbox" class="accent-[#0b57d0]" :value="p.id" :data-testid="`cv-ref-${p.id}`" />
+          <img :src="productImageUrl(p.id, p.latest_version)" class="h-7 w-7 rounded object-cover" alt="" />
+          <span class="max-w-32 truncate" :title="p.title">{{ p.title }}</span>
+        </label>
+      </fieldset>
       <div v-if="shotParamOptions" class="flex flex-wrap items-center gap-2" data-testid="cv-shot-params">
         <label v-for="p in PARAM_KEYS" :key="p.key" class="flex items-center gap-1 text-[11px] text-neutral-500">
           {{ p.label }}
@@ -203,6 +243,19 @@ function regenerate(): void {
       <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
+
+    <div v-if="canShoot && shot.raw.subject_stale?.length" class="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-subject-stale">
+      <div class="flex-1 leading-5">
+        <p>这个镜头用的是旧的商品图，可以按新图重拍。</p>
+        <p v-if="reshootable" class="text-[11px]">重拍后选用新版本，才会替换当前镜头。</p>
+      </div>
+      <button
+        type="button" :disabled="submitting"
+        :class="['shrink-0 rounded-full px-3 py-1.5 text-white disabled:opacity-40', confirmingProduct ? 'bg-orange-600' : 'bg-amber-700']"
+        data-testid="cv-subject-reshoot" @click="replaceProduct"
+      >{{ confirmingProduct ? `确认重拍 ${candidates} 版 · 约 ¥${cost.toFixed(2)}` : "按新图重拍" }}</button>
+      <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">取消</button>
+    </div>
 
     <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
     <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">

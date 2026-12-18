@@ -2,6 +2,8 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import {
   createProject,
+  setProjectProducts,
+  refreshProjectProducts,
   extractApiError,
   fetchProject,
   fetchWebOptions,
@@ -144,6 +146,25 @@ export const useWebProjectStore = defineStore("webProject", () => {
       return true;
     } catch (err) {
       error.value = extractApiError(err, "选择方案失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function saveProducts(ids?: string[]): Promise<boolean> {
+    const id = currentProject.value?.id;
+    if (!id || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = ids ? await setProjectProducts(id, ids) : await refreshProjectProducts(id);
+      if (currentProject.value?.id !== id) return false;
+      currentProject.value = detail;
+      notice.value = ids ? "项目商品已保存" : "已同步商品，已拍好的镜头不会自动重拍";
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "更新项目商品失败");
       return false;
     } finally {
       submitting.value = false;
@@ -420,6 +441,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     loadProject,
     createNewProject,
     selectPlan,
+    saveProducts,
     saveShot,
     startGenerate,
     reviewClip,

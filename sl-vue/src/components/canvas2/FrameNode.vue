@@ -25,6 +25,7 @@ defineProps<{ data: FrameNodeData; selected?: boolean }>();
       </div>
     </div>
     <Handle type="target" :position="Position.Left" />
+    <Handle v-if="data.shot.raw.subject_refs?.length" id="product" type="target" :position="Position.Top" />
     <Handle type="source" :position="Position.Right" />
   </div>
 </template>

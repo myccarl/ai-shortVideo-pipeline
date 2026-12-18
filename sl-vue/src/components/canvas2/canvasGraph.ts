@@ -4,12 +4,20 @@
 import type { Edge, Node } from "@vue-flow/core";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot, StudioVersion } from "@/components/studio/studioTypes";
+import type { ProductSubject } from "@/types/web";
 
-export type CanvasNodeKind = "text" | "frame" | "video" | "final";
+export interface SubjectNodeData {
+  kind: "subject";
+  subject: ProductSubject;
+  count: number;
+}
+
+export type CanvasNodeKind = "subject" | "text" | "frame" | "video" | "final";
 
 export interface TextNodeData {
   kind: "text";
   shot: StudioShot;
+  productTarget?: boolean;
 }
 
 export interface FrameNodeData {
@@ -44,12 +52,13 @@ export interface FinalNodeData {
   vertical: boolean;
 }
 
-export type CanvasNodeData = TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
+export type CanvasNodeData = SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
 
 export type SavedPositions = Record<string, { x: number; y: number }>;
 
 export interface GraphInput {
   shots: StudioShot[];
+  subjects?: ProductSubject[];
   finalUrl: string;
   aspectRatio: string;
   positions?: SavedPositions;
@@ -66,6 +75,7 @@ export function isVertical(aspectRatio: string): boolean {
   return !!w && !!h && h > w;
 }
 
+export const subjectId = (id: string): string => `subject-${id}`;
 export const textId = (index: number): string => `text-${index}`;
 export const frameId = (index: number): string => `frame-${index}`;
 export const videoId = (index: number, n: number | null): string => `video-${index}-${n ?? "pending"}`;
@@ -80,7 +90,8 @@ export function shotIndexOf(nodeId: string): number | null {
 export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeData>[]; edges: Edge[] } {
   const vertical = isVertical(input.aspectRatio);
   const videoW = vertical ? VIDEO_W_VERTICAL : VIDEO_W_LANDSCAPE;
-  const rowH = vertical ? 360 : 230;
+  const products = input.subjects ?? [];
+  const rowH = (vertical ? 360 : 230) + (products.length ? 94 : 0);
   const saved = input.positions ?? {};
   const nodes: Node<CanvasNodeData>[] = [];
   const edges: Edge[] = [];
@@ -93,10 +104,21 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
   let maxVersions = 1;
   const currentNodeByShot = new Map<number, string>();
 
+  products.forEach((subject, i) => {
+    const id = subjectId(subject.id);
+    const count = input.shots.filter((s) => s.raw.subject_refs?.includes(subject.id)).length;
+    nodes.push({
+      id, type: "subject", position: place(id, -300, i * 246),
+      data: { kind: "subject", subject, count },
+    });
+  });
+
   input.shots.forEach((shot, row) => {
     const y = row * rowH;
     const tId = textId(shot.index);
-    nodes.push({ id: tId, type: "text", position: place(tId, 0, y), data: { kind: "text", shot } });
+    const text: TextNodeData = { kind: "text", shot };
+    if (!showsFrame(shot) && shot.raw.subject_refs?.length) text.productTarget = true;
+    nodes.push({ id: tId, type: "text", position: place(tId, 0, y), data: text });
 
     let source = tId;
     if (showsFrame(shot)) {
@@ -117,6 +139,21 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
       });
       edges.push({ id: `e-${tId}-${fId}`, source: tId, target: fId, type: "smoothstep" });
       source = fId;
+    }
+
+    for (const [lane, product] of products.entries()) {
+      if (!shot.raw.subject_refs?.includes(product.id)) continue;
+      const stale = shot.raw.subject_stale?.includes(product.id);
+      edges.push({
+        id: `product-${product.id}-${shot.index}`,
+        source: subjectId(product.id),
+        target: source,
+        targetHandle: "product",
+        type: "subject",
+        data: { lane },
+        class: stale ? "edge-subject edge-subject-stale" : "edge-subject",
+        label: stale ? "商品换了图" : undefined,
+      });
     }
 
     const versions: (StudioVersion | null)[] = shot.versions.length ? shot.versions : [null];
