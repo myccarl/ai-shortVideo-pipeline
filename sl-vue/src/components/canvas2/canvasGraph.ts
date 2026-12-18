@@ -1,0 +1,199 @@
+// 项目画布（v2）：把工作台的镜头 / 版本数据摆成节点图。
+// 每个镜头一行：文案节点 → 首帧图节点（有的话）→ 视频版本节点（一图分叉多版本），右侧汇到成片节点。
+// 纯函数，便于测试；节点位置可被用户拖动后的保存值覆盖。
+import type { Edge, Node } from "@vue-flow/core";
+import { buildAuthorizedAssetUrl } from "@/api/webApi";
+import type { StudioShot, StudioVersion } from "@/components/studio/studioTypes";
+
+export type CanvasNodeKind = "text" | "frame" | "video" | "final";
+
+export interface TextNodeData {
+  kind: "text";
+  shot: StudioShot;
+}
+
+export interface FrameNodeData {
+  kind: "frame";
+  shot: StudioShot;
+  url: string;
+}
+
+export interface VideoNodeData {
+  kind: "video";
+  shot: StudioShot;
+  /** null = 还没生成的占位节点 */
+  version: StudioVersion | null;
+  isCurrent: boolean;
+  vertical: boolean;
+}
+
+export interface FinalNodeData {
+  kind: "final";
+  url: string;
+  shotCount: number;
+  totalDuration: number;
+  vertical: boolean;
+}
+
+export type CanvasNodeData = TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
+
+export type SavedPositions = Record<string, { x: number; y: number }>;
+
+export interface GraphInput {
+  shots: StudioShot[];
+  finalUrl: string;
+  aspectRatio: string;
+  positions?: SavedPositions;
+}
+
+export const TEXT_W = 260;
+export const FRAME_W = 200;
+export const VIDEO_W_VERTICAL = 160;
+export const VIDEO_W_LANDSCAPE = 240;
+const GAP_X = 60;
+
+export function isVertical(aspectRatio: string): boolean {
+  const [w, h] = aspectRatio.split(":").map(Number);
+  return !!w && !!h && h > w;
+}
+
+export const textId = (index: number): string => `text-${index}`;
+export const frameId = (index: number): string => `frame-${index}`;
+export const videoId = (index: number, n: number | null): string => `video-${index}-${n ?? "pending"}`;
+export const FINAL_ID = "final";
+
+/** 节点 id → 镜头下标（成片返回 null） */
+export function shotIndexOf(nodeId: string): number | null {
+  const m = /^(?:text|frame|video)-(\d+)/.exec(nodeId);
+  return m ? Number(m[1]) : null;
+}
+
+export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeData>[]; edges: Edge[] } {
+  const vertical = isVertical(input.aspectRatio);
+  const videoW = vertical ? VIDEO_W_VERTICAL : VIDEO_W_LANDSCAPE;
+  const rowH = vertical ? 360 : 230;
+  const saved = input.positions ?? {};
+  const nodes: Node<CanvasNodeData>[] = [];
+  const edges: Edge[] = [];
+  const place = (id: string, x: number, y: number) => saved[id] ?? { x, y };
+
+  const hasAnyFrame = input.shots.some((s) => !!s.raw.first_frame_url);
+  const videoX0 = TEXT_W + GAP_X + (hasAnyFrame ? FRAME_W + GAP_X : 0);
+  let maxVersions = 1;
+  const currentNodeByShot = new Map<number, string>();
+
+  input.shots.forEach((shot, row) => {
+    const y = row * rowH;
+    const tId = textId(shot.index);
+    nodes.push({ id: tId, type: "text", position: place(tId, 0, y), data: { kind: "text", shot } });
+
+    let source = tId;
+    if (shot.raw.first_frame_url) {
+      const fId = frameId(shot.index);
+      nodes.push({
+        id: fId,
+        type: "frame",
+        position: place(fId, TEXT_W + GAP_X, y),
+        data: { kind: "frame", shot, url: buildAuthorizedAssetUrl(shot.raw.first_frame_url) },
+      });
+      edges.push({ id: `e-${tId}-${fId}`, source: tId, target: fId, type: "smoothstep" });
+      source = fId;
+    }
+
+    const versions: (StudioVersion | null)[] = shot.versions.length ? shot.versions : [null];
+    maxVersions = Math.max(maxVersions, versions.length);
+    versions.forEach((v, k) => {
+      const vId = videoId(shot.index, v?.n ?? null);
+      const isCurrent = v === null || v.n === shot.currentVersion;
+      if (isCurrent) currentNodeByShot.set(shot.index, vId);
+      nodes.push({
+        id: vId,
+        type: "video",
+        position: place(vId, videoX0 + k * (videoW + 24), y),
+        data: { kind: "video", shot, version: v, isCurrent, vertical },
+      });
+      edges.push({
+        id: `e-${source}-${vId}`,
+        source,
+        target: vId,
+        type: "default",
+        class: isCurrent && v ? "edge-current" : v ? "" : "edge-pending",
+      });
+    });
+
+    // 首帧接上一镜尾帧：画一条虚线，从上一镜当前版本连到本镜当前版本
+    if (shot.raw.first_frame_source === "chain" && row > 0) {
+      const prev = currentNodeByShot.get(input.shots[row - 1].index);
+      const cur = currentNodeByShot.get(shot.index);
+      if (prev && cur) {
+        edges.push({
+          id: `chain-${prev}-${cur}`,
+          source: prev,
+          target: cur,
+          type: "default",
+          class: "edge-chain",
+          label: "尾帧接续",
+        });
+      }
+    }
+  });
+
+  if (input.shots.length) {
+    const finalX = videoX0 + maxVersions * (videoW + 24) + 120;
+    const finalY = Math.max(0, ((input.shots.length - 1) * rowH) / 2);
+    nodes.push({
+      id: FINAL_ID,
+      type: "final",
+      position: place(FINAL_ID, finalX, finalY),
+      data: {
+        kind: "final",
+        url: input.finalUrl,
+        shotCount: input.shots.length,
+        totalDuration: input.shots.reduce((a, s) => a + s.duration, 0),
+        vertical,
+      },
+    });
+    for (const shot of input.shots) {
+      const cur = currentNodeByShot.get(shot.index);
+      if (!cur) continue;
+      edges.push({
+        id: `e-${cur}-final`,
+        source: cur,
+        target: FINAL_ID,
+        type: "default",
+        class: input.finalUrl ? "edge-final" : "edge-pending",
+      });
+    }
+  }
+
+  return { nodes, edges };
+}
+
+// ── 节点位置持久化（本机 localStorage，按项目）──
+const storageKey = (projectId: string): string => `sl-canvas-layout:${projectId}`;
+
+export function loadPositions(projectId: string): SavedPositions {
+  try {
+    const raw = localStorage.getItem(storageKey(projectId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return parsed && typeof parsed === "object" ? (parsed as SavedPositions) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePositions(projectId: string, positions: SavedPositions): void {
+  try {
+    localStorage.setItem(storageKey(projectId), JSON.stringify(positions));
+  } catch {
+    /* 存不下就算了：下次按默认布局 */
+  }
+}
+
+export function clearPositions(projectId: string): void {
+  try {
+    localStorage.removeItem(storageKey(projectId));
+  } catch {
+    /* ignore */
+  }
+}

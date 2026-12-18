@@ -145,7 +145,7 @@ const MODE_LABELS: Record<string, string> = {
                 v-if="proj.storyboard_id"
                 type="button"
                 class="px-2 py-0.5 rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-700 border border-neutral-200 text-[11px]"
-                @click="router.push({ name: 'canvas', params: { storyboardId: proj.storyboard_id } })"
+                @click="router.push({ name: 'project-canvas', params: { id: proj.id } })"
               >
                 画布
               </button>

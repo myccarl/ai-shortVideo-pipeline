@@ -160,6 +160,10 @@ export interface WebShot {
   editable: boolean;
   preview_asset_id: string;
   preview_url: string;
+  /** first frame image the clip was generated from ("" when not generated yet or chained) */
+  first_frame_url?: string;
+  /** "fresh" = new image, "chain" = previous clip's last frame */
+  first_frame_source?: string;
   estimated_cost_cny: number;
 }
 

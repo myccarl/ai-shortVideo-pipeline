@@ -1,70 +1,26 @@
 <script setup lang="ts">
 // 项目工作台（W2 改版，D 布局 · 浅色）：左镜头栏 / 中大画面 + 版本条 + 时间线 / 右对话·版本历史·报告
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
+import { computed, reactive, ref, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import StudioCenter from "@/components/studio/StudioCenter.vue";
 import StudioShotRail from "@/components/studio/StudioShotRail.vue";
 import StudioSidePanel from "@/components/studio/StudioSidePanel.vue";
 import { toStudioShots, type StudioSelection } from "@/components/studio/studioTypes";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
-import { useProjectEvents } from "@/composables/useProjectEvents";
-import { useWebProjectStore } from "@/stores/webProjectStore";
+import { useStudioProject } from "@/composables/useStudioProject";
 import type { UpdateShotPayload } from "@/types/web";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
-const store = useWebProjectStore();
-
-const sseController = shallowRef<ReturnType<typeof useProjectEvents> | null>(null);
-
-function setupSse(projectId: string, afterId: number): void {
-  if (sseController.value) {
-    sseController.value.disconnect();
-    sseController.value = null;
-  }
-  const ctrl = useProjectEvents({
-    projectId,
-    initialLastEventId: afterId,
-    onEvent: (ev) => store.applyEvent(ev),
-  });
-  sseController.value = ctrl;
-  ctrl.connect(afterId);
-}
-
-const connectionState = computed(() => sseController.value?.connectionState.value ?? "idle");
 
 // 选中项：用户点过就用用户的；否则跟着进度走（审核中的镜头 → 成片 → 第一个镜头）
 const selectedRaw = ref<StudioSelection | null>(null);
 // 非审核中的镜头只在本地预览旧版本（不改后端）
 const previewVersion = reactive<Record<number, number>>({});
 
-async function initProject(projectId: string): Promise<void> {
-  store.resetCurrentProject();
+const { store, connectionState } = useStudioProject(toRef(props, "id"), () => {
   selectedRaw.value = null;
   for (const k of Object.keys(previewVersion)) delete previewVersion[Number(k)];
-  const detail = await store.loadProject(projectId);
-  if (detail) {
-    setupSse(projectId, store.lastEventId);
-  }
-}
-
-onMounted(() => {
-  void store.loadOptions();
-  void initProject(props.id);
-});
-
-watch(
-  () => props.id,
-  (nextId, prevId) => {
-    if (nextId && nextId !== prevId) void initProject(nextId);
-  },
-);
-
-onUnmounted(() => {
-  if (sseController.value) {
-    sseController.value.disconnect();
-    sseController.value = null;
-  }
 });
 
 const project = computed(() => store.currentProject);
@@ -168,6 +124,7 @@ function openLegacy(name: "canvas" | "grid"): void {
         @pick-version="pickVersion"
         @resume="store.resume"
         @open="openLegacy"
+        @open-canvas="router.push({ name: 'project-canvas', params: { id } })"
       />
       <StudioSidePanel
         :project="project"

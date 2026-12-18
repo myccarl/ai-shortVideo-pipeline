@@ -387,6 +387,12 @@ async def test_web_full_e2e_flow(web_env):
     assert detail["shots"][0]["status"] == "waiting_review"
     assert detail["shots"][1]["status"] == "pending"
     assert detail["shots"][0]["preview_asset_id"]
+    # canvas image node: the generated first frame is exposed as an opaque asset URL
+    assert detail["shots"][0]["first_frame_url"].startswith("/api/v1/web/assets/")
+    assert detail["shots"][0]["first_frame_source"] == "fresh"
+    assert detail["shots"][1]["first_frame_url"] == ""
+    frame_resp = await client.get(detail["shots"][0]["first_frame_url"])
+    assert frame_resp.status_code == 200
 
     # 6. Regenerate clip 0 with hint
     regen_resp = await client.post(

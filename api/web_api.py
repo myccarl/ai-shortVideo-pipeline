@@ -409,6 +409,19 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     preview_asset = await register_project_asset(
                         proj.id, cand_path, title=preview_title, kind="video"
                     )
+            # first frame the clip was generated from (canvas shows it as the image node);
+            # a chained clip starts from the previous clip's last frame instead
+            first_frame_source = str(clip.get("first_frame_source") or "")
+            frame_title = f"clip_{clip_no:02d}_first_frame.png"
+            frame_asset = asset_by_title.get(frame_title)
+            if frame_asset is None and output_dir and first_frame_source != "chain":
+                frame_path = os.path.join(output_dir, frame_title)
+                if os.path.isfile(frame_path):
+                    frame_asset = await register_project_asset(
+                        proj.id, frame_path, title=frame_title, kind="image"
+                    )
+                    if frame_asset is not None:
+                        asset_by_title[frame_title] = frame_asset
             clip_cost = gen_cost.estimate_clip_cost(
                 project_provider,
                 dur,
@@ -458,6 +471,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "editable": editable,
                     "preview_asset_id": preview_asset.id if preview_asset else "",
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
+                    "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
+                    "first_frame_source": first_frame_source,
                     "estimated_cost_cny": clip_cost,
                 }
             )
