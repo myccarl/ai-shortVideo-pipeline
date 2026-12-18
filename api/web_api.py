@@ -53,6 +53,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
+from services.generation import subjects
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
 from services.generation.web_notifier import (
@@ -213,7 +214,12 @@ async def _reserve_or_402(kind: str, ref_id: str, amount: float, title: str = ""
 # ── Request schemas ───────────────────────────────────────────────────────────
 
 
+class ProjectProductsRequest(BaseModel):
+    product_ids: list[str] = Field(..., max_length=3)
+
+
 class CreateProjectRequest(BaseModel):
+    product_ids: list[str] = Field(default_factory=list, max_length=3)
     theme: str = Field(..., min_length=1, max_length=2000)
     mode: Literal["vertical", "creative", "reference", "baogai", "rewrite"] = "vertical"
     style_name: str | None = None
@@ -228,6 +234,7 @@ class UpdateShotRequest(BaseModel):
     duration_sec: int | None = None
     # shot size / angle / camera move (see services/generation/shot_params.py); {} clears
     shot_params: dict[str, str] | None = None
+    subject_refs: list[str] | None = None
 
 
 class ReviewClipRequest(BaseModel):
@@ -393,6 +400,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         or payload.get("prepared_storyboard")
         or payload.get("completed_review")
     )
+    products = (review or payload).get("subjects") or []
+    latest = subjects.latest_versions(products)
     is_active_review = bool(payload.get("pending_visual_clip_review"))
     # after the final video: clips and their takes are kept so single shots can still change
     is_completed_snapshot = not is_active_review and not payload.get("prepared_storyboard") and bool(
@@ -529,6 +538,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "frame_options": frame_options_out,
                     "frame_pick": frame_pick,
                     "shot_params": dict(clip.get("shot_params") or {}),
+                    "subject_refs": list(clip.get("subject_refs") or []),
+                    "subject_stale": GenerationOrchestrator.subject_stale(review, idx, latest)
+                    if clip.get("versions") else [],
                     "frame_unit_cost_cny": GenerationOrchestrator.frame_options_cost(1),
                     # options can still be made / picked: not shot yet, or the shot under review
                     "frame_pickable": (
@@ -550,6 +562,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "index": idx,
                     "clip_no": c.seq,
                     "clip_id": c.id,
+                    "subject_refs": [],
+                    "subject_stale": [],
                     "narration_segment": c.narration_segment,
                     "narration_limit": get_narration_char_limit(float(c.duration_sec or 5)),
                     "scene_summary": "",
@@ -615,6 +629,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "plans": _format_plans(payload.get("evaluation"), project_provider),
             "selected_choice": int(review["choice_idx"]) if review and review.get("choice_idx") else None,
             "shots": shots,
+            "subjects": subjects.public(products, latest),
             "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,
             "final_video": final_video,
             # a shot of the finished video was switched to another take: the final video is old
@@ -773,6 +788,7 @@ async def create_project(
         except HTTPException as exc:  # a bad request field, not a missing URL
             raise HTTPException(status_code=400, detail=exc.detail)
 
+    products = _product_snapshots(body.product_ids)
     project_id = uuid.uuid4().hex[:16].upper()
     conv_id = f"web:{project_id}"
     theme = body.theme.strip()
@@ -793,6 +809,8 @@ async def create_project(
         await db_sess.refresh(proj)
 
     orch = _build_orchestrator(project_id)
+    if products:
+        await _get_state_store().save(conv_id, subjects=products)
     if video_provider:
         await _get_state_store().save(conv_id, video_provider=video_provider)
     if body.skill:
@@ -913,6 +931,51 @@ async def select_plan(project_id: str, choice: int) -> dict[str, Any]:
     return await _build_project_detail(refreshed)
 
 
+def _product_snapshots(ids: list[str]) -> list[dict[str, Any]]:
+    try:
+        return subjects.snapshots(ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/projects/{project_id}/products", dependencies=[Depends(require_web_auth)])
+async def set_project_products(project_id: str, body: ProjectProductsRequest) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    if proj.status not in ("planned", "storyboard_ready"):
+        raise HTTPException(status_code=400, detail="已经开始生成，换商品请新建项目或单镜重拍")
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        store = _get_state_store()
+        payload = (await store.get(proj.conversation_id)).payload
+        review = payload.get("prepared_storyboard")
+        products = _product_snapshots(body.product_ids)
+        patch: dict[str, Any] = {"subjects": products}
+        if review:
+            subjects.replace(review, products)
+            patch["prepared_storyboard"] = review
+        await store.save(proj.conversation_id, **patch)
+    return await _build_project_detail(proj)
+
+
+@router.post("/projects/{project_id}/products/refresh", dependencies=[Depends(require_web_auth)])
+async def refresh_project_products(project_id: str) -> dict[str, Any]:
+    proj = await _load_project_or_404(project_id)
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        store = _get_state_store()
+        payload = (await store.get(proj.conversation_id)).payload
+        key = next((k for k in ("pending_visual_clip_review", "prepared_storyboard", "completed_review")
+                    if payload.get(k)), None)
+        review = payload[key] if key else payload
+        try:
+            subjects.refresh(review)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        patch: dict[str, Any] = {"subjects": review.get("subjects") or []}
+        if key:
+            patch[key] = review
+        await store.save(proj.conversation_id, **patch)
+    return await _build_project_detail(proj)
+
+
 @router.patch("/projects/{project_id}/shots/{index}", dependencies=[Depends(require_web_auth)])
 async def update_shot(
     project_id: str,
@@ -929,6 +992,7 @@ async def update_shot(
             visual_prompt=body.visual_prompt,
             duration_sec=body.duration_sec,
             shot_params=body.shot_params,
+            subject_refs=body.subject_refs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

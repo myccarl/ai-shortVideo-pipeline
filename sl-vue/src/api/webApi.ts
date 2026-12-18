@@ -81,6 +81,20 @@ export async function listProjects(limit = 50): Promise<WebProjectSummary[]> {
   return resp.data.items;
 }
 
+export function productImageUrl(id: string, version: string): string {
+  return buildAuthorizedAssetUrl(`/api/v1/web/ecom/products/${encodeURIComponent(id)}/images/0?v=${encodeURIComponent(version)}`);
+}
+
+export async function setProjectProducts(id: string, ids: string[]): Promise<WebProjectDetail> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/products`;
+  return (await client.put<WebProjectDetail>(url, { product_ids: ids }, { headers: authHeaders() })).data;
+}
+
+export async function refreshProjectProducts(id: string): Promise<WebProjectDetail> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/products/refresh`;
+  return (await client.post<WebProjectDetail>(url, null, { headers: authHeaders() })).data;
+}
+
 export async function createProject(payload: CreateProjectPayload): Promise<WebProjectDetail> {
   const resp = await client.post<WebProjectDetail>("/api/v1/web/projects", payload, {
     headers: authHeaders(),

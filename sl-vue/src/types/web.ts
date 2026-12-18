@@ -161,7 +161,19 @@ export interface WebFrameOption {
   cost_cny: number;
 }
 
+export interface ProductSubject {
+  id: string;
+  kind: "product";
+  title: string;
+  appearance: string;
+  version: string;
+  latest_version: string;
+  stale: boolean;
+}
+
 export interface WebShot {
+  subject_refs?: string[];
+  subject_stale?: string[];
   /** Round W2：每次生成都保留的版本（v1 = 初版） */
   versions?: WebShotVersion[];
   current_version?: number;
@@ -236,6 +248,7 @@ export interface WebProjectEvent {
 }
 
 export interface WebProjectDetail extends WebProjectSummary {
+  subjects?: ProductSubject[];
   preferences: {
     style_name: string;
     character_key: string;
@@ -360,6 +373,7 @@ export interface TurnaroundResponse {
 }
 
 export interface CreateProjectPayload {
+  product_ids?: string[];
   theme: string;
   mode: ModeOption["value"];
   style_name?: string | null;
@@ -369,6 +383,7 @@ export interface CreateProjectPayload {
 }
 
 export interface UpdateShotPayload {
+  subject_refs?: string[];
   narration?: string;
   visual_prompt?: string;
   duration_sec?: number;

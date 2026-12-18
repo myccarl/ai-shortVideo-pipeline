@@ -175,6 +175,12 @@ def get_product(product_id: str) -> dict:
     return _product_public(_load_product(product_id))
 
 
+def product_reference(product_id: str) -> tuple[dict, list[str]]:
+    """Owned, non-deleted product and its ordered image names (server only)."""
+    data = _load_product(product_id)
+    return _product_public(data), list(data["images"])
+
+
 def list_products() -> list[dict]:
     items = []
     for folder in _root("products").iterdir():

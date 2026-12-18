@@ -21,6 +21,7 @@ defineProps<{ data: TextNodeData; selected?: boolean }>();
     </div>
     <p class="mt-2 text-[13px] leading-5 text-neutral-800 line-clamp-3">{{ data.shot.narration || "（无旁白）" }}</p>
     <p class="mt-1.5 text-[11px] leading-4 text-neutral-500 line-clamp-2">{{ data.shot.raw.kling_prompt || data.shot.raw.image_prompt || data.shot.scene }}</p>
+    <Handle v-if="data.productTarget" id="product" type="target" :position="Position.Top" />
     <Handle type="source" :position="Position.Right" />
   </div>
 </template>
