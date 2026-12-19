@@ -13,6 +13,7 @@ import TextNode from "@/components/canvas2/TextNode.vue";
 import FrameNode from "@/components/canvas2/FrameNode.vue";
 import VideoNode from "@/components/canvas2/VideoNode.vue";
 import FinalNode from "@/components/canvas2/FinalNode.vue";
+import RefreshMenu from "@/components/canvas2/RefreshMenu.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
@@ -66,7 +67,14 @@ const { store, connectionState } = useStudioProject(toRef(props, "id"), resetLoc
 
 const project = computed(() => store.currentProject);
 const shots = computed(() => (project.value ? toStudioShots(project.value) : []));
-const finalUrl = computed(() => (project.value?.final_video?.url ? buildAuthorizedAssetUrl(project.value.final_video.url) : ""));
+const finalUrl = computed(() => {
+  const video = project.value?.final_video;
+  if (!video?.url) return "";
+  // 合成会覆盖同一个文件，按成片版本刷新播放器。
+  const url = buildAuthorizedAssetUrl(video.url);
+  if (!video.video_id || url.startsWith("blob:")) return url;
+  return url + (url.includes("?") ? "&" : "?") + "v=" + encodeURIComponent(video.video_id);
+});
 const aspectRatio = computed(() => {
   const style = store.options?.styles.find((s) => s.value === project.value?.preferences?.style_name);
   return style?.aspect_ratio || "9:16";
@@ -150,6 +158,8 @@ watch(
       const prev = seenCounts.get(idx) ?? n;
       seenCounts.set(idx, n);
       const shot = shots.value.find((x) => x.index === idx);
+      // 批量更新已选用新版本，无需再弹出挑选窗口。
+      if (shot?.currentVersion === n && project.value?.status === "completed") continue;
       if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing)) open = idx;
     }
     if (open != null) compareIndex.value = open;
@@ -316,13 +326,15 @@ async function startGeneration(): Promise<void> {
           </template>
           <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
         </template>
-        <template v-if="project?.final_stale && status === 'completed'">
-          <template v-if="confirmRecompose">
-            <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
-            <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmRecompose = false">取消</button>
+        <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
+          <template v-if="project.final_stale">
+            <template v-if="confirmRecompose">
+              <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
+              <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmRecompose = false">取消</button>
+            </template>
+            <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
           </template>
-          <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
-        </template>
+        </RefreshMenu>
         <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
         <button type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
       </div>
@@ -345,6 +357,7 @@ async function startGeneration(): Promise<void> {
       <span>{{ store.error }}</span>
       <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
     </div>
+    <div v-else-if="project?.error && status === 'completed'" role="alert" class="bg-rose-50 px-4 py-2 text-xs text-rose-700">{{ project.error }}</div>
     <div v-else-if="store.notice" class="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 py-1.5 text-xs text-emerald-700 flex items-center justify-between">
       <span>{{ store.notice }}</span>
       <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>

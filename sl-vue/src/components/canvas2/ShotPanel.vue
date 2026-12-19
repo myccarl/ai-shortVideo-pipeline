@@ -113,6 +113,13 @@ const dirty = computed(
     paramsDirty.value || refsDirty.value,
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
+const inputSummary = computed(() => {
+  const n = props.versionN ?? props.shot.currentVersion;
+  const inputs = props.shot.raw.versions?.find((v) => v.n === n)?.inputs;
+  if (!inputs?.first_frame) return "";
+  const frame = inputs.first_frame.replace(/^picked:#/, "挑选 #").replace(/^chain:v/, "接上一镜 v").replace(/^fresh$/, "新生成");
+  return [inputs.model || inputs.provider, inputs.duration_sec + " 秒", "首帧：" + frame, "参考图 " + inputs.ref_count + " 张"].filter(Boolean).join(" · ");
+});
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
 const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
 const cost = computed(() => unitCost.value * candidates.value);
@@ -189,6 +196,8 @@ function regenerate(): void {
       <button type="button" :class="['w-7 h-7 rounded-full hover:bg-black/5', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
     </div>
 
+    <p v-if="inputSummary" class="text-xs text-neutral-500" data-testid="cv-inputs">{{ inputSummary }}</p>
+
     <!-- 还没生成：直接改文案，不花钱 -->
     <template v-if="editable">
       <div class="grid grid-cols-2 gap-3">
@@ -235,7 +244,7 @@ function regenerate(): void {
       />
       <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
         <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后会带你到下一镜，按新结尾重拍接上。</template>
-        <template v-if="finalMade">换版本后点顶部「重新合成成片」才会生效。</template>
+        <template v-if="finalMade">换版本后，可在顶部查看更新清单并重新合成成片。</template>
       </p>
     </template>
 

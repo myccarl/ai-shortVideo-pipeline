@@ -8,6 +8,7 @@ import type {
   CostEstimateResponse,
   CreateProjectPayload,
   TurnaroundResponse,
+  RefreshPlan,
   ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
@@ -356,4 +357,13 @@ export async function recomposeProject(projectId: string): Promise<{ project_id:
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/recompose`,
   );
   return resp.data;
+}
+
+export async function fetchRefreshPlan(id: string): Promise<RefreshPlan> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/refresh-plan`;
+  return (await client.get<RefreshPlan>(url)).data;
+}
+
+export async function refreshProject(id: string, planId: string): Promise<void> {
+  await client.post(`/api/v1/web/projects/${encodeURIComponent(id)}/refresh`, { plan_id: planId });
 }
