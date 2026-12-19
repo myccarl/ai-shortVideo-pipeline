@@ -134,7 +134,28 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
+export interface RefreshPlan {
+  plan_id: string;
+  total_cny: number;
+  items: Array<{
+    kind: "reshoot" | "recompose";
+    index?: number;
+    reasons: ("chain" | "subject" | "final")[];
+    cost_cny: number;
+  }>;
+}
+
 export interface WebShotVersion {
+  inputs?: {
+    provider?: string;
+    model?: string;
+    duration_sec?: number;
+    quality?: string;
+    shot_params?: Record<string, string>;
+    prompt_hash?: string;
+    first_frame?: string;
+    ref_count?: number;
+  };
   n: number;
   note: string;
   hints: string[];
@@ -261,6 +282,7 @@ export interface WebProjectDetail extends WebProjectSummary {
   final_video: WebFinalVideo | null;
   /** 成片之后改过镜头：成片还是旧的，需要重新合成 */
   final_stale?: boolean;
+  final_stale_reasons?: string[];
   /** 重新合成成片的预估费用（重新配音 + 成片评审） */
   recompose_cost_cny?: number;
   cost: {

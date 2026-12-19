@@ -1,0 +1,109 @@
+<script setup lang="ts">
+import axios from "axios";
+import { ref, watch } from "vue";
+import { extractApiError, fetchRefreshPlan, refreshProject } from "@/api/webApi";
+import { DEMO_MODE } from "@/demo/mode";
+import { useWebProjectStore } from "@/stores/webProjectStore";
+import type { RefreshPlan, WebProjectDetail } from "@/types/web";
+
+const props = defineProps<{ project: WebProjectDetail }>();
+const store = useWebProjectStore();
+const plan = ref<RefreshPlan | null>(null);
+const open = ref(false);
+const loading = ref(false);
+const warning = ref("");
+const labels = { chain: "接不上上一镜", subject: "用的是旧商品图", final: "成片要重新合成" };
+let request = 0;
+
+async function quote() {
+  if (DEMO_MODE) return;
+  const seq = ++request;
+  loading.value = true;
+  try {
+    const next = await fetchRefreshPlan(props.project.id);
+    if (seq !== request) return;
+    if (open.value && plan.value?.plan_id !== next.plan_id) warning.value = "情况有变化，请重新确认价格";
+    plan.value = next;
+    if (!next.items.length && open.value) {
+      open.value = false;
+      store.notice = "当前已是最新，无需更新";
+    }
+  } catch (err) {
+    if (seq !== request) return;
+    plan.value = null;
+    open.value = false;
+    store.error = extractApiError(err, "暂时没能获取价格，请重试");
+  } finally {
+    if (seq === request) loading.value = false;
+  }
+}
+
+watch(() => props.project, quote, { immediate: true });
+
+async function confirm() {
+  if (store.submitting || loading.value || !plan.value?.items.length) return;
+  const id = props.project.id;
+  store.submitting = true;
+  store.clearFeedback();
+  try {
+    await refreshProject(id, plan.value.plan_id);
+    open.value = false;
+    if (store.currentProject?.id === id) {
+      store.currentProject.status = "generating";
+      store.progressMessage = "正在更新镜头和成片…";
+    }
+  } catch (err) {
+    if (axios.isAxiosError(err) && err.response?.status === 409) {
+      warning.value = "情况有变化，请重新确认价格";
+      await quote();
+    } else {
+      warning.value = extractApiError(err, "更新失败，请稍后重试");
+    }
+  } finally {
+    store.submitting = false;
+  }
+}
+</script>
+
+<template>
+  <div v-if="plan?.items.length" class="relative" @keydown.esc="open = false">
+    <button type="button" class="rounded-full bg-amber-500 px-4 py-1.5 font-medium text-neutral-950 disabled:opacity-50"
+            :disabled="store.submitting" :aria-expanded="open" data-testid="cv-refresh"
+            @click="open = !open; warning = ''">
+      更新过期的 {{ plan.items.length }} 项
+    </button>
+    <template v-if="open">
+      <div class="fixed inset-0 z-30" @click="open = false" />
+      <section role="dialog" aria-label="更新清单" class="absolute right-0 top-full z-40 mt-2 w-[360px] max-w-[90vw] rounded-2xl border border-neutral-200 bg-white p-4 text-neutral-800 shadow-xl">
+        <h2 class="text-sm font-semibold">更新清单</h2>
+        <p v-if="plan.items.some(i => i.kind === 'reshoot')" class="mt-1 leading-5 text-neutral-500">重拍后自动选用新版，再合成成片。原版本会保留。</p>
+        <ul class="my-2 max-h-[45vh] divide-y divide-neutral-100 overflow-auto">
+          <li v-for="item in plan.items" :key="item.index ?? 'final'" class="flex items-center justify-between gap-3 py-3">
+            <div>
+              <strong v-if="item.kind === 'reshoot'" class="mr-2">镜头 {{ (item.index ?? 0) + 1 }}</strong>
+              <span>{{ item.reasons.map(r => labels[r]).join("、") }}</span>
+              <p v-if="item.kind === 'recompose' && project.final_stale_reasons?.length && plan.items.length === 1"
+                 class="mt-1 text-neutral-500">{{ project.final_stale_reasons.join("、") }}</p>
+            </div>
+            <span class="tabular-nums">¥{{ item.cost_cny.toFixed(2) }}</span>
+          </li>
+        </ul>
+        <div class="flex justify-between border-t border-neutral-200 pt-3 text-sm font-semibold">
+          <span>合计</span><span class="tabular-nums">约 ¥{{ plan.total_cny.toFixed(2) }}</span>
+        </div>
+        <p v-if="warning" role="alert" class="mt-3 text-amber-800">{{ warning }}</p>
+        <div class="mt-4 flex justify-end gap-3">
+          <button type="button" class="rounded-full px-3 py-2 hover:bg-neutral-100" @click="open = false">取消</button>
+          <button type="button" class="rounded-full bg-[#0b57d0] px-4 py-2 text-white disabled:opacity-50"
+                  data-testid="cv-refresh-confirm" :disabled="loading || store.submitting" @click="confirm">
+            确认更新 · 约 ¥{{ plan.total_cny.toFixed(2) }}
+          </button>
+        </div>
+      </section>
+    </template>
+  </div>
+  <template v-else-if="!loading">
+    <button v-if="!plan && !DEMO_MODE" type="button" class="text-blue-700" @click="quote">重新获取价格</button>
+    <slot />
+  </template>
+</template>
