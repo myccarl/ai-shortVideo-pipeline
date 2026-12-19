@@ -138,6 +138,7 @@ npm run dev
 | `WANYOU_API_KEY` | 可选 [万有引力 API（`lxmone.xyz`）](https://lxmone.xyz) 后端（图片 `/v1/images/*` 及 Seedance 2.5 / 2.0、Wan 3.0、MiniMax H3 视频 `/v1/videos`）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `wanyou` 时使用 |
 | `IMAGINE_API_KEY` | 可选 [ImagineArt](https://platform.imagine.art/docs) 后端（imagineart-2.0 生图、Seedance / Kling 视频，一个 key 通用）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `imagineart` 时使用 |
 | `FLIQ_API_KEY` | 可选 [Fliq](https://letsfliq.com/docs) Seedance 2.5 图生视频后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `fliq` 时使用 |
+| `PIXELROUTER_API_KEY` | 设置 VISUAL_IMAGE_PROVIDER=pixelrouter 启用付费生图。默认模型 auto，PIXELROUTER_MAX_USD 每张上限 0.10 美元。只有允许通过临时链接共享角色图时才启用 PIXELROUTER_UPLOAD_REFERENCES（两小时过期）。 |
 | `ATLARA_API_KEY` | 可选 [Atlara](https://atlara.ai) 文生图后端（兼容 OpenAI 的图片接口，FLUX.2 模型）；当 `VISUAL_IMAGE_PROVIDER` 设为 `atlara` 时使用 |
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 链路观测（可选）|

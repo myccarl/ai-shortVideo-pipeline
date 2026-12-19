@@ -143,6 +143,7 @@ Core environment variables (full list in `.env.example`):
 | `WANYOU_API_KEY` | Optional [WanYou API (`lxmone.xyz`)](https://lxmone.xyz) backend (image `/v1/images/*` and Seedance 2.5 / 2.0, Wan 3.0, MiniMax H3 video `/v1/videos`) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `wanyou` |
 | `IMAGINE_API_KEY` | Optional [ImagineArt](https://platform.imagine.art/docs) backend (imagineart-2.0 images, Seedance / Kling video on one key) when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `imagineart` |
 | `FLIQ_API_KEY` | Optional [Fliq](https://letsfliq.com/docs) Seedance 2.5 image-to-video backend when `VISUAL_VIDEO_PROVIDER` is `fliq` |
+| `PIXELROUTER_API_KEY` | Select VISUAL_IMAGE_PROVIDER=pixelrouter for live images. PIXELROUTER_IMAGE_MODEL=auto, PIXELROUTER_MAX_USD=0.10 per image. Only enable PIXELROUTER_UPLOAD_REFERENCES for images you may share by temporary link (2 hours). |
 | `ATLARA_API_KEY` | Optional [Atlara](https://atlara.ai) text-to-image backend (OpenAI-compatible images API, FLUX.2 models) when `VISUAL_IMAGE_PROVIDER` is `atlara` |
 | `VOLCENGINE_TTS_*` or `MINIMAX_TTS_*` | Speech synthesis |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Tracing (optional) |
