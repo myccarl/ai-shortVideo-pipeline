@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_every_existing_backend_is_discovered_with_its_aliases():
-    assert image_backends.available_names() == ["atlara", "atlascloud", "kling_image3", "openrouter", "uberllm", "wanyou"]
+    assert image_backends.available_names() == ["atlara", "atlascloud", "imagineart", "kling_image3", "openrouter", "uberllm", "wanyou"]
     for alias, name in {
         "atlas": "atlascloud",
         "atlas_cloud": "atlascloud",
         "uber-llm": "uberllm",
         "openrouter_ai": "openrouter",
         "lxmone.xyz": "wanyou",
+        "imagine_art": "imagineart",
         " Atlara ": "atlara",
     }.items():
         assert image_backends.get_image_backend(alias).name == name

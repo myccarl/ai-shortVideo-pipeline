@@ -136,6 +136,7 @@ npm run dev
 | `UBERLLM_API_KEY` | 可选 [MartLLM](https://martllm.com/docs/media) 后端（一个 key 同时调用图片和视频模型）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `uberllm` 时使用 |
 | `OPENROUTER_API_KEY` | 可选 [OpenRouter](https://openrouter.ai) 后端（图片 `/api/v1/images` 与视频 `/api/v1/videos`）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `openrouter` 时使用 |
 | `WANYOU_API_KEY` | 可选 [万有引力 API（`lxmone.xyz`）](https://lxmone.xyz) 后端（图片 `/v1/images/*` 及 Seedance 2.5 / 2.0、Wan 3.0、MiniMax H3 视频 `/v1/videos`）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `wanyou` 时使用 |
+| `IMAGINE_API_KEY` | 可选 [ImagineArt](https://platform.imagine.art/docs) 后端（imagineart-2.0 生图、Seedance / Kling 视频，一个 key 通用）；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `imagineart` 时使用 |
 | `FLIQ_API_KEY` | 可选 [Fliq](https://letsfliq.com/docs) Seedance 2.5 图生视频后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `fliq` 时使用 |
 | `ATLARA_API_KEY` | 可选 [Atlara](https://atlara.ai) 文生图后端（兼容 OpenAI 的图片接口，FLUX.2 模型）；当 `VISUAL_IMAGE_PROVIDER` 设为 `atlara` 时使用 |
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
@@ -152,7 +153,7 @@ npm run dev
   - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
 - **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
-- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力。不支持的参数直接报错、不偷偷改，每段记成本
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
 - **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
 - **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
