@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import graph, subjects
+from services.generation import graph, graph_store, subjects
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
 from services.generation.web_notifier import (
@@ -918,6 +918,12 @@ async def list_projects(limit: int = Query(default=50, ge=1, le=200)) -> dict[st
 async def get_project(project_id: str) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
     return await _build_project_detail(proj)
+
+
+@router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])
+async def check_project_graph(project_id: str) -> dict[str, Any]:
+    await _load_project_or_404(project_id)
+    return await graph_store.report(project_id)
 
 
 @router.post("/projects/{project_id}/plans/{choice}/select", dependencies=[Depends(require_web_auth)])
