@@ -18,6 +18,7 @@ import {
   selectProjectPlan,
   startProjectGeneration,
   updateProjectShot,
+  editShotScript,
   selectClipVersion,
 } from "@/api/webApi";
 import type {
@@ -26,6 +27,7 @@ import type {
   ReviewClipPayload,
   ScoreResponse,
   UpdateShotPayload,
+  EditScriptPayload,
   WebOptionsResponse,
   WebProjectDetail,
   WebProjectEvent,
@@ -183,6 +185,27 @@ export const useWebProjectStore = defineStore("webProject", () => {
       return true;
     } catch (err) {
       error.value = extractApiError(err, "保存分镜失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 成片之后改一句：只保存文字，要重做的部分在更新清单里报价 */
+  async function editScript(index: number, payload: EditScriptPayload): Promise<boolean> {
+    if (!currentProject.value) return false;
+    submitting.value = true;
+    error.value = null;
+    notice.value = null;
+    try {
+      const res = await editShotScript(currentProject.value.id, index, payload);
+      currentProject.value = res.project;
+      notice.value = res.project.final_stale
+        ? `第 ${index + 1} 段已保存，点顶部的更新按钮，看要重做哪些、多少钱`
+        : `第 ${index + 1} 段没有改动`;
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "保存失败");
       return false;
     } finally {
       submitting.value = false;
@@ -443,6 +466,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     selectPlan,
     saveProducts,
     saveShot,
+    editScript,
     startGenerate,
     reviewClip,
     selectVersion,

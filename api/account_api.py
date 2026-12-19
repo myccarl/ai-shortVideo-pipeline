@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
+from services.generation import cost_ledger
 from services.accounts.context import Principal
 
 log = logging.getLogger(__name__)
@@ -174,6 +175,12 @@ async def workspace_charges(workspace_id: str) -> dict[str, Any]:
         "usage": await usage.summary(workspace_id),
         "charges": await usage.recent_charges(workspace_id),
     }
+
+
+@router.get("/admin/cost-calibration", dependencies=[Depends(require_admin)])
+async def cost_calibration() -> dict[str, Any]:
+    """Quoted vs. measured cost per video backend, to correct the unit prices."""
+    return await cost_ledger.report()
 
 
 @router.get("/admin/users", dependencies=[Depends(require_admin)])

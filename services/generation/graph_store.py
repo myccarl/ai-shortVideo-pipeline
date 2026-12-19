@@ -126,12 +126,23 @@ def project(
                     upstream[prev] = str(take["chained_from"])
             if str(inputs.get("first_frame", "")).startswith("picked:#"):
                 upstream[frame] = inputs["first_frame"].split(":", 1)[1]
+            if take.get("script"):
+                upstream[f"script:{i}"] = str(take["script"])
             version(shot, take["n"], take, inputs, upstream)
+        script = f"script:{i}"
+        if script in snap.nodes:
+            version(script, snap.nodes[script], {}, {"text": str(clip.get("scene_summary") or "")})
+
+    if "voice" in snap.nodes:
+        version("voice", snap.nodes["voice"], {},
+                {"text": str(review.get("narration_text") or ""), "voice_key": str(review.get("voice_key") or "")})
+    if "captions" in snap.nodes:
+        version("captions", snap.nodes["captions"], {}, {"count": len(review.get("timed_captions") or [])})
 
     if "final" in snap.nodes:
         label = snap.nodes["final"] or "legacy"
         snap.nodes["final"] = label
-        used = {e.source: str(e.used) for e in active.edges if e.kind == "final" and e.used is not None}
+        used = {e.source: str(e.used) for e in active.edges if e.target == "final" and e.used is not None}
         version("final", label, {"path": review.get("last_video_path")},
                 {"legacy_final_stale": active.legacy_final_stale, "final_version": review.get("final_version")}, used)
     return snap
@@ -288,6 +299,8 @@ def _as_graph(snap: Snapshot, latest: dict[str, str]) -> graph.Graph:
             g.nodes[key] = latest.get(key.removeprefix("subject:"))
         elif key.startswith("shot:"):
             g.nodes[key] = int(label) if label else None
+        elif key.startswith("script:") or key in graph.SOUNDTRACK:
+            g.nodes[key] = label
         elif key == "final":
             inputs = snap.versions.get((key, label), {}).get("inputs", {})
             g.nodes[key] = label if label != "legacy" else inputs.get("final_version")
@@ -304,7 +317,7 @@ def _as_graph(snap: Snapshot, latest: dict[str, str]) -> graph.Graph:
         if kind == "chain" and take.get("inputs", {}).get("first_frame_source") != "chain":
             continue
         used = take.get("upstream", {}).get(source)
-        if kind != "subject" and used is not None:
+        if kind in ("chain", "final") and used is not None:
             used = int(used)
         g.edges.append(graph.Edge(source, target, kind, used))
     return g

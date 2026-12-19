@@ -238,6 +238,11 @@ class UpdateShotRequest(BaseModel):
     subject_refs: list[str] | None = None
 
 
+class EditScriptRequest(BaseModel):
+    narration: str | None = Field(None, max_length=500)
+    visual_prompt: str | None = Field(None, max_length=2000)
+
+
 class ReviewClipRequest(BaseModel):
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
@@ -418,6 +423,10 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     is_completed_snapshot = not is_active_review and not payload.get("prepared_storyboard") and bool(
         payload.get("completed_review")
     )
+    script_stale = (
+        {key for key, reasons in graph.stale(graph.build(review, latest)).items() if any(r.kind == "script" for r in reasons)}
+        if is_completed_snapshot else set()
+    )
     current_index = review.get("current_index") if (review and is_active_review) else None
 
     clip_db_by_seq = {c.seq: c for c in clips_db}
@@ -546,6 +555,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         is_completed_snapshot
                         or (is_active_review and current_index is not None and idx < int(current_index))
                     ),
+                    # after the final video: text can change for free, the refresh plan quotes the redo
+                    "script_editable": is_completed_snapshot and status in ("locked", "done"),
+                    "script_stale": f"shot:{idx}" in script_stale,
                     "preview_asset_id": preview_asset.id if preview_asset else "",
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
                     "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
@@ -1020,6 +1032,23 @@ async def update_shot(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    refreshed = await _load_project_or_404(project_id)
+    return {"shot": updated, "project": await _build_project_detail(refreshed)}
+
+
+@router.patch("/projects/{project_id}/shots/{index}/script", dependencies=[Depends(require_web_auth)])
+async def edit_shot_script(project_id: str, index: int, body: EditScriptRequest) -> dict[str, Any]:
+    """After the final video: change a shot's text for free; the refresh plan quotes the redo."""
+    proj = await _load_project_or_404(project_id)
+    _ensure_idle(project_id)
+    if proj.status != "completed":
+        raise HTTPException(status_code=400, detail="成片做好之后才能这样改；审核中请逐镜处理")
+    try:
+        updated = await _build_orchestrator(project_id).edit_script(
+            proj.conversation_id, index, narration=body.narration, visual_prompt=body.visual_prompt,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     refreshed = await _load_project_or_404(project_id)
     return {"shot": updated, "project": await _build_project_detail(refreshed)}
 
@@ -1819,7 +1848,11 @@ def _refresh_plan(review: dict, provider: str, latest: dict[str, str]) -> dict[s
         ).total
         items.append({"kind": "reshoot", "index": i, "reasons": reasons, "cost_cny": cost})
     if items or "final" in changes:
-        items.append({"kind": "recompose", "reasons": ["final"], "cost_cny": _recompose_cost(review, provider)})
+        # Re-made shots change the cut; new narration also means a new voice-over and subtitles.
+        final = changes.get("final", [])
+        sound = [k for k in graph.SOUNDTRACK if any(r.kind == k for r in final)]
+        reasons = (["final"] if items or any(r.kind not in graph.SOUNDTRACK for r in final) else []) + sound
+        items.append({"kind": "recompose", "reasons": reasons, "cost_cny": _recompose_cost(review, provider)})
     # Bind even equal-priced plans to the inputs the user saw (e.g. another photo replacement).
     signature = json.dumps([items, provider, projection.nodes], sort_keys=True).encode()
     return {
@@ -1862,9 +1895,12 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
             if item["kind"] == "reshoot":
                 i = item["index"]
                 step = f"重拍镜头 {i + 1}"
+                reasons = item["reasons"]
+                note = "换成商品的新图" if "subject" in reasons else ("按新的画面描述重拍" if "script" in reasons else "")
                 made = await orch.reshoot_clip(
-                    cid, i, "换成商品的新图" if "subject" in item["reasons"] else "",
-                    rechain="chain" in item["reasons"], batch_refresh=True,
+                    cid, i, note, rechain="chain" in reasons, batch_refresh=True,
+                    # the edited description already is the prompt: don't append the note to it
+                    revise_prompt="subject" in reasons,
                 )
                 if not made:
                     raise RuntimeError("未生成新版本，请检查项目预算")

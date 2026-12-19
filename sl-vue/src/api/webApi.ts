@@ -13,6 +13,7 @@ import type {
   ReviewClipPayload,
   ScoreResponse,
   UpdateShotPayload,
+  EditScriptPayload,
   WebOptionsResponse,
   WebProjectDetail,
   WebProjectSummary,
@@ -131,6 +132,19 @@ export async function updateProjectShot(
 ): Promise<{ shot: WebShot; project: WebProjectDetail }> {
   const resp = await client.patch<{ shot: WebShot; project: WebProjectDetail }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/shots/${index}`,
+    payload,
+    { headers: authHeaders() },
+  );
+  return resp.data;
+}
+
+export async function editShotScript(
+  projectId: string,
+  index: number,
+  payload: EditScriptPayload,
+): Promise<{ shot: WebShot; project: WebProjectDetail }> {
+  const resp = await client.patch<{ shot: WebShot; project: WebProjectDetail }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/shots/${index}/script`,
     payload,
     { headers: authHeaders() },
   );
