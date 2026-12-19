@@ -290,6 +290,19 @@ class ConversationStateStore:
                     raise
         raise RuntimeError(f"Unreachable retry exhaustion for {conversation_id}")
 
+    def _after_review_commit(self, state: ConversationData, keys) -> None:
+        conversation_id = state.conversation_id
+        if not conversation_id.startswith("web:"):
+            return
+        try:
+            from config.settings import get_settings
+            from services.generation import graph_store
+
+            if get_settings().graph_dual_write and any(key in keys for key in graph_store.REVIEW_KEYS):
+                graph_store.enqueue(conversation_id[4:], self._factory(), graph_store.review_of(state.payload))
+        except Exception as exc:
+            log.warning("graph enqueue failed for %s: %s", conversation_id, type(exc).__name__)
+
     async def save(
         self,
         conversation_id: str,
@@ -321,6 +334,7 @@ class ConversationStateStore:
                 timeout=self._db_timeout_sec,
             )
             self._fallback_set(conversation_id, state)
+            self._after_review_commit(state, encoded_patch)
             return state
         except Exception as exc:
             log.warning("[state] DB write failed/timed out for %s, using fallback cache: %s", conversation_id, exc)
@@ -357,6 +371,7 @@ class ConversationStateStore:
         try:
             state = await asyncio.wait_for(_pop(), timeout=self._db_timeout_sec)
             self._fallback_set(conversation_id, state)
+            self._after_review_commit(state, keys)
             return state
         except Exception as exc:
             log.warning("[state] DB pop failed/timed out for %s, using fallback cache: %s", conversation_id, exc)

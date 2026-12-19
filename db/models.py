@@ -740,3 +740,54 @@ class UsageCharge(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_usage_charges_ref", "kind", "ref_id"),)
+
+
+class GraphNode(Base):
+    __tablename__ = "graph_nodes"
+    __table_args__ = (UniqueConstraint("project_id", "key", name="uq_graph_node_key"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16), index=True)
+    key: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(16))
+    # Keep removed nodes and their versions without treating them as current.
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    clip_no: Mapped[Optional[int]] = mapped_column(Integer)
+    current_version_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("graph_versions.id", name="fk_graph_current_version", use_alter=True, ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class GraphVersion(Base):
+    __tablename__ = "graph_versions"
+    __table_args__ = (UniqueConstraint("node_id", "label", name="uq_graph_version_label"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16), index=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id", ondelete="CASCADE"))
+    label: Mapped[str] = mapped_column(String(128))
+    inputs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    upstream: Mapped[dict] = mapped_column(JSONB, default=dict)
+    cost_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4))
+    score: Mapped[Optional[float]] = mapped_column(Float)
+    picked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    note: Mapped[str] = mapped_column(Text, default="")
+    file_ref: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GraphEdge(Base):
+    __tablename__ = "graph_edges"
+    __table_args__ = (
+        UniqueConstraint("project_id", "source_node_id", "target_node_id", "kind", name="uq_graph_edge"),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16), index=True)
+    source_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id", ondelete="CASCADE"))
+    target_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
