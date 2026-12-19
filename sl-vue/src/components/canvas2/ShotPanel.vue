@@ -13,6 +13,7 @@ import {
   type ShotParamOptions,
   type ShotParams,
   type UpdateShotPayload,
+  type EditScriptPayload,
 } from "@/types/web";
 
 const props = defineProps<{
@@ -33,6 +34,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "save", payload: UpdateShotPayload): void;
+  (e: "edit-script", payload: EditScriptPayload): void;
   (e: "regenerate", note: string, candidates: number): void;
   (e: "reshoot", note: string, candidates: number): void;
   (e: "rechain", candidates: number): void;
@@ -83,6 +85,7 @@ watch(
     note.value = "";
     confirming.value = false;
     confirmingRechain.value = false;
+    editingScript.value = false;
   },
 );
 
@@ -101,6 +104,18 @@ function rechain(): void {
   }
   confirmingRechain.value = false;
   emit("rechain", candidates.value);
+}
+/** 成片之后改文案：只存文字，重做哪些、多少钱看顶部的更新清单 */
+const scriptEditable = computed(() => !editable.value && !reviewing.value && !!props.shot.raw.script_editable);
+const editingScript = ref(false);
+const scriptDirty = computed(() => draft.narration !== props.shot.narration || draft.visual !== visualOf(props.shot));
+function saveScript(): void {
+  if (!scriptDirty.value || narrationLen.value > limit.value || !draft.visual.trim()) return;
+  const payload: EditScriptPayload = {};
+  if (draft.narration !== props.shot.narration) payload.narration = draft.narration;
+  if (draft.visual !== visualOf(props.shot)) payload.visual_prompt = draft.visual;
+  editingScript.value = false;
+  emit("edit-script", payload);
 }
 const limit = computed(() => shotNarrationLimit(draft.duration, props.charsPerSec));
 const narrationLen = computed(() => draft.narration.replace(/\s+/g, "").length);
@@ -125,7 +140,7 @@ const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
 const cost = computed(() => unitCost.value * candidates.value);
 
 function applyHint(h: string): void {
-  if (editable.value) {
+  if (editable.value || editingScript.value) {
     draft.visual = draft.visual ? `${draft.visual}，${h}` : h;
   } else {
     note.value = note.value ? `${note.value}，${h}` : h;
@@ -233,6 +248,31 @@ function regenerate(): void {
       </div>
     </template>
 
+    <!-- 成片之后：改一句旁白或画面描述，不花钱；更新清单只重做受影响的部分 -->
+    <template v-else-if="scriptEditable && editingScript">
+      <div class="grid grid-cols-2 gap-3" data-testid="cv-script-form">
+        <label class="block">
+          <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
+          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-script-narration" />
+        </label>
+        <label class="block">
+          <span class="text-[11px] text-neutral-500">画面描述</span>
+          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-script-visual" />
+        </label>
+      </div>
+      <p class="text-[11px] text-neutral-500 leading-4">只改旁白：重新配音、出字幕、合成，不重拍画面。改画面描述：重拍这一镜，以及接它结尾拍的后续镜头。保存不花钱，在顶部的更新清单里确认价格后才会执行。</p>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="px-3 py-1.5 rounded-full text-xs hover:bg-neutral-100" @click="editingScript = false">取消</button>
+        <button
+          type="button"
+          :disabled="submitting || !scriptDirty || narrationLen > limit || !draft.visual.trim()"
+          class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-40"
+          data-testid="cv-script-save"
+          @click="saveScript"
+        >保存改动</button>
+      </div>
+    </template>
+
     <!-- 审核中 / 已通过：说一句话重拍 -->
     <template v-else-if="canShoot">
       <textarea
@@ -252,6 +292,10 @@ function regenerate(): void {
       <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
+
+    <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-script-stale">
+      画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。
+    </div>
 
     <div v-if="canShoot && shot.raw.subject_stale?.length" class="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-subject-stale">
       <div class="flex-1 leading-5">
@@ -310,7 +354,17 @@ function regenerate(): void {
         </button>
       </template>
 
-      <template v-else-if="canShoot">
+      <template v-else-if="canShoot && !editingScript">
+        <button
+          v-if="scriptEditable"
+          type="button"
+          :disabled="submitting"
+          class="px-3 py-1.5 rounded-full border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
+          data-testid="cv-script-edit"
+          @click="editingScript = true; confirming = false"
+        >
+          改旁白 / 画面
+        </button>
         <button
           v-if="canUseVersion && viewedVersion"
           type="button"

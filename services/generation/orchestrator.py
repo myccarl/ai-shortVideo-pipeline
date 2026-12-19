@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import graph, subjects
+from services.generation import cost_ledger, graph, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1728,6 +1728,16 @@ class GenerationOrchestrator:
                 else unit_cost
             )
             review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
+            # reconciliation: the quote vs. the provider's own usage figure, when it reports one
+            await cost_ledger.record(
+                conversation_id,
+                provider=used_provider,
+                model=getattr(video_result, "model", "") or "",
+                duration_sec=int(clip["duration_sec"]),
+                quoted_cny=float(budget_unit) * (1 + extra_attempts),
+                actual_cny=None if getattr(video_result, "cost_is_estimate", True)
+                else float(getattr(video_result, "cost_cny", 0) or 0),
+            )
             first_frame = ff_source
             if ff_source == "picked":
                 first_frame = f"picked:#{clip['frame_pick']}"
@@ -1862,6 +1872,7 @@ class GenerationOrchestrator:
                 "chained_from": clip.get("chained_from"),
                 "subject_versions": subject_versions or {},
                 "inputs": inputs or {},
+                "script": graph.script_version(clip),
             }
         )
         clip["versions"] = versions
@@ -2129,6 +2140,7 @@ class GenerationOrchestrator:
         candidates: int = 1,
         rechain: bool = False,
         batch_refresh: bool = False,
+        revise_prompt: bool = True,
     ) -> bool:
         """Re-shoot a clip that was already locked (during review or after the final video).
 
@@ -2162,7 +2174,7 @@ class GenerationOrchestrator:
         clip["regen_count"] = int(clip.get("regen_count", 0)) + 1
         clip["dirty_reason"] = note
         clip["last_hints"] = list(hints or [])
-        if not rechain:
+        if not rechain and revise_prompt:
             clip["image_prompt"] = f"{clip.get('image_prompt', '')}, user revision: {note}"
             clip["kling_prompt"] = f"{clip.get('kling_prompt', '')}, user revision: {note}"
         takes = max(1, min(4, int(candidates or 1)))
@@ -2209,6 +2221,88 @@ class GenerationOrchestrator:
             f"第 {clip['clip_no']} 段重拍了 {made} 版，原来的 v{locked_version} 仍在使用，挑一个满意的换上。",
         )
         return made > 0
+
+    async def edit_script(
+        self,
+        conversation_id: str,
+        index: int,
+        *,
+        narration: str | None = None,
+        visual_prompt: str | None = None,
+    ) -> dict[str, Any]:
+        """Change one shot's text after the final video was made. Nothing is generated here.
+
+        A new picture description makes that shot stale (and, through the refresh plan, the
+        shots chained after it); new narration only makes the voice-over and subtitles stale.
+        The refresh plan then quotes exactly that work.
+        """
+        state = await self.state_store.get(conversation_id)
+        review = state.payload.get("completed_review")
+        if not review or state.payload.get("pending_visual_clip_review"):
+            raise ValueError("成片做好之后才能这样改；审核中请逐镜处理")
+        clip = self._check_changeable("completed_review", review, index)
+        enriched = review["enriched_clips"]
+
+        old_visual = str(clip.get("kling_prompt") or clip.get("image_prompt") or clip.get("scene_summary") or "")
+        new_visual = (visual_prompt or "").strip()
+        visual_changed = visual_prompt is not None and bool(new_visual) and new_visual != old_visual.strip()
+        new_narration = narration.strip() if narration is not None else str(clip.get("narration_segment") or "").strip()
+        narration_changed = new_narration != str(clip.get("narration_segment") or "").strip()
+        if visual_prompt is not None and not new_visual:
+            raise ValueError("画面描述不能为空")
+        if not visual_changed and not narration_changed:
+            return dict(clip)
+        limit = get_shot_narration_char_limit(
+            float(clip.get("duration_sec") or 5), settings_mod.get_settings().narration_chars_per_sec
+        )
+        if len(new_narration) > limit:
+            raise ValueError(f"旁白字数（{len(new_narration)} 字）超过 {clip.get('duration_sec')}s 片段上限 {limit} 字，请精简后再保存")
+
+        # Projects finished before these records existed: every take of this shot and the
+        # current cut were made from the text as it is right now, so record that first.
+        before = graph.script_version(clip)
+        for take in clip.get("versions") or []:
+            take.setdefault("script", before)
+        if review.get("composed_from") is not None:
+            sound = graph.soundtrack(review)
+            for kind in graph.SOUNDTRACK:
+                review.setdefault(f"composed_{kind}", sound[kind])
+
+        if visual_changed:
+            sanitized = safe_visual_prompt(new_visual, fallback=new_visual)
+            clip["scene_summary"] = new_visual
+            clip["image_prompt"] = sanitized
+            clip["kling_prompt"] = sanitized
+            clip.pop("frame_pick", None)  # the picked opening image shows the old description
+        if narration_changed:
+            clip["narration_segment"] = new_narration
+            full = " ".join(
+                (c.get("narration_segment") or "").strip() for c in enriched if (c.get("narration_segment") or "").strip()
+            ).strip()
+            total = float(sum(int(c.get("duration_sec") or 5) for c in enriched))
+            review["narration_text"] = full
+            review["timed_captions"] = rebuild_timed_captions_from_narration(enriched, full, total)
+        plan = review.get("plan")
+        if isinstance(plan, dict) and isinstance(plan.get("clips"), list) and index < len(plan["clips"]):
+            plan["clips"][index]["narration_segment"] = clip["narration_segment"]
+            plan["clips"][index]["scene_summary"] = clip.get("scene_summary", "")
+        review["final_stale"] = "final" in graph.stale(graph.build(review, {}))
+
+        await self.state_store.save(conversation_id, completed_review=review)
+        await self.persistence.update_clip_state(
+            review.get("storyboard_id"),
+            clip_no=int(clip["clip_no"]),
+            clip_id=clip.get("clip_id"),
+            narration_segment=clip["narration_segment"],
+            prompt=clip.get("image_prompt"),
+            kling_prompt=clip.get("kling_prompt"),
+        )
+        parts = (["画面描述"] if visual_changed else []) + (["旁白"] if narration_changed else [])
+        await self.notifier.send_text(
+            conversation_id,
+            f"第 {clip['clip_no']} 段的{'和'.join(parts)}已保存，还没花钱。顶部的更新清单里可以看到要重做哪些、多少钱。",
+        )
+        return dict(clip)
 
     async def recompose_final(self, conversation_id: str) -> dict[str, Any] | None:
         """Make the final video again from the clips' current takes (after shots were changed)."""
@@ -2407,6 +2501,8 @@ class GenerationOrchestrator:
                 return None
 
         choice_idx = int(review.get("choice_idx", 1))
+        # the narration and subtitles this cut is made from (an edit later makes it stale)
+        soundtrack = graph.soundtrack(review)
         operator = review.get("operator", "解说")
         style_name = review.get("style_name", DEFAULT_STYLE)
         source_name = review.get("source_name", "manual")
@@ -2877,6 +2973,8 @@ class GenerationOrchestrator:
         )
         # keep the clips and their takes so single shots can still be re-shot / swapped later
         review["composed_from"] = graph.composition(review)
+        for kind in graph.SOUNDTRACK:
+            review[f"composed_{kind}"] = soundtrack[kind]
         review["final_version"] = video_id
         review["final_stale"] = False
         await self.state_store.save(
