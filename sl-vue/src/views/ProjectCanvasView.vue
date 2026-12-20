@@ -31,7 +31,8 @@ import {
   type SavedPositions,
 } from "@/components/canvas2/canvasGraph";
 import { toStudioShots } from "@/components/studio/studioTypes";
-import { buildAuthorizedAssetUrl } from "@/api/webApi";
+import type { TakeConfirmation } from "@/types/web";
+import { buildAuthorizedAssetUrl, cancelTakes, extractApiError } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
 import type { UpdateShotPayload } from "@/types/web";
 
@@ -281,6 +282,25 @@ async function recompose(): Promise<void> {
   confirmRecompose.value = false;
   await store.recompose();
 }
+const queuedBatch = computed(() => shots.value.find(s => s.raw.take_batch?.status === "queued")?.raw.take_batch);
+async function cancelBatch() {
+  if (!queuedBatch.value) return;
+  try {
+    await cancelTakes(props.id, queuedBatch.value.batch_id);
+    await store.loadProject(props.id, true);
+  } catch (e) {
+    store.error = extractApiError(e, "取消失败");
+  }
+}
+async function purchase(note: string, candidates: number, confirmation: TakeConfirmation) {
+  const shot = selectedShot.value;
+  if (!shot) return;
+  const payload = { note, candidates, ...confirmation };
+  if (shot.isReviewing) await store.reviewClip(shot.index, { ...payload, action: "regenerate" });
+  else await store.reshootClip(shot.index, payload);
+  if (project.value?.id === props.id && !store.error) await store.loadProject(props.id, true);
+}
+
 async function regenerate(note: string, candidates: number): Promise<void> {
   if (selectedShot.value) await store.reviewClip(selectedShot.value.index, { action: "regenerate", note, candidates });
 }
@@ -350,6 +370,7 @@ async function startGeneration(): Promise<void> {
             <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
           </template>
         </RefreshMenu>
+        <button v-if="queuedBatch && busy" type="button" class="text-rose-700" @click="cancelBatch">取消排队</button>
         <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
         <button type="button" class="hidden sm:block px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
       </div>
@@ -485,6 +506,8 @@ async function startGeneration(): Promise<void> {
       </div>
       <div v-else-if="selectedShot" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
         <ShotPanel
+          :project-id="id"
+          @purchase="purchase"
           :shot="selectedShot"
           :subjects="products"
           :version-n="selectedVersionN"

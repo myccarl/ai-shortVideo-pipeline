@@ -204,6 +204,22 @@ describe("candidate batches", () => {
     w.unmount();
   });
 
+  it("compares only equal inputs and keeps a retry available in history", async () => {
+    const shots = toStudioShots(project([shot(0, {
+      take_budget_enabled: true, take_ranking: { recommended: 4, order: [4,2] },
+      versions: [v(1), { ...v(2,"b"), comparison_id: "tail" }, { ...v(3,"b"), comparison_id: "fresh", retries: 1 },
+        { ...v(4,"b"), comparison_id: "tail" }], current_version: 2,
+    })]));
+    expect(latestBatch(shots[0]).map(x => x.n)).toEqual([2,4]);
+    const w = mount(CompareOverlay, { props: { shot: shots[0], vertical: true, canPick: true, submitting: false } });
+    expect(w.text()).toContain("同输入推荐 v4");
+    expect(w.find("[data-testid=cv-compare-v3]").exists()).toBe(false);
+    await w.get("[data-testid=cv-compare-all]").trigger("click");
+    expect(w.text()).not.toContain("同输入推荐");
+    expect(w.find("[data-testid=cv-compare-v3]").exists()).toBe(true);
+    w.unmount();
+  });
+
   it("compares the latest batch side by side and picks by click or number key", async () => {
     const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: true, submitting: false }, attachTo: document.body });
     expect(w.findAll("[data-testid^=cv-compare-v]").map((x) => x.attributes("data-testid"))).toEqual(["cv-compare-v2", "cv-compare-v3", "cv-compare-v4"]);
@@ -334,7 +350,7 @@ describe("pick the first frame before shooting the video", () => {
     await w.get("[data-testid=cv-blind]").setValue(true);
     await w.get("[data-testid=cv-frame-make]").trigger("click");
     await w.get("[data-testid=cv-frame-make]").trigger("click");
-    expect(w.emitted("make")![0]).toEqual([4, "", true]);
+    expect(w.emitted("make")![0]).toEqual([1, "", true]);
     await w.setProps({ shot: { ...s, raw: { ...s.raw, frame_blind: true, frame_options: [opt(1,.7), opt(3,.9)],
       frame_ranking: { order: [3, 1], recommended: 3, tied: [] } } } });
     expect(w.emitted("present")).toEqual([[0,"frame",[1,3]]]);
@@ -400,7 +416,7 @@ describe("pick the first frame before shooting the video", () => {
     expect(w.text()).toContain("首帧评分中");
     expect(w.text()).toContain("暂无可核实账单");
     expect(w.get("[data-testid=cv-frame-option-4]").attributes("disabled")).toBeDefined();
-    expect(w.get("[data-testid=cv-frame-make]").text()).toContain("¥2.80");
+    expect(w.get("[data-testid=cv-frame-make]").text()).toContain("¥0.70");
     await w.get("[data-testid=cv-frame-sort]").trigger("click");
     await w.get("[data-testid=cv-frame-option-1]").trigger("click");
     expect(w.emitted("pick")).toEqual([[0]]);

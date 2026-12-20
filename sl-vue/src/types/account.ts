@@ -21,7 +21,7 @@ export interface UsageCharge {
   ref_id: string;
   title: string;
   amount_cny: number;
-  status: "reserved" | "settled" | "released";
+  status: "reserved" | "settled" | "released" | "unverified";
   created_at: string;
 }
 

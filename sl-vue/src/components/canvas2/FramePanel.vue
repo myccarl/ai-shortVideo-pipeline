@@ -20,7 +20,7 @@ const emit = defineEmits<{
 }>();
 
 const COUNTS = [1, 2, 3, 4] as const;
-const count = ref(4);
+const count = ref(1);
 const blind = ref(false);
 const note = ref("");
 const confirming = ref(false);
@@ -32,6 +32,7 @@ watch(
     note.value = "";
     fixedOrder.value = null;
     blind.value = false;
+    count.value = 1;
     confirming.value = false;
   },
 );
@@ -118,6 +119,7 @@ function make(): void {
       <p v-if="batch?.status === 'failed'" class="text-rose-700">本批生成失败，请检查参考图或稍后重试。</p>
       <p v-if="batch?.failed?.length" class="text-rose-700">未生成图片 · #{{ batch.failed.join("、#") }}，编号保留</p>
       <p v-if="shot.raw.frame_inputs_stale" class="text-amber-800">商品参考已变化，请先同步项目商品。历史图片仍可查看。</p>
+      <p v-if="pickable && shot.raw.frame_suggestion === 2" class="text-blue-700">试点建议选 2 张作对比，可自行调整。</p>
       <label v-if="pickable && !options.length && shot.raw.selection_tracking && rank" class="flex gap-2 items-center text-neutral-700">
         <input v-model="blind" type="checkbox" data-testid="cv-blind" />
         本镜盲选 · 按编号展示，隐藏推荐和分数。首次出图后固定。

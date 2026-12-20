@@ -619,6 +619,8 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         ref_image_paths: list[str] | None = None,
         retry_budget_cny: float | None = None,
         product_ref_only: bool = False,
+        take_run=None,
+        single_video: bool = False,
     ) -> VideoResult:
         """Round 2: fake first frame(s) locally, then go through the real provider registry.
 
@@ -632,10 +634,14 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         regen = "user revision:" in image_prompt
         scene_hint = image_prompt.split(":", 1)[1].split(",", 1)[0].strip() if ":" in image_prompt else image_prompt[:22]
         out_dir = os.path.dirname(output_path)
-        first_frame_out = os.path.join(out_dir, f"clip_{idx:02d}_first_frame.png")
+        stem = Path(output_path).stem if take_run else f"clip_{idx:02d}"
+        first_frame_out = os.path.join(out_dir, stem + "_first_frame.png")
 
         candidates: list[dict] = []
         n_cand = max(1, int(getattr(get_settings(), "first_frame_candidates", 1) or 1))
+        if take_run:
+            take_run.simulated = True
+            n_cand = 1
         if ff_source == "fresh" and n_cand > 1:
             # deterministic fake scores: candidate k scores 0.55 + 0.1*((idx+k) % n)
             for k in range(n_cand):
@@ -648,11 +654,14 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
             best = max(candidates, key=lambda c: c["score"])
             best["picked"] = True
             shutil.copy2(best["path"], first_frame_out)
-        elif not os.path.isfile(first_frame_out):
+        elif (take_run and ff_source == "fresh") or (not take_run and not os.path.isfile(first_frame_out)):
             await asyncio.to_thread(
                 _synthesize_image, first_frame_out, color_hex=color, label=f"CLIP #{idx}",
                 first_frame_source=ff_source, scene_hint=scene_hint,
             )
+        if take_run and ff_source == "fresh":
+            await take_run.image_ready()
+            await take_run.checked()
         picked_k = next((i + 1 for i, c in enumerate(candidates) if c["picked"]), 0)
 
         fake_ctx = {
@@ -670,6 +679,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
             ref_image_paths=list(ref_image_paths or []),
             camera_control=camera_control,
             provider=provider,
+            **({"allow_fallback": False} if take_run or single_video else {}),
         )
         result.first_frame_source = ff_source
         result.first_frame_candidates = candidates

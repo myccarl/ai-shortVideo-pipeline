@@ -100,6 +100,7 @@ async def image_to_video(
     camera_control: dict | None = None,
     ref_image_paths: list[str] | None = None,
     provider: str | None = None,
+    allow_fallback: bool = True,
 ) -> VideoResult:
     """Route image-to-video generation through the provider registry (Round 2).
 
@@ -117,6 +118,7 @@ async def image_to_video(
         camera_control=camera_control,
         provider=provider,
         optional_ref_image_paths=[character_ref_path] if character_ref_path else None,
+        **({} if allow_fallback else {"allow_fallback": False}),
     )
 
 
@@ -390,6 +392,8 @@ async def generate_clip(
     ref_image_paths: list[str] | None = None,
     retry_budget_cny: float | None = None,
     product_ref_only: bool = False,
+    take_run=None,
+    single_video: bool = False,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
@@ -418,6 +422,16 @@ async def generate_clip(
     last_result: VideoResult | None = None
     n_candidates = max(1, int(getattr(cfg, "first_frame_candidates", 1) or 1))
     candidate_records: list[dict] = []
+    if single_video:
+        max_video_attempts = 1
+        retry_budget_cny = 0.0
+    if take_run:
+        # The outer purchase owns the complete attempt count, including any retry.
+        n_candidates = max_video_attempts = 1
+        retry_budget_cny = 0.0
+        if take_run.retry:
+            safe_image_prompt = _stronger_textless_prompt(safe_image_prompt)
+            safe_kling_prompt = _stronger_textless_prompt(safe_kling_prompt)
 
     attempts: list[VideoAttempt] = []
     generated_frames = 0
@@ -483,6 +497,8 @@ async def generate_clip(
                     storyboard_id=storyboard_id,
                     clip_no=clip_no,
                 )
+                if take_run:
+                    await take_run.image_ready()
                 generated_frames += 1
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed
@@ -499,6 +515,8 @@ async def generate_clip(
                     _shutil.copy2(generated_first_frame_path, best_frame_backup)
 
                 report = await asyncio.to_thread(inspect_text_artifacts, generated_first_frame_path)
+                if take_run:
+                    await take_run.checked(verified=bool(getattr(report, "raw_response", True)))
                 has_art = bool(report.has_artifacts)
                 if has_art:
                     log.warning(
@@ -552,7 +570,7 @@ async def generate_clip(
             image_path_for_video = generated_first_frame_path
 
         log.info("[pipeline] step2 image-to-video duration=%ds -> %s", duration_sec, output_path)
-        i2v_kwargs: dict = {}
+        i2v_kwargs: dict = {"allow_fallback": False} if take_run or single_video else {}
         if provider:
             i2v_kwargs["provider"] = provider
         if ref_image_paths:
@@ -571,7 +589,7 @@ async def generate_clip(
         if candidate_records:
             result.first_frame_candidates = candidate_records
         n_video = max(1, int(getattr(cfg, "video_candidates", 1) or 1))
-        if n_video > 1 and clip_attempt == 0:
+        if not (take_run or single_video) and n_video > 1 and clip_attempt == 0:
             result = await _best_of_video_candidates(
                 result,
                 n_video,
@@ -596,6 +614,8 @@ async def generate_clip(
         result.extra_attempts = extra_attempts
         result.first_frame_source = "chain" if chained_first_frame else "fresh"
         last_result = result
+        if take_run:
+            return result  # The quoted three-frame review checks artifacts.
 
         artifact_report = await asyncio.to_thread(_inspect_video_text_artifacts, output_path)
         if not artifact_report:

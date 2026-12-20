@@ -85,6 +85,8 @@ def _simulated(option):
 def _group(option, stage):
     if stage == "frame":
         return option.get("batch_id") or f"legacy-{option['n']}", option.get("review_hash") or option.get("input_hash", "")
+    if option.get("comparison_id"):
+        return option["batch"], option["comparison_id"]
     inputs = {k: v for k, v in (option.get("inputs") or {}).items() if k not in ("frame_match", "frame_recommended")}
     return option.get("batch") or f"v{option['n']}", fr.digest([inputs, option.get("subject_versions")])
 
@@ -119,6 +121,8 @@ def _event(project, index, review, stage, presentation, order, group, rows, rank
     # Include the entire batch's cost even when just one tile is previewed.
     all_items = clip.get("frame_options" if stage == "frame" else "versions", [])
     cost, measured = _money([o for o in all_items if _group(o, stage)[0] == batch], stage)
+    if stage == "video" and batch in review.get("accounted_takes", {}):
+        cost = review["accounted_takes"][batch]
     recommended = ranking.get("recommended")
     reason = ("simulated" if fake else "stale" if not eligible else
               "no_comparison" if len(eligible) < 2 or (stage == "video" and not first.get("inputs"))
@@ -161,7 +165,10 @@ async def present(project, index, review, stage, presentation, order):
             ranking = fr.rank(rows)
     else:
         latest = rows[-1].get("batch") if rows else None
-        same_batch = [o["n"] for o in rows if latest and o.get("batch") == latest]
+        from services.generation import take_review
+        same_batch = [o["n"] for o in rows if latest and _group(o, stage) == _group(rows[-1], stage)]
+        if order == same_batch:
+            ranking = take_review.ranking(rows)
         if len(order) > 1 and order not in (list(by_n), same_batch):
             raise Conflict("需要展示完整的同批候选")
     groups = defaultdict(list)

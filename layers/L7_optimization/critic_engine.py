@@ -199,13 +199,13 @@ def _parse_vl_score(raw: str, *, frames_analyzed: int, regen_attempt: int) -> tu
     ), ""
 
 
-def extract_video_keyframes(video_path: str | Path, frame_count: int = 6) -> list[Path]:
+def extract_video_keyframes(video_path: str | Path, frame_count: int = 6, *, endpoints: bool = False, directory: Path | None = None) -> list[Path]:
     """Extract evenly sampled frames into a temporary directory."""
     path = Path(video_path)
     if not path.is_file():
         raise FileNotFoundError(f"视频文件不存在: {path}")
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="vl_critic_"))
+    tmp_dir = directory or Path(tempfile.mkdtemp(prefix="vl_critic_"))
     probe = subprocess.run(
         [
             "ffprobe",
@@ -230,6 +230,8 @@ def extract_video_keyframes(video_path: str | Path, frame_count: int = 6) -> lis
         min(duration - 0.1, max(0.0, duration * (i + 0.5) / frame_count))
         for i in range(frame_count)
     ]
+    if endpoints:
+        timestamps = [max(0.0, duration - 0.1) * i / max(1, frame_count - 1) for i in range(frame_count)]
     frames: list[Path] = []
     for idx, ts in enumerate(timestamps, start=1):
         out = tmp_dir / f"frame_{idx:02d}.jpg"
@@ -253,7 +255,8 @@ def extract_video_keyframes(video_path: str | Path, frame_count: int = 6) -> lis
             frames.append(out)
 
     if not frames:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        if directory is None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         raise RuntimeError("抽帧失败: 未生成关键帧")
 
     return frames

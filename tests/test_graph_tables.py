@@ -228,7 +228,8 @@ async def test_backfill_default_is_read_only(web_env, monkeypatch, capsys):
 
 def test_single_migration_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["022"]
+    assert script.get_heads() == ["023"]
+    assert script.get_revision("023").down_revision == "022"
     assert script.get_revision("022").down_revision == "021"
     assert script.get_revision("021").down_revision == "020"
     assert script.get_revision("020").down_revision == "019"
@@ -265,6 +266,10 @@ async def test_migration_round_trip_in_temporary_schema():
                     selections = importlib.import_module("db.migrations.versions.022_selection_events")
                     for _ in range(2):
                         selections.upgrade()
+                        takes = importlib.import_module("db.migrations.versions.023_take_batches")
+                        takes.upgrade()
+                        assert "take_batches" in inspect(db).get_table_names(schema=schema)
+                        takes.downgrade()
                         assert "selection_events" in inspect(db).get_table_names(schema=schema)
                         selections.downgrade()
                     frames.downgrade()

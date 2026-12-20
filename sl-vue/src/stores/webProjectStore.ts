@@ -269,6 +269,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
         payload = { ...payload, expected_version: version, presentation_id: await presentation(index, "video", version, true) };
       }
       const res = await reviewProjectClip(project.id, index, payload);
+      if (currentProject.value?.id !== project.id) return false;
       currentProject.value.status = res.status as WebProjectStatus;
       if (payload.action === "regenerate") {
         const n = payload.candidates ?? 1;
@@ -315,7 +316,9 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     notice.value = null;
     try {
-      const res = await reshootProjectClip(currentProject.value.id, index, payload);
+      const projectId = currentProject.value.id;
+      const res = await reshootProjectClip(projectId, index, payload);
+      if (currentProject.value?.id !== projectId) return false;
       currentProject.value.status = res.status as WebProjectStatus;
       const n = payload.candidates ?? 1;
       progressMessage.value = `正在重拍第 ${index + 1} 段${n > 1 ? `（${n} 版）` : ""}...`;

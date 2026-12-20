@@ -100,6 +100,19 @@ describe("useWebProjectStore", () => {
     vi.useRealTimers();
   });
 
+  it("ignores a late budget confirmation after changing projects", async () => {
+    const store = useWebProjectStore();
+    store.currentProject = makeProject({ status: "reviewing" });
+    vi.mocked(webApi.reviewProjectClip).mockResolvedValueOnce({
+      project_id: "PROJ01", index: 0, status: "generating", action: "regenerate",
+    });
+    const pending = store.reviewClip(0, { action: "regenerate", note: "暖色调", candidates: 2,
+      quote_id: "quote", max_cost_cny: 6.50, request_id: "request" });
+    store.currentProject = makeProject({ id: "PROJ02", status: "completed" });
+    expect(await pending).toBe(false);
+    expect(store.currentProject.status).toBe("completed");
+  });
+
   it("reports saved edits independently from the current cut's stale flag", async () => {
     const store = useWebProjectStore();
     const shot = makeShot({ script_stale: true });

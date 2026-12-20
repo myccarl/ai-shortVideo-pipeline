@@ -29,12 +29,13 @@ CHINA_TZ = timezone(timedelta(hours=8))
 KIND_LABELS = {
     "project": "视频项目",
     "clip_regen": "重新生成镜头",
+    "clip_reshoot": "已通过镜头重拍",
     "turnaround": "角色多视角",
     "ecom": "带货视频",
     "storyboard_preview": "分镜预览图",
     "frame_options": "首帧挑选图",
 }
-_lock = asyncio.Lock()
+reservation_lock = asyncio.Lock()
 
 
 class QuotaExceeded(Exception):
@@ -106,6 +107,37 @@ async def summaries() -> dict[str, dict[str, Any]]:
     return await _with_db(fn)
 
 
+async def place_hold(sess, ws, kind, ref_id, amount_d, title, principal):
+    """Caller commits the hold and its associated operation atomically."""
+    w = (await sess.execute(select(Workspace).where(Workspace.id == ws).with_for_update())).scalar_one_or_none()
+    if w is not None and w.disabled:
+        raise QuotaExceeded("这个工作区已停用")
+    budget = w.monthly_budget_cny if w is not None else None
+    if budget is not None:
+        spent = await _spent(sess, ws)
+        if spent + amount_d > budget:
+            left = max(Decimal(0), budget - spent)
+            raise QuotaExceeded(
+                f"本月额度不够：上限 ¥{_yuan(budget):.2f}，已用 ¥{_yuan(spent):.2f}，"
+                f"剩 ¥{_yuan(left):.2f}，这次预计要 ¥{_yuan(amount_d):.2f}。请联系管理员提高额度"
+            )
+    row = (await sess.execute(
+        select(UsageCharge).where(
+            UsageCharge.workspace_id == ws, UsageCharge.kind == kind, UsageCharge.ref_id == ref_id,
+            UsageCharge.status == "reserved", UsageCharge.created_at >= month_start(),
+        ).limit(1)
+    )).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if row is None:
+        sess.add(UsageCharge(
+            workspace_id=ws, kind=kind, ref_id=ref_id, title=title[:200], amount_cny=amount_d,
+            status="reserved", user_id=principal.user_id, created_at=now, updated_at=now,
+        ))
+    else:
+        row.amount_cny = _money(row.amount_cny) + amount_d
+        row.updated_at = now
+
+
 async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", workspace_id: str | None = None) -> None:
     """Hold ``amount`` for a paid run, or raise QuotaExceeded.
 
@@ -116,36 +148,10 @@ async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", wor
     amount_d = max(Decimal(0), _money(amount))
 
     async def fn(sess):
-        w = await sess.get(Workspace, ws)
-        if w is not None and w.disabled:
-            raise QuotaExceeded("这个工作区已停用")
-        budget = w.monthly_budget_cny if w is not None else None
-        if budget is not None:
-            spent = await _spent(sess, ws)
-            if spent + amount_d > budget:
-                left = max(Decimal(0), budget - spent)
-                raise QuotaExceeded(
-                    f"本月额度不够：上限 ¥{_yuan(budget):.2f}，已用 ¥{_yuan(spent):.2f}，"
-                    f"剩 ¥{_yuan(left):.2f}，这次预计要 ¥{_yuan(amount_d):.2f}。请联系管理员提高额度"
-                )
-        row = (await sess.execute(
-            select(UsageCharge).where(
-                UsageCharge.workspace_id == ws, UsageCharge.kind == kind, UsageCharge.ref_id == ref_id,
-                UsageCharge.status == "reserved", UsageCharge.created_at >= month_start(),
-            ).limit(1)
-        )).scalar_one_or_none()
-        now = datetime.now(timezone.utc)
-        if row is None:
-            sess.add(UsageCharge(
-                workspace_id=ws, kind=kind, ref_id=ref_id, title=title[:200], amount_cny=amount_d,
-                status="reserved", user_id=principal.user_id, created_at=now, updated_at=now,
-            ))
-        else:
-            row.amount_cny = _money(row.amount_cny) + amount_d
-            row.updated_at = now
+        await place_hold(sess, ws, kind, ref_id, amount_d, title, principal)
         await sess.commit()
 
-    async with _lock:  # one check-and-insert at a time in this process
+    async with reservation_lock:  # one check-and-insert at a time in this process
         try:
             await _with_db(fn)
         except QuotaExceeded:

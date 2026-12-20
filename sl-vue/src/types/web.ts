@@ -154,7 +154,59 @@ export interface RefreshPlan {
   }>;
 }
 
+export interface TakeQuote {
+  quote_id: string;
+  action: "regenerate" | "reshoot";
+  source: "picked" | "chain" | "fresh";
+  picked: number;
+  chained_from: number | null;
+  candidates: number;
+  retries_per_take: number;
+  max_video_calls: number;
+  model: string;
+  image_cny: number;
+  video_cny: number;
+  review_cny: number;
+  retry_cny: number;
+  compose_cny: number;
+  later_compose_cny: number;
+  spent_cny: number;
+  reserved_cny: number;
+  total_cny: number;
+  project_remaining_cny: number | null;
+  workspace_remaining_cny: number | null;
+  affordable: boolean;
+}
+
+export interface TakeBatch {
+  batch_id: string;
+  request_id: string;
+  status: string;
+  quote: TakeQuote;
+  versions?: { slot: number; n: number }[];
+  failed?: number[];
+  settled_cny?: number;
+  released_cny?: number;
+  billing_status?: string;
+  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean }[];
+}
+
+export interface TakeConfirmation {
+  quote_id?: string;
+  max_cost_cny?: number;
+  request_id?: string;
+  retries_per_take?: number;
+  rechain?: boolean;
+}
+
 export interface WebShotVersion {
+  slot?: number;
+  retries?: number;
+  comparison_id?: string | null;
+  evaluation?: {
+    status: "eligible" | "manual" | "blocked"; total: number | null; reason: string;
+    start?: number; middle?: number; end?: number; continuity?: number | null; model?: string;
+  } | null;
   inputs?: {
     provider?: string;
     model?: string;
@@ -227,6 +279,10 @@ export interface ProductSubject {
 }
 
 export interface WebShot {
+  take_budget_enabled?: boolean;
+  frame_suggestion?: number;
+  take_batch?: TakeBatch | null;
+  take_ranking?: { recommended?: number | null; order?: number[]; tied?: number[] };
   subject_refs?: string[];
   subject_stale?: string[];
   /** Round W2：每次生成都保留的版本（v1 = 初版） */
@@ -469,7 +525,7 @@ export type ShotParamKey = "size" | "angle" | "move";
 export type ShotParams = Partial<Record<ShotParamKey, string>>;
 export type ShotParamOptions = Record<ShotParamKey, { value: string; label: string }[]>;
 
-export interface ReshootClipPayload {
+export interface ReshootClipPayload extends TakeConfirmation {
   /** rechain 时可以不填 */
   note?: string;
   /** 只按上一镜新的结尾画面重拍，不改画面描述 */
@@ -479,7 +535,7 @@ export interface ReshootClipPayload {
   candidates?: number;
 }
 
-export interface ReviewClipPayload {
+export interface ReviewClipPayload extends TakeConfirmation {
   presentation_id?: string;
   expected_version?: number;
   action: "continue" | "regenerate" | "cancel";

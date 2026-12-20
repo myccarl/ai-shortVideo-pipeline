@@ -3,6 +3,9 @@
 // 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
+import TakeBudgetPanel from "./TakeBudgetPanel.vue";
+import TakeReceipt from "./TakeReceipt.vue";
+import type { TakeConfirmation } from "@/types/web";
 import { productImageUrl } from "@/api/webApi";
 import { visualOf } from "./canvasGraph";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
@@ -19,6 +22,7 @@ import {
 
 const props = defineProps<{
   shot: StudioShot;
+  projectId?: string;
   subjects?: ProductSubject[];
   /** 选中的视频版本号（选中的是文案 / 首帧节点时为 null） */
   versionN: number | null;
@@ -42,6 +46,7 @@ const emit = defineEmits<{
   (e: "continue"): void;
   (e: "use-version", n: number): void;
   (e: "compare"): void;
+  (e: "purchase", note: string, candidates: number, confirmation: TakeConfirmation): void;
   (e: "present", index: number, stage: "video", order: number[]): void;
   (e: "close"): void;
 }>();
@@ -62,6 +67,19 @@ const cleanParams = (p: ShotParams): ShotParams =>
 const note = ref("");
 const confirming = ref(false);
 const candidates = ref(1);
+const purchase = ref<{ note: string; rechain: boolean }>();
+function openQuote(text: string, rechain = false) {
+  if (!props.shot.raw.take_budget_enabled || !props.projectId) return false;
+  purchase.value = { note: text, rechain };
+  return true;
+}
+function confirmPurchase(confirmation: TakeConfirmation) {
+  if (!purchase.value) return;
+  emit("purchase", purchase.value.note, candidates.value, confirmation);
+  purchase.value = undefined;
+}
+watch(() => [props.shot.index, props.shot.currentVersion, props.shot.isReviewing, note.value].join("|"),
+  () => { purchase.value = undefined; });
 const confirmingProduct = ref(false);
 const savedRefs = computed(() => props.shot.raw.subject_refs ?? []);
 const refsDirty = computed(() => draft.refs.join() !== savedRefs.value.join());
@@ -86,6 +104,7 @@ watch(
     confirming.value = false;
     confirmingRechain.value = false;
     editingScript.value = false;
+    candidates.value = 1;
   },
 );
 
@@ -97,6 +116,7 @@ const canShoot = computed(() => reviewing.value || reshootable.value);
 const chainStale = computed(() => canShoot.value && !!props.shot.raw.chain_stale);
 const confirmingRechain = ref(false);
 function rechain(): void {
+  if (openQuote("接上一段新的结尾画面", true)) return;
   confirmingProduct.value = false;
   if (!confirmingRechain.value) {
     confirmingRechain.value = true;
@@ -177,6 +197,7 @@ watch(
 );
 
 function replaceProduct(): void {
+  if (openQuote("换成商品的新图")) return;
   if (!confirmingProduct.value) {
     confirming.value = confirmingRechain.value = false;
     confirmingProduct.value = true;
@@ -190,7 +211,7 @@ function replaceProduct(): void {
 
 function regenerate(): void {
   confirmingProduct.value = false;
-  if (!note.value.trim()) return;
+  if (!note.value.trim() || openQuote(note.value.trim())) return;
   if (!confirming.value) {
     confirming.value = true;
     return;
@@ -305,6 +326,11 @@ function regenerate(): void {
       <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
+
+    <TakeReceipt v-if="shot.raw.take_batch" :batch="shot.raw.take_batch" />
+    <TakeBudgetPanel v-if="purchase && projectId && canShoot" :project-id="projectId" :index="shot.index"
+      :action="reviewing ? 'regenerate' : 'reshoot'" :candidates="candidates" :note="purchase.note"
+      :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
 
     <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-script-stale">
       画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。

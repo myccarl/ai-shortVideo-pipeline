@@ -885,3 +885,25 @@ class SelectionEvent(Base):
     measured: Mapped[float] = mapped_column(Float)
     snapshot: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TakeBatch(Base):
+    """One confirmed video purchase. Its quote, attempt receipts and settlement stay together."""
+    __tablename__ = "take_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_take_request"),
+        Index("ix_take_project", "workspace_id", "project_id", "clip_index", "created_at"),
+        Index("ix_take_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    quote: Mapped[dict] = mapped_column(JSONB)
+    receipts: Mapped[list] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

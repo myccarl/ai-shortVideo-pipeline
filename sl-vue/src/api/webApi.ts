@@ -18,6 +18,7 @@ import type {
   WebProjectDetail,
   WebProjectSummary,
   WebShot,
+  TakeQuote,
 } from "@/types/web";
 
 import { authHeaders, getWebToken, setWebToken } from "./token";
@@ -203,7 +204,19 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
 
 // ── Round W2 ──
 
-function choiceKey() {
+export async function quoteTakes(projectId: string, index: number, payload: {
+  action: "regenerate" | "reshoot"; note: string; candidates: number; retries_per_take: number; rechain: boolean;
+}) {
+  const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/take-quote`;
+  return (await client.post<TakeQuote>(url, payload, { headers: authHeaders() })).data;
+}
+
+export async function cancelTakes(projectId: string, batchId: string) {
+  const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/take-batches/${batchId}/cancel`;
+  await client.post(url, {}, { headers: authHeaders() });
+}
+
+export function choiceKey() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
 }
 

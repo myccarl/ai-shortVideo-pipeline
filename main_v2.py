@@ -50,6 +50,9 @@ async def lifespan(app: FastAPI):
     await refresh_if_stale(ttl_sec=0)
 
     # Mark any in-flight Web workbench projects as interrupted after restart
+    from services.generation import take_budget
+    # Turning off new purchases must not strand an existing hold.
+    await take_budget.recover()
     await mark_interrupted_projects()
 
     # Initialize Redis (non-fatal for local Web fake-pipeline dev)

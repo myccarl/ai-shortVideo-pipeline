@@ -10,6 +10,7 @@ export interface StudioVersion {
   createdAt: string;
   /** 同一次「出几版」生成的候选共享一个批次号；单独生成的为空 */
   batch: string;
+  comparisonId?: string | null;
 }
 
 export interface StudioShot {
@@ -38,6 +39,7 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
       costCny: v.cost_cny,
       createdAt: v.created_at,
       batch: v.batch ?? "",
+      comparisonId: v.comparison_id,
     }));
     // 旧项目没有版本记录：把当前预览当作 v1
     if (!versions.length && s.preview_url) {
@@ -65,7 +67,7 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
 export function latestBatch(shot: StudioShot): StudioVersion[] {
   const last = shot.versions[shot.versions.length - 1];
   if (!last?.batch) return [];
-  const batch = shot.versions.filter((v) => v.batch === last.batch);
+  const batch = shot.versions.filter((v) => v.batch === last.batch && v.comparisonId === last.comparisonId);
   return batch.length > 1 ? batch : [];
 }
 
