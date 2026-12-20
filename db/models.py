@@ -907,3 +907,38 @@ class TakeBatch(Base):
     receipts: Mapped[list] = mapped_column(JSONB)
     outcome: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ApprovalPolicy(Base):
+    __tablename__ = "approval_policies"
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    stage: Mapped[str] = mapped_column(String(8), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    mode: Mapped[str] = mapped_column(String(12))
+    settings: Mapped[dict] = mapped_column(JSONB)
+    binding: Mapped[dict] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ApprovalAudit(Base):
+    """Immutable decisions, inspections and policy changes, retained after a policy is disabled."""
+    __tablename__ = "approval_audit"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "stage", "event_key", name="uq_approval_event"),
+        Index("ix_approval_audit", "workspace_id", "stage", "kind", "id"),
+        Index("ix_approval_project", "workspace_id", "project_id", "clip_index", "stage", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(8))
+    project_id: Mapped[Optional[str]] = mapped_column(String(16))
+    clip_index: Mapped[Optional[int]] = mapped_column(Integer)
+    event_key: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    sampled: Mapped[bool] = mapped_column(Boolean)
+    details: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

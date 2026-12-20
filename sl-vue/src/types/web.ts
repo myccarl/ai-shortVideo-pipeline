@@ -192,6 +192,8 @@ export interface TakeBatch {
 }
 
 export interface TakeConfirmation {
+  blind?: boolean;
+  extra_max_cny?: number;
   quote_id?: string;
   max_cost_cny?: number;
   request_id?: string;
@@ -200,6 +202,7 @@ export interface TakeConfirmation {
 }
 
 export interface WebShotVersion {
+  blind?: boolean;
   slot?: number;
   retries?: number;
   comparison_id?: string | null;
@@ -278,7 +281,16 @@ export interface ProductSubject {
   stale: boolean;
 }
 
+export interface ShotApproval {
+  mode: "off" | "observe" | "auto" | "paused";
+  extra: number;
+  revision: number;
+  veto?: boolean;
+  chosen?: number;
+}
+
 export interface WebShot {
+  approval?: Partial<Record<"frame" | "video", ShotApproval>>;
   take_budget_enabled?: boolean;
   frame_suggestion?: number;
   take_batch?: TakeBatch | null;

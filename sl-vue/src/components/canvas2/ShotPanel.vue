@@ -3,6 +3,7 @@
 // 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
+import ApprovalNotice from "./ApprovalNotice.vue";
 import TakeBudgetPanel from "./TakeBudgetPanel.vue";
 import TakeReceipt from "./TakeReceipt.vue";
 import type { TakeConfirmation } from "@/types/web";
@@ -38,6 +39,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: "veto", value: boolean): void;
   (e: "save", payload: UpdateShotPayload): void;
   (e: "edit-script", payload: EditScriptPayload): void;
   (e: "regenerate", note: string, candidates: number): void;
@@ -327,10 +329,11 @@ function regenerate(): void {
       <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
     </p>
 
+    <ApprovalNotice stage="video" :policy="shot.raw.approval?.video" @veto="emit('veto', $event)" />
     <TakeReceipt v-if="shot.raw.take_batch" :batch="shot.raw.take_batch" />
     <TakeBudgetPanel v-if="purchase && projectId && canShoot" :project-id="projectId" :index="shot.index"
       :action="reviewing ? 'regenerate' : 'reshoot'" :candidates="candidates" :note="purchase.note"
-      :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
+      :policy="shot.raw.approval?.video" :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
 
     <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-script-stale">
       画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。

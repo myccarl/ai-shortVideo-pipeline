@@ -56,3 +56,23 @@ describe("confirmed take budgets", () => {
     }
   });
 });
+
+it("never stacks an extra low-score round with artifact retries or a blind choice", async () => {
+  vi.mocked(quoteTakes).mockResolvedValue(quote);
+  const policy = { mode: "auto" as const, extra: 8, revision: 3 };
+  const w = mount(TakeBudgetPanel, { props: { ...props, policy } });
+  await flushPromises();
+  const inputs = () => w.findAll("input");
+  await inputs()[2].setValue(true);
+  expect(w.get("[data-testid=take-buy]").text()).toContain("¥13.00");
+  await inputs()[1].setValue(true);
+  await flushPromises();
+  expect(inputs()).toHaveLength(2);
+  await w.get("[data-testid=take-buy]").trigger("click");
+  expect(w.emitted("buy")![0][0]).toMatchObject({blind:true, max_cost_cny:6.5});
+  expect(w.emitted("buy")![0][0]).not.toHaveProperty("extra_max_cny");
+  await inputs()[1].setValue(false);
+  await inputs()[0].setValue(true);
+  await flushPromises();
+  expect(inputs()).toHaveLength(2);
+});

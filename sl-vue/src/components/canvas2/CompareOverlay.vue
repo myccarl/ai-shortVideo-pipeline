@@ -134,7 +134,8 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
       <button type="button" class="ml-auto w-8 h-8 rounded-full hover:bg-white/10 text-white" title="关闭（Esc）" @click="emit('close')">✕</button>
     </div>
 
-    <div v-if="ranking?.order" class="px-4 pb-2 text-white text-sm" data-testid="take-ranking">
+    <div v-if="shown.some(v => metadata(v.n)?.blind)" class="px-4 pb-2 text-white text-sm">盲选版本已隐藏评审分数和推荐，请按画面选择。</div>
+    <div v-else-if="ranking?.order" class="px-4 pb-2 text-white text-sm" data-testid="take-ranking">
       {{ ranking.recommended ? "同输入推荐 v" + ranking.recommended : ranking.tied?.length ? "并列，请人工选择" : "暂无有效推荐，请人工确认" }}
       <span v-if="ranking.order.length" class="text-xs ml-3">合格顺序 v{{ ranking.order.join(" › v") }}</span>
     </div>

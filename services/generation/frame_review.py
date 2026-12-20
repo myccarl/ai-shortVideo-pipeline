@@ -165,7 +165,7 @@ async def evaluate(record: dict, prompt: str, products: list, character: str | N
         products=[dict(id=p["id"], title=p["title"], version=p["version"], score=s)
                   for p, s in zip(products, scores)],
         model="fixture" if simulated else cfg.glm_vision_model or llm_client.GLM4V_MODEL,
-        rule_version=RULE, elapsed_ms=round((time.monotonic() - started) * 1000),
+        rule_version=RULE, product_threshold=cfg.product_consistency_threshold, elapsed_ms=round((time.monotonic() - started) * 1000),
         calls=calls, estimated_cny=round(calls * max(0, cfg.frame_review_call_cost_cny), 4),
         actual_cny=0 if not calls else None, source="simulated" if simulated else "estimate",
     )

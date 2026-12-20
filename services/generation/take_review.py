@@ -5,7 +5,7 @@ from pathlib import Path
 
 from config.settings import get_settings
 from core.parsers import parse_json_object
-from integrations.llm_client import call_glm4v_multi
+from integrations.llm_client import GLM4V_MODEL, call_glm4v_multi
 from layers.L7_optimization.critic_engine import extract_video_keyframes
 
 RULE = "take-4c-v1"
@@ -53,7 +53,7 @@ async def inspect(run, path, prompt, tail):
     blocked = data["artifact"] or (chain and continuity < 60)
     mean = sum(points.values()) / 3
     total = round(.75 * mean + .25 * continuity if chain else mean, 2)
-    return dict(rule_version=RULE, model="fixture" if run.simulated else get_settings().glm_vision_model,
+    return dict(rule_version=RULE, model="fixture" if run.simulated else get_settings().glm_vision_model or GLM4V_MODEL,
                 status="blocked" if blocked else "eligible", total=total, chain=chain, **points,
                 continuity=continuity, artifact=data["artifact"],
                 reason="文字伪影" if data["artifact"] else "接拍差异明显" if blocked else "三帧核对完成")

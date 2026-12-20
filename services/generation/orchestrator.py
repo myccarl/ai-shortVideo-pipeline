@@ -2171,7 +2171,7 @@ class GenerationOrchestrator:
         return dict(clip)
 
     async def pick_frame(self, conversation_id: str, index: int, n: int, *, project_id: str = "",
-                         presentation=None, request=None) -> dict[str, Any]:
+                         presentation=None, request=None, source="manual") -> dict[str, Any]:
         """Use option ``n`` as the shot's first frame (0 = back to automatic). No API cost.
 
         Every pick is logged with the scores of the options shown, so automatic scoring can
@@ -2188,7 +2188,7 @@ class GenerationOrchestrator:
                 frame_review.validate_pick(project_id, index, review, clip, n)
         if project_id and selections.enabled():
             clip["frame_decision"] = await selections.choose(
-                project_id, index, review, "frame", n, presentation=presentation, request=request)
+                project_id, index, review, "frame", n, presentation=presentation, request=request, source=source)
         if n:
             clip["frame_pick"] = int(n)
             review.setdefault("frame_picks", []).append(

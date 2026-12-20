@@ -332,7 +332,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   /** 先出几张首帧，挑一张再拍视频 */
-  async function makeFrames(index: number, n: number, note = "", blind?: boolean): Promise<boolean> {
+  async function makeFrames(index: number, n: number, note = "", blind?: boolean, extra?: number): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
     error.value = null;
@@ -341,7 +341,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const shot = currentProject.value.shots[index];
       const estimate = n * ((shot.frame_unit_cost_cny ?? 0) + (shot.frame_review_unit_cny ?? 0));
       const res = await makeFrameOptions(currentProject.value.id, index, {
-        n, note, blind, estimated_cost_cny: Number(estimate.toFixed(2)),
+        n, note, blind, ...(extra ? { extra_max_cny: extra } : {}), estimated_cost_cny: Number(estimate.toFixed(2)),
       });
       currentProject.value.status = res.status as WebProjectStatus;
       progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;

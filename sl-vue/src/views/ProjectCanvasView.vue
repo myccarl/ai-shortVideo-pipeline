@@ -31,6 +31,7 @@ import {
   type SavedPositions,
 } from "@/components/canvas2/canvasGraph";
 import { toStudioShots } from "@/components/studio/studioTypes";
+import { setVeto, type Stage } from "@/api/approval";
 import type { TakeConfirmation } from "@/types/web";
 import { buildAuthorizedAssetUrl, cancelTakes, extractApiError } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
@@ -131,8 +132,19 @@ const framePanelShot = computed(() => {
   if (!s || !selectedNodeId.value?.startsWith("frame-")) return null;
   return s.raw.frame_pickable || s.raw.frame_options?.length ? s : null;
 });
-async function makeFrames(n: number, note: string, blind?: boolean): Promise<void> {
-  if (selectedShot.value) await store.makeFrames(selectedShot.value.index, n, note, blind);
+async function setManual(stage: Stage, value: boolean) {
+  const shot = stage === "frame" ? framePanelShot.value : selectedShot.value;
+  if (!shot) return;
+  const id = props.id;
+  try {
+    await setVeto(id, shot.index, stage, value);
+    if (id === props.id) await store.loadProject(id, true);
+  } catch (e) {
+    store.error = extractApiError(e, "设置失败");
+  }
+}
+async function makeFrames(n: number, note: string, blind?: boolean, extra?: number): Promise<void> {
+  if (selectedShot.value) await store.makeFrames(selectedShot.value.index, n, note, blind, extra);
 }
 async function pickFrame(n: number): Promise<void> {
   if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
@@ -499,6 +511,7 @@ async function startGeneration(): Promise<void> {
           :submitting="store.submitting || busy"
           :after-first="shots.findIndex((s) => s.index === framePanelShot!.index) > 0"
           @present="store.present"
+          @veto="setManual('frame', $event)"
           @make="makeFrames"
           @pick="pickFrame"
           @close="selectedNodeId = null"
@@ -507,6 +520,7 @@ async function startGeneration(): Promise<void> {
       <div v-else-if="selectedShot" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
         <ShotPanel
           :project-id="id"
+          @veto="setManual('video', $event)"
           @purchase="purchase"
           :shot="selectedShot"
           :subjects="products"

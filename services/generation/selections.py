@@ -127,7 +127,10 @@ def _event(project, index, review, stage, presentation, order, group, rows, rank
     reason = ("simulated" if fake else "stale" if not eligible else
               "no_comparison" if len(eligible) < 2 or (stage == "video" and not first.get("inputs"))
               else "preview")
-    snapshot = dict(batch_id=batch, input_hash=fingerprint, order=order, eligible=eligible,
+    evaluation = first.get("evaluation") or {}
+    version = dict(rule=rule, model=model, reviewer=evaluation.get("model"),
+                   product_threshold=evaluation.get("product_threshold"))
+    snapshot = dict(review_binding=fr.digest(version), batch_id=batch, input_hash=fingerprint, order=order, eligible=eligible,
                     ids={str(o["n"]): o.get("candidate_id") or f"v{o['n']}" for o in rows},
                     ranking=ranking.get("order", []), top=recommended, actor=current().user_id,
                     simulated=bool(fake), visible=bool(not blind and recommended is not None))
@@ -165,6 +168,9 @@ async def present(project, index, review, stage, presentation, order):
             ranking = fr.rank(rows)
     else:
         latest = rows[-1].get("batch") if rows else None
+        blind = bool(rows and rows[-1].get("blind"))
+        if blind and order != sorted(order):
+            raise Conflict("盲选顺序已变化")
         from services.generation import take_review
         same_batch = [o["n"] for o in rows if latest and _group(o, stage) == _group(rows[-1], stage)]
         if order == same_batch:
@@ -175,7 +181,8 @@ async def present(project, index, review, stage, presentation, order):
     for n in order:
         groups[_group(by_n[n], stage)].append(by_n[n])
     for group, items in groups.items():
-        await _append(_event(project, index, review, stage, presentation, order, group, items, ranking, blind))
+        hidden = bool(items[0].get("blind")) if stage == "video" else blind
+        await _append(_event(project, index, review, stage, presentation, order, group, items, ranking, hidden))
 
 
 async def replay(project, index, stage, request, presentation, n):

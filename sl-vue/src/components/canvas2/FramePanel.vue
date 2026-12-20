@@ -2,6 +2,7 @@
 // 画布底部面板（选中首帧节点时）：先出几张首帧并排挑，挑好再拍视频。
 // 图比视频便宜得多：先把画面挑对，是最省钱的画质提升。
 import { computed, ref, watch } from "vue";
+import ApprovalNotice from "./ApprovalNotice.vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot } from "@/components/studio/studioTypes";
 
@@ -13,7 +14,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "make", n: number, note: string, blind?: boolean): void;
+  (e: "make", n: number, note: string, blind?: boolean, extra?: number): void;
+  (e: "veto", value: boolean): void;
   (e: "present", index: number, stage: "frame", order: number[]): void;
   (e: "pick", n: number): void;
   (e: "close"): void;
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 const COUNTS = [1, 2, 3, 4] as const;
 const count = ref(1);
 const blind = ref(false);
+const extra = ref(false);
 const note = ref("");
 const confirming = ref(false);
 const fixedOrder = ref<number[] | null>(null);
@@ -33,6 +36,7 @@ watch(
     fixedOrder.value = null;
     blind.value = false;
     count.value = 1;
+    extra.value = false;
     confirming.value = false;
   },
 );
@@ -68,7 +72,12 @@ function toggleOrder() {
   fixedOrder.value = fixedOrder.value ? null : [...(rank.value?.order ?? [])];
 }
 
-watch([note, cost, blind], () => { confirming.value = false; });
+const allowExtra = computed(() => {
+  const p = props.shot.raw.approval?.frame;
+  return p?.mode === "auto" && !p.veto && !blind.value && !props.shot.raw.frame_blind &&
+    !picked.value && count.value >= 2 && cost.value > 0 && p.extra >= Number(cost.value.toFixed(2));
+});
+watch([note, cost, blind, extra, allowExtra], () => { confirming.value = false; });
 /** 自动打分最高的那张（仅供参考） */
 const bestN = computed(() => {
   if (props.shot.raw.frame_blind) return 0;
@@ -87,9 +96,11 @@ function make(): void {
     return;
   }
   confirming.value = false;
-  if (!options.value.length && blind.value) emit("make", count.value, note.value.trim(), true);
+  if (extra.value && allowExtra.value) emit("make", count.value, note.value.trim(), false, Number(cost.value.toFixed(2)));
+  else if (!options.value.length && blind.value) emit("make", count.value, note.value.trim(), true);
   else emit("make", count.value, note.value.trim());
   note.value = "";
+  extra.value = false;
 }
 </script>
 
@@ -113,6 +124,10 @@ function make(): void {
       <template v-if="afterFirst">挑了图，这一镜就不接上一镜的结尾画面，衔接处改为转场。</template>
     </p>
 
+    <ApprovalNotice stage="frame" :policy="shot.raw.approval?.frame" @veto="emit('veto', $event)" />
+    <label v-if="allowExtra && pickable" class="block text-xs">
+      <input type="checkbox" v-model="extra" /> 低分时最多再出一轮，额外上限 ¥{{ cost.toFixed(2) }}，两轮共计最多 ¥{{ (2*cost).toFixed(2) }}
+    </label>
     <div aria-live="polite" class="text-xs space-y-1">
       <p v-if="batch?.status === 'generating'">正在生成首帧…</p>
       <p v-if="batch?.status === 'scoring'" role="status">首帧评分中，结果仅供参考…</p>

@@ -205,7 +205,7 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
 // ── Round W2 ──
 
 export async function quoteTakes(projectId: string, index: number, payload: {
-  action: "regenerate" | "reshoot"; note: string; candidates: number; retries_per_take: number; rechain: boolean;
+  action: "regenerate" | "reshoot"; note: string; candidates: number; blind?: boolean; retries_per_take: number; rechain: boolean;
 }) {
   const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/take-quote`;
   return (await client.post<TakeQuote>(url, payload, { headers: authHeaders() })).data;
@@ -377,7 +377,7 @@ export async function reshootProjectClip(
 export async function makeFrameOptions(
   projectId: string,
   index: number,
-  payload: { n: number; note?: string; estimated_cost_cny?: number; blind?: boolean },
+  payload: { n: number; note?: string; estimated_cost_cny?: number; blind?: boolean; extra_max_cny?: number },
 ): Promise<{ project_id: string; index: number; status: string; estimated_cost_cny: number }> {
   const resp = await client.post<{ project_id: string; index: number; status: string; estimated_cost_cny: number }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames`,

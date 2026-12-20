@@ -150,7 +150,8 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
     async with usage.reservation_lock, connection.get_session_factory()() as db:
         owner = (await db.execute(select(WebProject).filter_by(id=proj.id, workspace_id=ws)
                                   .with_for_update())).scalar_one()
-        if owner.status != proj.status or (await db.execute(_scope(proj.id).where(
+        expected_status = "generating" if plan.get("parent") else proj.status
+        if owner.status != expected_status or (await db.execute(_scope(proj.id).where(
                 TakeBatch.status.in_(ACTIVE)))).scalars().first():
             raise Changed("已有未结算批次，请刷新")
         await usage.place_hold(db, ws, kind, batch.id, Decimal(str(amount)), proj.title or proj.theme, current())
@@ -311,6 +312,7 @@ class Run:
         group = frame_review.digest([self.plan["input_hash"], inputs["first_frame"], inputs["provider"],
                                      inputs["model"], self.retry, take["subject_versions"]])
         take.update(slot=self.slot, comparison_id=group, evaluation=self.evaluation,
+                    blind=self.plan.get("blind", False), content_hash=frame_review.content(take["path"]),
                     cost_cny=amount(entries), total_cny=amount(entries),
                     measured_cny=price(sum(r.get("actual_cny") or 0 for r in entries)),
                     retries=self.retry)
@@ -344,7 +346,7 @@ async def shoot(orch, cid, batch, review, key, note, hints):
         baseline["prev_tail_frame"] = orch._refresh_tail(baseline, index - 1)
         if not baseline["prev_tail_frame"]:
             raise Changed("上一镜尾帧不可用")
-    if not plan["rechain"]:
+    if not plan["rechain"] and not (plan.get("parent") and not locked):
         orch._add_revision(template, note)
     initial_regens = int(original.get("regen_count") or 0)
     template.update(version_batch=batch.id, dirty_reason=note, last_hints=list(hints or []))
@@ -353,6 +355,11 @@ async def shoot(orch, cid, batch, review, key, note, hints):
     for slot in range(1, plan["candidates"] + 1):
         if run.stop:
             break
+        if plan.get("parent"):
+            from services.generation.auto_approval import still_allowed
+            if not await still_allowed(batch.project_id, "video",
+                                       plan["approval_revision"], index):
+                break
         run.slot = slot
         draft = deepcopy(baseline)
         clip = draft["enriched_clips"][index]

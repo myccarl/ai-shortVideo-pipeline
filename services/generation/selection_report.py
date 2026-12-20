@@ -14,7 +14,8 @@ def _rate(n, d):
 
 
 def _detail(row):
-    snapshot = row.snapshot
+    # An incomplete historical snapshot must not break inspection of the other rounds.
+    snapshot = {"eligible": [], "order": [], "ranking": [], **row.snapshot}
     pairs = []
     if not row.exclusion and row.kind == "adopt":
         pairs = [[row.chosen, n] for n in snapshot["eligible"] if n != row.chosen]
@@ -61,7 +62,8 @@ async def report(workspace, *, stage=None, category=None, model=None, rule_versi
     if mode:
         filters.append(Event.blind == (mode == "blind"))
     outcome = [*filters, Event.id.in_(select(ranked.c.id).where(ranked.c.position == 1))]
-    counted = [*outcome, Event.kind == "adopt", Event.exclusion == "", Event.source == "manual"]
+    counted = [*outcome, Event.kind == "adopt", Event.exclusion == "", Event.source == "manual",
+               Event.snapshot["eligible"][1].as_integer().is_not(None)]
     match = Event.chosen == Event.recommended
     valid = Event.recommended.is_not(None)
     async with connection.get_session_factory()() as db:
