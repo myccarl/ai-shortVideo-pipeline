@@ -200,8 +200,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const res = await editShotScript(currentProject.value.id, index, payload);
       currentProject.value = res.project;
-      notice.value = res.project.final_stale
-        ? `第 ${index + 1} 段已保存，点顶部的更新按钮，看要重做哪些、多少钱`
+      notice.value = res.changed
+        ? `第 ${index + 1} 段已保存`
         : `第 ${index + 1} 段没有改动`;
       return true;
     } catch (err) {

@@ -4,6 +4,7 @@
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
 import { computed, reactive, ref, watch } from "vue";
 import { productImageUrl } from "@/api/webApi";
+import { visualOf } from "./canvasGraph";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
 import {
   formatClipStatus,
@@ -46,8 +47,6 @@ const emit = defineEmits<{
 
 /** 一次出几版；每版都按单价计费 */
 const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
-
-const visualOf = (s: StudioShot): string => s.raw.kling_prompt || s.raw.image_prompt || s.scene;
 
 const draft = reactive({ narration: "", visual: "", duration: 5, refs: [] as string[], params: {} as ShotParams });
 const PARAM_KEYS: { key: ShotParamKey; label: string }[] = [
@@ -109,6 +108,11 @@ function rechain(): void {
 const scriptEditable = computed(() => !editable.value && !reviewing.value && !!props.shot.raw.script_editable);
 const editingScript = ref(false);
 const scriptDirty = computed(() => draft.narration !== props.shot.narration || draft.visual !== visualOf(props.shot));
+function cancelScript(): void {
+  draft.narration = props.shot.narration;
+  draft.visual = visualOf(props.shot);
+  editingScript.value = false;
+}
 function saveScript(): void {
   if (!scriptDirty.value || narrationLen.value > limit.value || !draft.visual.trim()) return;
   const payload: EditScriptPayload = {};
@@ -262,7 +266,7 @@ function regenerate(): void {
       </div>
       <p class="text-[11px] text-neutral-500 leading-4">只改旁白：重新配音、出字幕、合成，不重拍画面。改画面描述：重拍这一镜，以及接它结尾拍的后续镜头。保存不花钱，在顶部的更新清单里确认价格后才会执行。</p>
       <div class="flex justify-end gap-2">
-        <button type="button" class="px-3 py-1.5 rounded-full text-xs hover:bg-neutral-100" @click="editingScript = false">取消</button>
+        <button type="button" class="px-3 py-1.5 rounded-full text-xs hover:bg-neutral-100" @click="cancelScript">取消</button>
         <button
           type="button"
           :disabled="submitting || !scriptDirty || narrationLen > limit || !draft.visual.trim()"

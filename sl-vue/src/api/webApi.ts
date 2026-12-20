@@ -142,8 +142,8 @@ export async function editShotScript(
   projectId: string,
   index: number,
   payload: EditScriptPayload,
-): Promise<{ shot: WebShot; project: WebProjectDetail }> {
-  const resp = await client.patch<{ shot: WebShot; project: WebProjectDetail }>(
+): Promise<{ changed: boolean; shot: WebShot; project: WebProjectDetail }> {
+  const resp = await client.patch<{ changed: boolean; shot: WebShot; project: WebProjectDetail }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/shots/${index}/script`,
     payload,
     { headers: authHeaders() },

@@ -8,6 +8,7 @@ Recording never raises: the money is already spent when it runs.
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -16,6 +17,8 @@ from sqlalchemy import select
 import db.connection as connection
 from db.models import CostRecord, WebProject
 from services.accounts.context import current_workspace
+from layers.L3_visual.providers import registry
+from layers.L3_visual.providers.base import VideoAttempt, VideoResult
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +65,26 @@ async def record(
         log.warning("cost record failed provider=%s error=%s", provider, type(exc).__name__)
 
 
+async def record_video(conversation_id: str, result: VideoResult, provider: str, duration: int) -> None:
+    """Compare provider video charges only. User quotes and settlement live in usage_charges."""
+    attempts = getattr(result, "video_attempts", None)
+    if not attempts:
+        # Without receipts, extra_attempts cannot distinguish images from videos.
+        measured = not getattr(result, "cost_is_estimate", True) and not getattr(result, "extra_attempts", 0)
+        attempts = [VideoAttempt(provider, getattr(result, "model", ""), duration,
+                                 getattr(result, "cost_cny", None) if measured else None)]
+    complete = all(a.actual_cny is not None for a in attempts)
+    groups = defaultdict(list)
+    for attempt in attempts:
+        groups[attempt.provider or provider, attempt.model].append(attempt)
+    for (name, model), group in groups.items():
+        await record(
+            conversation_id, provider=name, model=model, duration_sec=duration,
+            quoted_cny=sum(registry.estimate_cost(name, a.duration_sec or duration) for a in group),
+            actual_cny=sum(a.actual_cny for a in group) if complete else None,
+        )
+
+
 def summarize(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """Per provider: how many runs, how many were measured, and real vs. quoted on those."""
     groups: dict[str, dict[str, Any]] = {}
@@ -84,7 +107,7 @@ def summarize(rows: Iterable[Any]) -> list[dict[str, Any]]:
             advice = "没有接口回传的实际用量，只能按报价记账"
         elif g["verified"] < MIN_SAMPLES:
             advice = f"实测 {g['verified']} 次，满 {MIN_SAMPLES} 次再下结论"
-        elif abs(ratio - 1) <= TOLERANCE:
+        elif abs(actual - quoted) <= quoted * Decimal(str(TOLERANCE)):
             advice = "报价准确"
         else:
             advice = f"实际是报价的 {ratio:.0%}，建议单价乘以 {ratio:.2f}"

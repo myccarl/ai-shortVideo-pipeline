@@ -2,7 +2,7 @@
 // 画布节点：镜头文案（旁白 + 画面描述）
 import { Handle, Position } from "@vue-flow/core";
 import { formatClipStatus } from "@/types/web";
-import type { TextNodeData } from "./canvasGraph";
+import { visualOf, type TextNodeData } from "./canvasGraph";
 import { statusDotClass } from "./shotStatus";
 
 defineProps<{ data: TextNodeData; selected?: boolean }>();
@@ -20,7 +20,7 @@ defineProps<{ data: TextNodeData; selected?: boolean }>();
       <span class="ml-auto">{{ data.shot.duration }}s</span>
     </div>
     <p class="mt-2 text-[13px] leading-5 text-neutral-800 line-clamp-3">{{ data.shot.narration || "（无旁白）" }}</p>
-    <p class="mt-1.5 text-[11px] leading-4 text-neutral-500 line-clamp-2">{{ data.shot.raw.kling_prompt || data.shot.raw.image_prompt || data.shot.scene }}</p>
+    <p class="mt-1.5 text-[11px] leading-4 text-neutral-500 line-clamp-2">{{ visualOf(data.shot) }}</p>
     <Handle v-if="data.productTarget" id="product" type="target" :position="Position.Top" />
     <Handle type="source" :position="Position.Right" />
   </div>

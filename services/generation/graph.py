@@ -91,7 +91,7 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
     composed = review.get("composed_from")
     if composed is not None or "final_stale" in review:
         g.nodes["final"] = review.get("final_version")
-        g.legacy_final_stale = composed is None and bool(review.get("final_stale"))
+        g.legacy_final_stale = composed is None and bool(review.get("legacy_final_stale", review.get("final_stale")))
     for i, clip in enumerate(review.get("enriched_clips") or []):
         key = f"shot:{i}"
         n = current(clip)

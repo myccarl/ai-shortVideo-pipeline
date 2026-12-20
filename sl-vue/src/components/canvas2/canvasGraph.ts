@@ -14,6 +14,11 @@ export interface SubjectNodeData {
 
 export type CanvasNodeKind = "subject" | "text" | "frame" | "video" | "final";
 
+// Use the same authored text for a finished shot's node and its edit/undo baseline.
+export function visualOf(shot: StudioShot): string {
+  return shot.raw.script_editable ? shot.scene : shot.raw.kling_prompt || shot.raw.image_prompt || shot.scene;
+}
+
 export interface TextNodeData {
   kind: "text";
   shot: StudioShot;

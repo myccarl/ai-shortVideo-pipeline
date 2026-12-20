@@ -15,7 +15,7 @@ from layers.L3_visual.prompt_safety import (
     fit_visual_prompt,
     sanitize_visual_prompt,
 )
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import VideoAttempt, VideoResult
 from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.text_artifact_guard import inspect_text_artifacts
 from layers.L3_visual.text_to_image import generate_image
@@ -325,13 +325,13 @@ async def _best_of_video_candidates(
     from layers.L3_visual import validators
 
     base, ext = os.path.splitext(output_path)
-    first_copy = f"{base}_v1{ext}"
+    first_copy = f"{base}_candidate_v1{ext}"
     import shutil as _shutil
 
     _shutil.copy2(output_path, first_copy)
     entries: list[tuple[str, VideoResult]] = [(first_copy, first)]
     for k in range(2, n + 1):
-        cand_out = f"{base}_v{k}{ext}"
+        cand_out = f"{base}_candidate_v{k}{ext}"
         try:
             r = await image_to_video(
                 image_path=image_path, prompt=prompt, output_path=cand_out, duration_sec=duration_sec,
@@ -357,6 +357,8 @@ async def _best_of_video_candidates(
     best_path, best = entries[best_i]
     _shutil.copy2(best_path, output_path)
     best.local_path = output_path
+    best.video_attempts = [VideoAttempt.from_result(r) for _, r in entries]
+    best.cost_is_estimate = any(r.cost_is_estimate for _, r in entries)
     best.cost_cny = round(sum(float(r.cost_cny or 0) for _, r in entries), 4)
     best.video_candidates = records
     best.first_frame_candidates = first.first_frame_candidates
@@ -379,6 +381,7 @@ async def generate_clip(
     clip_no: int | None = None,
     provider: str | None = None,
     ref_image_paths: list[str] | None = None,
+    retry_budget_cny: float | None = None,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
@@ -408,12 +411,20 @@ async def generate_clip(
     n_candidates = max(1, int(getattr(cfg, "first_frame_candidates", 1) or 1))
     candidate_records: list[dict] = []
 
+    attempts: list[VideoAttempt] = []
+    generated_frames = 0
     for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
         kling_prompt_for_attempt = safe_kling_prompt
         chained_first_frame = first_frame_path
 
         if clip_attempt:
+            # A video retry buys another first frame even if we started with a tail.
+            if retry_budget_cny is not None:
+                retry_cost = video_registry.estimate_cost(provider, duration_sec) + n_candidates * cfg.image_cost_cny
+                if retry_cost > retry_budget_cny:
+                    break
+                retry_budget_cny -= retry_cost
             extra_attempts += 1
             image_prompt_for_attempt = _stronger_textless_prompt(safe_image_prompt)
             kling_prompt_for_attempt = _stronger_textless_prompt(safe_kling_prompt)
@@ -444,6 +455,7 @@ async def generate_clip(
                     clip_no=clip_no,
                     blocking=blocking,
                 )
+                generated_frames += len(candidate_records)
                 extra_attempts += n_candidates - 1
                 max_frame_attempts = 0  # candidates replace the single-shot retry loop
             consistency_retries_used = 0
@@ -462,6 +474,7 @@ async def generate_clip(
                     storyboard_id=storyboard_id,
                     clip_no=clip_no,
                 )
+                generated_frames += 1
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed
                 first_frame_clip_warning = image_result.clip_warning
@@ -494,6 +507,10 @@ async def generate_clip(
                     and consistency_retries_used < max_consistency_retries
                 )
                 needs_artifact_retry = has_art and blocking and (frame_attempt + 1 < max_frame_attempts)
+                if (needs_consistency_retry or needs_artifact_retry) and retry_budget_cny is not None:
+                    if cfg.image_cost_cny > retry_budget_cny:
+                        break
+                    retry_budget_cny -= cfg.image_cost_cny
                 if needs_consistency_retry:
                     consistency_retries_used += 1
                     extra_attempts += 1
@@ -560,6 +577,9 @@ async def generate_clip(
                 camera_control=camera_control,
                 i2v_kwargs=i2v_kwargs,
             )
+        attempts.extend(result.video_attempts or [VideoAttempt.from_result(result)])
+        result.video_attempts = attempts.copy()
+        result.generated_frame_count = generated_frames
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
