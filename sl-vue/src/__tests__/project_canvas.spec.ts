@@ -195,6 +195,31 @@ describe("candidate batches", () => {
     expect(latestBatch(single)).toEqual([]);
   });
 
+  it("captures the video comparison scope without inferring a pick", async () => {
+    const s = { ...batched, raw: { ...batched.raw, selection_tracking: true } };
+    const w = mount(CompareOverlay, { props: { shot: s, vertical: true, canPick: true, submitting: false } });
+    await w.get("[data-testid=cv-compare-all]").trigger("click");
+    expect(w.emitted("present")).toEqual([[0,"video",[2,3,4]], [0,"video",[1,2,3,4]]]);
+    expect(w.emitted("pick")).toBeUndefined();
+    w.unmount();
+  });
+
+  it("compares only equal inputs and keeps a retry available in history", async () => {
+    const shots = toStudioShots(project([shot(0, {
+      take_budget_enabled: true, take_ranking: { recommended: 4, order: [4,2] },
+      versions: [v(1), { ...v(2,"b"), comparison_id: "tail" }, { ...v(3,"b"), comparison_id: "fresh", retries: 1 },
+        { ...v(4,"b"), comparison_id: "tail" }], current_version: 2,
+    })]));
+    expect(latestBatch(shots[0]).map(x => x.n)).toEqual([2,4]);
+    const w = mount(CompareOverlay, { props: { shot: shots[0], vertical: true, canPick: true, submitting: false } });
+    expect(w.text()).toContain("同输入推荐 v4");
+    expect(w.find("[data-testid=cv-compare-v3]").exists()).toBe(false);
+    await w.get("[data-testid=cv-compare-all]").trigger("click");
+    expect(w.text()).not.toContain("同输入推荐");
+    expect(w.find("[data-testid=cv-compare-v3]").exists()).toBe(true);
+    w.unmount();
+  });
+
   it("compares the latest batch side by side and picks by click or number key", async () => {
     const w = mount(CompareOverlay, { props: { shot: batched, vertical: true, canPick: true, submitting: false }, attachTo: document.body });
     expect(w.findAll("[data-testid^=cv-compare-v]").map((x) => x.attributes("data-testid"))).toEqual(["cv-compare-v2", "cv-compare-v3", "cv-compare-v4"]);
@@ -318,6 +343,33 @@ describe("pick the first frame before shooting the video", () => {
     expect(edges.some((e) => e.source === "frame-0" && e.target.startsWith("video-0"))).toBe(true);
   });
 
+  it("offers blind review before generating and never leaks the top pick or score", async () => {
+    const [s] = toStudioShots(project([shot(0, { frame_pickable: true, selection_tracking: true,
+      frame_ranking: { order: [], recommended: null, tied: [] } })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    await w.get("[data-testid=cv-blind]").setValue(true);
+    await w.get("[data-testid=cv-frame-make]").trigger("click");
+    await w.get("[data-testid=cv-frame-make]").trigger("click");
+    expect(w.emitted("make")![0]).toEqual([1, "", true]);
+    await w.setProps({ shot: { ...s, raw: { ...s.raw, frame_blind: true, frame_options: [opt(1,.7), opt(3,.9)],
+      frame_ranking: { order: [3, 1], recommended: 3, tied: [] } } } });
+    expect(w.emitted("present")).toEqual([[0,"frame",[1,3]]]);
+    expect(w.text()).toContain("盲选中");
+    expect(w.text()).not.toContain("推荐 #3");
+    expect(w.find("[data-testid=cv-frame-sort]").exists()).toBe(false);
+    expect(w.find("[data-testid=cv-blind]").exists()).toBe(false);
+  });
+
+  it("records the rendered order on resort but not on redundant refresh", async () => {
+    const [s] = toStudioShots(project([shot(0, { frame_pickable: true, selection_tracking: true,
+      frame_options: [opt(1,.7), opt(3,.9)].map(o => ({...o, candidate_id: String(o.n)})),
+      frame_ranking: { order: [3, 1], recommended: 3, tied: [] } })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    await w.get("[data-testid=cv-frame-sort]").trigger("click");
+    await w.setProps({ shot: { ...s, raw: { ...s.raw, frame_pick: 1 } } });
+    expect(w.emitted("present")).toEqual([[0,"frame",[1,3]], [0,"frame",[3,1]]]);
+  });
+
   it("quotes the price and asks once before making images", async () => {
     const [s] = toStudioShots(project([shot(0, { frame_pickable: true, frame_unit_cost_cny: 0.2 })], { status: "storyboard_ready" }));
     const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
@@ -342,6 +394,49 @@ describe("pick the first frame before shooting the video", () => {
     await w.get("[data-testid=cv-frame-option-3]").trigger("click");
     await w.get("[data-testid=cv-frame-option-1]").trigger("click");
     expect(w.emitted("pick")).toEqual([[3], [0]]);
+  });
+
+  it("keeps numbers and a frozen display order when delayed scores arrive", async () => {
+    const options = [1, 3, 4].map(n => ({
+      ...opt(n, null), candidate_id: String(n), stale: n === 4,
+      evaluation: {
+        status: "eligible" as const, reasons: ["商品逐项达标"], total: 80, product: 80,
+        products: [{ title: "杯", id: "p", score: 80 }], match: 80, quality: 80, character: null,
+        source: "estimate" as const, model: "test", rule_version: "v1", elapsed_ms: 20,
+        estimated_cny: .5, actual_cny: null,
+      },
+    }));
+    const [s] = toStudioShots(project([shot(0, {
+      frame_options: options, frame_pickable: true, frame_pick: 1, frame_unit_cost_cny: .2, frame_review_unit_cny: .5,
+      frame_ranking: { order: [3, 1], recommended: 3, tied: [] },
+      frame_batch: { batch_id: "b", status: "scoring", failed: [2] },
+    })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.text()).toContain("未生成图片 · #2");
+    expect(w.text()).toContain("首帧评分中");
+    expect(w.text()).toContain("暂无可核实账单");
+    expect(w.get("[data-testid=cv-frame-option-4]").attributes("disabled")).toBeDefined();
+    expect(w.get("[data-testid=cv-frame-make]").text()).toContain("¥0.70");
+    await w.get("[data-testid=cv-frame-sort]").trigger("click");
+    await w.get("[data-testid=cv-frame-option-1]").trigger("click");
+    expect(w.emitted("pick")).toEqual([[0]]);
+    await w.setProps({ shot: { ...s, raw: { ...s.raw, frame_ranking: { order: [1, 3], recommended: null, tied: [1, 3] } } } });
+    expect(w.get("[data-testid=cv-frame-options] button").attributes("data-testid")).toBe("cv-frame-option-3");
+    expect(w.text()).toContain("并列");
+    expect(w.text()).not.toContain("推荐 #3");
+    expect(w.get("[data-testid=cv-frame-option-1]").attributes("aria-pressed")).toBe("true");
+  });
+
+  it("never promotes a legacy score over an inconclusive batch", () => {
+    const [s] = toStudioShots(project([shot(0, {
+      frame_options: [opt(1, .95), { ...opt(2, null), candidate_id: "c2" }],
+      frame_ranking: { order: [], recommended: null, tied: [] },
+      frame_batch: { batch_id: "b", status: "failed", failed: [3] },
+    })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.text()).toContain("暂无可推荐图片");
+    expect(w.text()).toContain("本批生成失败");
+    expect(w.text()).not.toContain("旧版推荐");
   });
 
   it("is view-only once the shot has passed", () => {

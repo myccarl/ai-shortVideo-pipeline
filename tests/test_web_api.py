@@ -804,10 +804,12 @@ async def test_regenerate_with_several_candidates_keeps_every_take(web_env):
     )
     assert too_many.status_code == 422
 
-    resp = await client.post(
-        f"/api/v1/web/projects/{proj_id}/clips/0/review",
-        json={"action": "regenerate", "note": "光线暖一点", "candidates": 3},
-    )
+    base = f"/api/v1/web/projects/{proj_id}/clips/0"
+    order = {"action": "regenerate", "note": "光线暖一点", "candidates": 3}
+    assert (await client.post(base+"/review", json=order)).status_code == 409
+    quote = (await client.post(base+"/take-quote", json=order)).json()
+    resp = await client.post(base+"/review", json={
+        **order, "request_id": "regen-3", "quote_id": quote["quote_id"], "max_cost_cny": quote["total_cny"]})
     assert resp.status_code == 202
 
     detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
@@ -849,9 +851,11 @@ async def test_reshoot_locked_shot_during_review_keeps_review_position(web_env):
     bad = await client.post(f"/api/v1/web/projects/{proj_id}/clips/1/reshoot", json={"note": "近一点"})
     assert bad.status_code == 400
 
-    resp = await client.post(
-        f"/api/v1/web/projects/{proj_id}/clips/0/reshoot", json={"note": "光线暖一点", "candidates": 2}
-    )
+    base = f"/api/v1/web/projects/{proj_id}/clips/0"
+    order = {"note": "光线暖一点", "candidates": 2}
+    quote = (await client.post(base+"/take-quote", json={**order, "action": "reshoot"})).json()
+    resp = await client.post(base+"/reshoot", json={
+        **order, "request_id": "reshoot-2", "quote_id": quote["quote_id"], "max_cost_cny": quote["total_cny"]})
     assert resp.status_code == 202
     detail = (await client.get(f"/api/v1/web/projects/{proj_id}")).json()
     assert detail["status"] == "reviewing"

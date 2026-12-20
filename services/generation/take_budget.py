@@ -1,0 +1,430 @@
+"""Confirmed, scoped purchases of independent canvas video takes."""
+from __future__ import annotations
+
+import math
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import func, select, update
+
+from config.settings import get_settings
+from db import connection
+from db.models import TakeBatch, UsageCharge, WebProject
+from layers.L3_visual.providers import registry
+from services.accounts import usage
+from services.accounts.context import current, current_workspace
+from services.generation import cost, frame_review, subjects
+
+ACTIVE = ("queued", "running")
+
+
+class Changed(ValueError):
+    pass
+
+
+def enabled():
+    return get_settings().take_budget_enabled
+
+
+def price(amount):
+    if not math.isfinite(amount) or amount < 0:
+        raise Changed("无法核实单价，未启动生成")
+    return float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding="ROUND_HALF_UP"))
+
+
+def _scope(project):
+    return select(TakeBatch).where(TakeBatch.workspace_id == current_workspace(), TakeBatch.project_id == project)
+
+
+async def find(project, **filters):
+    async with connection.get_session_factory()() as db:
+        return (await db.execute(_scope(project).filter_by(**filters))).scalar_one_or_none()
+
+
+def public(batch):
+    return dict(batch_id=batch.id, request_id=batch.request_id, index=batch.clip_index, status=batch.status,
+                quote=batch.quote, receipts=batch.receipts, **batch.outcome)
+
+
+async def latest(project):
+    ranked = _scope(project).with_only_columns(TakeBatch.id, func.row_number().over(
+        partition_by=TakeBatch.clip_index, order_by=TakeBatch.created_at.desc()).label("position")).subquery()
+    query = _scope(project).where(TakeBatch.id.in_(select(ranked.c.id).where(ranked.c.position == 1)))
+    async with connection.get_session_factory()() as db:
+        return {row.clip_index: public(row) for row in (await db.execute(query)).scalars()}
+
+
+def pending_cost(review, provider, completed):
+    """Reserve the unshot part of the original plan, without charging its completed clips twice."""
+    if completed:
+        return 0.0
+    remaining = review["enriched_clips"][int(review.get("current_index", 0)) + 1:]
+    return cost.estimate_plan_cost(remaining, provider).total
+
+
+async def quote(project, review, index, action, note, count, retries, rechain=False, exclude=None):
+    cfg = get_settings()
+    clips = review["enriched_clips"]
+    clip = clips[index]
+    provider = review.get("video_provider") or registry.default_provider_name()
+    caps = registry.get_capabilities(provider)
+    duration = registry.clamp_duration(provider, clip["duration_sec"])
+    unit = price(registry.estimate_cost(provider, duration))
+    image = price(cfg.image_cost_cny)
+    check = price(cfg.frame_review_call_cost_cny)
+    critic = price(cfg.vl_critic_cost_cny)
+    products = subjects.selected(review, clip)
+    latest_versions = subjects.latest_versions(products)
+    if len(latest_versions) != len(products):
+        raise Changed("商品参考不可用，请先同步项目商品")
+    pick = int(clip.get("frame_pick") or 0)
+    if latest_versions != subjects.versions(products):
+        pick = 0  # subjects.refresh clears the old pick before shooting
+    if pick:
+        frame_review.validate_pick(project, index, review, clip, pick)
+    chain = bool(index and (rechain or clip.get("first_frame_source") == "chain") and not pick)
+    source = "picked" if pick else "chain" if chain else "fresh"
+    previous = clips[index-1] if chain else {}
+    previous_n = int(previous.get("current_version") or 0)
+    if chain and not previous_n:
+        raise Changed("上一镜尚无可用版本")
+    if not unit or (not image and (source == "fresh" or retries)) or not critic or (not check and (source == "fresh" or retries)):
+        raise Changed("缺少单价，不能确认本次费用")
+    fresh = int(source == "fresh")
+    images = price(image * count * fresh)
+    videos = price(unit * count)
+    reviews = price((critic + check * fresh) * count)
+    retry_cost = price((image + check + unit + critic) * retries * count)
+    total = price(images + videos + reviews + retry_cost)
+    spent = price(float(review.get("spent_cny") or 0))
+    completed = bool(review.get("final_version") or review.get("composed_from"))
+    reserved = pending_cost(review, provider, completed)
+    # Reconcile returns persisted just before an interruption, prior to saving the conversation.
+    async with connection.get_session_factory()() as db:
+        rows = (await db.execute(_scope(project))).scalars()
+        accounted = review.get("accounted_takes", {})
+        for row in rows:
+            if row.id == exclude:
+                continue
+            if row.status in ACTIVE:
+                reserved += row.quote["total_cny"]
+            else:
+                spent += max(0, row.outcome.get("settled_cny", 0) - accounted.get(row.id, 0))
+    plan = cost.estimate_plan_cost(clips, provider)
+    budget = cfg.project_budget_cny
+    funds = await usage.summary()
+    fingerprint = frame_review.digest([
+        frame_review.fingerprint(project, index, review, clip), latest_versions, note,
+        clip.get("kling_prompt"), clip.get("current_version"), len(clip.get("versions", [])),
+        previous_n, previous.get("clip_id"), rechain, clip.get("quality"), cfg.glm_vision_model,
+        review.get("current_index"), review.get("final_version"), clip.get("duration_sec"),
+    ])
+    data = dict(
+        action=action, rechain=rechain, index=index, candidates=count, retries_per_take=retries, max_video_calls=count*(1+retries),
+        provider=provider, model=caps.model, duration_sec=duration, image_model=frame_review.image_model(),
+        input_hash=fingerprint, source=source, picked=pick, chained_from=previous_n or None,
+        image_cny=images, video_cny=videos, review_cny=reviews, retry_cny=retry_cost, compose_cny=0,
+        later_compose_cny=price(plan.postprod + sum(c.tts for c in plan.clips)),
+        spent_cny=price(spent), reserved_cny=price(reserved), total_cny=total,
+        rates=dict(image=image, video=unit, image_check=check, review=critic),
+        project_remaining_cny=price(max(0, budget-spent-reserved)) if budget > 0 else None,
+    )
+    data["quote_id"] = frame_review.digest(data)
+    data["workspace_remaining_cny"] = funds["remaining_cny"]
+    data["affordable"] = all(x is None or total <= x for x in (
+        data["project_remaining_cny"], data["workspace_remaining_cny"]))
+    return data
+
+
+async def reserve(proj, plan, request_id, request_hash, maximum):
+    amount = plan["total_cny"]
+    if maximum < amount or not plan["affordable"]:
+        raise usage.QuotaExceeded("本次上限、项目预算或工作区余额不足，请减少版本或重试次数")
+    ws = current_workspace()
+    kind = "clip_regen" if plan["action"] == "regenerate" else "clip_reshoot"
+    batch = TakeBatch(id=uuid.uuid4().hex, workspace_id=ws, project_id=proj.id,
+                      clip_index=plan["index"], request_id=request_id, request_hash=request_hash,
+                      status="queued", quote={**plan, "confirmed_cny": maximum, "restore": proj.status},
+                      receipts=[], outcome={}, created_at=datetime.now(timezone.utc))
+    async with usage.reservation_lock, connection.get_session_factory()() as db:
+        owner = (await db.execute(select(WebProject).filter_by(id=proj.id, workspace_id=ws)
+                                  .with_for_update())).scalar_one()
+        expected_status = "generating" if plan.get("parent") else proj.status
+        if owner.status != expected_status or (await db.execute(_scope(proj.id).where(
+                TakeBatch.status.in_(ACTIVE)))).scalars().first():
+            raise Changed("已有未结算批次，请刷新")
+        await usage.place_hold(db, ws, kind, batch.id, Decimal(str(amount)), proj.title or proj.theme, current())
+        db.add(batch)
+        await db.commit()
+    return batch
+
+
+def amount(receipts):
+    return price(sum(r["amount_cny"] for r in receipts))
+
+
+async def checkpoint(batch, **fields):
+    async with connection.get_session_factory()() as db:
+        change = await db.execute(update(TakeBatch).where(
+            TakeBatch.workspace_id == batch.workspace_id, TakeBatch.project_id == batch.project_id,
+            TakeBatch.id == batch.id, TakeBatch.status == batch.status,
+        ).values(**fields))
+        if change.rowcount != 1:
+            raise Changed("批次已取消或结束")
+        await db.commit()
+    for k, v in fields.items():
+        setattr(batch, k, v)
+
+
+async def finish(batch, status, *, only_queued=False):
+    """Settle known returns, release unused allowance. Never replay an ambiguous submission."""
+    async with connection.get_session_factory()() as db:
+        row = (await db.execute(select(TakeBatch).filter_by(
+            id=batch.id, workspace_id=batch.workspace_id, project_id=batch.project_id
+        ).with_for_update())).scalar_one()
+        if row.status not in ACTIVE or (only_queued and row.status != "queued"):
+            return False
+        charge = (await db.execute(select(UsageCharge).where(
+            UsageCharge.workspace_id == row.workspace_id, UsageCharge.ref_id == row.id,
+            UsageCharge.kind.in_(["clip_regen", "clip_reshoot"]),
+        ).with_for_update())).scalar_one()
+        total = amount(row.receipts)
+        unsettled = any(r["state"] in ("pending", "unknown") or r.get("overrun") for r in row.receipts)
+        charge.amount_cny = Decimal(str(total))
+        charge.status = "unverified" if unsettled else "settled" if total else "released"
+        charge.updated_at = datetime.now(timezone.utc)
+        row.outcome = {**row.outcome, "settled_cny": total,
+                       "released_cny": price(row.quote["total_cny"] - total),
+                       "billing_status": charge.status}
+        row.status = status
+        await db.commit()
+        batch.status, batch.outcome = row.status, row.outcome
+        return True
+
+
+async def recover():
+    """Single-process generation queue: reconcile before generic startup interruption handling."""
+    async with connection.get_session_factory()() as db:
+        rows = (await db.execute(select(TakeBatch).where(TakeBatch.status.in_(ACTIVE)))).scalars().all()
+    for row in rows:
+        if await finish(row, "interrupted"):
+            async with connection.get_session_factory()() as db:
+                await db.execute(update(WebProject).filter_by(id=row.project_id, workspace_id=row.workspace_id)
+                                 .values(status=row.quote["restore"], error="重拍中断，已对账，请核对批次明细"))
+                await db.commit()
+
+
+class Run:
+    """A single in-flight supplier operation has a durable, bounded allowance."""
+    def __init__(self, batch):
+        self.batch = batch
+        self.plan = batch.quote
+        self.slot = 0
+        self.retry = 0
+        self.simulated = False
+        self.evaluation = None
+        self.pending = None
+        self.stop = False
+
+    async def begin(self, kind):
+        if self.pending or self.stop or not 1 <= self.slot <= self.plan["candidates"]:
+            raise Changed("前一次调用尚未完成对账")
+        cfg = get_settings()
+        rates = dict(image=cfg.image_cost_cny, video=registry.estimate_cost(
+            self.plan["provider"], self.plan["duration_sec"]), image_check=cfg.frame_review_call_cost_cny,
+            review=cfg.vl_critic_cost_cny)
+        rate = self.plan["rates"][kind]
+        if not enabled() or rate != price(rates[kind]):
+            raise Changed("报价已变化")
+        records = self.batch.receipts
+        if any(r["slot"] == self.slot and r["retry"] == self.retry and r["kind"] == kind for r in records):
+            raise Changed("不能重复执行已提交的步骤")
+        if price(amount(records) + rate) > self.plan["total_cny"] or self.retry > self.plan["retries_per_take"]:
+            raise Changed("已达到本次确认上限")
+        receipt = dict(slot=self.slot, retry=self.retry, kind=kind, state="pending", amount_cny=rate,
+                       id=f"{self.batch.id}-{self.slot}-{self.retry}-{kind}", actual_cny=None)
+        await checkpoint(self.batch, receipts=[*records, receipt])
+        self.pending = kind
+
+    async def returned(self, result=None, *, state="returned"):
+        receipts = self.batch.receipts
+        last = dict(receipts[-1], state=state, simulated=self.simulated)
+        if result is not None:
+            last.update(provider=result.provider, model=result.model)
+            if not result.cost_is_estimate and result.cost_cny is not None and not self.simulated:
+                actual = price(result.cost_cny)
+                last["actual_cny"] = actual
+                # A larger invoice is a reconciliation exception, never consent to buy more.
+                if actual > last["amount_cny"]:
+                    self.stop = True
+                    last["overrun"] = True
+                last["amount_cny"] = min(actual, last["amount_cny"])
+        if state == "failed":
+            last["amount_cny"] = 0
+        await checkpoint(self.batch, receipts=[*receipts[:-1], last])
+        self.pending = None
+
+    async def generate(self, generate_clip, **kwargs):
+        from layers.L3_visual.providers.base import VideoAttempt
+        from services.generation import take_review
+
+        attempts = []
+        images = 0
+        self.retry = 0
+        while True:
+            tail = kwargs.get("first_frame_path") if self.plan["source"] == "chain" else None
+            if not kwargs.get("first_frame_path"):
+                images += 1
+                await self.begin("image")
+            else:
+                await self.begin("video")
+            result = await generate_clip(**kwargs, take_run=self)
+            await self.returned(result)
+            attempts.append(VideoAttempt.from_result(result))
+            if self.stop:
+                self.evaluation = take_review.manual(bool(tail), "视频费用偏离报价，已停止追加调用")
+            else:
+                self.evaluation = await take_review.inspect(self, kwargs["output_path"], kwargs["image_prompt"], tail)
+            if (self.retry >= self.plan["retries_per_take"] or not self.evaluation.get("artifact")
+                    or self.stop or not get_settings().text_artifact_guard_blocking):
+                break
+            self.retry += 1
+            kwargs["first_frame_path"] = None
+        result.video_attempts = attempts
+        result.generated_frame_count = images
+        result.extra_attempts = self.retry
+        return result
+
+    async def image_ready(self):
+        await self.returned()
+        await self.begin("image_check")
+
+    async def checked(self, *, verified=True):
+        await self.returned(state="returned" if verified else "unknown")
+        await self.begin("video")
+
+    def annotate(self, take, path):
+        from pathlib import Path
+
+        entries = [r for r in self.batch.receipts if r["slot"] == self.slot]
+        inputs = take["inputs"]
+        group = frame_review.digest([self.plan["input_hash"], inputs["first_frame"], inputs["provider"],
+                                     inputs["model"], self.retry, take["subject_versions"]])
+        take.update(slot=self.slot, comparison_id=group, evaluation=self.evaluation,
+                    blind=self.plan.get("blind", False), content_hash=frame_review.content(take["path"]),
+                    cost_cny=amount(entries), total_cny=amount(entries),
+                    measured_cny=price(sum(r.get("actual_cny") or 0 for r in entries)),
+                    retries=self.retry)
+        if take["first_frame_source"] == "fresh":
+            take["frame_title"] = Path(path).stem + "_first_frame.png"
+
+
+async def shoot(orch, cid, batch, review, key, note, hints):
+    """Stage each take separately. A failure never overwrites the previous valid preview."""
+    from copy import deepcopy
+    import logging
+    from pathlib import Path
+    import shutil
+    from layers.L3_visual.providers.base import ProviderPendingError
+
+    run = Run(batch)
+    index, plan = batch.clip_index, batch.quote
+    locked = plan["action"] == "reshoot"
+    original = review["enriched_clips"][index]
+    if not locked:
+        session = (await orch.state_store.get(cid)).payload
+        generation_id = session.get("generation_session_id") or review.get("generation_session_id")
+        if generation_id:
+            await orch.persistence.emit_review_event(
+                generation_id, stage="clip", decision="regen", clip_index=index+1, comment=note,
+                hints=hints, event_metadata={"regen_count": original.get("regen_count", 0), "batch_id": batch.id})
+    baseline = deepcopy(review)
+    subjects.refresh(baseline, original.get("subject_refs") or [])
+    template = baseline["enriched_clips"][index]
+    if plan["source"] == "chain":
+        baseline["prev_tail_frame"] = orch._refresh_tail(baseline, index - 1)
+        if not baseline["prev_tail_frame"]:
+            raise Changed("上一镜尾帧不可用")
+    if not plan["rechain"] and not (plan.get("parent") and not locked):
+        orch._add_revision(template, note)
+    initial_regens = int(original.get("regen_count") or 0)
+    template.update(version_batch=batch.id, dirty_reason=note, last_hints=list(hints or []))
+    made, failed = [], []
+    base_spent = float(review.get("spent_cny") or 0)
+    for slot in range(1, plan["candidates"] + 1):
+        if run.stop:
+            break
+        if plan.get("parent"):
+            from services.generation.auto_approval import still_allowed
+            if not await still_allowed(batch.project_id, "video",
+                                       plan["approval_revision"], index):
+                break
+        run.slot = slot
+        draft = deepcopy(baseline)
+        clip = draft["enriched_clips"][index]
+        clip["versions"] = list(review["enriched_clips"][index].get("versions") or [])
+        clip["regen_count"] = initial_regens + slot
+        before = len(clip["versions"])
+        products = subjects.selected(draft, clip)
+        if subjects.latest_versions(products) != subjects.versions(products):
+            run.stop = True
+            break
+        await orch.notifier.emit_progress(cid, "generating", 50, f"正在拍摄第 {slot}/{plan['candidates']} 版")
+        try:
+            await orch.generate_next_clip(cid, draft, start_index=index, take_run=run)
+            if len(clip["versions"]) != before + 1:
+                raise RuntimeError("未保存候选版本")
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Take %s failed (%s)", slot, type(exc).__name__)
+            uncertain = isinstance(exc, (ProviderPendingError, TimeoutError)) or isinstance(
+                exc.__cause__, (ProviderPendingError, TimeoutError))
+            if run.pending:
+                await run.returned(state="unknown" if uncertain else "failed")
+            failed.append(slot)
+            run.stop |= uncertain or isinstance(exc, Changed)
+        else:
+            take = clip["versions"][-1]
+            if subjects.latest_versions(products) != subjects.versions(products):
+                from services.generation import take_review
+                take["evaluation"] = take_review.manual(
+                    take["first_frame_source"] == "chain", "商品已变更，请同步后重新评审")
+                run.stop = True
+            made.append(dict(slot=slot, n=take["n"], candidate_id=take["candidate_id"]))
+            clip.pop("version_batch", None)
+            review["subjects"] = baseline.get("subjects", [])
+            if locked:
+                original.update(versions=clip["versions"], regen_count=clip["regen_count"])
+                if template.get("frame_pick") is None:
+                    original.pop("frame_pick", None)
+            else:
+                canonical = orch._clip_file(review, original)
+                shutil.copy2(take["path"], canonical)
+                review["enriched_clips"][index] = clip
+                review.update(current_clip=clip, current_clip_path=canonical)
+            review["quality_report"] = draft.get("quality_report", {})
+        finally:
+            Path(review["output_dir"], f"take_{batch.id}_{slot}.mp4").unlink(missing_ok=True)
+        billed = amount(batch.receipts)
+        # Include paid steps of failed slots in the adopted version's batch cost (4b).
+        review["spent_cny"] = round(base_spent + billed, 4)
+        review.setdefault("accounted_takes", {})[batch.id] = billed
+        await orch.state_store.save(cid, **{key: review})
+        await checkpoint(batch, outcome=dict(versions=list(made), failed=list(failed)))
+    if locked:
+        await orch.persistence.update_clip_state(review.get("storyboard_id"), clip_no=original["clip_no"],
+                                                 clip_id=original.get("clip_id"), status=original["status"])
+    return "done" if len(made) == plan["candidates"] else "partial" if made else "failed"
+
+
+async def close_project(review, *, completed):
+    """The initial plan owns only v1 of each shot and post-production, not paid retakes."""
+    hold = review.get("project_hold")
+    if not hold:
+        return
+    base = sum((c["versions"][0].get("total_cny") or 0) for c in review["enriched_clips"] if c.get("versions"))
+    total = min(hold["limit"], price(base + (hold["postprod"] if completed else 0)))
+    if total:
+        await usage.settle("project", hold["id"], total)
+    else:
+        await usage.release("project", hold["id"])

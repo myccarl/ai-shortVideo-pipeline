@@ -356,6 +356,7 @@ def golden_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         camera_control: dict | None = None,
         storyboard_id: str | None = None,
         clip_no: int | None = None,
+        single_video: bool = False,
     ) -> VideoResult:
         generate_clip_calls.append(
             {

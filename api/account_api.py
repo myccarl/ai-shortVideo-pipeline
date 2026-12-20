@@ -11,14 +11,15 @@ administrator in the default workspace, so existing deployments and scripts are 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from datetime import date
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
-from services.generation import cost_ledger
+from services.generation import approval_policy as approval, cost_ledger, selection_report
 from services.accounts.context import Principal
 
 log = logging.getLogger(__name__)
@@ -212,3 +213,102 @@ async def update_user(
         raise HTTPException(status_code=400, detail=str(exc))
     except store.AccountNotFound:
         raise HTTPException(status_code=404, detail="账号不存在")
+
+
+@router.get("/admin/workspaces/{workspace_id}/selection-report", dependencies=[Depends(require_admin)])
+async def selection_report_for_workspace(
+    workspace_id: str, stage: Literal["frame", "video"] | None = None,
+    category: str | None = None, model: str | None = None, rule_version: str | None = None,
+    start: date | None = None, end: date | None = None, mode: Literal["blind", "visible"] | None = None,
+    page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100), first_only: bool = False,
+):
+    if await store.get_workspace(workspace_id) is None:
+        raise HTTPException(404, "工作区不存在")
+    if (start and end and start > end) or end == date.max:
+        raise HTTPException(422, "日期范围无效")
+    return await selection_report.report(workspace_id, stage=stage, category=category, model=model,
+                                         rule_version=rule_version, start=start, end=end, mode=mode,
+                                         page=page, size=size, first_only=first_only)
+
+
+@router.get("/admin/workspaces/{workspace_id}/selection-events/{project_id}/{round_id}",
+            dependencies=[Depends(require_admin)])
+async def selection_history(workspace_id: str, project_id: str, round_id: str,
+                            page: int = Query(1, ge=1), size: int = Query(30, ge=1, le=100)):
+    if await store.get_workspace(workspace_id) is None:
+        raise HTTPException(404, "工作区不存在")
+    return await selection_report.events(workspace_id, project_id, round_id, page, size)
+
+
+# Workspace paths are explicit because a platform administrator can inspect a customer workspace.
+
+
+class Inspection(BaseModel):
+    result: Literal["accepted", "rejected", "mismatch"]
+    note: str = Field("", max_length=500)
+
+
+async def _approval_workspace(workspace_id):
+    if await store.get_workspace(workspace_id) is None:
+        raise HTTPException(404, "工作区不存在")
+
+
+_APPROVAL = "/admin/workspaces/{workspace_id}/approvals/{stage}"
+
+
+@router.get(_APPROVAL, dependencies=[Depends(require_admin)])
+async def approval_report(workspace_id: str, stage: approval.Stage, page: int = Query(1, ge=1),
+                          size: int = Query(20, ge=1, le=100), samples_only: bool = False):
+    await _approval_workspace(workspace_id)
+    return await approval.report(workspace_id, stage, page, size, samples_only)
+
+
+@router.put(_APPROVAL, dependencies=[Depends(require_admin)])
+async def approval_policy(workspace_id: str, stage: approval.Stage, body: approval.Change):
+    await _approval_workspace(workspace_id)
+    try:
+        return await approval.change(workspace_id, stage, body)
+    except approval.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post(_APPROVAL + "/{ident}/inspect", dependencies=[Depends(require_admin)])
+async def inspect_approval(workspace_id: str, stage: approval.Stage, ident: int, body: Inspection):
+    await _approval_workspace(workspace_id)
+    try:
+        return await approval.inspect(workspace_id, stage, ident, body.result, body.note.strip())
+    except approval.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, "自动通过记录不存在") from exc
+
+
+@router.get(_APPROVAL + "/{ident}/media", dependencies=[Depends(require_admin)])
+async def approval_media(workspace_id: str, stage: approval.Stage, ident: int, ref: int | None = Query(None, ge=0)):
+    from fastapi.responses import FileResponse
+    from db import connection
+    from db.models import WebAsset, WebProject
+    from services.generation.frame_review import content
+    from services.generation.web_notifier import resolve_safe_asset_path
+
+    await _approval_workspace(workspace_id)
+    async with connection.get_session_factory()() as db:
+        entry = (await db.execute(approval.scope(workspace_id, stage).filter_by(
+            id=ident, kind="pass"))).scalar_one_or_none()
+        if not entry:
+            raise HTTPException(404, "记录不存在")
+        project = await db.get(WebProject, entry.project_id)
+        items = entry.details.get("refs", [])
+        if ref is not None and ref >= len(items):
+            raise HTTPException(404, "参考图不存在")
+        item = items[ref] if ref is not None else entry.details
+        asset = await db.get(WebAsset, item["asset_id"])
+        if not project or project.workspace_id != workspace_id or not asset or asset.project_id != entry.project_id:
+            raise HTTPException(404, "素材不存在")
+        try:
+            path = resolve_safe_asset_path(asset.rel_path)
+        except ValueError as exc:
+            raise HTTPException(404, "素材不可用") from exc
+        if not path.is_file() or content(path) != item["content_hash"]:
+            raise HTTPException(409, "素材已变更")
+        return FileResponse(path, headers={"Cache-Control": "private, no-store"})

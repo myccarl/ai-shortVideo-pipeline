@@ -54,7 +54,9 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import graph, graph_store, subjects
+from services.generation import approval_policy, auto_approval
+from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
+from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
 from services.generation.web_notifier import (
@@ -243,7 +245,26 @@ class EditScriptRequest(BaseModel):
     visual_prompt: str | None = Field(None, max_length=2000)
 
 
-class ReviewClipRequest(BaseModel):
+class TakeConfirmation(BaseModel):
+    blind: bool = False
+    extra_max_cny: float = Field(0, ge=0, allow_inf_nan=False)
+    request_id: str | None = Field(None, min_length=1, max_length=80)
+    quote_id: str | None = Field(None, min_length=1, max_length=64)
+    max_cost_cny: float | None = Field(None, ge=0, allow_inf_nan=False)
+    retries_per_take: int = Field(0, ge=0, le=1)
+    rechain: bool = False
+
+
+class TakeQuoteRequest(TakeConfirmation):
+    action: Literal["regenerate", "reshoot"]
+    candidates: int = Field(1, ge=1, le=4)
+    note: str = Field("", max_length=500)
+    hints: list[str] = Field(default_factory=list)
+
+
+class ReviewClipRequest(TakeConfirmation):
+    presentation_id: str | None = Field(None, min_length=1, max_length=64)
+    expected_version: int | None = Field(None, ge=1)
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
     hints: list[str] = Field(default_factory=list)
@@ -433,6 +454,11 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     project_provider = _project_provider(proj, payload, review)
     chars_per_sec = float(_get_settings().narration_chars_per_sec)
     shots: list[dict[str, Any]] = []
+    reviewing = _get_settings().frame_review_enabled
+    batches = await frame_batches.latest(proj.id) if reviewing and review else {}
+    take_batches = await take_budget.latest(proj.id) if take_budget.enabled() and review else {}
+    policies = await approval_policy.projections(proj.id) if review else {}
+    pilot = {ws.strip() for ws in _get_settings().frame_pair_pilot_workspaces.split(",")}
     if review and isinstance(review.get("enriched_clips"), list):
         output_dir = str(review.get("output_dir") or "")
         for idx, clip in enumerate(review["enriched_clips"]):
@@ -457,6 +483,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             # opening images made for picking before the video is shot (phase 1)
             frame_options_out: list[dict[str, Any]] = []
             option_asset_by_n: dict[int, WebAsset] = {}
+            base = frame_review.fingerprint(proj.id, idx, review, clip)
+            changed = frame_review.outdated(review, clip, latest)
+            blind = bool(clip.get("frame_blind"))
             for opt in clip.get("frame_options") or []:
                 opath = str(opt.get("path") or "")
                 if not opath or not os.path.isfile(opath):
@@ -475,14 +504,19 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     {
                         "n": on,
                         "url": f"/api/v1/web/assets/{oasset.id}",
-                        "score": opt.get("score"),
-                        "artifact": bool(opt.get("artifact")),
+                        "score": None if blind else opt.get("score"),
+                        "batch_id": opt.get("batch_id"),
+                        "candidate_id": opt.get("candidate_id"),
+                        "stale": frame_review.stale(opt, base, changed),
+                        "evaluation": opt.get("evaluation") if reviewing and not blind else None,
+                        "artifact": not blind and bool(opt.get("artifact")),
                         "note": str(opt.get("note") or ""),
                         "cost_cny": float(opt.get("cost_cny") or 0),
                     }
                 )
             frame_pick = int(clip.get("frame_pick") or 0)
-            frame_title = f"clip_{clip_no:02d}_first_frame.png"
+            active_take = next((v for v in clip.get("versions", []) if v["n"] == clip.get("current_version")), {})
+            frame_title = active_take.get("frame_title") or f"clip_{clip_no:02d}_first_frame.png"
             frame_asset = None if first_frame_source == "chain" else asset_by_title.get(frame_title)
             if first_frame_source == "picked" or (frame_pick and status in ("pending", "dirty")):
                 frame_asset = option_asset_by_n.get(frame_pick)
@@ -497,7 +531,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             clip_cost = gen_cost.estimate_clip_cost(
                 project_provider,
                 dur,
-                narration_chars=len(narr.strip()),
+                narration_chars=len(narr),
+                fresh_first_frame=not frame_pick, single_video=bool(clip.get("single_video")),
                 quality=str(clip.get("quality") or "standard"),
             ).total
             db_row = clip_db_by_seq.get(clip_no)
@@ -522,11 +557,17 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "cost_cny": float(v.get("cost_cny") or 0),
                         "created_at": str(v.get("created_at") or ""),
                         "batch": str(v.get("batch") or ""),
+                        "slot": v.get("slot"),
+                        "comparison_id": v.get("comparison_id"),
+                        "blind": bool(v.get("blind")),
+                        "evaluation": None if v.get("blind") else v.get("evaluation"),
+                        "retries": v.get("retries", 0),
                         "first_frame_source": str(v.get("first_frame_source") or ""),
                         "chained_from": v.get("chained_from"),
                         "inputs": {k: v["inputs"][k] for k in (
                             "provider", "model", "duration_sec", "quality", "shot_params", "prompt_hash",
-                            "first_frame", "ref_count",
+                            "first_frame", "frame_candidate_id", "frame_batch_id", "frame_recommended",
+                            "frame_match", "ref_count",
                         ) if k in (v.get("inputs") or {})},
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
@@ -534,6 +575,11 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             shots.append(
                 {
                     "versions": versions_out,
+                    "take_budget_enabled": take_budget.enabled(),
+                    "take_batch": take_batches.get(idx),
+                    "approval": approval_policy.for_shot(policies, idx),
+                    "take_ranking": {} if versions_out and versions_out[-1]["blind"] else take_review.ranking(versions_out),
+                    "frame_suggestion": 2 if take_budget.enabled() and current_workspace() in pilot else 1,
                     "current_version": int(clip.get("current_version") or len(versions_out) or 0),
                     "index": idx,
                     "clip_no": clip_no,
@@ -563,6 +609,14 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
                     "first_frame_source": first_frame_source,
                     "frame_options": frame_options_out,
+                    "frame_batch": batches.get(idx),
+                    "frame_review_unit_cny": frame_review.unit_quote(clip, review),
+                    "selection_tracking": selections.enabled(),
+                    "frame_blind": blind,
+                    "frame_ranking": frame_review.rank(frame_options_out) if reviewing and not blind else None,
+                    "frame_inputs_stale": changed and reviewing,
+                    "frame_pick_stale": bool(frame_pick and not any(
+                        o["n"] == frame_pick and not o["stale"] for o in frame_options_out)),
                     "frame_pick": frame_pick,
                     "shot_params": dict(clip.get("shot_params") or {}),
                     "subject_refs": list(clip.get("subject_refs") or []),
@@ -608,6 +662,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             )
 
     est_total = round(sum(s["estimated_cost_cny"] for s in shots), 2)
+    if payload.get("prepared_storyboard"):
+        est_total = gen_cost.estimate_plan_cost(review["enriched_clips"], review.get("video_provider")).total
     if review and review.get("spent_cny") is not None:
         spent_override: float | None = round(float(review.get("spent_cny") or 0.0), 2)
     else:
@@ -670,7 +726,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                 "budget_cny": float(_get_settings().project_budget_cny or 0),
                 "over_budget": bool(
                     float(_get_settings().project_budget_cny or 0) > 0
-                    and est_total > float(_get_settings().project_budget_cny or 0)
+                    and est_total + (spent_cny if payload.get("prepared_storyboard") else 0)
+                    > float(_get_settings().project_budget_cny or 0)
                 ),
                 "price_verified": _provider_dict(project_provider).get("price_verified", False),
             },
@@ -1019,21 +1076,23 @@ async def update_shot(
 ) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
     orch = _build_orchestrator(project_id)
-    try:
-        updated = await orch.update_shot(
-            proj.conversation_id,
-            index,
-            narration=body.narration,
-            visual_prompt=body.visual_prompt,
-            duration_sec=body.duration_sec,
-            shot_params=body.shot_params,
-            subject_refs=body.subject_refs,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        try:
+            await orch.update_shot(
+                proj.conversation_id,
+                index,
+                narration=body.narration,
+                visual_prompt=body.visual_prompt,
+                duration_sec=body.duration_sec,
+                shot_params=body.shot_params,
+                subject_refs=body.subject_refs,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     refreshed = await _load_project_or_404(project_id)
-    return {"shot": updated, "project": await _build_project_detail(refreshed)}
+    detail = await _build_project_detail(refreshed)
+    return {"shot": detail["shots"][index], "project": detail}
 
 
 @router.patch("/projects/{project_id}/shots/{index}/script", dependencies=[Depends(require_web_auth)])
@@ -1053,37 +1112,56 @@ async def edit_shot_script(project_id: str, index: int, body: EditScriptRequest)
         return {"changed": changed, "shot": detail["shots"][index], "project": detail}
 
 
+class GenerationConfirmation(BaseModel):
+    frame_picks: list[int] | None = None
+    estimated_total_cny: float | None = None
+
+
 @router.post("/projects/{project_id}/generate", status_code=202, dependencies=[Depends(require_web_auth)])
 async def start_project_generation(
     project_id: str,
     bg: BackgroundTasks,
+    body: GenerationConfirmation | None = None,
 ) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
-    _ensure_idle(project_id)
-
-    state = await _get_state_store().get(proj.conversation_id)
-    prepared = state.payload.get("prepared_storyboard")
-    if not prepared:
-        raise HTTPException(status_code=400, detail="没有待生成的分镜，请先选择方案")
-    estimate = gen_cost.estimate_plan_cost(
-        prepared.get("enriched_clips") or [], prepared.get("video_provider")
-    )
-    try:
-        gen_cost.check_budget(estimate.total)
-    except gen_cost.BudgetExceeded as exc:
-        raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
-    await _reserve_or_402("project", project_id, estimate.total, title=proj.title or proj.theme)
-
-    await update_project_fields(project_id, status="generating", error="")
-    orch = _build_orchestrator(project_id)
-
     ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    try:
+        state = await _get_state_store().get(proj.conversation_id)
+        prepared = state.payload.get("prepared_storyboard")
+        if not prepared:
+            raise HTTPException(status_code=400, detail="没有待生成的分镜，请先选择方案")
+        for index, clip in enumerate(prepared.get("enriched_clips") or []):
+            _validate_frame_pick(project_id, index, prepared, clip)
+        estimate = gen_cost.estimate_plan_cost(
+            prepared.get("enriched_clips") or [], prepared.get("video_provider")
+        )
+        picks = [int(c.get("frame_pick") or 0) for c in prepared.get("enriched_clips", [])]
+        if body and ((body.frame_picks is not None and body.frame_picks != picks) or
+                     (body.estimated_total_cny is not None and body.estimated_total_cny != estimate.total)):
+            raise HTTPException(409, "首帧选择或报价已变动，请刷新后重新确认")
+        try:
+            gen_cost.check_budget(estimate.total, spent=float(prepared.get("spent_cny") or 0))
+        except gen_cost.BudgetExceeded as exc:
+            raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
+        if take_budget.enabled():
+            prepared["project_hold"] = {"id": uuid.uuid4().hex, "limit": estimate.total,
+                                        "postprod": estimate.postprod}
+        await _reserve_or_402("project", prepared.get("project_hold", {}).get("id", project_id),
+                              estimate.total, title=proj.title or proj.theme)
+
+        await update_project_fields(project_id, status="generating", error="")
+        orch = _build_orchestrator(project_id)
+
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        raise
 
     async def _gen_bg() -> None:
         async with get_generation_queue().run(ticket):
             try:
-                await orch.start_generation(proj.conversation_id)
+                await orch.start_generation(proj.conversation_id, prepared)
             except Exception as exc:
+                await take_budget.close_project(prepared, completed=False)
                 log.error("[web_api] start_generation failed project=%s: %s", project_id, exc, exc_info=True)
                 await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
                 await update_project_fields(project_id, status="failed", error=str(exc)[:500])
@@ -1109,6 +1187,10 @@ async def review_project_clip(
     bg: BackgroundTasks,
 ) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
+    if body.action == "regenerate" and take_budget.enabled():
+        return await _buy_takes(proj, index, "regenerate", body, bg)
+    if body.quote_id and not take_budget.enabled():
+        raise HTTPException(409, "报价已失效")
     _ensure_idle(project_id)
 
     state = await _get_state_store().get(proj.conversation_id)
@@ -1122,6 +1204,13 @@ async def review_project_clip(
             detail=f"当前待审核的是第 {current_index + 1} 段（index={current_index}），而非 index={index}",
         )
 
+    if body.action == "continue" and body.expected_version is not None:
+        if body.expected_version != review["enriched_clips"][index].get("current_version"):
+            raise HTTPException(409, "当前视频版本已变化，请刷新后确认")
+    next_index = index + 1 if body.action == "continue" else index
+    clips = review.get("enriched_clips") or []
+    if body.action != "cancel" and next_index < len(clips):
+        _validate_frame_pick(project_id, next_index, review, clips[next_index])
     note = body.note.strip()
     if body.action == "regenerate":
         if not note and body.hints:
@@ -1166,7 +1255,12 @@ async def review_project_clip(
                     note,
                     hints=body.hints,
                     candidates=body.candidates if body.action == "regenerate" else 1,
+                    **({"presentation": body.presentation_id} if body.presentation_id else {}),
                 )
+                if body.action == "cancel":
+                    await take_budget.close_project(review, completed=False)
+                elif next_status == "postprod":
+                    await take_budget.close_project(review, completed=True)
             except Exception as exc:
                 log.error("[web_api] review_clip failed project=%s: %s", project_id, exc, exc_info=True)
                 await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
@@ -1906,7 +2000,7 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
                 step = f"选用镜头 {i + 1} 的新版本"
                 review = (await orch.state_store.get(cid)).payload["completed_review"]
                 version = review["enriched_clips"][i]["versions"][-1]["n"]
-                await orch.select_clip_version(cid, i, version)
+                await orch.select_clip_version(cid, i, version, source="refresh")
             else:
                 step = "重新合成成片"
                 if not await orch.recompose_final(cid):
@@ -1962,7 +2056,171 @@ async def refresh_project(project_id: str, body: RefreshRequest, bg: BackgroundT
     return {"project_id": project_id, "status": "generating"}
 
 
-class ReshootClipRequest(BaseModel):
+def _take_note(body):
+    return body.note.strip() or " + ".join(body.hints) or ("接上一段新的结尾画面" if body.rechain else "")
+
+
+async def _take_plan(proj, index, action, body, exclude=None):
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    key = "pending_visual_clip_review" if payload.get("pending_visual_clip_review") else "completed_review"
+    review = payload.get(key) or {}
+    clips = review.get("enriched_clips") or []
+    if not 0 <= index < len(clips):
+        raise HTTPException(404, "镜头不存在")
+    active = key == "pending_visual_clip_review"
+    if action == "regenerate":
+        if not active or index != review.get("current_index"):
+            raise HTTPException(400, "当前镜头不在审核中")
+    elif clips[index].get("status") not in ("locked", "done") or (active and index >= review["current_index"]):
+        raise HTTPException(400, "只能重拍已经通过的镜头")
+    if body.rechain and (not index or clips[index].get("first_frame_source") != "chain"):
+        raise HTTPException(400, "当前版本不是接拍镜头")
+    if not _take_note(body):
+        raise HTTPException(422 if action == "reshoot" else 400, "请填写重拍意见")
+    try:
+        plan = await take_budget.quote(proj.id, review, index, action, _take_note(body),
+                                       body.candidates, body.retries_per_take, body.rechain, exclude)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(409, "输入或价格不可用，请同步后重新报价") from exc
+    if body.blind:
+        plan["blind"] = True
+        plan["quote_id"] = frame_review.digest([plan["quote_id"], "blind"])
+    return plan, review, key
+
+
+@router.post("/projects/{project_id}/clips/{index}/take-quote", dependencies=[Depends(require_web_auth)])
+async def quote_takes(project_id: str, index: int, body: TakeQuoteRequest):
+    proj = await _load_project_or_404(project_id)
+    if not take_budget.enabled():
+        raise HTTPException(409, "按预算重拍已关闭")
+    return (await _take_plan(proj, index, body.action, body))[0]
+
+
+@router.get("/projects/{project_id}/take-batches/{batch_id}", dependencies=[Depends(require_web_auth)])
+async def get_takes(project_id: str, batch_id: str):
+    await _load_project_or_404(project_id)
+    batch = await take_budget.find(project_id, id=batch_id)
+    if not batch:
+        raise HTTPException(404, "批次不存在")
+    return take_budget.public(batch)
+
+
+_waiters: dict[str, asyncio.Task] = {}
+
+
+@router.post("/projects/{project_id}/take-batches/{batch_id}/cancel", dependencies=[Depends(require_web_auth)])
+async def cancel_takes(project_id: str, batch_id: str):
+    await _load_project_or_404(project_id)
+    batch = await take_budget.find(project_id, id=batch_id)
+    if not batch:
+        raise HTTPException(404, "批次不存在")
+    if batch.status == "cancelled":
+        return take_budget.public(batch)
+    if not await take_budget.finish(batch, "cancelled", only_queued=True):
+        raise HTTPException(409, "只能取消尚未开始的重拍")
+    if task := _waiters.get(batch_id):
+        task.cancel()
+    await update_project_fields(project_id, status=batch.quote["restore"], error="")
+    await append_project_event(project_id, "status", {"status": batch.quote["restore"], "message": "已取消并释放预扣"})
+    return take_budget.public(batch)
+
+
+async def _release_unstarted(proj, batch, ticket):
+    if not ticket.attached and await take_budget.finish(batch, "cancelled", only_queued=True):
+        get_generation_queue().drop(ticket)
+        await update_project_fields(proj.id, status=proj.status, error="重拍未启动，已释放预扣")
+        await append_project_event(proj.id, "status", {"status": proj.status})
+
+
+async def _run_takes(proj, batch, ticket, body, approval_revision):
+    status = "interrupted"
+    message = ""
+    _waiters[batch.id] = asyncio.current_task()
+    try:
+        async with get_generation_queue().run(ticket):
+            _waiters.pop(batch.id, None)
+            await take_budget.checkpoint(batch, status="running")
+            plan, review, key = await _take_plan(proj, batch.clip_index, batch.quote["action"], body, batch.id)
+            if plan["quote_id"] != batch.quote["quote_id"] or not take_budget.enabled():
+                raise take_budget.Changed()
+            orch = _build_orchestrator(proj.id)
+            status = await take_budget.shoot(orch, proj.conversation_id, batch, review, key,
+                                             _take_note(body), body.hints)
+            count = len(batch.outcome.get("versions", []))
+            message = f"镜头 {batch.clip_index + 1} 重拍成功 {count}/{plan['candidates']} 版"
+            if approval_revision and await take_budget.finish(batch, status):
+                await auto_approval.process(orch, proj, batch, "video", approval_revision,
+                                            body.extra_max_cny, _take_note(body))
+    except asyncio.CancelledError:
+        if (await take_budget.find(proj.id, id=batch.id)).status != "cancelled":
+            raise
+    except (HTTPException, take_budget.Changed):
+        status, message = "expired", "确认后输入或报价变动，请重新报价"
+    except Exception:
+        log.exception("budgeted retake failed batch=%s", batch.id)
+        status, message = "failed", "本批重拍失败，请核对明细"
+    finally:
+        _waiters.pop(batch.id, None)
+        if batch.status in ("done", "partial", "failed") or await take_budget.finish(batch, status):
+            await update_project_fields(proj.id, status=proj.status, error=message if status in ("expired","failed") else "")
+            await append_project_event(proj.id, "status", {"status": proj.status, "message": message or "任务中断，已对账"})
+
+
+async def _buy_takes(proj, index, action, body, bg):
+    request_id = body.request_id or uuid.uuid4().hex
+    fingerprint = frame_review.digest([index, action, body.model_dump(exclude={"request_id"})])
+    previous = await take_budget.find(proj.id, request_id=request_id)
+    if previous:
+        if previous.request_hash != fingerprint:
+            raise HTTPException(409, "请求号已用于另一批重拍")
+        return {"project_id": proj.id, "replayed": True, **take_budget.public(previous)}
+    ticket = _queue_ticket(proj.id, proj.title or proj.theme)
+    batch = None
+    try:
+        if proj.status not in ("reviewing", "completed"):
+            raise HTTPException(400, "当前项目不可重拍")
+        plan, _, _ = await _take_plan(proj, index, action, body)
+        if body.quote_id is not None and body.quote_id != plan["quote_id"]:
+            raise HTTPException(409, "数量、费用或输入已变化，请重新报价")
+        if (body.candidates > 1 or body.quote_id or body.retries_per_take) and (
+                body.max_cost_cny is None or not body.quote_id or not body.request_id):
+            raise HTTPException(409, "请重新确认本批报价和上限")
+        # Legacy single-take actions are capped at one base call with no retries.
+        maximum = plan["total_cny"] if body.max_cost_cny is None else body.max_cost_cny
+        approval_revision = await approval_policy.capture("video")
+        if body.extra_max_cny:
+            if body.retries_per_take or not body.quote_id or body.extra_max_cny != plan["total_cny"]:
+                raise HTTPException(409, "请重新确认低分补拍上限")
+            plan["extra_max_cny"] = body.extra_max_cny
+        batch = await take_budget.reserve(proj, plan, request_id, fingerprint, maximum)
+        text = f"@镜头{index + 1} {_take_note(body)}"
+        if body.candidates > 1:
+            text += f"（出 {body.candidates} 版）"
+        await append_project_event(proj.id, "user", {
+            "text": text, "hints": body.hints,
+            "clip_index": index, "action": action, "batch_id": batch.id,
+        })
+        await update_project_fields(proj.id, status="generating", error="")
+        bg.add_task(_run_takes, proj, batch, ticket, body, approval_revision)
+        # A disconnected client may lose the response before the task attaches.
+        from services.generation.gate import RESERVATION_TTL_SEC
+        asyncio.get_running_loop().call_later(
+            RESERVATION_TTL_SEC, lambda: None if ticket.attached else
+            asyncio.create_task(_release_unstarted(proj, batch, ticket)))
+    except BaseException as exc:
+        get_generation_queue().drop(ticket)
+        if batch:
+            await take_budget.finish(batch, "failed")
+        if isinstance(exc, usage.QuotaExceeded):
+            raise HTTPException(402, str(exc)) from exc
+        if isinstance(exc, (IntegrityError, take_budget.Changed)):
+            raise HTTPException(409, "批次冲突，请刷新后重试") from exc
+        raise
+    return dict(project_id=proj.id, index=index, action=action, batch_id=batch.id,
+                request_id=request_id, status="generating", quote=batch.quote)
+
+
+class ReshootClipRequest(TakeConfirmation):
     # may be empty only with rechain (re-shoot from the previous clip's new last frame)
     note: str = Field("", max_length=500)
     rechain: bool = False
@@ -2007,6 +2265,10 @@ async def reshoot_project_clip(
     picking another take marks the final video stale (see ``/recompose``).
     """
     proj = await _load_project_or_404(project_id)
+    if take_budget.enabled():
+        return await _buy_takes(proj, index, "reshoot", body, bg)
+    if body.quote_id:
+        raise HTTPException(409, "报价已失效")
     _ensure_idle(project_id)
     if proj.status not in ("reviewing", "completed"):
         raise HTTPException(status_code=400, detail="只有审核中或已出成片的项目可以单独重拍镜头")
@@ -2055,12 +2317,50 @@ async def reshoot_project_clip(
     return {"project_id": project_id, "index": index, "status": "generating"}
 
 
+def _validate_frame_pick(project_id, index, review, clip):
+    try:
+        frame_review.validate_pick(project_id, index, review, clip, clip.get("frame_pick"))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+class PresentationRequest(BaseModel):
+    stage: Literal["frame", "video"]
+    presentation_id: str = Field(..., min_length=1, max_length=64)
+    order: list[int] = Field(..., min_length=1, max_length=500)
+
+
+@router.post("/projects/{project_id}/clips/{index}/presentations", dependencies=[Depends(require_web_auth)])
+async def record_presentation(project_id: str, index: int, body: PresentationRequest):
+    proj = await _load_project_or_404(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = (payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+              or payload.get("completed_review") or {})
+    if not 0 <= index < len(review.get("enriched_clips", [])):
+        raise HTTPException(404, "镜头不存在")
+    try:
+        await selections.present(project_id, index, review, body.stage, body.presentation_id, body.order)
+    except selections.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"presentation_id": body.presentation_id}
+
+
 class FrameOptionsRequest(BaseModel):
+    extra_max_cny: float = Field(0, ge=0, allow_inf_nan=False)
+    blind: bool | None = None
+    request_id: str | None = Field(None, min_length=1, max_length=80)
+    estimated_cost_cny: float | None = None
     n: int = Field(4, ge=1, le=4)
     note: str = Field("", max_length=300)
 
 
-class FramePickRequest(BaseModel):
+class SelectionRequest(BaseModel):
+    presentation_id: str | None = Field(None, min_length=1, max_length=64)
+    request_id: str | None = Field(None, min_length=1, max_length=64)
+
+
+class FramePickRequest(SelectionRequest):
+    candidate_id: str | None = Field(None, max_length=32)
     n: int = Field(..., ge=0)  # 0 = back to automatic
 
 
@@ -2086,30 +2386,106 @@ async def make_frame_options(
 ) -> dict[str, Any]:
     """Make 1–4 opening images for a shot so one can be picked before the video is paid for."""
     proj = await _load_project_or_404(project_id)
-    _ensure_idle(project_id)
-    payload = (await _get_state_store().get(proj.conversation_id)).payload
-    _frame_review_or_400(payload, index)
-    cost = GenerationOrchestrator.frame_options_cost(body.n)
-    await _reserve_or_402("frame_options", project_id, cost, title=proj.title or proj.theme)
-    restore = proj.status
-    await update_project_fields(project_id, status="generating", error="")
+    enabled = _get_settings().frame_review_enabled
     note = body.note.strip()
-    await append_project_event(
-        project_id,
-        "user",
-        {"text": f"@镜头{index + 1} 出 {body.n} 张首帧" + (f"：{note}" if note else ""), "clip_index": index, "action": "frames"},
-    )
-    orch = _build_orchestrator(project_id)
-    bg.add_task(
-        _run_in_background(
-            project_id,
-            proj,
-            "frames",
-            restore,
-            lambda: orch.generate_frame_options(proj.conversation_id, index, body.n, note),
-        )
-    )
-    return {"project_id": project_id, "index": index, "status": "generating", "estimated_cost_cny": cost}
+    request_id = body.request_id or uuid.uuid4().hex
+    request_hash = frame_review.digest([index, body.n, note] + ([] if body.blind is None else [body.blind]))
+    if body.extra_max_cny:
+        if not body.request_id or not enabled:
+            raise HTTPException(409, "请重新确认本次出图与补拍上限")
+        request_hash = frame_review.digest([request_hash, body.extra_max_cny])
+    if enabled and body.request_id:
+        previous = await frame_batches.find(project_id, request_id=request_id)
+        if previous:
+            if previous.request_hash != request_hash:
+                raise HTTPException(409, "请求号已用于其他首帧请求")
+            return {"project_id": project_id, **frame_batches.public(previous), "replayed": True}
+
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    batch_id = uuid.uuid4().hex
+    batch = None
+    reserved = False
+    try:
+        payload = (await _get_state_store().get(proj.conversation_id)).payload
+        review = _frame_review_or_400(payload, index)
+        clip = review["enriched_clips"][index]
+        if enabled and frame_review.outdated(review, clip, subjects.latest_versions(subjects.selected(review, clip))):
+            raise HTTPException(409, "商品参考已变化，请先同步项目商品")
+        blind = bool(clip.get("frame_blind"))
+        if body.blind is not None and selections.enabled():
+            if clip.get("frame_options") and blind != body.blind:
+                raise HTTPException(409, "已展示过候选，不能事后更改盲选模式")
+            blind = body.blind
+        unit = GenerationOrchestrator.frame_options_cost(1)
+        cost = round((unit + frame_review.unit_quote(clip, review)) * body.n, 2)
+        if body.estimated_cost_cny is not None and body.estimated_cost_cny != cost:
+            raise HTTPException(409, "首帧报价已变化，请刷新后重新确认")
+        try:
+            gen_cost.check_budget(cost, spent=float(review.get("spent_cny") or 0))
+        except gen_cost.BudgetExceeded as exc:
+            raise HTTPException(402, str(exc)) from exc
+        approval_revision = await approval_policy.capture("frame") if enabled else None
+        if body.extra_max_cny and body.extra_max_cny != cost:
+            raise HTTPException(409, "请重新确认低分补拍上限")
+        await _reserve_or_402("frame_options", batch_id, cost, title=proj.title or proj.theme)
+        reserved = True
+        if enabled:
+            try:
+                batch = await frame_batches.create(batch_id, project_id, index, request_id, request_hash,
+                                                   review, body.n, note, unit, blind)
+                if body.extra_max_cny:
+                    await frame_batches.transition(batch, batch.status, extra_max_cny=body.extra_max_cny)
+            except IntegrityError as exc:
+                raise HTTPException(409, "批次已存在，请刷新后查看") from exc
+        orch = _build_orchestrator(project_id)
+        await append_project_event(project_id, "user", {
+            "text": f"@镜头{index + 1} 出 {body.n} 张首帧" + (f"：{note}" if note else ""),
+            "clip_index": index, "action": "frames", "batch_id": batch_id,
+        })
+        await update_project_fields(project_id, status="generating", error="")
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        if reserved:
+            await usage.release("frame_options", batch_id)
+        if batch:
+            await frame_batches.transition(batch, "failed")
+        raise
+
+    async def generate():
+        charged = 0.0
+        try:
+            result = await orch.generate_frame_options(proj.conversation_id, index, body.n, note, batch=batch)
+            if not batch:
+                charged = unit * (len(result["frame_options"]) - len(clip.get("frame_options", [])))
+        except Exception:
+            if batch and batch.status in ("generating", "scoring"):
+                await frame_batches.transition(batch, "failed")
+            raise
+        finally:
+            if batch:
+                charged = batch.details.get("image_estimate_cny", 0) + batch.details.get("review_estimate_cny", 0)
+            if charged:
+                await usage.settle("frame_options", batch_id, round(charged, 2))
+            else:
+                await usage.release("frame_options", batch_id)
+        if batch and approval_revision:
+            await auto_approval.process(orch, proj, batch, "frame", approval_revision, body.extra_max_cny, note)
+
+    bg.add_task(_run_in_background(project_id, proj, "frames", proj.status, generate, ticket=ticket))
+    return {"project_id": project_id, "index": index, "status": "generating", "estimated_cost_cny": cost,
+            "batch_id": batch_id if batch else None, "request_id": request_id}
+
+
+@router.get("/projects/{project_id}/frame-batches/{batch_id}", dependencies=[Depends(require_web_auth)])
+async def get_frame_batch(project_id: str, batch_id: str):
+    await _load_project_or_404(project_id)
+    batch = await frame_batches.find(project_id, id=batch_id)
+    if not batch:
+        raise HTTPException(404, "批次不存在")
+    results = await frame_batches.results(batch)
+    if batch.details.get("blind"):
+        results = [{k: v for k, v in row.items() if k != "evaluation"} for row in results]
+    return {**frame_batches.public(batch), "candidates": results}
 
 
 @router.post(
@@ -2119,13 +2495,28 @@ async def make_frame_options(
 async def pick_frame_option(project_id: str, index: int, body: FramePickRequest) -> dict[str, Any]:
     """Use one of the shot's opening images (no API cost); n=0 goes back to automatic."""
     proj = await _load_project_or_404(project_id)
-    _ensure_idle(project_id)
-    payload = (await _get_state_store().get(proj.conversation_id)).payload
-    _frame_review_or_400(payload, index)
-    try:
-        await _build_orchestrator(project_id).pick_frame(proj.conversation_id, index, body.n)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        try:
+            if await selections.replay(project_id, index, "frame", body.request_id, body.presentation_id, body.n):
+                return {"project_id": project_id, "index": index, "frame_pick": body.n, "replayed": True}
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        payload = (await _get_state_store().get(proj.conversation_id)).payload
+        review = _frame_review_or_400(payload, index)
+        options = review["enriched_clips"][index].get("frame_options") or []
+        if body.candidate_id and not any(
+            o.get("candidate_id") == body.candidate_id and o["n"] == body.n for o in options
+        ):
+            raise HTTPException(404, "候选不存在")
+        try:
+            await _build_orchestrator(project_id).pick_frame(
+                proj.conversation_id, index, body.n, project_id=project_id,
+                presentation=body.presentation_id, request=body.request_id)
+            await approval_policy.control(project_id, index, "frame", "override", body.n)
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409 if "过期" in str(exc) else 400, str(exc)) from exc
     return {"project_id": project_id, "index": index, "frame_pick": body.n}
 
 
@@ -2171,14 +2562,21 @@ async def recompose_project_final(project_id: str, bg: BackgroundTasks) -> dict[
     "/projects/{project_id}/clips/{index}/versions/{version}/select",
     dependencies=[Depends(require_web_auth)],
 )
-async def select_clip_version(project_id: str, index: int, version: int) -> dict[str, Any]:
+async def select_clip_version(project_id: str, index: int, version: int,
+                              body: SelectionRequest | None = None) -> dict[str, Any]:
     """Switch a clip to another of its takes (free). Also for locked clips and after the final
     video — the final video is then marked stale until ``/recompose``."""
     proj = await _load_project_or_404(project_id)
     async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
         orch = _build_orchestrator(project_id)
         try:
-            await orch.select_clip_version(proj.conversation_id, index, version)
+            choice = body or SelectionRequest()
+            if not await selections.replay(project_id, index, "video", choice.request_id, choice.presentation_id, version):
+                await orch.select_clip_version(proj.conversation_id, index, version,
+                                               presentation=choice.presentation_id, request=choice.request_id)
+                await approval_policy.control(project_id, index, "video", "override", version)
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         refreshed = await _load_project_or_404(project_id)
@@ -2217,3 +2615,15 @@ async def import_metrics(
     except ExportFormatError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {**report.to_dict(), "summary": format_report(report)}
+
+
+@router.post("/projects/{project_id}/clips/{index}/approval/{stage}", dependencies=[Depends(require_web_auth)])
+async def set_manual_review(project_id: str, index: int, stage: approval_policy.Stage, veto: bool):
+    proj = await _load_project_or_404(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = (payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+              or payload.get("completed_review") or {})
+    if not 0 <= index < len(review.get("enriched_clips", [])):
+        raise HTTPException(404, "镜头不存在")
+    await approval_policy.control(project_id, index, stage, "veto" if veto else "allow")
+    return {"veto": veto}

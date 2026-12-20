@@ -11,6 +11,8 @@ import {
 } from "@/api/accountApi";
 import { extractApiError } from "@/api/webApi";
 import UsageCharges from "@/components/UsageCharges.vue";
+import ApprovalPanel from "@/components/ApprovalPanel.vue";
+import SelectionReport from "@/components/SelectionReport.vue";
 import { useAuthStore } from "@/stores/auth";
 import type { Account, UsageCharge, Workspace } from "@/types/account";
 
@@ -133,6 +135,8 @@ function toggleUser(a: Account): Promise<void> {
     <p v-if="!auth.me?.is_admin" class="text-sm text-red-600">只有管理员能打开这个页面。</p>
     <p v-if="error" data-testid="admin-error" class="text-sm text-red-600">{{ error }}</p>
     <p v-if="notice" data-testid="admin-notice" class="text-sm text-emerald-700">{{ notice }}</p>
+    <ApprovalPanel v-if="auth.me?.is_admin && workspaces.length" :workspaces="workspaces" />
+    <SelectionReport v-if="auth.me?.is_admin && workspaces.length" :workspaces="workspaces" />
 
     <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
       <h2 class="font-semibold">客户（工作区）</h2>

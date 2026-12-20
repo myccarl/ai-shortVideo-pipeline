@@ -10,7 +10,8 @@ defineProps<{ data: FrameNodeData; selected?: boolean }>();
   <div :class="['cv-node w-[200px]', selected ? 'cv-selected' : '']" :data-testid="`cv-frame-${data.shot.index}`">
     <div class="flex items-center gap-1 text-[11px] text-neutral-500 mb-1">
       <span>🖼 首帧 · 镜头 {{ data.shot.no }}</span>
-      <span v-if="data.picked" class="ml-auto px-1.5 rounded-full bg-[#0b57d0]/10 text-[#0b57d0]" :data-testid="`cv-frame-picked-${data.shot.index}`">已挑 #{{ data.picked }}</span>
+      <span v-if="data.shot.raw.frame_pick_stale" class="ml-auto text-amber-800">#{{ data.picked }} 已过期</span>
+      <span v-else-if="data.picked" class="ml-auto px-1.5 rounded-full bg-[#0b57d0]/10 text-[#0b57d0]" :data-testid="`cv-frame-picked-${data.shot.index}`">已挑 #{{ data.picked }}</span>
       <span v-else-if="data.optionCount" class="ml-auto px-1.5 rounded-full bg-amber-100 text-amber-700">{{ data.optionCount }} 张待挑</span>
     </div>
     <div :class="['rounded-xl overflow-hidden bg-neutral-100 border', selected ? 'border-[#0b57d0] ring-2 ring-[#0b57d0]/20' : 'border-black/10']">

@@ -164,12 +164,15 @@ async def generate_video(
     camera_control: dict | None = None,
     provider: str | None = None,
     optional_ref_image_paths: list[str] | None = None,
+    allow_fallback: bool = True,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
     warning) by providers that take none — they never make a strict provider reject the job.
     """
     chain = fallback_chain(provider)
+    if not allow_fallback:
+        chain = chain[:1]
     warnings: list[tuple[str, str]] = []
     last_exc: Exception | None = None
     for idx, name in enumerate(chain):

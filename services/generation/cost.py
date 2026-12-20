@@ -68,12 +68,13 @@ def estimate_clip_cost(
     narration_chars: int = 0,
     quality: str = "standard",
     fresh_first_frame: bool = True,
+    single_video: bool = False,
     clip_no: int = 0,
 ) -> ClipCost:
     name = (provider or registry.default_provider_name()).strip().lower()
     cfg = get_settings()
     dur = registry.clamp_duration(name, duration_sec)
-    video_n = _candidates("video_candidates")
+    video_n = 1 if single_video else _candidates("video_candidates")
     frame_n = _candidates("first_frame_candidates") if fresh_first_frame else 0
     video = registry.estimate_cost(name, dur) * video_n
     frames = float(cfg.image_cost_cny) * frame_n
@@ -97,6 +98,8 @@ def estimate_plan_cost(clips: list[dict[str, Any]], provider: str | None = None)
                 c.get("duration_sec", 5),
                 narration_chars=len(str(c.get("narration_segment") or "")),
                 quality=str(c.get("quality") or "standard"),
+                fresh_first_frame=not c.get("frame_pick"),
+                single_video=bool(c.get("single_video")),
                 clip_no=int(c.get("clip_no") or i + 1),
             )
         )

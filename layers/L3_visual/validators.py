@@ -59,7 +59,7 @@ def clip_score(image_path: str | Path, text: str) -> float:
         return 0.0
 
 
-def face_similarity(image_path: str | Path, ref_image_path: str | Path) -> float:
+def face_similarity(image_path: str | Path, ref_image_path: str | Path, *, strict: bool = False) -> float:
     """Use GLM-4V grid comparison to score character consistency."""
     from integrations.llm_client import call_glm4v_multi
 
@@ -75,10 +75,14 @@ def face_similarity(image_path: str | Path, ref_image_path: str | Path) -> float
     )
     try:
         raw = call_glm4v_multi([str(image_path), str(ref_image_path)], prompt)
+        if strict:
+            return float(raw.strip())
         score = _parse_score_from_glm_response(raw)
         log.info("[face_similarity] %s vs ref -> %.2f", Path(image_path).name, score)
         return score
     except Exception as e:
+        if strict:
+            raise
         log.error("[face_similarity] failed: %s", e)
         return 0.0
 

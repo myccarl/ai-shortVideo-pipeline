@@ -12,6 +12,7 @@ import {
   reshootProjectClip,
   makeFrameOptions,
   pickFrameOption,
+  presentCandidates,
   resumeProject,
   reviewProjectClip,
   scoreProject,
@@ -89,13 +90,16 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  let loadSequence = 0;
   async function loadProject(projectId: string, silent = false): Promise<WebProjectDetail | null> {
+    const sequence = ++loadSequence;
     if (!silent) {
       loading.value = true;
       error.value = null;
     }
     try {
       const detail = await fetchProject(projectId);
+      if (sequence !== loadSequence) return null;
       currentProject.value = detail;
       const maxId = detail.events.reduce((acc, ev) => Math.max(acc, Number(ev.id || 0)), 0);
       if (maxId > lastEventId.value) {
@@ -111,7 +115,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       }
       return detail;
     } catch (err) {
-      error.value = extractApiError(err, "加载项目详情失败");
+      if (sequence === loadSequence) error.value = extractApiError(err, "加载项目详情失败");
       return null;
     } finally {
       if (!silent) loading.value = false;
@@ -218,7 +222,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     notice.value = null;
     try {
-      await startProjectGeneration(currentProject.value.id);
+      await startProjectGeneration(currentProject.value.id, {
+        frame_picks: currentProject.value.shots.map(s => s.frame_pick ?? 0),
+        estimated_total_cny: currentProject.value.cost?.estimated_total_cny,
+      });
       currentProject.value.status = "generating";
       progressMessage.value = "正在启动片段生成...";
       return true;
@@ -230,13 +237,39 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  // Keep the promise, so even an immediate keyboard choice refers to the rendered list.
+  const views = new Map<string, { order: number[]; id: Promise<string | undefined> }>();
+  function present(index: number, stage: "frame" | "video", order: number[]) {
+    const p = currentProject.value;
+    if (!p?.shots[index]?.selection_tracking || !order.length) return;
+    const key = p.id + ":" + stage + ":" + index;
+    const id = presentCandidates(p.id, index, stage, order).catch(() => {
+      if (currentProject.value?.id === p.id) notice.value = "展示记录保存失败，本次选择不会计入一致率。";
+      return undefined;
+    });
+    views.set(key, { order, id });
+    if (stage === "video" && order.length > 1) views.set(key + ":compare", { order, id });
+  }
+
+  function presentation(index: number, stage: "frame" | "video", n: number, comparison = false) {
+    const key = currentProject.value?.id + ":" + stage + ":" + index;
+    const view = views.get(comparison ? key + ":compare" : key);
+    return view && (!n || view.order.includes(n)) ? view.id : undefined;
+  }
+
   async function reviewClip(index: number, payload: ReviewClipPayload): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
     error.value = null;
     notice.value = null;
     try {
-      const res = await reviewProjectClip(currentProject.value.id, index, payload);
+      const project = currentProject.value;
+      const version = project.shots[index]?.current_version;
+      if (payload.action === "continue" && version && project.shots[index]?.selection_tracking) {
+        payload = { ...payload, expected_version: version, presentation_id: await presentation(index, "video", version, true) };
+      }
+      const res = await reviewProjectClip(project.id, index, payload);
+      if (currentProject.value?.id !== project.id) return false;
       currentProject.value.status = res.status as WebProjectStatus;
       if (payload.action === "regenerate") {
         const n = payload.candidates ?? 1;
@@ -261,7 +294,12 @@ export const useWebProjectStore = defineStore("webProject", () => {
     submitting.value = true;
     error.value = null;
     try {
-      currentProject.value = await selectClipVersion(currentProject.value.id, index, version);
+      const projectId = currentProject.value.id;
+      const view = await presentation(index, "video", version);
+      const result = await selectClipVersion(projectId, index, version, view);
+      if (currentProject.value?.id !== projectId) return false;
+      ++loadSequence;
+      currentProject.value = result;
       return true;
     } catch (err) {
       error.value = extractApiError(err, "切换版本失败");
@@ -278,7 +316,9 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     notice.value = null;
     try {
-      const res = await reshootProjectClip(currentProject.value.id, index, payload);
+      const projectId = currentProject.value.id;
+      const res = await reshootProjectClip(projectId, index, payload);
+      if (currentProject.value?.id !== projectId) return false;
       currentProject.value.status = res.status as WebProjectStatus;
       const n = payload.candidates ?? 1;
       progressMessage.value = `正在重拍第 ${index + 1} 段${n > 1 ? `（${n} 版）` : ""}...`;
@@ -292,13 +332,17 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   /** 先出几张首帧，挑一张再拍视频 */
-  async function makeFrames(index: number, n: number, note = ""): Promise<boolean> {
+  async function makeFrames(index: number, n: number, note = "", blind?: boolean, extra?: number): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
     error.value = null;
     notice.value = null;
     try {
-      const res = await makeFrameOptions(currentProject.value.id, index, { n, note });
+      const shot = currentProject.value.shots[index];
+      const estimate = n * ((shot.frame_unit_cost_cny ?? 0) + (shot.frame_review_unit_cny ?? 0));
+      const res = await makeFrameOptions(currentProject.value.id, index, {
+        n, note, blind, ...(extra ? { extra_max_cny: extra } : {}), estimated_cost_cny: Number(estimate.toFixed(2)),
+      });
       currentProject.value.status = res.status as WebProjectStatus;
       progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;
       return true;
@@ -315,7 +359,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     submitting.value = true;
     error.value = null;
     try {
-      await pickFrameOption(currentProject.value.id, index, n);
+      const option = currentProject.value.shots[index]?.frame_options?.find(o => o.n === n);
+      const projectId = currentProject.value.id;
+      await pickFrameOption(projectId, index, n, option?.candidate_id, await presentation(index, "frame", n));
+      if (currentProject.value?.id !== projectId) return false;
       await loadProject(currentProject.value.id, true);
       return true;
     } catch (err) {
@@ -398,7 +445,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     const evId = Number(ev.id || 0);
     if (evId > 0) {
       const exists = currentProject.value.events.some((item) => item.id === evId);
-      if (exists) return;
+      if (exists || evId <= lastEventId.value) return;
       if (evId > lastEventId.value) {
         lastEventId.value = evId;
       }
@@ -413,6 +460,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       if (typeof ev.payload.message === "string" && ev.payload.message) {
         progressMessage.value = ev.payload.message;
       }
+      if (ev.payload.message === "首帧评分中") scheduleSilentRefresh(ev.project_id);
       const nextStatus = typeof ev.payload.status === "string" ? ev.payload.status : "";
       if (nextStatus && REFRESH_TRIGGER_STATUSES.has(nextStatus)) {
         currentProject.value.status = nextStatus as WebProjectStatus;
@@ -435,6 +483,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   function resetCurrentProject(): void {
+    views.clear();
+    ++loadSequence;
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -472,6 +522,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     selectVersion,
     reshootClip,
     makeFrames,
+    present,
     pickFrame,
     recompose,
     resume,

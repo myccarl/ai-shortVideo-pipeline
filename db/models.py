@@ -811,3 +811,134 @@ class CostRecord(Base):
     actual_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class FrameBatch(Base):
+    __tablename__ = "frame_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_frame_request"),
+        UniqueConstraint("workspace_id", "project_id", "clip_index", "start_n", name="uq_frame_start"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str] = mapped_column(String(64))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    start_n: Mapped[int] = mapped_column(Integer)
+    requested: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FrameEvaluation(Base):
+    __tablename__ = "frame_evaluations"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "n", "rule_version", name="uq_frame_evaluation"),
+        Index("ix_frame_reuse", "workspace_id", "project_id", "input_hash", "content_hash", "rule_version"),
+    )
+
+    candidate_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    batch_id: Mapped[str] = mapped_column(ForeignKey("frame_batches.id", ondelete="CASCADE"))
+    n: Mapped[int] = mapped_column(Integer)
+    input_hash: Mapped[str] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    result: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SelectionEvent(Base):
+    """Immutable observation. The report folds events by round, never by preference pair."""
+    __tablename__ = "selection_events"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "event_key", name="uq_selection_event"),
+        Index("ix_selection_round", "workspace_id", "project_id", "round_id", "id"),
+        Index("ix_selection_report", "workspace_id", "stage", "created_at"),
+        Index("ix_selection_view", "workspace_id", "project_id", "presentation_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    event_key: Mapped[str] = mapped_column(String(64))
+    round_id: Mapped[str] = mapped_column(String(64))
+    presentation_id: Mapped[str] = mapped_column(String(64))
+    stage: Mapped[str] = mapped_column(String(8))
+    kind: Mapped[str] = mapped_column(String(18))
+    source: Mapped[str] = mapped_column(String(16))
+    category: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    rule_version: Mapped[str] = mapped_column(Text)
+    blind: Mapped[bool] = mapped_column(Boolean)
+    chosen: Mapped[Optional[int]] = mapped_column(Integer)
+    recommended: Mapped[Optional[int]] = mapped_column(Integer)
+    exclusion: Mapped[str] = mapped_column(String(32))
+    elapsed_ms: Mapped[Optional[int]] = mapped_column(Integer)
+    cost: Mapped[float] = mapped_column(Float)
+    measured: Mapped[float] = mapped_column(Float)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TakeBatch(Base):
+    """One confirmed video purchase. Its quote, attempt receipts and settlement stay together."""
+    __tablename__ = "take_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_take_request"),
+        Index("ix_take_project", "workspace_id", "project_id", "clip_index", "created_at"),
+        Index("ix_take_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    quote: Mapped[dict] = mapped_column(JSONB)
+    receipts: Mapped[list] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ApprovalPolicy(Base):
+    __tablename__ = "approval_policies"
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    stage: Mapped[str] = mapped_column(String(8), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    mode: Mapped[str] = mapped_column(String(12))
+    settings: Mapped[dict] = mapped_column(JSONB)
+    binding: Mapped[dict] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ApprovalAudit(Base):
+    """Immutable decisions, inspections and policy changes, retained after a policy is disabled."""
+    __tablename__ = "approval_audit"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "stage", "event_key", name="uq_approval_event"),
+        Index("ix_approval_audit", "workspace_id", "stage", "kind", "id"),
+        Index("ix_approval_project", "workspace_id", "project_id", "clip_index", "stage", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(8))
+    project_id: Mapped[Optional[str]] = mapped_column(String(16))
+    clip_index: Mapped[Optional[int]] = mapped_column(Integer)
+    event_key: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    sampled: Mapped[bool] = mapped_column(Boolean)
+    details: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

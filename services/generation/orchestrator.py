@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, graph, subjects
+from services.generation import cost_ledger, frame_batches, frame_review, graph, selections, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1339,6 +1339,8 @@ class GenerationOrchestrator:
         products = session.get("subjects") or []
         for clip in enriched_clips:
             clip["subject_refs"] = subjects.default_refs(products)
+            if conversation_id.startswith("web:") and settings_mod.get_settings().take_budget_enabled:
+                clip["single_video"] = True
         review_state = {
             "subjects": products,
             "choice_idx": choice_idx,
@@ -1555,6 +1557,7 @@ class GenerationOrchestrator:
         *,
         start_index: int = 0,
         batch_refresh: bool = False,
+        take_run=None,
     ) -> None:
         await _refresh_custom_characters()
         style_name = review.get("style_name", DEFAULT_STYLE)
@@ -1578,11 +1581,25 @@ class GenerationOrchestrator:
             )
             products = subjects.selected(review, clip)
             used_versions = subjects.versions(products)
+            requested_frame = clip.get("frame_pick")
+            decision_time = selections.now()
+            frame_evidence = {}
+            if clip.get("frame_pick") and conversation_id.startswith("web:"):
+                project_id = conversation_id.removeprefix("web:")
+                frame_review.validate_pick(project_id, idx, review, clip, clip["frame_pick"])
+                frame_evidence = frame_review.pick_evidence(project_id, idx, review, clip)
             picked_frame = self.picked_frame_path(clip)
             if picked_frame:
                 # the reviewer picked this shot's opening image beforehand: use it as is
                 ff_source, chosen_first_frame = "picked", picked_frame
-            if batch_refresh and clip.get("first_frame_source") == "chain":
+            if take_run:
+                expected = take_run.plan["source"]
+                if expected == "picked" and not picked_frame:
+                    raise ValueError("手选首帧不可用")
+                if expected == "fresh":
+                    ff_source, chosen_first_frame = "fresh", None
+            if (batch_refresh and clip.get("first_frame_source") == "chain") or (
+                    take_run and take_run.plan["source"] == "chain"):
                 # Never silently purchase a new frame when the quote assumes a tail.
                 if not prev_tail_frame or not os.path.isfile(prev_tail_frame):
                     raise ValueError("上一镜的结尾画面不可用")
@@ -1597,6 +1614,8 @@ class GenerationOrchestrator:
             )
             clip["status"] = ClipStatus.IN_PROGRESS.value
             out_path = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}.mp4")
+            if take_run:
+                out_path = os.path.join(output_dir, f"take_{take_run.batch.id}_{take_run.slot}.mp4")
             # Round 2：项目选了非默认模型 / 有多参考图时才传新参数（默认路径的调用参数保持不变）
             video_provider = review.get("video_provider") or video_registry.default_provider_name()
             extra_clip_kwargs: dict[str, Any] = {}
@@ -1608,15 +1627,19 @@ class GenerationOrchestrator:
             )
             if refs:
                 extra_clip_kwargs["ref_image_paths"] = refs
+            single_video = bool(clip.get("single_video") and not batch_refresh and not take_run)
+            if single_video:
+                extra_clip_kwargs["single_video"] = True
             spent_so_far = float(review.get("spent_cny") or 0.0)
             clip_estimate = gen_cost.estimate_clip_cost(
                 video_provider,
                 clip["duration_sec"],
                 narration_chars=len(str(clip.get("narration_segment") or "")),
-                fresh_first_frame=ff_source == "fresh",
+                fresh_first_frame=ff_source == "fresh", single_video=single_video,
             ).total
             try:
-                gen_cost.check_budget(clip_estimate, spent=spent_so_far)
+                if not take_run:
+                    gen_cost.check_budget(clip_estimate, spent=spent_so_far)
             except gen_cost.BudgetExceeded as exc:
                 clip["status"] = ClipStatus.PENDING.value
                 if batch_refresh:
@@ -1635,7 +1658,11 @@ class GenerationOrchestrator:
             started_at = time.monotonic()
             image_prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
             kling_prompt = subjects.prompt(shot_params_mod.video_prompt(clip), products)
-            video_result = await i2v_mod.generate_clip(
+            if products and not review.get("character_ref_path"):
+                extra_clip_kwargs["product_ref_only"] = True
+            from functools import partial
+            generate = partial(take_run.generate, i2v_mod.generate_clip) if take_run else i2v_mod.generate_clip
+            video_result = await generate(
                 image_prompt=image_prompt,
                 kling_prompt=kling_prompt,
                 output_path=out_path,
@@ -1724,7 +1751,7 @@ class GenerationOrchestrator:
             else:
                 budget_cost = gen_cost.estimate_clip_cost(
                     used_provider, clip["duration_sec"], narration_chars=narration_chars,
-                    fresh_first_frame=ff_source == "fresh",
+                    fresh_first_frame=ff_source == "fresh", single_video=single_video,
                 ).total * (1 + extra_attempts)
             clip_cost = round(budget_cost, 4)
             if used_provider == gen_cost.LEGACY_PROVIDER:
@@ -1742,6 +1769,7 @@ class GenerationOrchestrator:
                 first_frame = f"picked:#{clip['frame_pick']}"
             elif ff_source == "chain":
                 first_frame = f"chain:v{clip['chained_from']}"
+            before_archive = len(clip.get("versions") or [])
             self._archive_clip_version(clip, out_path, output_dir, clip_cost, used_versions, inputs={
                 "provider": used_provider,
                 "model": getattr(video_result, "model", "") or "",
@@ -1750,19 +1778,45 @@ class GenerationOrchestrator:
                 "shot_params": dict(clip.get("shot_params") or {}),
                 "prompt_hash": hashlib.sha256((image_prompt + kling_prompt).encode()).hexdigest()[:16],
                 "first_frame": first_frame,
+                **(frame_evidence if ff_source == "picked" else {}),
                 "ref_count": int(getattr(video_result, "ref_images_used", len(refs)) or 0),
             })
+            if len(clip.get("versions") or []) > before_archive:
+                take = clip["versions"][-1]
+                # Replace only the video portion for which we have a vendor receipt.
+                measured = replaced = 0.0
+                for attempt in attempts or []:
+                    if attempt.actual_cny is not None:
+                        measured += attempt.actual_cny
+                        replaced += video_registry.estimate_cost(
+                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"])
+                if not attempts and not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
+                    measured = float(video_result.cost_cny or 0)
+                    replaced = video_registry.estimate_cost(used_provider, clip["duration_sec"])
+                take.update(total_cny=round(max(0, budget_cost - replaced) + measured, 4),
+                            measured_cny=round(measured, 4), candidate_id=uuid.uuid4().hex)
+                if take_run:
+                    take_run.annotate(take, out_path)
+                    clip_cost = take["cost_cny"]
+                await selections.observe(selections.frame_used, conversation_id, idx, review, requested_frame,
+                                         take["inputs"].get("frame_candidate_id"), decision_time)
+                if not clip.get("version_batch"):
+                    await selections.observe(selections.default_event, conversation_id, idx, review, "video",
+                                             take["n"], "default")
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
-            default_first_frame = os.path.join(output_dir, f"clip_{clip['clip_no']:02d}_first_frame.png")
+            if take_run and take_run.plan["action"] == "reshoot":
+                # The locked take and its database preview stay in use until explicit selection.
+                return
+            default_first_frame = (os.path.splitext(out_path)[0] + "_first_frame.png")
             first_frame_ref = chosen_first_frame or (default_first_frame if os.path.isfile(default_first_frame) else "")
             clip["status"] = ClipStatus.WAITING_REVIEW.value
             persisted_clip_id = await self.persistence.upsert_clip_generated(
                 review.get("storyboard_id"),
                 clip_no=int(clip["clip_no"]),
                 clip_id=clip.get("clip_id"),
-                video_url=getattr(video_result, "url", "") or out_path,
+                video_url=(clip["versions"][-1]["path"] if take_run else getattr(video_result, "url", "") or out_path),
                 first_frame_url=first_frame_ref,
                 status=ClipStatus.WAITING_REVIEW.value,
                 model=getattr(video_result, "model", "") or "kling-v2-5-turbo",
@@ -1778,7 +1832,7 @@ class GenerationOrchestrator:
             if persisted_clip_id:
                 clip["clip_id"] = persisted_clip_id
 
-            if batch_refresh:
+            if batch_refresh or take_run:
                 # reshoot_clip persists completed_review. Publishing a pending review
                 # here would briefly unlock review controls and prompt a manual pick.
                 return
@@ -1847,7 +1901,9 @@ class GenerationOrchestrator:
         # The canvas product button sends this fixed action label in the legacy note field.
         if note == "换成商品的新图":
             return
-        for key in ("image_prompt", "kling_prompt"):
+        # A retake with a fixed opening image only changes the video prompt.
+        keys = ("kling_prompt",) if clip.get("frame_pick") else ("image_prompt", "kling_prompt")
+        for key in keys:
             clip[key] = f"{clip.get(key, '')}, user revision: {note}"
 
     @staticmethod
@@ -2035,7 +2091,7 @@ class GenerationOrchestrator:
         return round(float(settings_mod.get_settings().image_cost_cny) * max(0, int(n)), 2)
 
     async def generate_frame_options(
-        self, conversation_id: str, index: int, n: int = 4, note: str = ""
+        self, conversation_id: str, index: int, n: int = 4, note: str = "", *, batch=None
     ) -> dict[str, Any]:
         """Make ``n`` opening images for a shot that has not been shot yet (or the one under
         review), side by side, so the reviewer picks one before the video is paid for.
@@ -2046,7 +2102,10 @@ class GenerationOrchestrator:
         clip = self._check_frame_changeable(key, review, index)
         n = max(1, min(4, int(n or 1)))
         spent = float(review.get("spent_cny") or 0.0)
-        gen_cost.check_budget(self.frame_options_cost(n), spent=spent)
+        gen_cost.check_budget(batch.details["estimated_cost_cny"] if batch else self.frame_options_cost(n), spent=spent)
+        if batch and (frame_review.fingerprint(batch.project_id, index, review, clip) != batch.details["base_hash"]
+                      or frame_review.outdated(review, clip, subjects.latest_versions(subjects.selected(review, clip)))):
+            raise ValueError("参考信息已变化，请同步后重试")
         note = (note or "").strip()
         products = subjects.selected(review, clip)
         prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
@@ -2061,18 +2120,47 @@ class GenerationOrchestrator:
             style=get_template(review.get("style_name", DEFAULT_STYLE)),
             output_dir=review["output_dir"],
             clip_no=int(clip.get("clip_no") or index + 1),
-            start_n=start_n,
+            start_n=batch.start_n if batch else start_n,
+            review_externally=bool(batch),
+            product_ref_only=bool(products and not review.get("character_ref_path")),
             character_ref_path=subjects.frame_ref(
                 products, review, settings_mod.get_settings().product_ref_in_first_frame
             ),
             storyboard_id=review.get("storyboard_id"),
         )
-        unit = self.frame_options_cost(1)
+        unit = batch.details["image_unit_cny"] if batch else self.frame_options_cost(1)
+        review_cost = 0.0
+        if batch:
+            numbers = {r["n"] for r in records}
+            missing = sorted(set(range(batch.start_n, batch.start_n + n)) - numbers)
+            await frame_batches.transition(batch, "scoring", successful=len(records), failed=missing,
+                                           image_estimate_cny=round(unit * len(records), 2))
+            if records:
+                await self.notifier.emit_progress(conversation_id, "generating", 50, "首帧评分中")
+            for r in records:
+                await frame_batches.score(batch, r, prompt, products, review.get("character_ref_path"))
+            review_cost = round(sum(r["evaluation"]["estimated_cny"] for r in records), 4)
+            # Never write an old snapshot over a later edit or human choice.
+            key, review = await self._frame_review(conversation_id)
+            clip = review["enriched_clips"][index]
+            spent = float(review.get("spent_cny") or 0)
+            options = list(clip.get("frame_options") or [])
         stamp = datetime.now().isoformat(timespec="seconds")
         for r in records:
             r.update(note=note, cost_cny=unit, created_at=stamp)
+        if batch and records:
+            clip["frame_blind"] = batch.details["blind"]
         clip["frame_options"] = options + records
-        review["spent_cny"] = round(spent + unit * len(records), 4)
+        review["spent_cny"] = round(spent + unit * len(records) + review_cost, 4)
+        if batch:
+            late = (frame_review.fingerprint(batch.project_id, index, review, clip) != batch.details["base_hash"]
+                    or frame_review.outdated(review, clip, subjects.latest_versions(products)))
+            await frame_batches.transition(
+                batch, "failed" if not records else "stale" if late else "partial" if len(records) < n else "done",
+                review_estimate_cny=review_cost, review_actual_cny=None if any(
+                    r["evaluation"]["actual_cny"] is None for r in records) else 0,
+                review_elapsed_ms=sum(r["evaluation"]["elapsed_ms"] for r in records),
+            )
         await self.state_store.save(conversation_id, **{key: review})
         if not records:
             raise RuntimeError(f"第 {index + 1} 段的首帧全部生成失败")
@@ -2082,7 +2170,8 @@ class GenerationOrchestrator:
         )
         return dict(clip)
 
-    async def pick_frame(self, conversation_id: str, index: int, n: int) -> dict[str, Any]:
+    async def pick_frame(self, conversation_id: str, index: int, n: int, *, project_id: str = "",
+                         presentation=None, request=None, source="manual") -> dict[str, Any]:
         """Use option ``n`` as the shot's first frame (0 = back to automatic). No API cost.
 
         Every pick is logged with the scores of the options shown, so automatic scoring can
@@ -2095,11 +2184,18 @@ class GenerationOrchestrator:
             target = next((o for o in options if int(o.get("n") or 0) == int(n)), None)
             if not target or not os.path.isfile(str(target.get("path") or "")):
                 raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
+            if project_id:
+                frame_review.validate_pick(project_id, index, review, clip, n)
+        if project_id and selections.enabled():
+            clip["frame_decision"] = await selections.choose(
+                project_id, index, review, "frame", n, presentation=presentation, request=request, source=source)
+        if n:
             clip["frame_pick"] = int(n)
             review.setdefault("frame_picks", []).append(
                 {
                     "clip_no": int(clip.get("clip_no") or index + 1),
                     "picked": int(n),
+                    "candidate_id": target.get("candidate_id"),
                     "shown": [
                         {"n": int(o.get("n") or 0), "score": o.get("score"), "artifact": bool(o.get("artifact"))}
                         for o in options
@@ -2140,7 +2236,8 @@ class GenerationOrchestrator:
             raise ValueError(f"第 {index + 1} 段没有已完成的版本")
         return clip
 
-    async def select_clip_version(self, conversation_id: str, index: int, version: int) -> dict[str, Any]:
+    async def select_clip_version(self, conversation_id: str, index: int, version: int, *,
+                                  presentation=None, request=None, source="manual") -> dict[str, Any]:
         """Round W2: switch a clip to another take (no API cost).
 
         Works for the clip under review, for clips already locked, and after the final video
@@ -2151,6 +2248,10 @@ class GenerationOrchestrator:
         target = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == int(version)), None)
         if not target or not os.path.isfile(target["path"]):
             raise ValueError(f"第 {clip['clip_no']} 段没有 v{version}")
+        if conversation_id.startswith("web:") and selections.enabled():
+            clip["video_decision"] = await selections.choose(
+                conversation_id.removeprefix("web:"), index, review, "video", version,
+                presentation=presentation, request=request, source=source)
         is_reviewing = key == "pending_visual_clip_review" and index == int(review.get("current_index", 0))
         dest = review.get("current_clip_path") if is_reviewing else self._clip_file(review, clip)
         if dest:
@@ -2158,9 +2259,9 @@ class GenerationOrchestrator:
         changed = int(clip.get("current_version") or 0) != int(version)
         clip["current_version"] = int(version)
         self._sync_take_fields(clip, target)
+        if changed and target.get("visual") and target.get("script") == graph.script_version(clip):
+            self._restore_pick(review, clip, target)
         if key == "completed_review" and changed:
-            if target.get("visual") and target.get("script") == graph.script_version(clip):
-                self._restore_pick(review, clip, target)
             if review.get("composed_from") is None:
                 review["legacy_final_stale"] = review["final_stale"] = True
             else:
@@ -2372,6 +2473,7 @@ class GenerationOrchestrator:
         *,
         hints: list[str] | None = None,
         candidates: int = 1,
+        presentation: str | None = None,
     ) -> bool:
         """Process a clip review decision: 'continue' | 'regenerate' | 'cancel'.
 
@@ -2475,6 +2577,7 @@ class GenerationOrchestrator:
             await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             return True
 
+        await selections.observe(selections.confirm_video, conversation_id, current_index, review, presentation)
         current_clip["status"] = "locked"
         current_clip["locked_at"] = datetime.now().isoformat(timespec="seconds")
         remember_visual_review_action(style_name, "continue", f"clip_index={current_index + 1}")
@@ -3054,6 +3157,9 @@ class GenerationOrchestrator:
         review["composed_from"] = graph.composition(review)
         for kind in graph.SOUNDTRACK:
             review[f"composed_{kind}"] = soundtrack[kind]
+        # The initial quote reserved post-production. Count it once when the cut exists.
+        if review.get("project_hold") and not review.get("final_version"):
+            review["spent_cny"] = round(float(review.get("spent_cny") or 0) + review["project_hold"]["postprod"], 4)
         review["final_version"] = video_id
         review.pop("legacy_final_stale", None)
         # A first cut may be delivered degraded. Explicit failed inputs remain retryable.
@@ -3069,6 +3175,7 @@ class GenerationOrchestrator:
             last_video_id=video_id,
             last_quality_report=qr_dict,
         )
+        await selections.observe(selections.composed, conversation_id, review)
         await self._notify_video_ready(conversation_id)
         await self.persistence.update_storyboard_status(review.get("storyboard_id"), "completed")
         try:
