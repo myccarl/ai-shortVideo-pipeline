@@ -55,6 +55,13 @@ class ProviderCapabilities:
         d["min_duration"] = min(self.durations)
         d["max_duration"] = max(self.durations)
         d["cost_cny_per_sec"] = round(cost_per_sec(self.name), 4)
+        if self.name == "kling3":
+            # multi_shot describes the model, price_verified only the ordinary single shot.
+            d["scene"] = {
+                "documented": self.multi_shot, "adapter": "offline_only",
+                "price_verified": False, "purchasable": False,
+                "reason": "原生整场未开放，账号权限和整场价格待核实。目前仅支持逐镜生成。",
+            }
         return d
 
 
@@ -404,7 +411,7 @@ def _ensure_builtin() -> None:
             verified=True,
             price_verified=True,
             doc_url="https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
-            notes="新版接口，API Key 鉴权；多镜头本轮未启用；多参考需 Element（未接入）",
+            notes="新版接口使用 API Key 鉴权。多参考需 Element，暂未接入。",
         ),
         _kling30,
         _kling30_cost,

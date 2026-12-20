@@ -29,6 +29,27 @@ describe("NewProjectView /options contract", () => {
     vi.mocked(webApi.fetchWebOptions).mockResolvedValue(optionsFixture as WebOptionsResponse);
   });
 
+  it("keeps native scenes closed even with an available, priced single-shot model", async () => {
+    const options = structuredClone(optionsFixture) as WebOptionsResponse;
+    options.video_providers.push({
+      ...options.video_providers[0], name: "kling3", available: true, price_verified: true,
+      multi_shot: true,
+      scene: {
+        documented: true, adapter: "offline_only", price_verified: false,
+        purchasable: false, reason: "原生整场未开放",
+      },
+    });
+    vi.mocked(webApi.fetchWebOptions).mockResolvedValue(options);
+    const wrapper = mount(NewProjectView);
+    await flushPromises();
+    const provider = wrapper.get('[data-testid="provider-select"]');
+    await provider.setValue("kling3");
+    expect(wrapper.get('[data-testid="scene-status"]').text()).toBe("原生整场未开放");
+    expect(wrapper.text()).toContain("逐镜单价已按官方核实");
+    await provider.setValue(options.video_providers[0].name);
+    expect(wrapper.find('[data-testid="scene-status"]').exists()).toBe(false);
+  });
+
   it("renders non-empty value & label for style/character/skill dropdowns from real /options JSON fixture and shows descriptions", async () => {
     const wrapper = mount(NewProjectView);
     await flushPromises();

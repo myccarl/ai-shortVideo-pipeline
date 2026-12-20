@@ -50,6 +50,13 @@ export interface VideoProviderOption {
   max_ref_images: number;
   native_audio: "none" | "optional" | "always";
   multi_shot: boolean;
+  scene?: {
+    documented: boolean;
+    adapter: "offline_only";
+    price_verified: boolean;
+    purchasable: boolean;
+    reason: string;
+  };
   camera_control: boolean;
   verified: boolean;
   price_verified: boolean;

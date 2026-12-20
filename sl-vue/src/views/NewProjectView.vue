@@ -255,11 +255,18 @@ async function handleSubmit(): Promise<void> {
               selectedProvider.price_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700',
             ]"
           >
-            {{ selectedProvider.price_verified ? "单价已按官方核实" : "单价为估算" }}
+            {{ selectedProvider.scene ? "逐镜" : "" }}{{ selectedProvider.price_verified ? "单价已按官方核实" : "单价为估算" }}
           </span>
           <span v-if="!selectedProvider.verified" class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">接口未核实</span>
           <span v-if="!selectedProvider.available" class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700">未配置密钥，生成会失败或回退</span>
         </div>
+        <p
+          v-if="selectedProvider?.scene && !selectedProvider.scene.purchasable"
+          class="text-xs text-amber-800"
+          data-testid="scene-status"
+        >
+          {{ selectedProvider.scene.reason }}
+        </p>
         <p v-if="selectedProvider?.notes" class="text-[11px] text-neutral-400 leading-relaxed">{{ selectedProvider.notes }}</p>
       </div>
 
