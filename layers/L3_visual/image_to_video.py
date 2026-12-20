@@ -183,6 +183,7 @@ async def _first_frame_from_candidates(
     storyboard_id: str | None,
     clip_no: int | None,
     blocking: bool,
+    product_ref_only: bool = False,
 ) -> list[dict]:
     """Round 2 Step 5: generate ``n`` first frames, drop text-artifact ones, keep the best.
 
@@ -218,7 +219,7 @@ async def _first_frame_from_candidates(
     scored = []
     for r in pool:
         try:
-            vs = await asyncio.to_thread(validators.composite_score, r["path"], prompt, character_ref_path)
+            vs = await asyncio.to_thread(validators.composite_score, r["path"], prompt, None if product_ref_only else character_ref_path)
             r["score"] = round(float(vs.composite_score), 3)
         except Exception as exc:  # noqa: BLE001 - scoring is advisory
             log.warning("[candidates] 打分失败 %s：%s", r["path"], exc)
@@ -241,6 +242,8 @@ async def generate_first_frame_options(
     output_dir: str,
     clip_no: int,
     start_n: int = 1,
+    review_externally: bool = False,
+    product_ref_only: bool = False,
     character_ref_path: str | None = None,
     storyboard_id: str | None = None,
 ) -> list[dict]:
@@ -274,6 +277,9 @@ async def generate_first_frame_options(
             continue
         if not os.path.isfile(path):
             continue
+        if review_externally:
+            records.append({"n": num, "path": path})
+            continue
         artifact = False
         try:
             report = await asyncio.to_thread(inspect_text_artifacts, path)
@@ -282,7 +288,7 @@ async def generate_first_frame_options(
             log.warning("[frames] 文字伪影检查失败 %s：%s", path, exc)
         score: float | None = None
         try:
-            vs = await asyncio.to_thread(validators.composite_score, path, prompt, character_ref_path)
+            vs = await asyncio.to_thread(validators.composite_score, path, prompt, None if product_ref_only else character_ref_path)
             score = round(float(vs.composite_score), 3)
         except Exception as exc:  # noqa: BLE001 - scoring is advisory
             log.warning("[frames] 打分失败 %s：%s", path, exc)
@@ -316,6 +322,7 @@ async def _best_of_video_candidates(
     character_ref_path: str | None,
     camera_control: dict | None,
     i2v_kwargs: dict,
+    product_ref_only: bool = False,
 ) -> VideoResult:
     """VIDEO_CANDIDATES>1: generate n videos from the same first frame, keep the best-scoring one.
 
@@ -347,7 +354,7 @@ async def _best_of_video_candidates(
         score = 0.0
         if frame:
             try:
-                vs = await asyncio.to_thread(validators.composite_score, frame, score_prompt, character_ref_path)
+                vs = await asyncio.to_thread(validators.composite_score, frame, score_prompt, None if product_ref_only else character_ref_path)
                 score = round(float(vs.composite_score), 3)
             except Exception as exc:  # noqa: BLE001
                 log.warning("[video-candidates] 打分失败：%s", exc)
@@ -382,6 +389,7 @@ async def generate_clip(
     provider: str | None = None,
     ref_image_paths: list[str] | None = None,
     retry_budget_cny: float | None = None,
+    product_ref_only: bool = False,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
@@ -454,6 +462,7 @@ async def generate_clip(
                     storyboard_id=storyboard_id,
                     clip_no=clip_no,
                     blocking=blocking,
+                    product_ref_only=product_ref_only,
                 )
                 generated_frames += len(candidate_records)
                 extra_attempts += n_candidates - 1
@@ -576,6 +585,7 @@ async def generate_clip(
                 character_ref_path=character_ref_path,
                 camera_control=camera_control,
                 i2v_kwargs=i2v_kwargs,
+                product_ref_only=product_ref_only,
             )
         attempts.extend(result.video_attempts or [VideoAttempt.from_result(result)])
         result.video_attempts = attempts.copy()

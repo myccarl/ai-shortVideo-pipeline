@@ -153,10 +153,11 @@ export async function editShotScript(
 
 export async function startProjectGeneration(
   projectId: string,
+  confirmation?: { frame_picks: number[]; estimated_total_cny?: number },
 ): Promise<{ project_id: string; status: string }> {
   const resp = await client.post<{ project_id: string; status: string }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/generate`,
-    {},
+    confirmation ?? {},
     { headers: authHeaders() },
   );
   return resp.data;
@@ -351,18 +352,18 @@ export async function reshootProjectClip(
 export async function makeFrameOptions(
   projectId: string,
   index: number,
-  payload: { n: number; note?: string },
+  payload: { n: number; note?: string; estimated_cost_cny?: number },
 ): Promise<{ project_id: string; index: number; status: string; estimated_cost_cny: number }> {
   const resp = await client.post<{ project_id: string; index: number; status: string; estimated_cost_cny: number }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames`,
-    payload,
+    { ...payload, request_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-") },
   );
   return resp.data;
 }
 
 /** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
-export async function pickFrameOption(projectId: string, index: number, n: number): Promise<void> {
-  await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n });
+export async function pickFrameOption(projectId: string, index: number, n: number, candidateId?: string | null): Promise<void> {
+  await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n, candidate_id: candidateId });
 }
 
 /** 成片之后换了镜头版本：按各镜头当前版本重新合成成片 */

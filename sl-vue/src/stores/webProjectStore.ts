@@ -89,13 +89,16 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  let loadSequence = 0;
   async function loadProject(projectId: string, silent = false): Promise<WebProjectDetail | null> {
+    const sequence = ++loadSequence;
     if (!silent) {
       loading.value = true;
       error.value = null;
     }
     try {
       const detail = await fetchProject(projectId);
+      if (sequence !== loadSequence) return null;
       currentProject.value = detail;
       const maxId = detail.events.reduce((acc, ev) => Math.max(acc, Number(ev.id || 0)), 0);
       if (maxId > lastEventId.value) {
@@ -111,7 +114,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       }
       return detail;
     } catch (err) {
-      error.value = extractApiError(err, "加载项目详情失败");
+      if (sequence === loadSequence) error.value = extractApiError(err, "加载项目详情失败");
       return null;
     } finally {
       if (!silent) loading.value = false;
@@ -218,7 +221,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     notice.value = null;
     try {
-      await startProjectGeneration(currentProject.value.id);
+      await startProjectGeneration(currentProject.value.id, {
+        frame_picks: currentProject.value.shots.map(s => s.frame_pick ?? 0),
+        estimated_total_cny: currentProject.value.cost?.estimated_total_cny,
+      });
       currentProject.value.status = "generating";
       progressMessage.value = "正在启动片段生成...";
       return true;
@@ -298,7 +304,11 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     notice.value = null;
     try {
-      const res = await makeFrameOptions(currentProject.value.id, index, { n, note });
+      const shot = currentProject.value.shots[index];
+      const estimate = n * ((shot.frame_unit_cost_cny ?? 0) + (shot.frame_review_unit_cny ?? 0));
+      const res = await makeFrameOptions(currentProject.value.id, index, {
+        n, note, estimated_cost_cny: Number(estimate.toFixed(2)),
+      });
       currentProject.value.status = res.status as WebProjectStatus;
       progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;
       return true;
@@ -315,7 +325,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     submitting.value = true;
     error.value = null;
     try {
-      await pickFrameOption(currentProject.value.id, index, n);
+      const option = currentProject.value.shots[index]?.frame_options?.find(o => o.n === n);
+      await pickFrameOption(currentProject.value.id, index, n, option?.candidate_id);
       await loadProject(currentProject.value.id, true);
       return true;
     } catch (err) {
@@ -398,7 +409,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     const evId = Number(ev.id || 0);
     if (evId > 0) {
       const exists = currentProject.value.events.some((item) => item.id === evId);
-      if (exists) return;
+      if (exists || evId <= lastEventId.value) return;
       if (evId > lastEventId.value) {
         lastEventId.value = evId;
       }
@@ -413,6 +424,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       if (typeof ev.payload.message === "string" && ev.payload.message) {
         progressMessage.value = ev.payload.message;
       }
+      if (ev.payload.message === "首帧评分中") scheduleSilentRefresh(ev.project_id);
       const nextStatus = typeof ev.payload.status === "string" ? ev.payload.status : "";
       if (nextStatus && REFRESH_TRIGGER_STATUSES.has(nextStatus)) {
         currentProject.value.status = nextStatus as WebProjectStatus;
@@ -435,6 +447,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   function resetCurrentProject(): void {
+    ++loadSequence;
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;

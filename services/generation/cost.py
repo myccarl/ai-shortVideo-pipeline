@@ -97,6 +97,7 @@ def estimate_plan_cost(clips: list[dict[str, Any]], provider: str | None = None)
                 c.get("duration_sec", 5),
                 narration_chars=len(str(c.get("narration_segment") or "")),
                 quality=str(c.get("quality") or "standard"),
+                fresh_first_frame=not c.get("frame_pick"),
                 clip_no=int(c.get("clip_no") or i + 1),
             )
         )

@@ -112,6 +112,8 @@ async def score_consistency(reference: str, images: list[str]) -> tuple[float | 
         return None, f"评分失败: {e}"
     data = parse_json_object(raw)
     try:
+        if isinstance(data.get("score"), bool):
+            return None, "评分格式错误"
         return float(data.get("score")), str(data.get("issues") or "")
     except (TypeError, ValueError):
         return None, f"评分无法解析: {raw[:80]}"

@@ -111,6 +111,21 @@ describe("useWebProjectStore", () => {
     expect(store.notice).toContain("没有改动");
   });
 
+  it("ignores stale detail and SSE updates after picking a frame", async () => {
+    const store = useWebProjectStore();
+    let finish!: (value: WebProjectDetail) => void;
+    vi.mocked(webApi.fetchProject)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(makeProject({ shots: [makeShot({ frame_pick: 1 })] }));
+    const old = store.loadProject("PROJ01", true);
+    await store.loadProject("PROJ01", true);
+    finish(makeProject({ status: "generating" }));
+    await old;
+    store.applyEvent({ id: 8, type: "status", payload: { status: "generating" }, project_id: "PROJ01", created_at: "" });
+    expect(store.currentProject?.status).toBe("storyboard_ready");
+    expect(store.currentProject?.shots[0].frame_pick).toBe(1);
+  });
+
   it("loads project, tracks lastEventId, deduplicates SSE events, and refreshes on status transition", async () => {
     const initial = makeProject({ status: "generating" });
     const refreshed = makeProject({ status: "reviewing", current_review_index: 0 });

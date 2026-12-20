@@ -43,7 +43,13 @@ const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport } = useVueF
 
 const selectedNodeId = ref<string | null>(null);
 const positions = reactive<SavedPositions>({});
-const showList = ref(true);
+const compact = window.matchMedia?.("(max-width: 767px)");
+const showList = ref(!compact?.matches);
+function adaptList() {
+  showList.value = !compact?.matches;
+}
+onMounted(() => compact?.addEventListener("change", adaptList));
+onUnmounted(() => compact?.removeEventListener("change", adaptList));
 const productDraft = ref<string[] | null>(null);
 const confirmStart = ref(false);
 const confirmRecompose = ref(false);
@@ -104,6 +110,7 @@ const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.i
 const status = computed(() => project.value?.status ?? "");
 const busy = computed(() => ["generating", "postprod", "scripting"].includes(status.value));
 const beforeStoryboard = computed(() => status.value === "scripting" || status.value === "planned");
+const stalePick = computed(() => shots.value.some(s => s.raw.frame_pick_stale));
 const estimate = computed(() => project.value?.cost?.estimated_total_cny ?? 0);
 const overBudget = computed(() => !!project.value?.cost?.over_budget);
 const durations = computed(() => (project.value?.video?.durations?.length ? project.value.video.durations : [5, 10]));
@@ -185,6 +192,7 @@ const PANEL_LIFT = 110;
 
 function focusShot(index: number): void {
   if (!shots.value.some((s) => s.index === index)) return;
+  if (compact?.matches) showList.value = false;
   selectedNodeId.value = textId(index);
   void fitShot(index);
 }
@@ -307,21 +315,28 @@ async function startGeneration(): Promise<void> {
 <template>
   <div class="fixed inset-0 z-40 flex flex-col bg-[#f4f4f5] text-neutral-900 outline-none">
     <!-- 顶栏 -->
-    <div class="h-12 shrink-0 flex items-center gap-3 px-4 border-b border-black/[0.06] bg-white">
+    <div class="h-12 shrink-0 flex items-center gap-1 md:gap-3 px-2 md:px-4 border-b border-black/[0.06] bg-white">
       <button type="button" class="w-8 h-8 rounded-full hover:bg-black/5 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
       <template v-if="project">
-        <h1 class="text-[14px] font-semibold truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
-        <ProjectStatusBadge :status="project.status" :queue="project.queue" />
+        <h1 class="hidden md:block text-[14px] font-semibold truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
+        <div class="hidden md:block"><ProjectStatusBadge :status="project.status" :queue="project.queue" /></div>
         <span class="text-[11px] text-neutral-400 hidden md:inline">{{ shots.length }} 个镜头 · {{ shots.reduce((a, s) => a + s.duration, 0) }}s</span>
       </template>
-      <div class="ml-auto flex items-center gap-2 text-xs">
-        <span class="flex items-center gap-1 text-neutral-500">
+      <div class="ml-auto flex items-center gap-1 md:gap-2 text-xs whitespace-nowrap">
+        <span class="hidden lg:flex items-center gap-1 text-neutral-500">
           <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ CONNECTION_LABELS[connectionState] ?? "连接中" }}
         </span>
-        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" class="rounded-full border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">项目商品 · {{ products.length }}</button>
+        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" :class="['rounded-full border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50', confirmStart && 'hidden md:block']" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">项目商品 · {{ products.length }}</button>
         <template v-if="status === 'storyboard_ready'">
           <template v-if="confirmStart">
-            <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
+            <div class="absolute top-14 right-3 z-30 bg-white rounded-xl shadow-lg p-3 max-h-[45vh] overflow-auto max-w-[90vw]" data-testid="cv-frame-summary">
+              <strong>本次拍摄 · 约 ¥{{ estimate.toFixed(2) }}</strong>
+              <div v-for="s in shots" :key="s.index" class="flex items-center gap-2 mt-2">
+                <img v-if="s.raw.frame_pick && s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" alt="" class="w-10 h-12 object-contain rounded" />
+                镜头 {{ s.no }} · {{ s.raw.frame_pick_stale ? "首帧已过期，请取消或重选" : s.raw.frame_pick ? "手选 #" + s.raw.frame_pick : "自动首帧" }}
+              </div>
+            </div>
+            <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
             <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmStart = false">取消</button>
           </template>
           <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
@@ -336,7 +351,7 @@ async function startGeneration(): Promise<void> {
           </template>
         </RefreshMenu>
         <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
-        <button type="button" class="px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
+        <button type="button" class="hidden sm:block px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
       </div>
     </div>
     <div v-if="productDraft" class="absolute inset-0 z-30 flex items-center justify-center bg-black/25 p-4" @click.self="productDraft = null">
@@ -372,7 +387,7 @@ async function startGeneration(): Promise<void> {
 
     <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
       <!-- 左侧镜头列表（独立一栏，不压住节点） -->
-      <aside v-if="showList && shots.length" class="w-56 shrink-0 border-r border-black/[0.06] bg-white flex flex-col min-h-0" data-testid="cv-list">
+      <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-black/[0.06] bg-white flex flex-col min-h-0" data-testid="cv-list">
         <div class="flex items-center px-3 pt-3 pb-2 text-xs font-medium text-neutral-700">
           镜头
           <button type="button" class="ml-auto text-neutral-400 hover:text-neutral-700" title="收起" @click="showList = false">⟨</button>

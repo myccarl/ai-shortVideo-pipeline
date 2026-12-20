@@ -163,6 +163,10 @@ export interface WebShotVersion {
     shot_params?: Record<string, string>;
     prompt_hash?: string;
     first_frame?: string;
+    frame_candidate_id?: string;
+    frame_batch_id?: string;
+    frame_recommended?: number | null;
+    frame_match?: boolean | null;
     ref_count?: number;
   };
   n: number;
@@ -180,7 +184,28 @@ export interface WebShotVersion {
 }
 
 /** 拍视频之前先出的几张首帧，挑一张再拍（图比视频便宜得多） */
+export interface FrameEvaluation {
+  status: "eligible" | "blocked" | "manual";
+  reasons: string[];
+  total: number | null;
+  product: number | null;
+  products: { title: string; id: string; score: number | null }[];
+  match: number | null;
+  quality: number | null;
+  character: number | null;
+  source: "simulated" | "estimate" | "cache";
+  rule_version: string;
+  model: string;
+  estimated_cny: number;
+  actual_cny: number | null;
+  elapsed_ms: number;
+}
+
 export interface WebFrameOption {
+  candidate_id?: string | null;
+  batch_id?: string | null;
+  stale?: boolean;
+  evaluation?: FrameEvaluation | null;
   n: number;
   url: string;
   /** 自动打分（和画面描述的贴合度等），仅供参考 */
@@ -235,6 +260,18 @@ export interface WebShot {
   /** "fresh" = new image, "chain" = previous clip's last frame, "picked" = 人挑的首帧 */
   first_frame_source?: string;
   frame_options?: WebFrameOption[];
+  frame_inputs_stale?: boolean;
+  frame_pick_stale?: boolean;
+  frame_review_unit_cny?: number;
+  frame_ranking?: { recommended: number | null; order: number[]; tied: number[] } | null;
+  frame_batch?: {
+    batch_id: string;
+    status: "generating" | "scoring" | "failed" | "partial" | "done" | "stale";
+    failed?: number[];
+    review_estimate_cny?: number;
+    review_actual_cny?: number | null;
+    review_elapsed_ms?: number;
+  } | null;
   /** 挑中的首帧编号（0 = 自动） */
   frame_pick?: number;
   /** 还能出图 / 挑图：还没拍，或正在审核的这一镜 */

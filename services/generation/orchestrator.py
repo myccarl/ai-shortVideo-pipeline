@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, graph, subjects
+from services.generation import cost_ledger, frame_batches, frame_review, graph, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1578,6 +1578,11 @@ class GenerationOrchestrator:
             )
             products = subjects.selected(review, clip)
             used_versions = subjects.versions(products)
+            frame_evidence = {}
+            if clip.get("frame_pick") and conversation_id.startswith("web:"):
+                project_id = conversation_id.removeprefix("web:")
+                frame_review.validate_pick(project_id, idx, review, clip, clip["frame_pick"])
+                frame_evidence = frame_review.pick_evidence(project_id, idx, review, clip)
             picked_frame = self.picked_frame_path(clip)
             if picked_frame:
                 # the reviewer picked this shot's opening image beforehand: use it as is
@@ -1635,6 +1640,8 @@ class GenerationOrchestrator:
             started_at = time.monotonic()
             image_prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
             kling_prompt = subjects.prompt(shot_params_mod.video_prompt(clip), products)
+            if products and not review.get("character_ref_path"):
+                extra_clip_kwargs["product_ref_only"] = True
             video_result = await i2v_mod.generate_clip(
                 image_prompt=image_prompt,
                 kling_prompt=kling_prompt,
@@ -1750,6 +1757,7 @@ class GenerationOrchestrator:
                 "shot_params": dict(clip.get("shot_params") or {}),
                 "prompt_hash": hashlib.sha256((image_prompt + kling_prompt).encode()).hexdigest()[:16],
                 "first_frame": first_frame,
+                **(frame_evidence if ff_source == "picked" else {}),
                 "ref_count": int(getattr(video_result, "ref_images_used", len(refs)) or 0),
             })
             if extra_attempts:
@@ -1847,7 +1855,9 @@ class GenerationOrchestrator:
         # The canvas product button sends this fixed action label in the legacy note field.
         if note == "换成商品的新图":
             return
-        for key in ("image_prompt", "kling_prompt"):
+        # A retake with a fixed opening image only changes the video prompt.
+        keys = ("kling_prompt",) if clip.get("frame_pick") else ("image_prompt", "kling_prompt")
+        for key in keys:
             clip[key] = f"{clip.get(key, '')}, user revision: {note}"
 
     @staticmethod
@@ -2035,7 +2045,7 @@ class GenerationOrchestrator:
         return round(float(settings_mod.get_settings().image_cost_cny) * max(0, int(n)), 2)
 
     async def generate_frame_options(
-        self, conversation_id: str, index: int, n: int = 4, note: str = ""
+        self, conversation_id: str, index: int, n: int = 4, note: str = "", *, batch=None
     ) -> dict[str, Any]:
         """Make ``n`` opening images for a shot that has not been shot yet (or the one under
         review), side by side, so the reviewer picks one before the video is paid for.
@@ -2046,7 +2056,10 @@ class GenerationOrchestrator:
         clip = self._check_frame_changeable(key, review, index)
         n = max(1, min(4, int(n or 1)))
         spent = float(review.get("spent_cny") or 0.0)
-        gen_cost.check_budget(self.frame_options_cost(n), spent=spent)
+        gen_cost.check_budget(batch.details["estimated_cost_cny"] if batch else self.frame_options_cost(n), spent=spent)
+        if batch and (frame_review.fingerprint(batch.project_id, index, review, clip) != batch.details["base_hash"]
+                      or frame_review.outdated(review, clip, subjects.latest_versions(subjects.selected(review, clip)))):
+            raise ValueError("参考信息已变化，请同步后重试")
         note = (note or "").strip()
         products = subjects.selected(review, clip)
         prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
@@ -2061,18 +2074,45 @@ class GenerationOrchestrator:
             style=get_template(review.get("style_name", DEFAULT_STYLE)),
             output_dir=review["output_dir"],
             clip_no=int(clip.get("clip_no") or index + 1),
-            start_n=start_n,
+            start_n=batch.start_n if batch else start_n,
+            review_externally=bool(batch),
+            product_ref_only=bool(products and not review.get("character_ref_path")),
             character_ref_path=subjects.frame_ref(
                 products, review, settings_mod.get_settings().product_ref_in_first_frame
             ),
             storyboard_id=review.get("storyboard_id"),
         )
-        unit = self.frame_options_cost(1)
+        unit = batch.details["image_unit_cny"] if batch else self.frame_options_cost(1)
+        review_cost = 0.0
+        if batch:
+            numbers = {r["n"] for r in records}
+            missing = sorted(set(range(batch.start_n, batch.start_n + n)) - numbers)
+            await frame_batches.transition(batch, "scoring", successful=len(records), failed=missing,
+                                           image_estimate_cny=round(unit * len(records), 2))
+            if records:
+                await self.notifier.emit_progress(conversation_id, "generating", 50, "首帧评分中")
+            for r in records:
+                await frame_batches.score(batch, r, prompt, products, review.get("character_ref_path"))
+            review_cost = round(sum(r["evaluation"]["estimated_cny"] for r in records), 4)
+            # Never write an old snapshot over a later edit or human choice.
+            key, review = await self._frame_review(conversation_id)
+            clip = review["enriched_clips"][index]
+            spent = float(review.get("spent_cny") or 0)
+            options = list(clip.get("frame_options") or [])
         stamp = datetime.now().isoformat(timespec="seconds")
         for r in records:
             r.update(note=note, cost_cny=unit, created_at=stamp)
         clip["frame_options"] = options + records
-        review["spent_cny"] = round(spent + unit * len(records), 4)
+        review["spent_cny"] = round(spent + unit * len(records) + review_cost, 4)
+        if batch:
+            late = (frame_review.fingerprint(batch.project_id, index, review, clip) != batch.details["base_hash"]
+                    or frame_review.outdated(review, clip, subjects.latest_versions(products)))
+            await frame_batches.transition(
+                batch, "failed" if not records else "stale" if late else "partial" if len(records) < n else "done",
+                review_estimate_cny=review_cost, review_actual_cny=None if any(
+                    r["evaluation"]["actual_cny"] is None for r in records) else 0,
+                review_elapsed_ms=sum(r["evaluation"]["elapsed_ms"] for r in records),
+            )
         await self.state_store.save(conversation_id, **{key: review})
         if not records:
             raise RuntimeError(f"第 {index + 1} 段的首帧全部生成失败")
@@ -2082,7 +2122,7 @@ class GenerationOrchestrator:
         )
         return dict(clip)
 
-    async def pick_frame(self, conversation_id: str, index: int, n: int) -> dict[str, Any]:
+    async def pick_frame(self, conversation_id: str, index: int, n: int, *, project_id: str = "") -> dict[str, Any]:
         """Use option ``n`` as the shot's first frame (0 = back to automatic). No API cost.
 
         Every pick is logged with the scores of the options shown, so automatic scoring can
@@ -2095,11 +2135,14 @@ class GenerationOrchestrator:
             target = next((o for o in options if int(o.get("n") or 0) == int(n)), None)
             if not target or not os.path.isfile(str(target.get("path") or "")):
                 raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
+            if project_id:
+                frame_review.validate_pick(project_id, index, review, clip, n)
             clip["frame_pick"] = int(n)
             review.setdefault("frame_picks", []).append(
                 {
                     "clip_no": int(clip.get("clip_no") or index + 1),
                     "picked": int(n),
+                    "candidate_id": target.get("candidate_id"),
                     "shown": [
                         {"n": int(o.get("n") or 0), "score": o.get("score"), "artifact": bool(o.get("artifact"))}
                         for o in options

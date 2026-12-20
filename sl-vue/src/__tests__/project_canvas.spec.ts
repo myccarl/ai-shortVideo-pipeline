@@ -344,6 +344,49 @@ describe("pick the first frame before shooting the video", () => {
     expect(w.emitted("pick")).toEqual([[3], [0]]);
   });
 
+  it("keeps numbers and a frozen display order when delayed scores arrive", async () => {
+    const options = [1, 3, 4].map(n => ({
+      ...opt(n, null), candidate_id: String(n), stale: n === 4,
+      evaluation: {
+        status: "eligible" as const, reasons: ["商品逐项达标"], total: 80, product: 80,
+        products: [{ title: "杯", id: "p", score: 80 }], match: 80, quality: 80, character: null,
+        source: "estimate" as const, model: "test", rule_version: "v1", elapsed_ms: 20,
+        estimated_cny: .5, actual_cny: null,
+      },
+    }));
+    const [s] = toStudioShots(project([shot(0, {
+      frame_options: options, frame_pickable: true, frame_pick: 1, frame_unit_cost_cny: .2, frame_review_unit_cny: .5,
+      frame_ranking: { order: [3, 1], recommended: 3, tied: [] },
+      frame_batch: { batch_id: "b", status: "scoring", failed: [2] },
+    })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.text()).toContain("未生成图片 · #2");
+    expect(w.text()).toContain("首帧评分中");
+    expect(w.text()).toContain("暂无可核实账单");
+    expect(w.get("[data-testid=cv-frame-option-4]").attributes("disabled")).toBeDefined();
+    expect(w.get("[data-testid=cv-frame-make]").text()).toContain("¥2.80");
+    await w.get("[data-testid=cv-frame-sort]").trigger("click");
+    await w.get("[data-testid=cv-frame-option-1]").trigger("click");
+    expect(w.emitted("pick")).toEqual([[0]]);
+    await w.setProps({ shot: { ...s, raw: { ...s.raw, frame_ranking: { order: [1, 3], recommended: null, tied: [1, 3] } } } });
+    expect(w.get("[data-testid=cv-frame-options] button").attributes("data-testid")).toBe("cv-frame-option-3");
+    expect(w.text()).toContain("并列");
+    expect(w.text()).not.toContain("推荐 #3");
+    expect(w.get("[data-testid=cv-frame-option-1]").attributes("aria-pressed")).toBe("true");
+  });
+
+  it("never promotes a legacy score over an inconclusive batch", () => {
+    const [s] = toStudioShots(project([shot(0, {
+      frame_options: [opt(1, .95), { ...opt(2, null), candidate_id: "c2" }],
+      frame_ranking: { order: [], recommended: null, tied: [] },
+      frame_batch: { batch_id: "b", status: "failed", failed: [3] },
+    })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.text()).toContain("暂无可推荐图片");
+    expect(w.text()).toContain("本批生成失败");
+    expect(w.text()).not.toContain("旧版推荐");
+  });
+
   it("is view-only once the shot has passed", () => {
     const [s] = toStudioShots(project([shot(0, { status: "locked", frame_pickable: false, frame_options: [opt(1, 0.5)], frame_pick: 1 })]));
     const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });

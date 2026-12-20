@@ -811,3 +811,43 @@ class CostRecord(Base):
     actual_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class FrameBatch(Base):
+    __tablename__ = "frame_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_frame_request"),
+        UniqueConstraint("workspace_id", "project_id", "clip_index", "start_n", name="uq_frame_start"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str] = mapped_column(String(64))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    start_n: Mapped[int] = mapped_column(Integer)
+    requested: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FrameEvaluation(Base):
+    __tablename__ = "frame_evaluations"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "n", "rule_version", name="uq_frame_evaluation"),
+        Index("ix_frame_reuse", "workspace_id", "project_id", "input_hash", "content_hash", "rule_version"),
+    )
+
+    candidate_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    batch_id: Mapped[str] = mapped_column(ForeignKey("frame_batches.id", ondelete="CASCADE"))
+    n: Mapped[int] = mapped_column(Integer)
+    input_hash: Mapped[str] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    result: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

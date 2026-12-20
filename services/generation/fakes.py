@@ -618,6 +618,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         provider: str | None = None,
         ref_image_paths: list[str] | None = None,
         retry_budget_cny: float | None = None,
+        product_ref_only: bool = False,
     ) -> VideoResult:
         """Round 2: fake first frame(s) locally, then go through the real provider registry.
 
@@ -832,7 +833,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
                 _synthesize_image, path, color_hex=_PALETTE[(int(clip_no) + num) % len(_PALETTE)],
                 label=f"CLIP #{clip_no} 首帧 {num}", scene_hint=image_prompt[:24],
             )
-            records.append({"n": num, "path": path, "score": round(0.5 + 0.1 * (num % 4), 3), "artifact": False})
+            records.append({"n": num, "path": path, "simulated": True, "score": round(0.5 + 0.1 * (num % 4), 3), "artifact": False})
         return records
 
     _patch(i2v_mod, "generate_first_frame_options", _fake_frame_options)

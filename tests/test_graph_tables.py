@@ -142,7 +142,9 @@ async def test_live_three_shots_match_at_every_step(web_env, monkeypatch):
     for i in range(3):
         detail = await step(f"/clips/{i}/review", action="continue")
     assert detail["status"] == "completed"
-    await step("/clips/0/reshoot", note="暖一点")
+    retake = await step("/clips/0/reshoot", note="暖一点")
+    assert not retake["shots"][0]["frame_pick_stale"]
+    assert retake["shots"][0]["versions"][1]["inputs"]["first_frame"] == "picked:#2"
     selected = await step("/clips/0/versions/2/select")
     assert selected["shots"][1]["chain_stale"] and selected["final_stale"]
     library.update_product(product, {}, [("cup.png", _png((30, 190, 90)))])
@@ -226,7 +228,8 @@ async def test_backfill_default_is_read_only(web_env, monkeypatch, capsys):
 
 def test_single_migration_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["020"]
+    assert script.get_heads() == ["021"]
+    assert script.get_revision("021").down_revision == "020"
     assert script.get_revision("020").down_revision == "019"
     assert script.get_revision("019").down_revision == "018"
 
@@ -255,6 +258,12 @@ async def test_migration_round_trip_in_temporary_schema():
                     revision.upgrade()
                     assert set(inspect(db).get_table_names(schema=schema)) == {
                         "web_projects", "graph_nodes", "graph_versions", "graph_edges"}
+                    frames = importlib.import_module("db.migrations.versions.021_frame_review")
+                    frames.upgrade()
+                    assert {"frame_batches", "frame_evaluations"} <= set(inspect(db).get_table_names(schema=schema))
+                    frames.downgrade()
+                    frames.upgrade()
+                    frames.downgrade()
                     revision.downgrade()
                     assert inspect(db).get_table_names(schema=schema) == ["web_projects"]
 
