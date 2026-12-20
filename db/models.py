@@ -791,3 +791,23 @@ class GraphEdge(Base):
     source_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id", ondelete="CASCADE"))
     target_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id", ondelete="CASCADE"))
     kind: Mapped[str] = mapped_column(String(16))
+
+
+class CostRecord(Base):
+    """One paid generation: what was quoted for it and, when the provider reports usage, what it
+    really cost. The gap per provider calibrates the unit prices in services/generation/cost.py."""
+
+    __tablename__ = "cost_records"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16), index=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    conversation_id: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    model: Mapped[str] = mapped_column(String(64), default="")
+    duration_sec: Mapped[int] = mapped_column(Integer, default=0)
+    quoted_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    actual_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

@@ -134,13 +134,22 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
+/** 为什么要重做：接不上上一镜 / 旧商品图 / 画面描述改了 / 成片 / 配音 / 字幕 */
+export type RefreshReason = "chain" | "subject" | "script" | "final" | "voice" | "captions";
+
+/** 成片之后改文案（不花钱）；更新清单报出要重做的部分 */
+export interface EditScriptPayload {
+  narration?: string;
+  visual_prompt?: string;
+}
+
 export interface RefreshPlan {
   plan_id: string;
   total_cny: number;
   items: Array<{
     kind: "reshoot" | "recompose";
     index?: number;
-    reasons: ("chain" | "subject" | "final")[];
+    reasons: RefreshReason[];
     cost_cny: number;
   }>;
 }
@@ -215,6 +224,10 @@ export interface WebShot {
   reshootable?: boolean;
   /** 在用的这一版接的是上一镜旧版本的结尾画面（上一镜换过版本），衔接处会跳 */
   chain_stale?: boolean;
+  /** 成片之后：可以改旁白和画面描述（不花钱，更新清单里报价重做） */
+  script_editable?: boolean;
+  /** 在用的这一版是按旧的画面描述拍的 */
+  script_stale?: boolean;
   preview_asset_id: string;
   preview_url: string;
   /** first frame image the clip was generated from ("" when not generated yet or chained) */

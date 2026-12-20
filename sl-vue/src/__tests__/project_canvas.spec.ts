@@ -1,6 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildCanvasGraph, FINAL_ID, loadPositions, savePositions, shotIndexOf } from "@/components/canvas2/canvasGraph";
+import TextNode from "@/components/canvas2/TextNode.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
@@ -109,6 +110,27 @@ describe("ShotPanel", () => {
   const [reviewing] = toStudioShots(project([shot(0, { status: "waiting_review", editable: false, versions: [v(1), v(2)], current_version: 2 })]));
   const [pending] = toStudioShots(project([shot(0)], { status: "storyboard_ready", current_review_index: null }));
   const base = { durations: [5, 10], charsPerSec: 8.2, submitting: false };
+
+  it("edits the authored description, discards cancelled changes and permits removing narration", async () => {
+    const [finished] = toStudioShots(project([shot(0, {
+      status: "locked", editable: false, reshootable: true, script_editable: true,
+      scene_summary: "窗边咖啡", kling_prompt: "camera push in", current_version: 1, versions: [v(1)],
+    })], { status: "completed", current_review_index: null }));
+    const node = mount(TextNode, { props: { data: { kind: "text", shot: finished }, selected: false },
+      global: { stubs: { Handle: true } } });
+    expect(node.text()).toContain("窗边咖啡");
+    expect(node.text()).not.toContain("camera push in");
+    const w = mount(ShotPanel, { props: { ...base, shot: finished, versionN: 1 } });
+    await w.get("[data-testid=cv-script-edit]").trigger("click");
+    const visual = "[data-testid=cv-script-visual]";
+    expect((w.get(visual).element as HTMLTextAreaElement).value).toBe("窗边咖啡");
+    await w.get(visual).setValue("临时输入");
+    await w.findAll("button").find(b => b.text() === "取消")!.trigger("click");
+    await w.get("[data-testid=cv-script-edit]").trigger("click");
+    await w.get("[data-testid=cv-script-narration]").setValue("");
+    await w.get("[data-testid=cv-script-save]").trigger("click");
+    expect(w.emitted("edit-script")).toEqual([[{ narration: "" }]]);
+  });
 
   it("edits a not-yet-generated shot for free", async () => {
     const w = mount(ShotPanel, { props: { ...base, shot: pending, versionN: null } });

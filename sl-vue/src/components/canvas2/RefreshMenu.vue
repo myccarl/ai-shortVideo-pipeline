@@ -4,7 +4,7 @@ import { ref, watch } from "vue";
 import { extractApiError, fetchRefreshPlan, refreshProject } from "@/api/webApi";
 import { DEMO_MODE } from "@/demo/mode";
 import { useWebProjectStore } from "@/stores/webProjectStore";
-import type { RefreshPlan, WebProjectDetail } from "@/types/web";
+import type { RefreshPlan, RefreshReason, WebProjectDetail } from "@/types/web";
 
 const props = defineProps<{ project: WebProjectDetail }>();
 const store = useWebProjectStore();
@@ -12,7 +12,14 @@ const plan = ref<RefreshPlan | null>(null);
 const open = ref(false);
 const loading = ref(false);
 const warning = ref("");
-const labels = { chain: "接不上上一镜", subject: "用的是旧商品图", final: "成片要重新合成" };
+const labels: Record<RefreshReason, string> = {
+  chain: "接不上上一镜",
+  subject: "用的是旧商品图",
+  script: "画面描述改了",
+  final: "成片要重新合成",
+  voice: "旁白改了，重新配音",
+  captions: "字幕更新",
+};
 let request = 0;
 
 async function quote() {
@@ -82,7 +89,7 @@ async function confirm() {
             <div>
               <strong v-if="item.kind === 'reshoot'" class="mr-2">镜头 {{ (item.index ?? 0) + 1 }}</strong>
               <span>{{ item.reasons.map(r => labels[r]).join("、") }}</span>
-              <p v-if="item.kind === 'recompose' && project.final_stale_reasons?.length && plan.items.length === 1"
+              <p v-if="item.kind === 'recompose' && item.reasons.join() === 'final' && project.final_stale_reasons?.length && plan.items.length === 1"
                  class="mt-1 text-neutral-500">{{ project.final_stale_reasons.join("、") }}</p>
             </div>
             <span class="tabular-nums">¥{{ item.cost_cny.toFixed(2) }}</span>

@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import graph, subjects
+from services.generation import cost_ledger, graph, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1629,6 +1629,9 @@ class GenerationOrchestrator:
                     f"¥{exc.budget:.2f}，已暂停。调高 PROJECT_BUDGET_CNY 后回复「1.继续」接着生成。",
                 )
                 return
+            budget = settings_mod.get_settings().project_budget_cny
+            if budget > 0:
+                extra_clip_kwargs["retry_budget_cny"] = max(0, budget - spent_so_far - clip_estimate)
             started_at = time.monotonic()
             image_prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
             kling_prompt = subjects.prompt(shot_params_mod.video_prompt(clip), products)
@@ -1650,6 +1653,13 @@ class GenerationOrchestrator:
                 clip_no=clip.get("clip_no"),
                 **extra_clip_kwargs,
             )
+            # A retry may replace a chained or hand-picked frame with a generated one.
+            # The provider calls every supplied image "chain", including hand-picked frames.
+            if getattr(video_result, "first_frame_source", "") == "fresh" and ff_source != "fresh":
+                ff_source, chosen_first_frame = "fresh", None
+                clip["first_frame_source"] = ff_source
+                clip["chained_from"] = None
+                clip.pop("frame_pick", None)
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             qr = QualityReport.from_dict(review.get("quality_report"))
             for code, message in list(getattr(video_result, "provider_warnings", None) or []):
@@ -1701,33 +1711,32 @@ class GenerationOrchestrator:
             narration_chars = len(clip_narration)
             est_audio_sec = visual_planner_mod.estimate_narration_audio_sec(clip_narration)
             extra_attempts = int(getattr(video_result, "extra_attempts", 0) or 0)
+            # Count frame retries separately. They do not imply another video or voice-over.
+            attempts = getattr(video_result, "video_attempts", None)
+            if attempts:
+                cfg = settings_mod.get_settings()
+                video_cost = sum(
+                    video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"])
+                    for a in attempts
+                )
+                budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
+                               + narration_chars * cfg.tts_cost_cny_per_char)
+            else:
+                budget_cost = gen_cost.estimate_clip_cost(
+                    used_provider, clip["duration_sec"], narration_chars=narration_chars,
+                    fresh_first_frame=ff_source == "fresh",
+                ).total * (1 + extra_attempts)
+            clip_cost = round(budget_cost, 4)
             if used_provider == gen_cost.LEGACY_PROVIDER:
-                unit_cost = cost_mod.estimate_clip_cost(
+                # Preserve the historical rate in legacy notifications.
+                clip_cost = cost_mod.estimate_clip_cost(
                     model="kling-v2-5-turbo",
                     duration_sec=clip["duration_sec"],
                     quality=clip.get("quality", "standard"),
                     narration_char_count=narration_chars,
-                )
-            else:
-                unit_cost = gen_cost.estimate_clip_cost(
-                    used_provider,
-                    clip["duration_sec"],
-                    narration_chars=narration_chars,
-                    fresh_first_frame=ff_source == "fresh",
-                ).total
-            clip_cost = round(unit_cost * (1 + extra_attempts), 4) if extra_attempts else unit_cost
-            # 预算累计统一按官方单价估算（飞书消息里默认模型的费用数字仍用旧估算，保持不变）
-            budget_unit = (
-                gen_cost.estimate_clip_cost(
-                    used_provider,
-                    clip["duration_sec"],
-                    narration_chars=narration_chars,
-                    fresh_first_frame=ff_source == "fresh",
-                ).total
-                if used_provider == gen_cost.LEGACY_PROVIDER
-                else unit_cost
-            )
-            review["spent_cny"] = round(spent_so_far + float(budget_unit) * (1 + extra_attempts), 4)
+                ) * (1 + extra_attempts)
+            review["spent_cny"] = round(spent_so_far + budget_cost, 4)
+            await cost_ledger.record_video(conversation_id, video_result, used_provider, int(clip["duration_sec"]))
             first_frame = ff_source
             if ff_source == "picked":
                 first_frame = f"picked:#{clip['frame_pick']}"
@@ -1834,6 +1843,51 @@ class GenerationOrchestrator:
         )
 
     @staticmethod
+    def _add_revision(clip: dict, note: str) -> None:
+        # The canvas product button sends this fixed action label in the legacy note field.
+        if note == "换成商品的新图":
+            return
+        for key in ("image_prompt", "kling_prompt"):
+            clip[key] = f"{clip.get(key, '')}, user revision: {note}"
+
+    @staticmethod
+    def _visual_inputs(clip: dict) -> dict:
+        # Keep the author's text separate from the two generated (and sometimes revised) prompts.
+        return {key: clip.get(key) for key in ("scene_summary", "image_prompt", "kling_prompt", "frame_pick")}
+
+    @classmethod
+    def _restore_pick(cls, review: dict, clip: dict, take: dict) -> None:
+        clip.pop("frame_pick", None)
+        pick = take["visual"].get("frame_pick")
+        if not pick or take.get("first_frame_source") != "picked":
+            return
+        latest = subjects.latest_versions(review.get("subjects") or [])
+        used = take.get("subject_versions") or {}
+        if any(pid not in used or used[pid] != latest.get(pid) for pid in clip.get("subject_refs") or []):
+            return
+        clip["frame_pick"] = pick
+        if not cls.picked_frame_path(clip):
+            clip.pop("frame_pick")
+
+    @classmethod
+    def _apply_visual_edit(cls, review: dict, clip: dict, text: str) -> None:
+        # Prefer the selected take when several takes share a script but have different notes.
+        takes = sorted(reversed(clip.get("versions") or []), key=lambda v: v["n"] != graph.current(clip))
+        # Older clients displayed kling_prompt. Prefer an exact authored-text match.
+        for key in ("scene_summary", "kling_prompt"):
+            take = next((v for v in takes if (v.get("visual") or {}).get(key) == text), None)
+            if not take:
+                continue
+            saved = take["visual"]
+            for field in ("scene_summary", "image_prompt", "kling_prompt"):
+                clip[field] = saved[field]
+            cls._restore_pick(review, clip, take)
+            return
+        clip.pop("frame_pick", None)
+        clip["scene_summary"] = text
+        clip["image_prompt"] = clip["kling_prompt"] = safe_visual_prompt(text, fallback=text)
+
+    @staticmethod
     def _archive_clip_version(
         clip: dict[str, Any], out_path: str, output_dir: str, cost: float,
         subject_versions: dict[str, str] | None = None,
@@ -1862,6 +1916,8 @@ class GenerationOrchestrator:
                 "chained_from": clip.get("chained_from"),
                 "subject_versions": subject_versions or {},
                 "inputs": inputs or {},
+                "script": graph.script_version(clip),
+                "visual": GenerationOrchestrator._visual_inputs(clip),
             }
         )
         clip["versions"] = versions
@@ -2103,8 +2159,10 @@ class GenerationOrchestrator:
         clip["current_version"] = int(version)
         self._sync_take_fields(clip, target)
         if key == "completed_review" and changed:
+            if target.get("visual") and target.get("script") == graph.script_version(clip):
+                self._restore_pick(review, clip, target)
             if review.get("composed_from") is None:
-                review["final_stale"] = True
+                review["legacy_final_stale"] = review["final_stale"] = True
             else:
                 review["final_stale"] = "final" in graph.stale(graph.build(review, {}))
         # the clip right before the one under review: its regenerations chain from this take now
@@ -2162,9 +2220,9 @@ class GenerationOrchestrator:
         clip["regen_count"] = int(clip.get("regen_count", 0)) + 1
         clip["dirty_reason"] = note
         clip["last_hints"] = list(hints or [])
-        if not rechain:
-            clip["image_prompt"] = f"{clip.get('image_prompt', '')}, user revision: {note}"
-            clip["kling_prompt"] = f"{clip.get('kling_prompt', '')}, user revision: {note}"
+        # Only explicit human feedback belongs in prompts. Batch reasons are metadata.
+        if not rechain and not batch_refresh:
+            self._add_revision(clip, note)
         takes = max(1, min(4, int(candidates or 1)))
         clip["version_batch"] = f"r{clip['regen_count']}-{datetime.now().strftime('%H%M%S')}"
         made = 0
@@ -2193,6 +2251,9 @@ class GenerationOrchestrator:
                 shutil.copy2(locked["path"], self._clip_file(review, clip))
             clip["current_version"] = locked_version
             self._sync_take_fields(clip, locked)
+            if (key == "completed_review" and locked and locked.get("visual")
+                    and locked.get("script") == graph.script_version(clip)):
+                self._restore_pick(review, clip, locked)
             if key == "completed_review":
                 await self.state_store.pop_keys(conversation_id, "pending_visual_clip_review")
             await self.state_store.save(conversation_id, **{key: review})
@@ -2210,6 +2271,88 @@ class GenerationOrchestrator:
         )
         return made > 0
 
+    async def edit_script(
+        self,
+        conversation_id: str,
+        index: int,
+        *,
+        narration: str | None = None,
+        visual_prompt: str | None = None,
+    ) -> bool:
+        """Change one shot's text after the final video was made. Nothing is generated here.
+
+        A new picture description makes that shot stale (and, through the refresh plan, the
+        shots chained after it); new narration only makes the voice-over and subtitles stale.
+        The refresh plan then quotes exactly that work.
+        """
+        state = await self.state_store.get(conversation_id)
+        review = state.payload.get("completed_review")
+        if not review or state.payload.get("pending_visual_clip_review"):
+            raise ValueError("成片做好之后才能这样改；审核中请逐镜处理")
+        clip = self._check_changeable("completed_review", review, index)
+        enriched = review["enriched_clips"]
+
+        old_visual = str(clip.get("scene_summary") or clip.get("kling_prompt") or clip.get("image_prompt") or "")
+        new_visual = (visual_prompt or "").strip()
+        visual_changed = visual_prompt is not None and bool(new_visual) and new_visual != old_visual.strip()
+        new_narration = narration.strip() if narration is not None else str(clip.get("narration_segment") or "").strip()
+        narration_changed = new_narration != str(clip.get("narration_segment") or "").strip()
+        if visual_prompt is not None and not new_visual:
+            raise ValueError("画面描述不能为空")
+        if new_visual and new_visual == str(clip.get("kling_prompt") or "").strip():
+            visual_changed = False  # unchanged text submitted by the old editor
+        if not visual_changed and not narration_changed:
+            return False
+        limit = get_shot_narration_char_limit(
+            float(clip.get("duration_sec") or 5), settings_mod.get_settings().narration_chars_per_sec
+        )
+        if narration_changed and len(new_narration) > limit:
+            raise ValueError(f"旁白字数（{len(new_narration)} 字）超过 {clip.get('duration_sec')}s 片段上限 {limit} 字，请精简后再保存")
+
+        # Old projects may have a cut with no per-shot composition map. Preserve its
+        # independent stale flag so undoing narration cannot erase a previous take switch.
+        before = graph.script_version(clip)
+        for take in clip.get("versions") or []:
+            if take.setdefault("script", before) == before:
+                take.setdefault("visual", self._visual_inputs(clip))
+        if review.get("composed_from") is None:
+            review.setdefault("legacy_final_stale", bool(review.get("final_stale")))
+            review.setdefault("final_stale", False)
+        for kind, version in graph.soundtrack(review).items():
+            review.setdefault(f"composed_{kind}", version)
+
+        if visual_changed:
+            self._apply_visual_edit(review, clip, new_visual)
+        if narration_changed:
+            clip["narration_segment"] = new_narration
+            full = " ".join(
+                (c.get("narration_segment") or "").strip() for c in enriched if (c.get("narration_segment") or "").strip()
+            ).strip()
+            total = float(sum(int(c.get("duration_sec") or 5) for c in enriched))
+            review["narration_text"] = full
+            review["timed_captions"] = rebuild_timed_captions_from_narration(enriched, full, total)
+        plan = review.get("plan")
+        if isinstance(plan, dict) and isinstance(plan.get("clips"), list) and index < len(plan["clips"]):
+            plan["clips"][index]["narration_segment"] = clip["narration_segment"]
+            plan["clips"][index]["scene_summary"] = clip.get("scene_summary", "")
+        review["final_stale"] = "final" in graph.stale(graph.build(review, {}))
+
+        await self.state_store.save(conversation_id, completed_review=review)
+        await self.persistence.update_clip_state(
+            review.get("storyboard_id"),
+            clip_no=int(clip["clip_no"]),
+            clip_id=clip.get("clip_id"),
+            narration_segment=clip["narration_segment"],
+            prompt=clip.get("image_prompt"),
+            kling_prompt=clip.get("kling_prompt"),
+        )
+        parts = (["画面描述"] if visual_changed else []) + (["旁白"] if narration_changed else [])
+        await self.notifier.send_text(
+            conversation_id,
+            f"第 {clip['clip_no']} 段的{'和'.join(parts)}已保存，还没花钱。顶部的更新清单里可以看到要重做哪些、多少钱。",
+        )
+        return True
+
     async def recompose_final(self, conversation_id: str) -> dict[str, Any] | None:
         """Make the final video again from the clips' current takes (after shots were changed)."""
         state = await self.state_store.get(conversation_id)
@@ -2217,7 +2360,9 @@ class GenerationOrchestrator:
         if not review:
             raise ValueError("还没有成片，不需要重新合成")
         await self.notifier.emit_progress(conversation_id, "postprod", 75, "正在重新合成成片")
-        return await self.finalize(conversation_id, review)
+        # No intermediate from another cut may be consumed or overwrite the published assets.
+        with tempfile.TemporaryDirectory(dir=review["output_dir"], prefix="compose_") as work_dir:
+            return await self.finalize(conversation_id, review, work_dir=work_dir)
 
     async def review_clip(
         self,
@@ -2299,8 +2444,7 @@ class GenerationOrchestrator:
             current_clip["dirty_reason"] = note
             current_clip["regen_count"] = current_clip.get("regen_count", 0) + 1
             current_clip["last_hints"] = hints_list
-            current_clip["image_prompt"] = f"{current_clip.get('image_prompt', '')}, user revision: {note}"
-            current_clip["kling_prompt"] = f"{current_clip.get('kling_prompt', '')}, user revision: {note}"
+            self._add_revision(current_clip, note)
             review["clip_paths"] = [p for p in review.get("clip_paths", []) if p != current_path]
             await self.persistence.update_clip_state(
                 storyboard_id,
@@ -2399,6 +2543,8 @@ class GenerationOrchestrator:
         self,
         conversation_id: str,
         review: dict[str, Any] | None = None,
+        *,
+        work_dir: str | None = None,
     ) -> dict[str, Any] | None:
         if review is None:
             state = await self.state_store.get(conversation_id)
@@ -2407,6 +2553,8 @@ class GenerationOrchestrator:
                 return None
 
         choice_idx = int(review.get("choice_idx", 1))
+        # the narration and subtitles this cut is made from (an edit later makes it stale)
+        soundtrack = graph.soundtrack(review)
         operator = review.get("operator", "解说")
         style_name = review.get("style_name", DEFAULT_STYLE)
         source_name = review.get("source_name", "manual")
@@ -2421,7 +2569,7 @@ class GenerationOrchestrator:
         clips_spec = plan.get("clips", []) if isinstance(plan, dict) else []
         image_prompt = review.get("image_prompt", "")
         vi_tags = review.get("vi_tags", [])
-        output_dir = review.get("output_dir", "")
+        output_dir = work_dir or review.get("output_dir", "")
         clip_paths = review.get("clip_paths", [])
         total_clips = int(review.get("total_clips", len(clip_paths) or 1))
         rhythm_plan = review.get("rhythm_plan")
@@ -2485,11 +2633,16 @@ class GenerationOrchestrator:
                 voiceover_result = await voiceover_mod.synthesize_with_fallback(
                     text=narration_text, output_path=vo_out, voice=voice_key
                 )
+                if not os.path.isfile(vo_out) or not os.path.getsize(vo_out):
+                    raise RuntimeError("未生成配音文件")
                 voiceover_path = vo_out
                 if getattr(voiceover_result, "duration_ms", 0):
                     quality_report.metric("voiceover_sec", round(voiceover_result.duration_ms / 1000.0, 2))
             except Exception as exc:
                 await self.record_failure(conversation_id, stage="final", exc=exc, error_code="TTS_TIMEOUT")
+                if work_dir:
+                    raise RuntimeError("配音失败，已保留原成片，请重试") from exc
+                soundtrack["voice"] = "failed"
                 log.warning("[visual_review] TTS failed: %s", exc)
                 quality_report.warn("TTS_FAILED", "AI 配音生成失败，成片将无旁白", {"error": str(exc)[:200]})
 
@@ -2589,8 +2742,15 @@ class GenerationOrchestrator:
                     sfx_items=sfx_items,
                     **mix_extra,
                 )
+                if not os.path.isfile(mixed_out) or not os.path.getsize(mixed_out):
+                    raise RuntimeError("未生成混音文件")
                 mixed_path = mixed_out
             except Exception as exc:
+                if voiceover_path:
+                    if work_dir:
+                        raise RuntimeError("配音混合失败，已保留原成片，请重试") from exc
+                    soundtrack["voice"] = "failed"
+                    voiceover_path = None
                 log.warning("[visual_review] mix failed: %s", exc)
                 quality_report.warn("AUDIO_MIX_FAILED", "音轨混音失败，已保留原视频音轨", {"error": str(exc)[:200]})
 
@@ -2658,7 +2818,7 @@ class GenerationOrchestrator:
                 quality_report.warn("AV_SYNC_CHECK_FAILED", "音画同步检查异常，已跳过自动校准", {"error": str(av_err)[:200]})
 
         captioned_path = mixed_path
-        if bool(settings_mod.get_settings().enable_burn_captions):
+        if narration_text and cfg_settings.enable_burn_captions:
             try:
                 cap_out = os.path.join(output_dir, "captioned.mp4")
                 caption_style = getattr(style, "caption_style", "military") or "military"
@@ -2697,7 +2857,7 @@ class GenerationOrchestrator:
                     cap_items = captions_mod.group_words_to_caption_items(word_ts, chars_per_line=14)
                     quality_report.metric("caption_count", len(cap_items))
                     quality_report.metric("caption_source", caption_source)
-                elif narration_text:
+                else:
                     # Priority 3: char-weighted fallback from narration ONLY + explicit warning
                     voiceover_duration_sec = (
                         getattr(voiceover_result, "duration_ms", 0) / 1000.0
@@ -2729,14 +2889,17 @@ class GenerationOrchestrator:
                         )
                         quality_report.metric("caption_count", len(weighted_items))
                         quality_report.metric("caption_source", "weighted_fallback")
-                else:
-                    log.warning("[端到端] 无可用旁白文本，跳过字幕烧录")
-                captioned_path = cap_out if os.path.exists(cap_out) else mixed_path
+                if not os.path.isfile(cap_out) or not os.path.getsize(cap_out):
+                    raise RuntimeError("未生成字幕视频")
+                captioned_path = cap_out
             except Exception as exc:
+                if work_dir:
+                    raise RuntimeError("字幕烧录失败，已保留原成片，请重试") from exc
+                soundtrack["captions"] = "failed"
                 log.warning("[visual_review] caption failed: %s", exc)
                 quality_report.warn("CAPTION_BURN_FAILED", "字幕烧录失败，成片不含烧录字幕", {"error": str(exc)[:200]})
         else:
-            log.info("[visual_review] caption burn disabled; keeping mixed video without burned subtitles")
+            log.info("[visual_review] empty narration or caption burn disabled")
 
         cover_path = None
         try:
@@ -2811,6 +2974,18 @@ class GenerationOrchestrator:
         except Exception as exc:
             log.warning("[visual_review] operation copy failed: %s", exc)
 
+        if work_dir:
+            # Give each successful cut an independent URL. Clean up the intermediate files
+            # when leaving recompose_final, including on failure.
+            stem = os.path.join(review["output_dir"], f"cut_{uuid.uuid4().hex}")
+            if os.path.dirname(final_output) == work_dir:
+                os.replace(final_output, stem + ".mp4")
+            else:
+                shutil.copy2(final_output, stem + ".mp4")  # single clip, no postprocessing
+            final_output = stem + ".mp4"
+            if cover_path and os.path.isfile(cover_path):
+                os.replace(cover_path, stem + ".jpg")
+                cover_path = stem + ".jpg"
         await self.notifier.send_file(conversation_id, final_output, title=f"方案{choice_idx}.mp4")
         if cover_path and os.path.exists(cover_path):
             await self.notifier.send_file(conversation_id, cover_path, title=f"封面_{choice_idx}.jpg")
@@ -2877,8 +3052,12 @@ class GenerationOrchestrator:
         )
         # keep the clips and their takes so single shots can still be re-shot / swapped later
         review["composed_from"] = graph.composition(review)
+        for kind in graph.SOUNDTRACK:
+            review[f"composed_{kind}"] = soundtrack[kind]
         review["final_version"] = video_id
-        review["final_stale"] = False
+        review.pop("legacy_final_stale", None)
+        # A first cut may be delivered degraded. Explicit failed inputs remain retryable.
+        review["final_stale"] = "failed" in soundtrack.values()
         await self.state_store.save(
             conversation_id,
             completed_review=review,

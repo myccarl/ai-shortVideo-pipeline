@@ -17,6 +17,20 @@ class ImageResult:
     clip_warning: str = ""
 
 
+@dataclass(frozen=True)
+class VideoAttempt:
+    """One returned video, before candidate selection or artifact retries."""
+    provider: str
+    model: str
+    duration_sec: float
+    actual_cny: float | None
+
+    @classmethod
+    def from_result(cls, result: VideoResult) -> VideoAttempt:
+        return cls(result.provider, result.model, result.duration_sec,
+                   None if result.cost_is_estimate else result.cost_cny)
+
+
 @dataclass
 class VideoResult:
     url: str
@@ -48,6 +62,8 @@ class VideoResult:
     cost_is_estimate: bool = True      # False = cost_cny 来自接口返回的实际用量
     usage: dict = field(default_factory=dict)
     actual_spec: dict = field(default_factory=dict)
+    video_attempts: list[VideoAttempt] = field(default_factory=list)
+    generated_frame_count: int = 0
 
 
 class ProviderSpecError(ValueError):

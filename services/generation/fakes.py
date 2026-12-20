@@ -617,6 +617,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         clip_no: int | None = None,
         provider: str | None = None,
         ref_image_paths: list[str] | None = None,
+        retry_budget_cny: float | None = None,
     ) -> VideoResult:
         """Round 2: fake first frame(s) locally, then go through the real provider registry.
 

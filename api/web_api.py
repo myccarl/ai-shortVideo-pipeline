@@ -238,6 +238,11 @@ class UpdateShotRequest(BaseModel):
     subject_refs: list[str] | None = None
 
 
+class EditScriptRequest(BaseModel):
+    narration: str | None = Field(None, max_length=500)
+    visual_prompt: str | None = Field(None, max_length=2000)
+
+
 class ReviewClipRequest(BaseModel):
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
@@ -418,6 +423,10 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     is_completed_snapshot = not is_active_review and not payload.get("prepared_storyboard") and bool(
         payload.get("completed_review")
     )
+    script_stale = (
+        {key for key, reasons in graph.stale(graph.build(review, latest)).items() if any(r.kind == "script" for r in reasons)}
+        if is_completed_snapshot else set()
+    )
     current_index = review.get("current_index") if (review and is_active_review) else None
 
     clip_db_by_seq = {c.seq: c for c in clips_db}
@@ -474,9 +483,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                 )
             frame_pick = int(clip.get("frame_pick") or 0)
             frame_title = f"clip_{clip_no:02d}_first_frame.png"
-            frame_asset = asset_by_title.get(frame_title)
+            frame_asset = None if first_frame_source == "chain" else asset_by_title.get(frame_title)
             if first_frame_source == "picked" or (frame_pick and status in ("pending", "dirty")):
-                frame_asset = option_asset_by_n.get(frame_pick) or frame_asset
+                frame_asset = option_asset_by_n.get(frame_pick)
             if frame_asset is None and output_dir and first_frame_source not in ("chain", "picked"):
                 frame_path = os.path.join(output_dir, frame_title)
                 if os.path.isfile(frame_path):
@@ -546,6 +555,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         is_completed_snapshot
                         or (is_active_review and current_index is not None and idx < int(current_index))
                     ),
+                    # after the final video: text can change for free, the refresh plan quotes the redo
+                    "script_editable": is_completed_snapshot and status in ("locked", "done"),
+                    "script_stale": f"shot:{idx}" in script_stale,
                     "preview_asset_id": preview_asset.id if preview_asset else "",
                     "preview_url": f"/api/v1/web/assets/{preview_asset.id}" if preview_asset else "",
                     "first_frame_url": f"/api/v1/web/assets/{frame_asset.id}" if frame_asset else "",
@@ -1022,6 +1034,23 @@ async def update_shot(
 
     refreshed = await _load_project_or_404(project_id)
     return {"shot": updated, "project": await _build_project_detail(refreshed)}
+
+
+@router.patch("/projects/{project_id}/shots/{index}/script", dependencies=[Depends(require_web_auth)])
+async def edit_shot_script(project_id: str, index: int, body: EditScriptRequest) -> dict[str, Any]:
+    """After the final video: change a shot's text for free; the refresh plan quotes the redo."""
+    proj = await _load_project_or_404(project_id)
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        if proj.status != "completed":
+            raise HTTPException(status_code=400, detail="成片做好之后才能这样改；审核中请逐镜处理")
+        try:
+            changed = await _build_orchestrator(project_id).edit_script(
+                proj.conversation_id, index, narration=body.narration, visual_prompt=body.visual_prompt,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        detail = await _build_project_detail(await _load_project_or_404(project_id))
+        return {"changed": changed, "shot": detail["shots"][index], "project": detail}
 
 
 @router.post("/projects/{project_id}/generate", status_code=202, dependencies=[Depends(require_web_auth)])
@@ -1819,7 +1848,11 @@ def _refresh_plan(review: dict, provider: str, latest: dict[str, str]) -> dict[s
         ).total
         items.append({"kind": "reshoot", "index": i, "reasons": reasons, "cost_cny": cost})
     if items or "final" in changes:
-        items.append({"kind": "recompose", "reasons": ["final"], "cost_cny": _recompose_cost(review, provider)})
+        # Re-made shots change the cut; new narration also means a new voice-over and subtitles.
+        final = changes.get("final", [])
+        sound = [k for k in graph.SOUNDTRACK if any(r.kind == k for r in final)]
+        reasons = (["final"] if items or any(r.kind not in graph.SOUNDTRACK for r in final) else []) + sound
+        items.append({"kind": "recompose", "reasons": reasons, "cost_cny": _recompose_cost(review, provider)})
     # Bind even equal-priced plans to the inputs the user saw (e.g. another photo replacement).
     signature = json.dumps([items, provider, projection.nodes], sort_keys=True).encode()
     return {
@@ -1862,9 +1895,10 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
             if item["kind"] == "reshoot":
                 i = item["index"]
                 step = f"重拍镜头 {i + 1}"
+                reasons = item["reasons"]
+                note = "换成商品的新图" if "subject" in reasons else ("按新的画面描述重拍" if "script" in reasons else "")
                 made = await orch.reshoot_clip(
-                    cid, i, "换成商品的新图" if "subject" in item["reasons"] else "",
-                    rechain="chain" in item["reasons"], batch_refresh=True,
+                    cid, i, note, rechain="chain" in reasons, batch_refresh=True,
                 )
                 if not made:
                     raise RuntimeError("未生成新版本，请检查项目预算")
@@ -2103,21 +2137,33 @@ async def pick_frame_option(project_id: str, index: int, body: FramePickRequest)
 async def recompose_project_final(project_id: str, bg: BackgroundTasks) -> dict[str, Any]:
     """Make the final video again from every shot's current take (after shots were changed)."""
     proj = await _load_project_or_404(project_id)
-    _ensure_idle(project_id)
-    payload = (await _get_state_store().get(proj.conversation_id)).payload
-    review = payload.get("completed_review")
-    if proj.status != "completed" or not review:
-        raise HTTPException(status_code=400, detail="还没有成片，不需要重新合成")
-    cost = _recompose_cost(review, _project_provider(proj, payload, review))
-    await _reserve_or_402("recompose", project_id, cost, title=proj.title or proj.theme)
-    await update_project_fields(project_id, status="postprod", error="")
-    await append_project_event(project_id, "user", {"text": "重新合成成片", "action": "recompose"})
-    orch = _build_orchestrator(project_id)
-    bg.add_task(
-        _run_in_background(
-            project_id, proj, "recompose", "completed", lambda: orch.recompose_final(proj.conversation_id)
-        )
-    )
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    charge = f"{project_id}:{uuid.uuid4().hex}"
+    reserved = False
+    try:
+        review, provider = await _completed_review(proj)
+        cost = _recompose_cost(review, provider)
+        await _reserve_or_402("recompose", charge, cost, title=proj.title or proj.theme)
+        reserved = True
+        orch = _build_orchestrator(project_id)
+
+        async def compose() -> None:
+            try:
+                if not await orch.recompose_final(proj.conversation_id):
+                    raise RuntimeError("未能生成成片")
+            except BaseException:
+                await usage.release("recompose", charge)
+                raise
+            await usage.settle("recompose", charge, cost)
+
+        await append_project_event(project_id, "user", {"text": "重新合成成片", "action": "recompose"})
+        await update_project_fields(project_id, status="postprod", error="")
+        bg.add_task(_run_in_background(project_id, proj, "recompose", "completed", compose, ticket=ticket))
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        if reserved:
+            await usage.release("recompose", charge)
+        raise
     return {"project_id": project_id, "status": "postprod"}
 
 
@@ -2129,14 +2175,14 @@ async def select_clip_version(project_id: str, index: int, version: int) -> dict
     """Switch a clip to another of its takes (free). Also for locked clips and after the final
     video — the final video is then marked stale until ``/recompose``."""
     proj = await _load_project_or_404(project_id)
-    _ensure_idle(project_id)
-    orch = _build_orchestrator(project_id)
-    try:
-        await orch.select_clip_version(proj.conversation_id, index, version)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    refreshed = await _load_project_or_404(project_id)
-    return await _build_project_detail(refreshed)
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        orch = _build_orchestrator(project_id)
+        try:
+            await orch.select_clip_version(proj.conversation_id, index, version)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        refreshed = await _load_project_or_404(project_id)
+        return await _build_project_detail(refreshed)
 
 
 # ── Post-publish metrics import ───────────────────────────────────────────────

@@ -16,6 +16,7 @@ vi.mock("@/api/webApi", () => ({
   fetchProject: vi.fn(),
   selectProjectPlan: vi.fn(),
   updateProjectShot: vi.fn(),
+  editShotScript: vi.fn(),
   startProjectGeneration: vi.fn(),
   reviewProjectClip: vi.fn(),
   resumeProject: vi.fn(),
@@ -95,6 +96,19 @@ describe("useWebProjectStore", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("reports saved edits independently from the current cut's stale flag", async () => {
+    const store = useWebProjectStore();
+    const shot = makeShot({ script_stale: true });
+    const project = makeProject({ status: "completed", final_stale: false, shots: [shot] });
+    store.currentProject = project;
+    vi.mocked(webApi.editShotScript).mockResolvedValueOnce({ changed: true, shot, project });
+    await store.editScript(0, { visual_prompt: "新场景" });
+    expect(store.notice).toContain("已保存");
+    vi.mocked(webApi.editShotScript).mockResolvedValueOnce({ changed: false, shot, project: { ...project, final_stale: true } });
+    await store.editScript(0, { visual_prompt: "新场景" });
+    expect(store.notice).toContain("没有改动");
   });
 
   it("loads project, tracks lastEventId, deduplicates SSE events, and refreshes on status transition", async () => {

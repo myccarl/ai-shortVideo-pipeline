@@ -1,10 +1,14 @@
 """Pure projection of the selected takes and their recorded dependencies."""
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-Kind = Literal["subject", "chain", "final"]
+Kind = Literal["subject", "chain", "final", "script", "voice", "captions"]
+# Inputs of the final cut besides the shots: made once per composition, from the narration.
+SOUNDTRACK: tuple[Kind, ...] = ("voice", "captions")
 
 
 @dataclass(frozen=True)
@@ -27,6 +31,12 @@ class Reason:
             return "接不上上一镜"
         if self.kind == "subject":
             return "用的是旧商品图"
+        if self.kind == "script":
+            return "画面描述改了"
+        if self.kind == "voice":
+            return "旁白改了，要重新配音"
+        if self.kind == "captions":
+            return "字幕要更新"
         return f"镜头 {self.clip_no} 有更新" if self.clip_no else "成片要重新合成"
 
 
@@ -41,6 +51,27 @@ class Graph:
 
 def current(clip: dict) -> int:
     return int(clip.get("current_version") or len(clip.get("versions") or []))
+
+
+def _digest(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def script_version(clip: dict) -> str:
+    """What the shot is told to show. Re-shoot notes change the prompts, not this."""
+    return _digest(str(clip.get("scene_summary") or "").strip())
+
+
+def soundtrack(review: dict) -> dict[str, str]:
+    """Versions of the narration audio and the subtitles a composition would use now."""
+    text = str(review.get("narration_text") or "").strip()
+    return {
+        "voice": _digest([text, str(review.get("voice_key") or "")]),
+        # Composition re-times the subtitles against the audio; their source is the text and the
+        # shot lengths, so the timings it writes back must not count as a change.
+        "captions": _digest([text, [int(c.get("duration_sec") or 5) for c in review.get("enriched_clips") or []]]),
+    }
 
 
 def composition(review: dict) -> dict[str, int]:
@@ -60,7 +91,7 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
     composed = review.get("composed_from")
     if composed is not None or "final_stale" in review:
         g.nodes["final"] = review.get("final_version")
-        g.legacy_final_stale = composed is None and bool(review.get("final_stale"))
+        g.legacy_final_stale = composed is None and bool(review.get("legacy_final_stale", review.get("final_stale")))
     for i, clip in enumerate(review.get("enriched_clips") or []):
         key = f"shot:{i}"
         n = current(clip)
@@ -68,6 +99,12 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
         number = int(clip.get("clip_no") or i + 1)
         g.clip_numbers[key] = number
         take = next((v for v in clip.get("versions") or [] if int(v.get("n") or 0) == n), {})
+        if take.get("script"):
+            # Takes shot before scripts were recorded have no source, so they are never flagged.
+            source = f"script:{i}"
+            g.nodes[source] = script_version(clip)
+            g.clip_numbers[source] = number
+            g.edges.append(Edge(source, key, "script", take["script"]))
         if i and clip.get("current_version") and take.get("first_frame_source") == "chain":
             g.edges.append(Edge(f"shot:{i - 1}", key, "chain", int(take.get("chained_from") or 0) or None))
         used = take.get("subject_versions") or {}
@@ -78,6 +115,12 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
         if "final" in g.nodes:
             recorded = composed.get(str(number), composed.get(number)) if composed else None
             g.edges.append(Edge(key, "final", "final", int(recorded or 0) or None))
+    if "final" in g.nodes:
+        now = soundtrack(review)
+        for kind in SOUNDTRACK:
+            if used := review.get(f"composed_{kind}"):
+                g.nodes[kind] = now[kind]
+                g.edges.append(Edge(kind, "final", kind, used))
     return g
 
 

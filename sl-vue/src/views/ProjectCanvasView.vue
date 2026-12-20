@@ -479,6 +479,7 @@ async function startGeneration(): Promise<void> {
           :final-made="!!finalUrl"
           :shot-param-options="store.options?.shot_params"
           @save="saveShot"
+          @edit-script="(p) => store.editScript(selectedShot!.index, p)"
           @regenerate="regenerate"
           @reshoot="reshoot"
           @rechain="rechain"
