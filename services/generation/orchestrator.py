@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, frame_batches, frame_review, graph, subjects
+from services.generation import cost_ledger, frame_batches, frame_review, graph, selections, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1578,6 +1578,8 @@ class GenerationOrchestrator:
             )
             products = subjects.selected(review, clip)
             used_versions = subjects.versions(products)
+            requested_frame = clip.get("frame_pick")
+            decision_time = selections.now()
             frame_evidence = {}
             if clip.get("frame_pick") and conversation_id.startswith("web:"):
                 project_id = conversation_id.removeprefix("web:")
@@ -1749,6 +1751,7 @@ class GenerationOrchestrator:
                 first_frame = f"picked:#{clip['frame_pick']}"
             elif ff_source == "chain":
                 first_frame = f"chain:v{clip['chained_from']}"
+            before_archive = len(clip.get("versions") or [])
             self._archive_clip_version(clip, out_path, output_dir, clip_cost, used_versions, inputs={
                 "provider": used_provider,
                 "model": getattr(video_result, "model", "") or "",
@@ -1760,6 +1763,25 @@ class GenerationOrchestrator:
                 **(frame_evidence if ff_source == "picked" else {}),
                 "ref_count": int(getattr(video_result, "ref_images_used", len(refs)) or 0),
             })
+            if len(clip.get("versions") or []) > before_archive:
+                take = clip["versions"][-1]
+                # Replace only the video portion for which we have a vendor receipt.
+                measured = replaced = 0.0
+                for attempt in attempts or []:
+                    if attempt.actual_cny is not None:
+                        measured += attempt.actual_cny
+                        replaced += video_registry.estimate_cost(
+                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"])
+                if not attempts and not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
+                    measured = float(video_result.cost_cny or 0)
+                    replaced = video_registry.estimate_cost(used_provider, clip["duration_sec"])
+                take.update(total_cny=round(max(0, budget_cost - replaced) + measured, 4),
+                            measured_cny=round(measured, 4), candidate_id=uuid.uuid4().hex)
+                await selections.observe(selections.frame_used, conversation_id, idx, review, requested_frame,
+                                         take["inputs"].get("frame_candidate_id"), decision_time)
+                if not clip.get("version_batch"):
+                    await selections.observe(selections.default_event, conversation_id, idx, review, "video",
+                                             take["n"], "default")
             if extra_attempts:
                 clip["regen_count"] = int(clip.get("regen_count", 0)) + extra_attempts
 
@@ -2102,6 +2124,8 @@ class GenerationOrchestrator:
         stamp = datetime.now().isoformat(timespec="seconds")
         for r in records:
             r.update(note=note, cost_cny=unit, created_at=stamp)
+        if batch and records:
+            clip["frame_blind"] = batch.details["blind"]
         clip["frame_options"] = options + records
         review["spent_cny"] = round(spent + unit * len(records) + review_cost, 4)
         if batch:
@@ -2122,7 +2146,8 @@ class GenerationOrchestrator:
         )
         return dict(clip)
 
-    async def pick_frame(self, conversation_id: str, index: int, n: int, *, project_id: str = "") -> dict[str, Any]:
+    async def pick_frame(self, conversation_id: str, index: int, n: int, *, project_id: str = "",
+                         presentation=None, request=None) -> dict[str, Any]:
         """Use option ``n`` as the shot's first frame (0 = back to automatic). No API cost.
 
         Every pick is logged with the scores of the options shown, so automatic scoring can
@@ -2137,6 +2162,10 @@ class GenerationOrchestrator:
                 raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
             if project_id:
                 frame_review.validate_pick(project_id, index, review, clip, n)
+        if project_id and selections.enabled():
+            clip["frame_decision"] = await selections.choose(
+                project_id, index, review, "frame", n, presentation=presentation, request=request)
+        if n:
             clip["frame_pick"] = int(n)
             review.setdefault("frame_picks", []).append(
                 {
@@ -2183,7 +2212,8 @@ class GenerationOrchestrator:
             raise ValueError(f"第 {index + 1} 段没有已完成的版本")
         return clip
 
-    async def select_clip_version(self, conversation_id: str, index: int, version: int) -> dict[str, Any]:
+    async def select_clip_version(self, conversation_id: str, index: int, version: int, *,
+                                  presentation=None, request=None, source="manual") -> dict[str, Any]:
         """Round W2: switch a clip to another take (no API cost).
 
         Works for the clip under review, for clips already locked, and after the final video
@@ -2194,6 +2224,10 @@ class GenerationOrchestrator:
         target = next((v for v in clip.get("versions") or [] if int(v.get("n", 0)) == int(version)), None)
         if not target or not os.path.isfile(target["path"]):
             raise ValueError(f"第 {clip['clip_no']} 段没有 v{version}")
+        if conversation_id.startswith("web:") and selections.enabled():
+            clip["video_decision"] = await selections.choose(
+                conversation_id.removeprefix("web:"), index, review, "video", version,
+                presentation=presentation, request=request, source=source)
         is_reviewing = key == "pending_visual_clip_review" and index == int(review.get("current_index", 0))
         dest = review.get("current_clip_path") if is_reviewing else self._clip_file(review, clip)
         if dest:
@@ -2415,6 +2449,7 @@ class GenerationOrchestrator:
         *,
         hints: list[str] | None = None,
         candidates: int = 1,
+        presentation: str | None = None,
     ) -> bool:
         """Process a clip review decision: 'continue' | 'regenerate' | 'cancel'.
 
@@ -2518,6 +2553,7 @@ class GenerationOrchestrator:
             await self.state_store.save(conversation_id, pending_visual_clip_review=review)
             return True
 
+        await selections.observe(selections.confirm_video, conversation_id, current_index, review, presentation)
         current_clip["status"] = "locked"
         current_clip["locked_at"] = datetime.now().isoformat(timespec="seconds")
         remember_visual_review_action(style_name, "continue", f"clip_index={current_index + 1}")
@@ -3112,6 +3148,7 @@ class GenerationOrchestrator:
             last_video_id=video_id,
             last_quality_report=qr_dict,
         )
+        await selections.observe(selections.composed, conversation_id, review)
         await self._notify_video_ready(conversation_id)
         await self.persistence.update_storyboard_status(review.get("storyboard_id"), "completed")
         try:

@@ -12,6 +12,7 @@ import {
   reshootProjectClip,
   makeFrameOptions,
   pickFrameOption,
+  presentCandidates,
   resumeProject,
   reviewProjectClip,
   scoreProject,
@@ -236,13 +237,38 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  // Keep the promise, so even an immediate keyboard choice refers to the rendered list.
+  const views = new Map<string, { order: number[]; id: Promise<string | undefined> }>();
+  function present(index: number, stage: "frame" | "video", order: number[]) {
+    const p = currentProject.value;
+    if (!p?.shots[index]?.selection_tracking || !order.length) return;
+    const key = p.id + ":" + stage + ":" + index;
+    const id = presentCandidates(p.id, index, stage, order).catch(() => {
+      if (currentProject.value?.id === p.id) notice.value = "展示记录保存失败，本次选择不会计入一致率。";
+      return undefined;
+    });
+    views.set(key, { order, id });
+    if (stage === "video" && order.length > 1) views.set(key + ":compare", { order, id });
+  }
+
+  function presentation(index: number, stage: "frame" | "video", n: number, comparison = false) {
+    const key = currentProject.value?.id + ":" + stage + ":" + index;
+    const view = views.get(comparison ? key + ":compare" : key);
+    return view && (!n || view.order.includes(n)) ? view.id : undefined;
+  }
+
   async function reviewClip(index: number, payload: ReviewClipPayload): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
     error.value = null;
     notice.value = null;
     try {
-      const res = await reviewProjectClip(currentProject.value.id, index, payload);
+      const project = currentProject.value;
+      const version = project.shots[index]?.current_version;
+      if (payload.action === "continue" && version && project.shots[index]?.selection_tracking) {
+        payload = { ...payload, expected_version: version, presentation_id: await presentation(index, "video", version, true) };
+      }
+      const res = await reviewProjectClip(project.id, index, payload);
       currentProject.value.status = res.status as WebProjectStatus;
       if (payload.action === "regenerate") {
         const n = payload.candidates ?? 1;
@@ -267,7 +293,12 @@ export const useWebProjectStore = defineStore("webProject", () => {
     submitting.value = true;
     error.value = null;
     try {
-      currentProject.value = await selectClipVersion(currentProject.value.id, index, version);
+      const projectId = currentProject.value.id;
+      const view = await presentation(index, "video", version);
+      const result = await selectClipVersion(projectId, index, version, view);
+      if (currentProject.value?.id !== projectId) return false;
+      ++loadSequence;
+      currentProject.value = result;
       return true;
     } catch (err) {
       error.value = extractApiError(err, "切换版本失败");
@@ -298,7 +329,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   /** 先出几张首帧，挑一张再拍视频 */
-  async function makeFrames(index: number, n: number, note = ""): Promise<boolean> {
+  async function makeFrames(index: number, n: number, note = "", blind?: boolean): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
     error.value = null;
@@ -307,7 +338,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const shot = currentProject.value.shots[index];
       const estimate = n * ((shot.frame_unit_cost_cny ?? 0) + (shot.frame_review_unit_cny ?? 0));
       const res = await makeFrameOptions(currentProject.value.id, index, {
-        n, note, estimated_cost_cny: Number(estimate.toFixed(2)),
+        n, note, blind, estimated_cost_cny: Number(estimate.toFixed(2)),
       });
       currentProject.value.status = res.status as WebProjectStatus;
       progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;
@@ -326,7 +357,9 @@ export const useWebProjectStore = defineStore("webProject", () => {
     error.value = null;
     try {
       const option = currentProject.value.shots[index]?.frame_options?.find(o => o.n === n);
-      await pickFrameOption(currentProject.value.id, index, n, option?.candidate_id);
+      const projectId = currentProject.value.id;
+      await pickFrameOption(projectId, index, n, option?.candidate_id, await presentation(index, "frame", n));
+      if (currentProject.value?.id !== projectId) return false;
       await loadProject(currentProject.value.id, true);
       return true;
     } catch (err) {
@@ -447,6 +480,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
   }
 
   function resetCurrentProject(): void {
+    views.clear();
     ++loadSequence;
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
@@ -485,6 +519,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     selectVersion,
     reshootClip,
     makeFrames,
+    present,
     pickFrame,
     recompose,
     resume,

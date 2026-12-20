@@ -130,8 +130,8 @@ const framePanelShot = computed(() => {
   if (!s || !selectedNodeId.value?.startsWith("frame-")) return null;
   return s.raw.frame_pickable || s.raw.frame_options?.length ? s : null;
 });
-async function makeFrames(n: number, note: string): Promise<void> {
-  if (selectedShot.value) await store.makeFrames(selectedShot.value.index, n, note);
+async function makeFrames(n: number, note: string, blind?: boolean): Promise<void> {
+  if (selectedShot.value) await store.makeFrames(selectedShot.value.index, n, note, blind);
 }
 async function pickFrame(n: number): Promise<void> {
   if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
@@ -477,6 +477,7 @@ async function startGeneration(): Promise<void> {
           :shot="framePanelShot"
           :submitting="store.submitting || busy"
           :after-first="shots.findIndex((s) => s.index === framePanelShot!.index) > 0"
+          @present="store.present"
           @make="makeFrames"
           @pick="pickFrame"
           @close="selectedNodeId = null"
@@ -499,6 +500,7 @@ async function startGeneration(): Promise<void> {
           @reshoot="reshoot"
           @rechain="rechain"
           @continue="continueShot"
+          @present="(i, stage, order) => { if (!compareShot) store.present(i, stage, order) }"
           @use-version="useVersion"
           @compare="compareIndex = selectedShot.index"
           @close="selectedNodeId = null"
@@ -511,6 +513,7 @@ async function startGeneration(): Promise<void> {
         :vertical="isVertical(aspectRatio)"
         :can-pick="compareShot.isReviewing || !!compareShot.raw.reshootable"
         :submitting="store.submitting"
+        @present="store.present"
         @pick="(n) => useVersion(n, compareShot!.index)"
         @close="compareIndex = null"
       />

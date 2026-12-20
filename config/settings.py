@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     tts_cost_cny_per_char: float = 0.0005
     vl_critic_cost_cny: float = 0.25
     frame_review_enabled: bool = True
+    selection_tracking_enabled: bool = True
     frame_review_call_cost_cny: float = 0.25  # 评审单次估价，非供应商账单
     frame_review_timeout_sec: float = 45
     # 首帧候选数（>1 时一次出多张并用 pick_best_candidate 选优；每多一张多一次文生图费用）

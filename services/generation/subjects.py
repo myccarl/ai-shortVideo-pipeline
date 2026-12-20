@@ -59,7 +59,7 @@ def _snapshot(pid: str, previous: Subject | None = None) -> Subject:
             finally:
                 tmp.unlink(missing_ok=True)
         paths.append(str(target))
-    return {"id": pid, "kind": "product", "title": product["title"],
+    return {"id": pid, "kind": "product", "title": product["title"], "category": product.get("category", ""),
             "appearance": product.get("appearance") or "", "version": version, "image_paths": paths}
 
 

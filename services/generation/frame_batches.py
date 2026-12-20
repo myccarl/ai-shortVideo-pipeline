@@ -46,7 +46,7 @@ async def results(batch):
                 for row in (await db.execute(query)).scalars()]
 
 
-async def create(batch_id, project_id, index, request_id, request_hash, review, n, note, unit):
+async def create(batch_id, project_id, index, request_id, request_hash, review, n, note, unit, blind=False):
     clip = review["enriched_clips"][index]
     first = max((o["n"] for o in clip.get("frame_options", [])), default=0) + 1
     base = fr.fingerprint(project_id, index, review, clip)
@@ -60,7 +60,7 @@ async def create(batch_id, project_id, index, request_id, request_hash, review, 
             id=batch_id, project_id=project_id, workspace_id=current_workspace(),
             request_id=request_id, request_hash=request_hash, clip_index=index, start_n=first,
             input_hash=fr.digest([base, note]), requested=n, status="generating",
-            details=dict(base_hash=base, model=fr.image_model(), image_unit_cny=unit,
+            details=dict(blind=blind, base_hash=base, model=fr.image_model(), image_unit_cny=unit,
                          review_quote_cny=round(estimate * n, 2), estimated_cost_cny=round((unit + estimate) * n, 2)),
         )
         db.add(batch)
@@ -104,6 +104,7 @@ async def score(batch, record, prompt, products, character):
             rule_version=fr.RULE, result=result,
         ))
         await db.commit()
-    record.update(batch_id=batch.id, candidate_id=candidate_id, input_hash=batch.details["base_hash"],
+    record.update(review_hash=key, image_model=batch.details["model"],
+                  batch_id=batch.id, candidate_id=candidate_id, input_hash=batch.details["base_hash"],
                   content_hash=content_hash, evaluation=result, artifact=result["artifact"] is True,
                   score=None if result["total"] is None else round(result["total"] / 100, 4))

@@ -11,14 +11,15 @@ administrator in the default workspace, so existing deployments and scripts are 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from datetime import date
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
-from services.generation import cost_ledger
+from services.generation import cost_ledger, selection_report
 from services.accounts.context import Principal
 
 log = logging.getLogger(__name__)
@@ -212,3 +213,28 @@ async def update_user(
         raise HTTPException(status_code=400, detail=str(exc))
     except store.AccountNotFound:
         raise HTTPException(status_code=404, detail="账号不存在")
+
+
+@router.get("/admin/workspaces/{workspace_id}/selection-report", dependencies=[Depends(require_admin)])
+async def selection_report_for_workspace(
+    workspace_id: str, stage: Literal["frame", "video"] | None = None,
+    category: str | None = None, model: str | None = None, rule_version: str | None = None,
+    start: date | None = None, end: date | None = None, mode: Literal["blind", "visible"] | None = None,
+    page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100), first_only: bool = False,
+):
+    if await store.get_workspace(workspace_id) is None:
+        raise HTTPException(404, "工作区不存在")
+    if (start and end and start > end) or end == date.max:
+        raise HTTPException(422, "日期范围无效")
+    return await selection_report.report(workspace_id, stage=stage, category=category, model=model,
+                                         rule_version=rule_version, start=start, end=end, mode=mode,
+                                         page=page, size=size, first_only=first_only)
+
+
+@router.get("/admin/workspaces/{workspace_id}/selection-events/{project_id}/{round_id}",
+            dependencies=[Depends(require_admin)])
+async def selection_history(workspace_id: str, project_id: str, round_id: str,
+                            page: int = Query(1, ge=1), size: int = Query(30, ge=1, le=100)):
+    if await store.get_workspace(workspace_id) is None:
+        raise HTTPException(404, "工作区不存在")
+    return await selection_report.events(workspace_id, project_id, round_id, page, size)

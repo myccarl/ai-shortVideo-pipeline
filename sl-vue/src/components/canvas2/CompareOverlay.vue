@@ -14,6 +14,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "pick", n: number): void;
+  (e: "present", index: number, stage: "video", order: number[]): void;
   (e: "close"): void;
 }>();
 
@@ -45,6 +46,15 @@ function restart(): void {
   playing.value = true;
   syncAll(true);
 }
+
+watch(
+  () => props.shot.raw.selection_tracking && props.canPick
+    ? [props.shot.index, ...shown.value.map(v => v.n)].join("/") : "",
+  key => {
+    if (key) emit("present", props.shot.index, "video", shown.value.map(v => v.n));
+  },
+  { immediate: true, flush: "post" },
+);
 
 watch(shown, async () => {
   players.value = [];
@@ -81,7 +91,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
 
 <template>
   <div class="absolute inset-0 z-30 bg-neutral-950/85 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
-    <div class="shrink-0 flex items-center gap-3 px-5 py-3 text-white">
+    <div class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-3 text-white">
       <div class="text-sm font-semibold">镜头 {{ shot.no }} · 并排对比</div>
       <div class="flex rounded-full bg-white/10 p-0.5 text-xs">
         <button
@@ -108,7 +118,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
       <button type="button" class="ml-auto w-8 h-8 rounded-full hover:bg-white/10 text-white" title="关闭（Esc）" @click="emit('close')">✕</button>
     </div>
 
-    <div class="flex-1 min-h-0 px-5 pb-5 grid gap-4 items-center justify-center" :style="{ gridTemplateColumns: `repeat(${cols}, minmax(0, ${vertical ? '300px' : '520px'}))` }">
+    <div class="flex-1 min-h-0 overflow-auto px-3 pb-5 grid gap-3 items-center justify-center max-sm:!grid-cols-2" :style="{ gridTemplateColumns: `repeat(${cols}, minmax(0, ${vertical ? '300px' : '520px'}))` }">
       <div v-for="(v, i) in shown" :key="v.n" class="min-h-0 flex flex-col gap-2" :data-testid="`cv-compare-v${v.n}`">
         <button
           type="button"

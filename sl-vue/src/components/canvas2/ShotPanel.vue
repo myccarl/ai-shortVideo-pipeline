@@ -42,6 +42,7 @@ const emit = defineEmits<{
   (e: "continue"): void;
   (e: "use-version", n: number): void;
   (e: "compare"): void;
+  (e: "present", index: number, stage: "video", order: number[]): void;
   (e: "close"): void;
 }>();
 
@@ -132,6 +133,14 @@ const dirty = computed(
     paramsDirty.value || refsDirty.value,
 );
 const viewedVersion = computed(() => props.shot.versions.find((v) => v.n === props.versionN) ?? null);
+watch(
+  () => props.shot.raw.selection_tracking && viewedVersion.value
+    ? [props.shot.index, viewedVersion.value.n].join("/") : "",
+  key => {
+    if (key && viewedVersion.value) emit("present", props.shot.index, "video", [viewedVersion.value.n]);
+  },
+  { immediate: true, flush: "post" },
+);
 const inputSummary = computed(() => {
   const n = props.versionN ?? props.shot.currentVersion;
   const inputs = props.shot.raw.versions?.find((v) => v.n === n)?.inputs;

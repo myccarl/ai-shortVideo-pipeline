@@ -22,6 +22,8 @@ vi.mock("@/api/webApi", () => ({
   resumeProject: vi.fn(),
   scoreProject: vi.fn(),
   selectClipVersion: vi.fn(),
+  pickFrameOption: vi.fn(),
+  presentCandidates: vi.fn(),
   buildAuthorizedAssetUrl: vi.fn((url: string) => url),
   extractApiError: vi.fn((err: unknown, fallback = "error") =>
     err instanceof Error ? err.message : fallback,
@@ -124,6 +126,21 @@ describe("useWebProjectStore", () => {
     store.applyEvent({ id: 8, type: "status", payload: { status: "generating" }, project_id: "PROJ01", created_at: "" });
     expect(store.currentProject?.status).toBe("storyboard_ready");
     expect(store.currentProject?.shots[0].frame_pick).toBe(1);
+  });
+
+  it("attaches the correct presentation when writes finish out of order", async () => {
+    const store = useWebProjectStore();
+    const project = makeProject({ shots: [makeShot({ selection_tracking: true })] });
+    store.currentProject = project;
+    let first!: (value: string) => void;
+    vi.mocked(webApi.presentCandidates).mockReturnValueOnce(new Promise(resolve => { first = resolve; }))
+      .mockResolvedValueOnce("sorted");
+    vi.mocked(webApi.fetchProject).mockResolvedValueOnce(project);
+    store.present(0, "frame", [1,2]);
+    store.present(0, "frame", [2,1]);
+    first("original");
+    await store.pickFrame(0, 2);
+    expect(webApi.pickFrameOption).toHaveBeenCalledWith("PROJ01", 0, 2, undefined, "sorted");
   });
 
   it("loads project, tracks lastEventId, deduplicates SSE events, and refreshes on status transition", async () => {

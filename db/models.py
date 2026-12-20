@@ -851,3 +851,37 @@ class FrameEvaluation(Base):
     rule_version: Mapped[str] = mapped_column(String(32))
     result: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SelectionEvent(Base):
+    """Immutable observation. The report folds events by round, never by preference pair."""
+    __tablename__ = "selection_events"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "event_key", name="uq_selection_event"),
+        Index("ix_selection_round", "workspace_id", "project_id", "round_id", "id"),
+        Index("ix_selection_report", "workspace_id", "stage", "created_at"),
+        Index("ix_selection_view", "workspace_id", "project_id", "presentation_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    clip_index: Mapped[int] = mapped_column(Integer)
+    event_key: Mapped[str] = mapped_column(String(64))
+    round_id: Mapped[str] = mapped_column(String(64))
+    presentation_id: Mapped[str] = mapped_column(String(64))
+    stage: Mapped[str] = mapped_column(String(8))
+    kind: Mapped[str] = mapped_column(String(18))
+    source: Mapped[str] = mapped_column(String(16))
+    category: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    rule_version: Mapped[str] = mapped_column(Text)
+    blind: Mapped[bool] = mapped_column(Boolean)
+    chosen: Mapped[Optional[int]] = mapped_column(Integer)
+    recommended: Mapped[Optional[int]] = mapped_column(Integer)
+    exclusion: Mapped[str] = mapped_column(String(32))
+    elapsed_ms: Mapped[Optional[int]] = mapped_column(Integer)
+    cost: Mapped[float] = mapped_column(Float)
+    measured: Mapped[float] = mapped_column(Float)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

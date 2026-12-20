@@ -203,14 +203,26 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
 
 // ── Round W2 ──
 
+function choiceKey() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+}
+
+export async function presentCandidates(projectId: string, index: number, stage: "video" | "frame", order: number[]) {
+  const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/presentations`;
+  const presentation_id = choiceKey();
+  await client.post(url, { stage, order, presentation_id }, { headers: authHeaders() });
+  return presentation_id;
+}
+
 export async function selectClipVersion(
   projectId: string,
   index: number,
   version: number,
+  presentation_id?: string,
 ): Promise<WebProjectDetail> {
   const resp = await client.post<WebProjectDetail>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/versions/${version}/select`,
-    {},
+    { presentation_id, request_id: choiceKey() },
     { headers: authHeaders() },
   );
   return resp.data;
@@ -352,18 +364,18 @@ export async function reshootProjectClip(
 export async function makeFrameOptions(
   projectId: string,
   index: number,
-  payload: { n: number; note?: string; estimated_cost_cny?: number },
+  payload: { n: number; note?: string; estimated_cost_cny?: number; blind?: boolean },
 ): Promise<{ project_id: string; index: number; status: string; estimated_cost_cny: number }> {
   const resp = await client.post<{ project_id: string; index: number; status: string; estimated_cost_cny: number }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames`,
-    { ...payload, request_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-") },
+    { ...payload, request_id: choiceKey() },
   );
   return resp.data;
 }
 
 /** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
-export async function pickFrameOption(projectId: string, index: number, n: number, candidateId?: string | null): Promise<void> {
-  await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n, candidate_id: candidateId });
+export async function pickFrameOption(projectId: string, index: number, n: number, candidateId?: string | null, presentation_id?: string): Promise<void> {
+  await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n, candidate_id: candidateId, presentation_id, request_id: choiceKey() });
 }
 
 /** 成片之后换了镜头版本：按各镜头当前版本重新合成成片 */

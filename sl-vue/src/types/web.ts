@@ -259,6 +259,8 @@ export interface WebShot {
   first_frame_url?: string;
   /** "fresh" = new image, "chain" = previous clip's last frame, "picked" = 人挑的首帧 */
   first_frame_source?: string;
+  selection_tracking?: boolean;
+  frame_blind?: boolean;
   frame_options?: WebFrameOption[];
   frame_inputs_stale?: boolean;
   frame_pick_stale?: boolean;
@@ -478,6 +480,8 @@ export interface ReshootClipPayload {
 }
 
 export interface ReviewClipPayload {
+  presentation_id?: string;
+  expected_version?: number;
   action: "continue" | "regenerate" | "cancel";
   note?: string;
   hints?: string[];

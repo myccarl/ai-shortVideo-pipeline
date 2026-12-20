@@ -13,13 +13,15 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "make", n: number, note: string): void;
+  (e: "make", n: number, note: string, blind?: boolean): void;
+  (e: "present", index: number, stage: "frame", order: number[]): void;
   (e: "pick", n: number): void;
   (e: "close"): void;
 }>();
 
 const COUNTS = [1, 2, 3, 4] as const;
 const count = ref(4);
+const blind = ref(false);
 const note = ref("");
 const confirming = ref(false);
 const fixedOrder = ref<number[] | null>(null);
@@ -29,6 +31,7 @@ watch(
   () => {
     note.value = "";
     fixedOrder.value = null;
+    blind.value = false;
     confirming.value = false;
   },
 );
@@ -49,14 +52,25 @@ const displayed = computed(() => {
   return [...options.value].sort((a, b) => position(a.n) - position(b.n));
 });
 
+watch(
+  () => props.shot.raw.selection_tracking && pickable.value
+    ? [props.shot.index, ...displayed.value.map(o => [o.n, o.candidate_id, o.stale].join("/"))].join("|")
+    : "",
+  key => {
+    if (key && displayed.value.length) emit("present", props.shot.index, "frame", displayed.value.map(o => o.n));
+  },
+  { immediate: true, flush: "post" },
+);
+
 function toggleOrder() {
   // A snapshot, so late scores cannot move a button under the pointer.
   fixedOrder.value = fixedOrder.value ? null : [...(rank.value?.order ?? [])];
 }
 
-watch([note, cost], () => { confirming.value = false; });
+watch([note, cost, blind], () => { confirming.value = false; });
 /** 自动打分最高的那张（仅供参考） */
 const bestN = computed(() => {
+  if (props.shot.raw.frame_blind) return 0;
   if (modern.value) return rank.value?.recommended ?? 0;
   let best: { n: number; score: number } | null = null;
   for (const o of options.value) {
@@ -72,7 +86,8 @@ function make(): void {
     return;
   }
   confirming.value = false;
-  emit("make", count.value, note.value.trim());
+  if (!options.value.length && blind.value) emit("make", count.value, note.value.trim(), true);
+  else emit("make", count.value, note.value.trim());
   note.value = "";
 }
 </script>
@@ -103,7 +118,12 @@ function make(): void {
       <p v-if="batch?.status === 'failed'" class="text-rose-700">本批生成失败，请检查参考图或稍后重试。</p>
       <p v-if="batch?.failed?.length" class="text-rose-700">未生成图片 · #{{ batch.failed.join("、#") }}，编号保留</p>
       <p v-if="shot.raw.frame_inputs_stale" class="text-amber-800">商品参考已变化，请先同步项目商品。历史图片仍可查看。</p>
-      <div v-if="modern && rank" class="flex flex-wrap gap-2 items-center rounded-lg px-2.5 py-2 bg-emerald-50 text-emerald-900">
+      <label v-if="pickable && !options.length && shot.raw.selection_tracking && rank" class="flex gap-2 items-center text-neutral-700">
+        <input v-model="blind" type="checkbox" data-testid="cv-blind" />
+        本镜盲选 · 按编号展示，隐藏推荐和分数。首次出图后固定。
+      </label>
+      <p v-if="shot.raw.frame_blind" class="text-indigo-800 font-medium">盲选中 · 请根据画面自行判断，分数和推荐已隐藏</p>
+      <div v-if="modern && rank && !shot.raw.frame_blind" class="flex flex-wrap gap-2 items-center rounded-lg px-2.5 py-2 bg-emerald-50 text-emerald-900">
         <strong v-if="bestN">推荐 #{{ bestN }} · 合格候选中综合分最高</strong>
         <strong v-else-if="rank.tied.length">#{{ rank.tied.join("、#") }} 并列，请手动选择</strong>
         <strong v-else>暂无可推荐图片，请人工确认</strong>
@@ -133,7 +153,8 @@ function make(): void {
         <span v-else-if="o.n === bestN" class="absolute right-1 top-1 px-1.5 rounded-full bg-emerald-700 text-white text-[10px]">{{ modern ? "推荐" : "旧版推荐" }}</span>
         <span class="w-full px-2 py-1.5 text-[11px] leading-relaxed text-neutral-600 break-words">
           <strong v-if="o.stale" class="block text-amber-800">历史图片 · 输入已过期</strong>
-          <template v-if="o.evaluation">
+          <span v-if="shot.raw.frame_blind">盲选候选 #{{ o.n }}</span>
+          <template v-else-if="o.evaluation">
             <strong v-if="o.evaluation.status === 'manual'" class="block text-amber-800">待人工确认</strong>
             <strong v-else-if="o.evaluation.status === 'blocked'" class="block text-rose-700">不推荐</strong>
             <strong v-if="o.evaluation.total != null" class="block text-neutral-900">综合 {{ o.evaluation.total }} / 100</strong>
@@ -149,7 +170,7 @@ function make(): void {
         </span>
       </button>
     </div>
-    <details v-if="modern && rank" class="text-[11px] text-neutral-600">
+    <details v-if="modern && rank && !shot.raw.frame_blind" class="text-[11px] text-neutral-600">
       <summary class="cursor-pointer">评分规则和评审费用</summary>
       <p>逐件核对商品，全部达标后按商品还原 50%、图文 30%、质量 20% 排序。无商品时按图文 60%、质量 40% 排序。</p>
       <p v-for="o in options.filter(o => o.evaluation)" :key="o.n">

@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import frame_batches, frame_review, graph, graph_store, subjects
+from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -245,6 +245,8 @@ class EditScriptRequest(BaseModel):
 
 
 class ReviewClipRequest(BaseModel):
+    presentation_id: str | None = Field(None, min_length=1, max_length=64)
+    expected_version: int | None = Field(None, ge=1)
     action: Literal["continue", "regenerate", "cancel"]
     note: str = ""
     hints: list[str] = Field(default_factory=list)
@@ -462,6 +464,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             option_asset_by_n: dict[int, WebAsset] = {}
             base = frame_review.fingerprint(proj.id, idx, review, clip)
             changed = frame_review.outdated(review, clip, latest)
+            blind = bool(clip.get("frame_blind"))
             for opt in clip.get("frame_options") or []:
                 opath = str(opt.get("path") or "")
                 if not opath or not os.path.isfile(opath):
@@ -480,12 +483,12 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     {
                         "n": on,
                         "url": f"/api/v1/web/assets/{oasset.id}",
-                        "score": opt.get("score"),
+                        "score": None if blind else opt.get("score"),
                         "batch_id": opt.get("batch_id"),
                         "candidate_id": opt.get("candidate_id"),
                         "stale": frame_review.stale(opt, base, changed),
-                        "evaluation": opt.get("evaluation") if reviewing else None,
-                        "artifact": bool(opt.get("artifact")),
+                        "evaluation": opt.get("evaluation") if reviewing and not blind else None,
+                        "artifact": not blind and bool(opt.get("artifact")),
                         "note": str(opt.get("note") or ""),
                         "cost_cny": float(opt.get("cost_cny") or 0),
                     }
@@ -576,7 +579,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "frame_options": frame_options_out,
                     "frame_batch": batches.get(idx),
                     "frame_review_unit_cny": frame_review.unit_quote(clip, review),
-                    "frame_ranking": frame_review.rank(frame_options_out) if reviewing else None,
+                    "selection_tracking": selections.enabled(),
+                    "frame_blind": blind,
+                    "frame_ranking": frame_review.rank(frame_options_out) if reviewing and not blind else None,
                     "frame_inputs_stale": changed and reviewing,
                     "frame_pick_stale": bool(frame_pick and not any(
                         o["n"] == frame_pick and not o["stale"] for o in frame_options_out)),
@@ -1158,6 +1163,9 @@ async def review_project_clip(
             detail=f"当前待审核的是第 {current_index + 1} 段（index={current_index}），而非 index={index}",
         )
 
+    if body.action == "continue" and body.expected_version is not None:
+        if body.expected_version != review["enriched_clips"][index].get("current_version"):
+            raise HTTPException(409, "当前视频版本已变化，请刷新后确认")
     next_index = index + 1 if body.action == "continue" else index
     clips = review.get("enriched_clips") or []
     if body.action != "cancel" and next_index < len(clips):
@@ -1206,6 +1214,7 @@ async def review_project_clip(
                     note,
                     hints=body.hints,
                     candidates=body.candidates if body.action == "regenerate" else 1,
+                    **({"presentation": body.presentation_id} if body.presentation_id else {}),
                 )
             except Exception as exc:
                 log.error("[web_api] review_clip failed project=%s: %s", project_id, exc, exc_info=True)
@@ -1946,7 +1955,7 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
                 step = f"选用镜头 {i + 1} 的新版本"
                 review = (await orch.state_store.get(cid)).payload["completed_review"]
                 version = review["enriched_clips"][i]["versions"][-1]["n"]
-                await orch.select_clip_version(cid, i, version)
+                await orch.select_clip_version(cid, i, version, source="refresh")
             else:
                 step = "重新合成成片"
                 if not await orch.recompose_final(cid):
@@ -2102,14 +2111,41 @@ def _validate_frame_pick(project_id, index, review, clip):
         raise HTTPException(409, str(exc)) from exc
 
 
+class PresentationRequest(BaseModel):
+    stage: Literal["frame", "video"]
+    presentation_id: str = Field(..., min_length=1, max_length=64)
+    order: list[int] = Field(..., min_length=1, max_length=500)
+
+
+@router.post("/projects/{project_id}/clips/{index}/presentations", dependencies=[Depends(require_web_auth)])
+async def record_presentation(project_id: str, index: int, body: PresentationRequest):
+    proj = await _load_project_or_404(project_id)
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    review = (payload.get("pending_visual_clip_review") or payload.get("prepared_storyboard")
+              or payload.get("completed_review") or {})
+    if not 0 <= index < len(review.get("enriched_clips", [])):
+        raise HTTPException(404, "镜头不存在")
+    try:
+        await selections.present(project_id, index, review, body.stage, body.presentation_id, body.order)
+    except selections.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"presentation_id": body.presentation_id}
+
+
 class FrameOptionsRequest(BaseModel):
+    blind: bool | None = None
     request_id: str | None = Field(None, min_length=1, max_length=80)
     estimated_cost_cny: float | None = None
     n: int = Field(4, ge=1, le=4)
     note: str = Field("", max_length=300)
 
 
-class FramePickRequest(BaseModel):
+class SelectionRequest(BaseModel):
+    presentation_id: str | None = Field(None, min_length=1, max_length=64)
+    request_id: str | None = Field(None, min_length=1, max_length=64)
+
+
+class FramePickRequest(SelectionRequest):
     candidate_id: str | None = Field(None, max_length=32)
     n: int = Field(..., ge=0)  # 0 = back to automatic
 
@@ -2139,7 +2175,7 @@ async def make_frame_options(
     enabled = _get_settings().frame_review_enabled
     note = body.note.strip()
     request_id = body.request_id or uuid.uuid4().hex
-    request_hash = frame_review.digest([index, body.n, note])
+    request_hash = frame_review.digest([index, body.n, note] + ([] if body.blind is None else [body.blind]))
     if enabled and body.request_id:
         previous = await frame_batches.find(project_id, request_id=request_id)
         if previous:
@@ -2157,6 +2193,11 @@ async def make_frame_options(
         clip = review["enriched_clips"][index]
         if enabled and frame_review.outdated(review, clip, subjects.latest_versions(subjects.selected(review, clip))):
             raise HTTPException(409, "商品参考已变化，请先同步项目商品")
+        blind = bool(clip.get("frame_blind"))
+        if body.blind is not None and selections.enabled():
+            if clip.get("frame_options") and blind != body.blind:
+                raise HTTPException(409, "已展示过候选，不能事后更改盲选模式")
+            blind = body.blind
         unit = GenerationOrchestrator.frame_options_cost(1)
         cost = round((unit + frame_review.unit_quote(clip, review)) * body.n, 2)
         if body.estimated_cost_cny is not None and body.estimated_cost_cny != cost:
@@ -2170,7 +2211,7 @@ async def make_frame_options(
         if enabled:
             try:
                 batch = await frame_batches.create(batch_id, project_id, index, request_id, request_hash,
-                                                   review, body.n, note, unit)
+                                                   review, body.n, note, unit, blind)
             except IntegrityError as exc:
                 raise HTTPException(409, "批次已存在，请刷新后查看") from exc
         orch = _build_orchestrator(project_id)
@@ -2216,7 +2257,10 @@ async def get_frame_batch(project_id: str, batch_id: str):
     batch = await frame_batches.find(project_id, id=batch_id)
     if not batch:
         raise HTTPException(404, "批次不存在")
-    return {**frame_batches.public(batch), "candidates": await frame_batches.results(batch)}
+    results = await frame_batches.results(batch)
+    if batch.details.get("blind"):
+        results = [{k: v for k, v in row.items() if k != "evaluation"} for row in results]
+    return {**frame_batches.public(batch), "candidates": results}
 
 
 @router.post(
@@ -2227,6 +2271,11 @@ async def pick_frame_option(project_id: str, index: int, body: FramePickRequest)
     """Use one of the shot's opening images (no API cost); n=0 goes back to automatic."""
     proj = await _load_project_or_404(project_id)
     async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        try:
+            if await selections.replay(project_id, index, "frame", body.request_id, body.presentation_id, body.n):
+                return {"project_id": project_id, "index": index, "frame_pick": body.n, "replayed": True}
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         payload = (await _get_state_store().get(proj.conversation_id)).payload
         review = _frame_review_or_400(payload, index)
         options = review["enriched_clips"][index].get("frame_options") or []
@@ -2235,7 +2284,11 @@ async def pick_frame_option(project_id: str, index: int, body: FramePickRequest)
         ):
             raise HTTPException(404, "候选不存在")
         try:
-            await _build_orchestrator(project_id).pick_frame(proj.conversation_id, index, body.n, project_id=project_id)
+            await _build_orchestrator(project_id).pick_frame(
+                proj.conversation_id, index, body.n, project_id=project_id,
+                presentation=body.presentation_id, request=body.request_id)
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(409 if "过期" in str(exc) else 400, str(exc)) from exc
     return {"project_id": project_id, "index": index, "frame_pick": body.n}
@@ -2283,14 +2336,20 @@ async def recompose_project_final(project_id: str, bg: BackgroundTasks) -> dict[
     "/projects/{project_id}/clips/{index}/versions/{version}/select",
     dependencies=[Depends(require_web_auth)],
 )
-async def select_clip_version(project_id: str, index: int, version: int) -> dict[str, Any]:
+async def select_clip_version(project_id: str, index: int, version: int,
+                              body: SelectionRequest | None = None) -> dict[str, Any]:
     """Switch a clip to another of its takes (free). Also for locked clips and after the final
     video — the final video is then marked stale until ``/recompose``."""
     proj = await _load_project_or_404(project_id)
     async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
         orch = _build_orchestrator(project_id)
         try:
-            await orch.select_clip_version(proj.conversation_id, index, version)
+            choice = body or SelectionRequest()
+            if not await selections.replay(project_id, index, "video", choice.request_id, choice.presentation_id, version):
+                await orch.select_clip_version(proj.conversation_id, index, version,
+                                               presentation=choice.presentation_id, request=choice.request_id)
+        except selections.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         refreshed = await _load_project_or_404(project_id)
