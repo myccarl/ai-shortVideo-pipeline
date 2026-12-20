@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval
+from services.generation import approval_policy, auto_approval, scene_graph, scene_store
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -705,6 +705,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     base = _project_summary_dict(proj, cover_asset_id=cover_asset_id)
     base.update(
         {
+            "scene_graph_enabled": scene_store.enabled(),
             "preferences": {
                 "style_name": state.style_name,
                 "character_key": state.character_key,
@@ -987,6 +988,37 @@ async def list_projects(limit: int = Query(default=50, ge=1, le=200)) -> dict[st
 async def get_project(project_id: str) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
     return await _build_project_detail(proj)
+
+
+async def _scene_response(operation):
+    try:
+        return await operation
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except scene_store.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/branches", dependencies=[Depends(require_web_auth)])
+async def list_scene_branches(project_id: str):
+    return await _scene_response(scene_store.read(project_id))
+
+
+@router.post("/projects/{project_id}/branches", dependencies=[Depends(require_web_auth)])
+async def create_scene_branch(project_id: str, body: scene_store.CreateBranch):
+    return await _scene_response(scene_store.create(project_id, body))
+
+
+@router.get("/projects/{project_id}/branches/{branch_id}/graph", dependencies=[Depends(require_web_auth)])
+async def read_scene_graph(project_id: str, branch_id: str, revision: int | None = Query(None, ge=1)):
+    return await _scene_response(scene_store.read(project_id, branch_id, revision))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/commands", dependencies=[Depends(require_web_auth)])
+async def edit_scene_graph(project_id: str, branch_id: str, body: scene_graph.Command):
+    return await _scene_response(scene_store.command(project_id, branch_id, body))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

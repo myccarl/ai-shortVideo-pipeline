@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     vl_critic_cost_cny: float = 0.25
     frame_review_enabled: bool = True
     selection_tracking_enabled: bool = True
+    scene_graph_workspaces: str = ""  # Explicit workspace IDs only. No rendering or billing.
     take_budget_enabled: bool = True
     frame_pair_pilot_workspaces: str = ""
     frame_review_call_cost_cny: float = 0.25  # 评审单次估价，非供应商账单

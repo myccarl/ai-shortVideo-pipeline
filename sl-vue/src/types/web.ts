@@ -396,6 +396,7 @@ export interface WebProjectEvent {
 }
 
 export interface WebProjectDetail extends WebProjectSummary {
+  scene_graph_enabled?: boolean;
   subjects?: ProductSubject[];
   preferences: {
     style_name: string;

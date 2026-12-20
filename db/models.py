@@ -942,3 +942,40 @@ class ApprovalAudit(Base):
     details: Mapped[dict] = mapped_column(JSONB)
     actor: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SceneBranch(Base):
+    """The only mutable pointer in an arrangement. No shared current take."""
+    __tablename__ = "scene_branches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "creation_key", name="uq_scene_creation"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    creation_key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(String(80))
+    parent_id: Mapped[Optional[str]] = mapped_column(String(16))
+    parent_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    head: Mapped[int] = mapped_column(Integer)
+
+
+class SceneRevision(Base):
+    """Append-only edit history, including frozen take pointers and a checkable projection."""
+    __tablename__ = "scene_revisions"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "request_id", name="uq_scene_request"),
+        Index("ix_scene_history", "workspace_id", "project_id", "branch_id", "revision"),
+    )
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    actor: Mapped[str] = mapped_column(String(64))
+    undo_to: Mapped[Optional[int]] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    projection: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
