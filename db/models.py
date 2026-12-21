@@ -979,3 +979,24 @@ class SceneRevision(Base):
     snapshot: Mapped[dict] = mapped_column(JSONB)
     projection: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SceneOrder(Base):
+    """One confirmation and its durable action journal, scoped to an immutable revision."""
+    __tablename__ = "scene_orders"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_scene_order_request"),
+        Index("ix_scene_orders", "workspace_id", "project_id", "branch_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    quote: Mapped[dict] = mapped_column(JSONB)
+    actions: Mapped[list] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

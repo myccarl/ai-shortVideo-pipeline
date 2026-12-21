@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import SceneJobs from "./SceneJobs.vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
 
@@ -20,7 +21,7 @@ interface Arrangement {
   planned: Record<string, string[]>;
 }
 
-const props = defineProps<{ projectId: string }>();
+const props = defineProps<{ projectId: string; renderEnabled?: boolean }>();
 const base = `/api/v1/web/projects/${props.projectId}/branches`;
 const dialog = ref<HTMLDialogElement>();
 const data = ref<Arrangement>();
@@ -97,12 +98,14 @@ function rename(s: Scene, event: Event) {
       <h2 class="font-semibold text-lg">场景编排</h2>
       <button class="px-2 py-1" @click="dialog?.close()">关闭</button>
     </header>
-    <p class="my-2 text-neutral-500">单独保存编排，原项目和成片不变。此处不生成视频，不扣费。</p>
+    <p class="my-2 text-neutral-500">单独保存编排，原项目和成片不变。<span v-if="!renderEnabled">此处不生成视频，不扣费。</span></p>
     <p v-if="message" role="alert" class="text-amber-800">{{ message }}</p>
     <p v-if="busy" role="status">正在核对镜头与素材…</p>
     <fieldset :disabled="busy" class="space-y-3">
       <button v-if="!data && canImport" class="rounded-lg bg-blue-700 px-3 py-2 text-white" @click="save('baseline')">从当前项目建立基线</button>
       <template v-if="data">
+        <SceneJobs v-if="renderEnabled" :key="data.branch_id + ':' + data.revision" :project-id="projectId"
+          :branch-id="data.branch_id" :revision="data.revision" :scenes="data.scenes" @selected="open" />
         <div class="flex items-center justify-between">
           <span>{{ data.name }} · 修订 {{ data.revision }} · {{ data.scenes.length }} 场</span>
           <button :disabled="!data.can_undo" class="text-blue-700 disabled:text-neutral-400" @click="save('undo')">撤销上一步</button>

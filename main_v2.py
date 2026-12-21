@@ -53,6 +53,8 @@ async def lifespan(app: FastAPI):
     from services.generation import take_budget
     # Turning off new purchases must not strand an existing hold.
     await take_budget.recover()
+    from services.generation import scene_render
+    await scene_render.recover()
     await mark_interrupted_projects()
 
     # Initialize Redis (non-fatal for local Web fake-pipeline dev)

@@ -115,7 +115,8 @@ class FakeSceneProvider:
             return urls
         raise ProviderPendingError(f"等待超时，保留任务 {task_id}")
 
-    async def render(self, scene: SceneInput, frame: bytes, *, max_polls: int = 3) -> SceneResult:
+    async def render(self, scene: SceneInput, frame: bytes, *, max_polls: int = 3,
+                     submitted_id: str | None = None) -> SceneResult:
         payload = build_scene_payload(scene, frame)
         key = scene.render_hash
         folder = self.root / key
@@ -123,6 +124,8 @@ class FakeSceneProvider:
         checkpoint = folder / "task.json"
         if checkpoint.exists():
             record = json.loads(checkpoint.read_text())
+        elif submitted_id:
+            record = {"id": submitted_id}
         else:
             receipt = self.submit(payload, key)
             if (not isinstance(receipt, dict) or receipt.get("code") != 0

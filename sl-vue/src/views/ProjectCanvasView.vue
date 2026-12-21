@@ -374,7 +374,7 @@ async function startGeneration(): Promise<void> {
           </template>
           <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
         </template>
-        <SceneArrangement v-if="project?.scene_graph_enabled" :key="project.id" :project-id="project.id" />
+        <SceneArrangement v-if="project?.scene_graph_enabled" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">

@@ -32,17 +32,22 @@ def _check_frame(scene: SceneInput, frame: bytes) -> None:
         raise ProviderSpecError("首帧须为有效的 PNG 或 JPEG") from exc
 
 
-def build_scene_payload(scene: SceneInput, frame: bytes) -> dict:
-    # Revalidate even snapshots constructed with model_copy(update=...) outside the contract.
-    scene = SceneInput.model_validate(scene)
+def encode_shots(shots) -> str:
     parts = []
-    for n, shot in enumerate(scene.shots, 1):
+    for n, shot in enumerate(shots, 1):
         if not shot.visual.strip() or _RESERVED.search(shot.visual):
             raise ProviderSpecError(f"第 {n} 镜画面提示为空或含分镜保留符，请修正或改用逐镜")
         parts.append(f"shot {n}, {shot.seconds}, {shot.visual};")
     text = " ".join(parts)
     if len(text) > PROMPT_LIMIT:
         raise ProviderSpecError(f"分镜提示组合后超过 {PROMPT_LIMIT} 字符，请拆场")
+    return text
+
+
+def build_scene_payload(scene: SceneInput, frame: bytes) -> dict:
+    # Revalidate even snapshots constructed with model_copy(update=...) outside the contract.
+    scene = SceneInput.model_validate(scene)
+    text = encode_shots(scene.shots)
     _check_frame(scene, frame)
     return {
         "contents": [

@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, scene_graph, scene_store
+from services.generation import approval_policy, auto_approval, scene_graph, scene_store, scene_budget, scene_render
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -370,7 +370,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         assets = (
             await db_sess.execute(
                 select(WebAsset)
-                .where(WebAsset.project_id == proj.id)
+                .where(WebAsset.project_id == proj.id, WebAsset.kind.notin_(("scene_image", "scene_video")))
                 .order_by(WebAsset.created_at.desc())
             )
         ).scalars().all()
@@ -706,6 +706,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     base.update(
         {
             "scene_graph_enabled": scene_store.enabled(),
+            "scene_render_enabled": scene_budget.enabled(),
             "preferences": {
                 "style_name": state.style_name,
                 "character_key": state.character_key,
@@ -993,6 +994,8 @@ async def get_project(project_id: str) -> dict[str, Any]:
 async def _scene_response(operation):
     try:
         return await operation
+    except usage.QuotaExceeded as exc:
+        raise HTTPException(402, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except scene_store.Conflict as exc:
@@ -1019,6 +1022,66 @@ async def read_scene_graph(project_id: str, branch_id: str, revision: int | None
 @router.post("/projects/{project_id}/branches/{branch_id}/commands", dependencies=[Depends(require_web_auth)])
 async def edit_scene_graph(project_id: str, branch_id: str, body: scene_graph.Command):
     return await _scene_response(scene_store.command(project_id, branch_id, body))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}/quote", dependencies=[Depends(require_web_auth)])
+async def scene_quotes(project_id: str, branch_id: str, scene_id: str, body: scene_budget.Options):
+    return await _scene_response(scene_budget.preview(project_id, branch_id, scene_id, body))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/compose/quote", dependencies=[Depends(require_web_auth)])
+async def compose_quote(project_id: str, branch_id: str, body: scene_budget.Options):
+    return await _scene_response(scene_budget.preview(project_id, branch_id, None, body))
+
+
+async def _confirm_scene(pid, bid, body, bg, compose):
+    if (body.mode == "compose") != compose or (body.scene_id is None) != compose:
+        raise HTTPException(422, "订单类型与确认入口不一致")
+    row, ticket = await _scene_response(scene_budget.reserve(pid, bid, body))
+    if ticket:
+        bg.add_task(scene_render.run, row, ticket)
+    return scene_budget.public(row)
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/renders", dependencies=[Depends(require_web_auth)])
+async def scene_order(project_id: str, branch_id: str, body: scene_budget.Confirm, bg: BackgroundTasks):
+    return await _confirm_scene(project_id, branch_id, body, bg, False)
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/compose", dependencies=[Depends(require_web_auth)])
+async def compose_branch(project_id: str, branch_id: str, body: scene_budget.Confirm, bg: BackgroundTasks):
+    return await _confirm_scene(project_id, branch_id, body, bg, True)
+
+
+@router.get("/projects/{project_id}/renders/{order_id}", dependencies=[Depends(require_web_auth)])
+async def scene_order_status(project_id: str, order_id: str):
+    return await _scene_response(scene_budget.get(project_id, order_id))
+
+
+@router.post("/projects/{project_id}/renders/{order_id}/resume", dependencies=[Depends(require_web_auth)])
+async def resume_scene_order(project_id: str, order_id: str, bg: BackgroundTasks):
+    row, ticket = await _scene_response(scene_render.resume(project_id, order_id))
+    bg.add_task(scene_render.run, row, ticket)
+    return scene_budget.public(row)
+
+
+@router.get("/projects/{project_id}/branches/{branch_id}/renders", dependencies=[Depends(require_web_auth)])
+async def scene_order_history(project_id: str, branch_id: str):
+    async with db_connection.get_session_factory()() as db:
+        await _scene_response(scene_store._branch(db, project_id, branch_id))
+        query = scene_budget.orders(project_id).filter_by(branch_id=branch_id)
+        rows = (await db.execute(query.order_by(scene_budget.SceneOrder.created_at.desc()).limit(50))).scalars()
+        return {"orders": [scene_budget.public(row) for row in rows]}
+
+
+@router.post("/projects/{project_id}/renders/{order_id}/cancel", dependencies=[Depends(require_web_auth)])
+async def cancel_scene_order(project_id: str, order_id: str):
+    return await _scene_response(scene_render.cancel(project_id, order_id))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/select", dependencies=[Depends(require_web_auth)])
+async def select_scene_result(project_id: str, branch_id: str, body: scene_render.Select):
+    return await _scene_response(scene_render.select_candidate(project_id, branch_id, body))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

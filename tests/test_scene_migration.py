@@ -189,6 +189,15 @@ async def test_migration_is_additive_and_reversible():
                             assert db.scalar(select(WebProject.conversation_id)) == "unchanged"
                             for name in expected:
                                 assert db.scalar(text(f"select count(*) from {name}")) == 0
+                        orders = importlib.import_module("db.migrations.versions.026_scene_orders")
+                        tables = set(inspect(db).get_table_names(schema=schema))
+                        for step in (orders.upgrade, orders.downgrade, orders.upgrade):
+                            step()
+                            expected = set() if step == orders.downgrade else {"scene_orders"}
+                            assert set(inspect(db).get_table_names(schema=schema)) == tables | expected
+                            assert db.scalar(select(WebProject.conversation_id)) == "unchanged"
+                            if expected:
+                                assert db.scalar(text("select count(*) from scene_orders")) == 0
 
                 await conn.run_sync(check)
                 await txn.rollback()
