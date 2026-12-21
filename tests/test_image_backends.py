@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_every_existing_backend_is_discovered_with_its_aliases():
-    assert image_backends.available_names() == ["atlara", "atlascloud", "imagineart", "kling_image3", "openrouter", "uberllm", "wanyou"]
+    assert image_backends.available_names() == ["atlara", "atlascloud", "imagineart", "kling_image3", "openrouter", "pixelrouter", "uberllm", "wanyou"]
     for alias, name in {
         "atlas": "atlascloud",
         "atlas_cloud": "atlascloud",

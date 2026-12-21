@@ -138,6 +138,10 @@ class Settings(BaseSettings):
     uberllm_video_model: str = "bytedance/seedance-2-0-fast-image-to-video"
     uberllm_video_resolution: str = "720p"
     uberllm_video_audio: bool = False
+    pixelrouter_api_key: str = ""
+    pixelrouter_image_model: str = "auto"
+    pixelrouter_max_usd: float = 0.10
+    pixelrouter_upload_references: bool = False
     atlara_api_key: str = ""
     atlara_base_url: str = "https://api.atlara.ai/v1"
     atlara_image_model: str = "black-forest-labs/flux.2-klein-4b"
