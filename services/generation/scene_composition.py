@@ -68,7 +68,8 @@ def probe(path: Path, expected: float, *, silent=False, final=False) -> float:
 def timeline(doc, assets, transition):
     paths, clips, windows = [], [], []
     cursor = 0.0
-    for si, scene in enumerate(doc["scenes"]):
+    scenes = sg.included(doc)
+    for si, scene in enumerate(scenes):
         result = sg.render_version(doc, scene)
         for i, media in enumerate(result["assets"]):
             if not media:
@@ -86,7 +87,7 @@ def timeline(doc, assets, transition):
                     fade_in=bool(transition == "fade" and si and i == 0),
                     fade_out=bool(
                         transition == "fade"
-                        and si + 1 < len(doc["scenes"])
+                        and si + 1 < len(scenes)
                         and i + 1 == len(result["assets"])
                     ),
                 )

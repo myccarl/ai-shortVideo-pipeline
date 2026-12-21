@@ -34,8 +34,8 @@ interface Order {
   cancel_requested?: boolean;
   actions: { key: string; kind: string; step: number; state: string; amount_cny?: number; media?: { asset_id: string } }[];
 }
-const props = defineProps<{ projectId: string; branchId: string; revision: number; scenes: { id: string; name: string }[] }>();
-const emit = defineEmits<{ selected: [] }>();
+const props = defineProps<{ projectId: string; branchId: string; initialScene?: string; initialMode?: string; revision: number; scenes: { id: string; name: string }[] }>();
+const emit = defineEmits<{ selected: []; busy: [boolean] }>();
 const root = `/api/v1/web/projects/${props.projectId}`;
 const branch = `${root}/branches/${props.branchId}`;
 const modes: Record<Mode, string> = { per_shot: "逐镜", whole_scene: "整场", compose: "合成" };
@@ -47,8 +47,8 @@ const states: Record<string, string> = {
   returned: "已返回", done: "完成", ready: "待执行", released: "已释放", unknown: "待核实",
   submitting: "提交中", submitted: "已提交", preview: "仅供预览",
 };
-const sid = ref(props.scenes[0]?.id);
-const scope = ref("refresh");
+const sid = ref(props.initialScene || props.scenes[0]?.id);
+const scope = ref(props.initialMode ? "new" : "refresh");
 const transition = ref("cut");
 const items = ref<{ mode: Mode; quote?: Quote; unavailable?: string; request: string }[]>([]);
 const combined = ref<{ total_cny: number; shared_cny: number; affordable: boolean }>();
@@ -87,6 +87,8 @@ async function reload() {
     }
   }
 }
+watch(active, value => emit("busy", value));
+defineExpose({ reload });
 onMounted(reload);
 onBeforeUnmount(() => { closed = true; clearTimeout(timer); });
 
@@ -163,7 +165,7 @@ function change(o: Order, action: "select" | "resume" | "cancel") {
     <p v-if="combined?.shared_cny" class="text-xs">合计已扣除共用首帧及评审 {{ money(combined.shared_cny) }}，首路完成后请重新报价。</p>
     <div v-if="items.length" class="grid gap-2" :class="{ 'sm:grid-cols-2': items.length === 2 }">
       <section v-for="{ mode, quote: q, unavailable, request } in items" :key="mode" class="rounded-lg border bg-white p-3 space-y-2">
-        <strong>{{ modes[mode] }}</strong>
+        <strong>{{ modes[mode] }}{{ mode === initialMode && sid === initialScene ? " · 已规划" : "" }}</strong>
         <p v-if="unavailable">{{ unavailable }}</p>
         <template v-if="q">
           <p v-for="(s,i) in q.steps" :key="i" class="text-xs">

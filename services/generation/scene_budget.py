@@ -197,21 +197,19 @@ def plan(pid, bid, sid, rev, opts, mode, report, balances):
         actions.append(dict(kind=kind, step=index, limit_cny=amount))
         totals[kind] = price(totals[kind] + amount)
 
-    if any(e["code"] not in ("missing_video", "missing_version", "missing_final") for e in report["errors"]):
-        raise ValueError("引用已失效，请先核对素材和主体")
     if mode == "compose":
-        if any(e["code"] != "missing_final" for e in report["errors"]) or any(
-            node != "final" for node in report["planned"]
-        ):
+        if not sg.cut_ready(doc, report):
             raise ValueError("存在缺失或过期镜头，请先选用有效版本")
         steps = []
-        chars = sum(len(item["narration"]) for item in doc["shots"].values())
+        chars = sum(len(doc["shots"][k]["narration"]) for s in sg.included(doc) for k in s["members"])
         if chars:
             add("voice", card["voice"] * chars)
             add("captions", 0)
         add("post", card["post"])
     else:
         s = sg.find_scene(doc, sid)
+        if any(e.get("shot_id") in s["members"] and e["code"] != "missing_version" for e in report["errors"]):
+            raise ValueError("引用已失效，请先核对素材和主体")
         if any(e.get("scene_id") == sid and e.get("asset_id") for e in report["errors"]):
             raise ValueError("场景视频不可用，不能自动补购")
         for k in s["members"]:
@@ -310,6 +308,8 @@ async def shared_frames(db, pid):
 
 async def quotes(db, owner, bid, sid, opts, exclude=None):
     branch = await store._branch(db, owner.id, bid)
+    if branch.archived:
+        raise store.Conflict("分支已归档，请先恢复")
     if branch.head != opts.revision:
         raise store.Conflict("编排已变化，请重新报价")
     rev = await store._revision(db, branch, branch.head)

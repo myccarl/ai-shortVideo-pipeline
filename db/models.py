@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    false,
     Index,
     Integer,
     JSON,
@@ -958,6 +959,29 @@ class SceneBranch(Base):
     parent_id: Mapped[Optional[str]] = mapped_column(String(16))
     parent_revision: Mapped[Optional[int]] = mapped_column(Integer)
     head: Mapped[int] = mapped_column(Integer)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    chosen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    meta_version: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class SceneBranchEvent(Base):
+    """Lifecycle actions are independent of content revisions and billing."""
+    __tablename__ = "scene_branch_events"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "request_id", name="uq_branch_event_request"),
+        Index("ix_branch_events", "workspace_id", "project_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class SceneRevision(Base):

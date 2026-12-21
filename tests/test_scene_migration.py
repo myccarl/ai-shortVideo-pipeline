@@ -198,6 +198,18 @@ async def test_migration_is_additive_and_reversible():
                             assert db.scalar(select(WebProject.conversation_id)) == "unchanged"
                             if expected:
                                 assert db.scalar(text("select count(*) from scene_orders")) == 0
+                        studio = importlib.import_module("db.migrations.versions.027_scene_studio")
+                        db.execute(text("""insert into scene_branches
+                            (id,project_id,workspace_id,name,creation_key,head)
+                            values ('base','OLD','default','Old branch','baseline',1)"""))
+                        for step in (studio.upgrade, studio.downgrade, studio.upgrade):
+                            step()
+                            active = step == studio.upgrade
+                            assert ("scene_branch_events" in inspect(db).get_table_names(schema=schema)) == active
+                            assert db.scalar(text("select name from scene_branches")) == "Old branch"
+                            if active:
+                                assert db.scalar(text("select chosen from scene_branches"))
+                                assert not db.scalar(text("select archived from scene_branches"))
 
                 await conn.run_sync(check)
                 await txn.rollback()

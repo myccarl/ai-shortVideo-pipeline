@@ -50,7 +50,10 @@ class Unverified(Exception):
 
 def folder(row):
     root = get_settings().output_dir.resolve()
-    path = (root / "scene_jobs" / row.branch_id / row.id).resolve()
+    # Resume pre-studio journals in place. New files have a project namespace as well.
+    legacy = root / "scene_jobs" / row.branch_id / row.id
+    project = hashlib.sha256(f"{row.workspace_id}/{row.project_id}".encode()).hexdigest()[:24]
+    path = (legacy if legacy.is_dir() else root / "scene_jobs" / project / row.branch_id / row.id).resolve()
     if not path.is_relative_to(root):
         raise ValueError("任务目录不可用")
     path.mkdir(parents=True, exist_ok=True)
@@ -576,6 +579,7 @@ async def select_candidate(pid, bid, request: Select):
         ).scalar_one_or_none()
         if not order:
             raise LookupError("候选不属于当前分支")
+        await store.editable(db, branch)
         if order.status != "completed" or request.revision != branch.head:
             raise store.Conflict("候选不可用或编排已更新")
         rev = await store._revision(db, branch, branch.head)
@@ -606,7 +610,7 @@ async def select_candidate(pid, bid, request: Select):
                 doc.update(final=action["media"], cut=sg.cut_inputs(doc))
         inspected = await asyncio.to_thread(store._inspect, deepcopy(doc), list(assets.values()))
         if sid is None:
-            invalid = not inspected["ready"]
+            invalid = not sg.cut_ready(doc, inspected) or "final" in inspected["planned"]
         else:
             invalid = any(
                 e.get("scene_id") == sid or e.get("shot_id") in scene["members"] for e in inspected["errors"]

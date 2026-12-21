@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, scene_graph, scene_store, scene_budget, scene_render
+from services.generation import approval_policy, auto_approval, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -707,6 +707,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         {
             "scene_graph_enabled": scene_store.enabled(),
             "scene_render_enabled": scene_budget.enabled(),
+            "scene_studio_enabled": scene_store.studio_enabled(),
+            "studio_selection": await scene_studio.workbench_selection(proj),
             "preferences": {
                 "style_name": state.style_name,
                 "character_key": state.character_key,
@@ -1002,6 +1004,31 @@ async def _scene_response(operation):
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/studio", dependencies=[Depends(require_web_auth)])
+async def studio_index(project_id: str):
+    return await _scene_response(scene_studio.index(project_id))
+
+
+@router.get("/projects/{project_id}/branches/{branch_id}/studio", dependencies=[Depends(require_web_auth)])
+async def studio_view(project_id: str, branch_id: str):
+    return await _scene_response(scene_studio.view(project_id, branch_id))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/lifecycle", dependencies=[Depends(require_web_auth)])
+async def studio_lifecycle(project_id: str, branch_id: str, body: scene_studio.Lifecycle):
+    return await _scene_response(scene_studio.lifecycle(project_id, branch_id, body))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/studio/preview", dependencies=[Depends(require_web_auth)])
+async def studio_preview(project_id: str, branch_id: str, body: scene_studio.Change):
+    return await _scene_response(scene_studio.command(project_id, branch_id, body, preview=True))
+
+
+@router.post("/projects/{project_id}/branches/{branch_id}/studio", dependencies=[Depends(require_web_auth)])
+async def studio_command(project_id: str, branch_id: str, body: scene_studio.Change):
+    return await _scene_response(scene_studio.command(project_id, branch_id, body))
 
 
 @router.get("/projects/{project_id}/branches", dependencies=[Depends(require_web_auth)])

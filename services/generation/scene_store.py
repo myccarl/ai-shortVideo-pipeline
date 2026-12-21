@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from config.settings import get_settings
 from db import connection
-from db.models import ConversationState, SceneBranch, SceneRevision, WebAsset, WebProject
+from db.models import ConversationState, SceneBranch, SceneRevision, SceneOrder, WebAsset, WebProject
 from layers.L3_visual.image_to_video import extract_last_frame
 from layers.L3_visual.scene_contract import fingerprint
 from services.accounts import context
@@ -35,6 +35,26 @@ class CreateBranch(BaseModel):
 def enabled() -> bool:
     allowed = get_settings().scene_graph_workspaces.split(",")
     return context.current_workspace() in {x.strip() for x in allowed if x.strip()}
+
+
+def studio_enabled() -> bool:
+    return enabled() and context.current_workspace() in {
+        w.strip() for w in get_settings().scene_studio_workspaces.split(",") if w.strip()
+    }
+
+
+async def busy(db, branch) -> bool:
+    stmt = select(SceneOrder.id).filter_by(
+        project_id=branch.project_id, branch_id=branch.id, workspace_id=branch.workspace_id
+    ).where(SceneOrder.status.in_(("queued", "running", "pending"))).limit(1)
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def editable(db, branch):
+    if branch.archived:
+        raise Conflict("分支已归档，请先恢复")
+    if await busy(db, branch):
+        raise Conflict("分支有未结束订单，暂不能编辑")
 
 
 def _hash(path: Path) -> str:
@@ -253,13 +273,15 @@ async def create(pid: str, request: CreateBranch):
             return await _view(db, existing, rev)
         if request.parent_id:
             parent = await _branch(db, pid, request.parent_id)
+            if parent.archived:
+                raise Conflict("请先恢复来源分支")
             doc = deepcopy((await _revision(db, parent, request.revision)).snapshot)
         else:
             review = await _review(db, project)
             doc = await asyncio.to_thread(_baseline, review, await _assets(db, pid))
         branch = SceneBranch(workspace_id=project.workspace_id, project_id=pid, creation_key=key,
                              parent_id=request.parent_id, parent_revision=request.revision,
-                             name=request.name.strip(), head=0)
+                             name=request.name.strip(), head=0, chosen=not request.parent_id)
         db.add(branch)
         await db.flush()
         return await _append(db, branch, request, doc, "fork" if request.parent_id else "baseline")
@@ -276,6 +298,9 @@ async def command(pid: str, branch_id: str, request: sg.Command):
             if replay.request_hash != fingerprint(request.model_dump()):
                 raise Conflict("请求 ID 已用于其他操作")
             return await _view(db, branch, await _revision(db, branch, replay.revision))
+        await editable(db, branch)
+        if studio_enabled() and request.action in ("frame","link","select"):
+            raise Conflict("请从创作模式预览并确认连线或选版")
         if branch.head != request.revision:
             raise Conflict("编排已变化，请重新加载")
         head = await _revision(db, branch, branch.head)

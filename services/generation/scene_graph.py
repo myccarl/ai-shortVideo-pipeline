@@ -95,11 +95,16 @@ def apply(doc: dict, cmd: Command) -> dict:
             if cmd.shot_id not in s["members"][1:]:
                 raise ValueError("请指定拆分后第二场的首镜，不能产生空场")
             cut = s["members"].index(cmd.shot_id)
-            scenes.insert(idx + 1, scene(s["members"][cut:], "新场景"))
+            new = scene(s["members"][cut:], "新场景")
+            if not s.get("included", True):
+                new["included"] = False
+            scenes.insert(idx + 1, new)
             s.update(members=s["members"][:cut], whole=None)
         elif action == "merge":
             if idx + 1 >= len(scenes) or scenes[idx + 1]["id"] != cmd.source_id:
                 raise ValueError("仅能合并紧邻的下一场")
+            if s.get("included", True) != scenes[idx+1].get("included", True):
+                raise ValueError("请先统一两场的成片连接")
             members = s["members"] + scenes[idx + 1]["members"]
             hints = suggestion(shots, members)
             if hints["reasons"] and not cmd.confirm:
@@ -172,7 +177,7 @@ def validate(doc: dict) -> tuple[dict, dict, list[str]]:
             if src:
                 dependencies[owners[k]].add(owners[src])
     if doc["cut"]:
-        dependencies["final"] = set(owners.values())
+        dependencies["final"] = {owners[k] for s in included(doc) for k in s["members"]}
     try:
         sequence = list(TopologicalSorter(dependencies).static_order())
     except CycleError:
@@ -249,10 +254,33 @@ def binding(doc: dict, key: str) -> dict:
     return {}
 
 
+def included(doc: dict):
+    return [s for s in doc["scenes"] if s.get("included", True)]
+
+
+def cut_ready(doc, report):
+    """Excluded drafts only block the cut if an included clip consumes their output."""
+    owners, deps, _ = validate(doc)
+    needed = {owners[k] for s in included(doc) for k in s["members"]}
+    stack = list(needed)
+    while stack:
+        for parent in deps[stack.pop()] - needed:
+            needed.add(parent)
+            stack.append(parent)
+    if not needed or needed.intersection(report["planned"]):
+        return False
+    for error in report["errors"]:
+        if error.get("shot_id") in owners and owners[error["shot_id"]] in needed:
+            return False
+        if error.get("scene_id") and any(owners[k] in needed for k in find_scene(doc,error["scene_id"])["members"]):
+            return False
+    return True
+
+
 def cut_inputs(doc: dict) -> dict:
     """Pure regrouping of per-shot files changes neither playback nor price."""
     order, clips, words = [], [], []
-    for s in doc["scenes"]:
+    for s in included(doc):
         if s["whole"]:
             clips.append(s["whole"]["id"])
         for k in s["members"]:
@@ -301,9 +329,12 @@ def analyze(doc: dict, latest: dict, missing: set[str]) -> dict:
                 continue
             used = recorded["subjects"]
             for pid in sorted(set(item["refs"]) | set(used)):
-                if pid not in latest or pid not in doc["subjects"] or pid not in item["refs"]:
+                if pid not in item.get("detached", []) and (pid not in latest or pid not in doc["subjects"] or pid not in item["refs"]):
                     errors.append({"shot_id": k, "code": "deleted_subject", "subject_id": pid})
-                compare(unit, "subject:" + pid, "subject", latest.get(pid, ""), used.get(pid, ""))
+                if pid in item.get("detached", []):
+                    compare(unit, "removed:" + k + ":" + pid, "subject", "", used.get(pid, ""))
+                else:
+                    compare(unit, "subject:" + pid, "subject", latest.get(pid, ""), used.get(pid, ""))
             if whole and i:
                 continue
             src = item["source"]

@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     frame_review_enabled: bool = True
     selection_tracking_enabled: bool = True
     scene_graph_workspaces: str = ""  # Explicit workspace IDs only. No rendering or billing.
+    scene_studio_workspaces: str = ""  # Opt-in branch editing and explicit port connections.
     scene_render_workspaces: str = ""  # Offline scene sandbox, also requires WEB_FAKE_PIPELINE.
     scene_mock_whole_usd_per_sec: float = 0.084
     take_budget_enabled: bool = True
