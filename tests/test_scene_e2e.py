@@ -932,3 +932,156 @@ async def test_review_issue8_diff_summary_consistent_with_hash(cup_env, monkeypa
     assert len(fc_re["diff"]["raw_input_diffs"]) >= 1
     assert any(d["field"] == "shot_order" for d in fc_re["diff"]["raw_input_diffs"])
 
+
+# ---------------------------------------------------------------------------
+# Round-2 regression tests (Codex round-2 review: 3 P1 + 2 P2)
+# ---------------------------------------------------------------------------
+
+
+async def test_r2_issue2_per_shot_scene_provenance_and_draft_isolation(cup_env, monkeypatch):
+    """R2 Issue 2: Editing shot 2 text without re-rendering must NOT change per-shot scene actual input_snapshot."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid1 = ctx["aid"], ctx["bid"], ctx["sid1"]
+
+    sc0 = (
+        await client.get(
+            f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid}
+        )
+    ).json()["comparison"]
+    orig_assets = sc0["left"]["asset_ids"]
+    orig_shot2 = next(s for s in sc0["left"]["input_snapshot"]["shots"] if s["clip_no"] == 2)
+    orig_visual = orig_shot2["visual"]
+
+    # Edit A's shot 2 visual text WITHOUT regenerating
+    a_g = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    shot2_id = a_g["scenes"][0]["members"][1]
+    await _post(client, f"{ROOT}/branches/{aid}/commands", revision=3, action="edit", shot_id=shot2_id, visual="改写后的第二镜草稿")
+
+    sc1 = (
+        await client.get(
+            f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid}
+        )
+    ).json()["comparison"]
+    assert sc1["left"]["asset_ids"] == orig_assets
+    after_shot2 = next(s for s in sc1["left"]["input_snapshot"]["shots"] if s["clip_no"] == 2)
+    draft_shot2 = next(s for s in sc1["left"]["draft_snapshot"]["shots"] if s["clip_no"] == 2)
+    assert after_shot2["visual"] == orig_visual
+    assert draft_shot2["visual"] == "改写后的第二镜草稿"
+    assert sc1["left"]["selectable_for_current"] is False
+    assert sc1["left"]["stale_for_current"] is True
+
+    # Selecting stale per-shot left side must be rejected with 409
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=409,
+        presentation_id=sc1["presentation_id"],
+        comparison_hash=sc1["comparison_hash"],
+        scope="scene",
+        scene_id=sid1,
+        left_branch_id=aid,
+        left_revision=4,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="left",
+        checklist=ALL_PASS,
+        note="尝试误选过期逐镜",
+    )
+
+
+async def test_r2_issue5_draft_input_diffs_detects_text_change_and_clears_on_revert(cup_env, monkeypatch):
+    """R2 Issue 5: Editing B shot 2 visual keeps raw_input_diffs clean on old final cut, while draft_input_diffs reports shot 2 visual."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid = ctx["aid"], ctx["bid"]
+
+    b_g = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    pour_id = b_g["scenes"][0]["members"][1]
+    orig_visual = b_g["shots"][pour_id]["visual"]
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=3, action="edit", shot_id=pour_id, visual="草稿新注水文案")
+
+    fc = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert fc["diff"]["raw_input_equal"] is True
+    assert any(d.get("shot_id") == pour_id and d["field"] == "visual" for d in fc["diff"]["draft_input_diffs"])
+
+    # Revert -> draft visual diff disappears
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=4, action="edit", shot_id=pour_id, visual=orig_visual)
+    fc_rev = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert not any(d.get("shot_id") == pour_id and d["field"] == "visual" for d in fc_rev["diff"]["draft_input_diffs"])
+
+
+async def test_r2_issue3_demo_script_safety_guards(web_env, tmp_path, monkeypatch):
+    """R2 Issue 3: Demo script refuses missing isolation env, default DB names, existing conflicting files, existing non-demo project, and never mutates existing workspace."""
+    from scripts import scene_compare_demo as demo
+    from db import connection as db_conn
+
+    # 1. Missing explicit DATABASE_URL or OUTPUT_DIR -> SystemExit before touching anything
+    monkeypatch.setenv("WEB_FAKE_PIPELINE", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("OUTPUT_DIR", raising=False)
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPDEMO_T1")
+
+    # 2. Refuses default daily DB name "myaivideos"
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/myaivideos")
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out_guard"))
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPDEMO_T2")
+
+    # 3. Conflicting existing file in isolated output dir -> refused, file bytes untouched!
+    monkeypatch.setattr(db_conn, "get_session_factory", lambda: web_env["session_factory"])
+    out_dir = tmp_path / "out_conflict"
+    pdir = out_dir / "CUPDEMO_T3"
+    pdir.mkdir(parents=True)
+    sentinel = pdir / "s1_frame.png"
+    sentinel.write_bytes(b"KEEP-ME-INTACT")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@127.0.0.1:55439/scene5e_guard")
+    monkeypatch.setenv("OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("SCENE_GRAPH_WORKSPACES", "default")
+    monkeypatch.setenv("SCENE_STUDIO_WORKSPACES", "default")
+    monkeypatch.setenv("SCENE_RENDER_WORKSPACES", "default")
+    get_settings.cache_clear()
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPDEMO_T3")
+    assert sentinel.read_bytes() == b"KEEP-ME-INTACT"
+
+    # 4. Existing disabled workspace with custom budget MUST NOT be enabled or overwritten!
+    async with web_env["session_factory"]() as db:
+        ws = await db.get(Workspace, "default")
+        if ws is None:
+            db.add(Workspace(id="default", name="停用工作区", monthly_budget_cny=12.34, disabled=True))
+        else:
+            ws.monthly_budget_cny = 12.34
+            ws.disabled = True
+        await db.commit()
+
+    out_dir2 = tmp_path / "out_ws"
+    out_dir2.mkdir()
+    monkeypatch.setenv("OUTPUT_DIR", str(out_dir2))
+    get_settings.cache_clear()
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPDEMO_T4")
+
+    async with web_env["session_factory"]() as db:
+        ws = await db.get(Workspace, "default")
+        assert ws.disabled is True
+        assert float(ws.monthly_budget_cny) == pytest.approx(12.34)
+    assert not (out_dir2 / "CUPDEMO_T4" / "s1_frame.png").exists()
+
+    # 5. Existing unrelated project with same ID -> refused cleanly, zero overwrite!
+    async with web_env["session_factory"]() as db:
+        ws = await db.get(Workspace, "default")
+        ws.disabled = False
+        ws.monthly_budget_cny = 200.0
+        db.add(WebProject(id="CUPDEMO_T5", conversation_id="CUPDEMO_T5", workspace_id="default", status="completed", title="已有项目"))
+        await db.commit()
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPDEMO_T5")
+    assert not (out_dir2 / "CUPDEMO_T5" / "s1_frame.png").exists()
+    get_settings.cache_clear()

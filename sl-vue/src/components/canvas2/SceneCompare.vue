@@ -363,9 +363,10 @@ function isSelectable(side: SideData): boolean {
 
 function canAdoptSide(side: SideData): boolean {
   if (loading.value || submitting.value || isDirty.value) return false;
+  // R2 Issue 1: only allow workbench adoption from final-cut comparison with a valid, current final!
+  if (side.scope !== "final") return false;
   if (side.archived || side.revision !== side.branch_head) return false;
-  if (!side.available) return false;
-  if (side.scope === "final" && !side.ready) return false;
+  if (!side.available || !side.ready) return false;
   if (side.adoption.is_workbench_adopted && side.revision === side.branch_head) return false;
   return true;
 }
@@ -515,13 +516,13 @@ watch([leftSrc, rightSrc], () => {
   syncPlayers();
 });
 
-async function load() {
-  saveDraft();
+async function load(opts?: { preserveNotice?: boolean; skipSaveDraft?: boolean }) {
+  if (!opts?.skipSaveDraft) saveDraft();
   const seq = ++loadSeq;
   const reqKey = selectionKey.value;
   loading.value = true;
   error.value = "";
-  notice.value = "";
+  if (!opts?.preserveNotice) notice.value = "";
   playing.value = false;
   stopLoop();
   try {
@@ -592,11 +593,12 @@ const canSubmit = computed(() => {
 
 async function submitDecision() {
   if (!comparison.value || !canSubmit.value || !choice.value) return;
+  const c = comparison.value;
+  const submittedPid = c.presentation_id;
   submitting.value = true;
   error.value = "";
   notice.value = "";
   try {
-    const c = comparison.value;
     if (!pendingRequestId.value) pendingRequestId.value = crypto.randomUUID();
     saveDraft();
     const { data } = await client.post(`${root}/comparisons/decisions`, {
@@ -617,12 +619,17 @@ async function submitDecision() {
       left_asset_ids: c.left.asset_ids,
       right_asset_ids: c.right.asset_ids,
     });
-    drafts.delete(c.presentation_id);
-    pendingRequestId.value = "";
+    drafts.delete(submittedPid);
+    if (comparison.value?.presentation_id === submittedPid) {
+      checklist.value = emptyChecklist(checklistItems.value);
+      choice.value = "";
+      note.value = "";
+      pendingRequestId.value = "";
+    }
     notice.value = data.replayed
       ? "已幂等返回先前保存的决策记录（未重复写入，费用 ¥0.00）。"
       : `已追加保存人工对比决策：${choiceLabels[data.choice as Choice]}（¥0.00 · 未改变工作台成片）。`;
-    await load();
+    await load({ preserveNotice: true, skipSaveDraft: true });
   } catch (e) {
     error.value = extractApiError(e);
   } finally {
@@ -647,7 +654,7 @@ async function adoptBranch(side: SideData) {
     });
     notice.value = `已免费切换工作台当前方案为「${side.branch_name}」（修订 ${side.revision} · ¥0.00，未重新购买）。`;
     emit("adopted", side.branch_id);
-    await load();
+    await load({ preserveNotice: true });
   } catch (e) {
     error.value = extractApiError(e);
   } finally {
@@ -715,14 +722,14 @@ onBeforeUnmount(() => {
     <div class="cmp-controls">
       <label>
         对比层级
-        <select v-model="scope" data-testid="cmp-scope" @change="load">
+        <select v-model="scope" data-testid="cmp-scope" @change="load()">
           <option value="scene">场景级</option>
           <option value="final">完整成片级</option>
         </select>
       </label>
       <label v-if="scope === 'scene'">
         场景
-        <select v-model="sceneId" data-testid="cmp-scene" @change="load">
+        <select v-model="sceneId" data-testid="cmp-scene" @change="load()">
           <option v-for="(s, i) in scenes" :key="s.id" :value="s.id">{{ i + 1 }} · {{ s.name }}</option>
         </select>
       </label>
@@ -753,7 +760,7 @@ onBeforeUnmount(() => {
         右修订
         <input v-model.number="rightRevision" type="number" min="1" data-testid="cmp-right-rev" />
       </label>
-      <button type="button" class="primary" data-testid="cmp-load" @click="load">
+      <button type="button" class="primary" data-testid="cmp-load" @click="load()">
         {{ loading ? "读取中…" : "载入对比" }}
       </button>
     </div>
@@ -946,7 +953,7 @@ onBeforeUnmount(() => {
               <span v-if="side.provenance?.traced && side.provenance.revision != null" class="muted">（溯源修订 r{{ side.provenance.revision }}）</span>
             </summary>
             <p v-for="s in side.input_snapshot.shots" :key="s.shot_id" class="snap-line">
-              镜{{ s.clip_no }}（{{ s.seconds }}s · v{{ s.selected }}）：{{ s.visual }}
+              镜{{ s.clip_no }}（{{ s.seconds }}s · v{{ s.selected }}）：{{ s.visual ?? "未知（无订单回执且与草稿不符）" }}
               <span v-if="s.narration" class="muted">｜旁白：{{ s.narration }}</span>
             </p>
           </details>
@@ -954,8 +961,11 @@ onBeforeUnmount(() => {
           <p v-if="!side.archived && side.revision !== side.branch_head" class="hist-warn">
             正在查看历史修订 r{{ side.revision }}（分支最新 r{{ side.branch_head }}），禁止静默采用最新版本；请切到最新修订核对或从该修订派生分支。
           </p>
+          <p v-else-if="side.scope === 'scene' && !side.archived" class="muted">
+            场景级仅用于核对本场效果与费用；如需设为工作台当前方案，请切换至「完整成片级」确认整片有效后免费采用。
+          </p>
           <button
-            v-else-if="!side.archived && (!side.adoption.is_workbench_adopted || side.revision !== side.branch_head)"
+            v-else-if="side.scope === 'final' && !side.archived && (!side.adoption.is_workbench_adopted || side.revision !== side.branch_head)"
             type="button"
             class="outline"
             :disabled="!canAdoptSide(side)"

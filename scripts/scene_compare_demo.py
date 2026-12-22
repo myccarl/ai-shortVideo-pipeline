@@ -1,17 +1,22 @@
 """Reproducible offline demo seed script for Stage 5e (Blue Pour-Over Cup A/B).
 
-Creates CUP5EDEMO inside an ISOLATED PostgreSQL database and isolated output directory.
-NEVER touches the daily database or calls any paid model provider.
+Safety guarantees (zero side effects on refusal or existing data):
+- Requires explicit WEB_FAKE_PIPELINE=1, DATABASE_URL, and OUTPUT_DIR env vars.
+- Refuses default / production database names (myaivideos, postgres, template0, template1).
+- Never modifies an existing workspace's disabled flag or monthly_budget_cny.
+- Refuses existing conflicting files in OUTPUT_DIR/<project_id> before any write.
+- Refuses existing unrelated projects with the same project_id.
+- Re-running on an already completed demo project returns read-only summary with reused=True.
 
 Usage:
-    DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55432/scene5e \
+    DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55433/scene5e \
     OUTPUT_DIR=/tmp/out5e \
     WEB_FAKE_PIPELINE=1 \
     SCENE_GRAPH_WORKSPACES=default \
     SCENE_STUDIO_WORKSPACES=default \
     SCENE_RENDER_WORKSPACES=default \
     PROJECT_BUDGET_CNY=200 \
-    python -m scripts.scene_compare_demo
+    python -m scripts.scene_compare_demo CUP5EDEMO
 """
 
 from __future__ import annotations
@@ -19,12 +24,42 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
-from uuid import uuid4
+from urllib.parse import urlparse
 
 from PIL import Image
+
+FORBIDDEN_DB_NAMES = frozenset({"myaivideos", "postgres", "template0", "template1"})
+PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+DEMO_FILES = ("s1_frame.png", "s1_1.mp4", "s1_2.mp4", "s2_end.mp4")
+DEMO_MIN_BUDGET = 20.0
+
+
+def _validate_env(project_id: str) -> tuple[str, Path, str]:
+    if not PROJECT_ID_RE.match(project_id):
+        raise SystemExit(f"Invalid project_id: {project_id!r}")
+    if os.getenv("WEB_FAKE_PIPELINE") != "1":
+        raise SystemExit("Refusing to run without WEB_FAKE_PIPELINE=1 (offline mode only).")
+    db_url = (os.getenv("DATABASE_URL") or "").strip()
+    out_raw = (os.getenv("OUTPUT_DIR") or "").strip()
+    if not db_url:
+        raise SystemExit("Refusing to run without explicit DATABASE_URL (must not fall back to default config).")
+    if not out_raw:
+        raise SystemExit("Refusing to run without explicit OUTPUT_DIR (must not fall back to default config).")
+    if db_url.startswith("postgres"):
+        parsed = urlparse(db_url.replace("postgresql+asyncpg://", "postgresql://"))
+        db_name = (parsed.path or "").lstrip("/")
+        if not db_name or db_name.lower() in FORBIDDEN_DB_NAMES:
+            raise SystemExit(f"Refusing to run against protected/default database name: {db_name!r}")
+    elif not db_url.startswith("sqlite+aiosqlite:///"):
+        raise SystemExit(f"Unsupported isolated DATABASE_URL scheme: {db_url.split(':', 1)[0]!r}")
+    workspace_id = (os.getenv("DEMO_WORKSPACE_ID") or "default").strip()
+    if not workspace_id:
+        raise SystemExit("DEMO_WORKSPACE_ID cannot be empty.")
+    return db_url, Path(out_raw).resolve(), workspace_id
 
 
 def _make_video(path: Path, seconds: int, color: str) -> None:
@@ -41,12 +76,18 @@ def _make_video(path: Path, seconds: int, color: str) -> None:
 
 
 async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
-    if os.getenv("WEB_FAKE_PIPELINE") != "1":
-        raise SystemExit("Refusing to run without WEB_FAKE_PIPELINE=1 (offline mode only).")
+    db_url, out_dir, workspace_id = _validate_env(project_id)
 
     from config.settings import get_settings
+
+    get_settings.cache_clear()
+    cfg = get_settings()
+    if cfg.output_dir.resolve() != out_dir:
+        raise SystemExit(f"Settings OUTPUT_DIR mismatch: {cfg.output_dir} != {out_dir}")
+
     from db import connection
-    from db.models import ConversationState, WebAsset, WebProject, Workspace
+    from db.models import ConversationState, SceneBranch, WebAsset, WebProject, Workspace
+    from sqlalchemy import select
     from services.accounts import context
     from services.generation import (
         graph,
@@ -57,11 +98,53 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
         scene_store as store,
     )
 
-    cfg = get_settings()
-    out_dir = cfg.output_dir.resolve()
     pdir = out_dir / project_id
-    pdir.mkdir(parents=True, exist_ok=True)
+    # Preflight 1: READ-ONLY database check BEFORE creating directories or writing files!
+    async with connection.get_session_factory()() as db:
+        ws = await db.get(Workspace, workspace_id)
+        existing_project = await db.get(WebProject, project_id)
+        existing_branches = []
+        if existing_project:
+            if existing_project.workspace_id != workspace_id:
+                raise SystemExit(f"Project {project_id!r} already exists in another workspace; refusing to overwrite.")
+            existing_branches = (
+                await db.execute(select(SceneBranch).filter_by(project_id=project_id, workspace_id=workspace_id))
+            ).scalars().all()
+            keys = {b.creation_key for b in existing_branches}
+            if {"baseline", "demo-fork-a", "demo-fork-b"}.issubset(keys):
+                by_key = {b.creation_key: b for b in existing_branches}
+                token_ro = context.set_current(context.Principal(workspace_id, user_id="demo-reviewer"))
+                try:
+                    g = await store.read(project_id, by_key["demo-fork-a"].id)
+                    return {
+                        "project_id": project_id,
+                        "reused": True,
+                        "baseline_branch_id": by_key["baseline"].id,
+                        "branch_a_id": by_key["demo-fork-a"].id,
+                        "branch_b_id": by_key["demo-fork-b"].id,
+                        "scene_s1_id": g["scenes"][0]["id"],
+                        "scene_s2_id": g["scenes"][1]["id"],
+                    }
+                finally:
+                    context.reset_current(token_ro)
+            raise SystemExit(f"Project {project_id!r} already exists with non-demo or incomplete state; refusing to modify.")
 
+        if ws is not None:
+            if ws.disabled:
+                raise SystemExit(f"Workspace {workspace_id!r} already exists and is disabled; refusing to modify.")
+            if ws.monthly_budget_cny is not None and float(ws.monthly_budget_cny) < DEMO_MIN_BUDGET:
+                raise SystemExit(
+                    f"Workspace {workspace_id!r} monthly_budget_cny={ws.monthly_budget_cny} is below demo minimum {DEMO_MIN_BUDGET}; refusing to modify."
+                )
+
+    # Preflight 2: check disk for ANY conflicting target files BEFORE writing!
+    if pdir.exists():
+        conflicts = [name for name in DEMO_FILES if (pdir / name).exists()]
+        if conflicts:
+            raise SystemExit(f"Refusing to overwrite existing files in {pdir}: {conflicts}")
+
+    # All preflight checks passed — now write isolated fixtures and create demo project.
+    pdir.mkdir(parents=True, exist_ok=True)
     frame_path = pdir / "s1_frame.png"
     Image.new("RGB", (720, 1280), "#2563eb").save(frame_path)
     s1_1 = pdir / "s1_1.mp4"
@@ -71,80 +154,77 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
     _make_video(s1_2, 4, "#3b82f6")
     _make_video(s2, 4, "#0f172a")
 
-    token = context.set_current(context.Principal("default", user_id="demo-reviewer"))
+    token = context.set_current(context.Principal(workspace_id, user_id="demo-reviewer"))
     try:
         async with connection.get_session_factory()() as db:
-            ws = await db.get(Workspace, "default")
-            if not ws:
-                db.add(Workspace(id="default", name="默认验收工作区", monthly_budget_cny=500.0, disabled=False))
-            else:
-                ws.monthly_budget_cny = 500.0
-                ws.disabled = False
-            if not await db.get(WebProject, project_id):
-                db.add(
-                    WebProject(
-                        id=project_id,
-                        conversation_id=project_id,
-                        workspace_id="default",
-                        status="completed",
-                        title="蓝色手冲杯（5e演示）",
-                    )
+            ws = await db.get(Workspace, workspace_id)
+            if ws is None:
+                # Only create workspace when absent; NEVER mutate an existing workspace!
+                db.add(Workspace(id=workspace_id, name="离线演示工作区", monthly_budget_cny=500.0, disabled=False))
+            db.add(
+                WebProject(
+                    id=project_id,
+                    conversation_id=project_id,
+                    workspace_id=workspace_id,
+                    status="completed",
+                    title="蓝色手冲杯（5e演示）",
                 )
-                await db.flush()
-                for aid, rel, kind, mime in (
-                    (f"{project_id}-f", f"{project_id}/s1_frame.png", "image", "image/png"),
-                    (f"{project_id}-s1-1", f"{project_id}/s1_1.mp4", "video", "video/mp4"),
-                    (f"{project_id}-s1-2", f"{project_id}/s1_2.mp4", "video", "video/mp4"),
-                    (f"{project_id}-s2", f"{project_id}/s2_end.mp4", "video", "video/mp4"),
-                ):
-                    db.add(WebAsset(id=aid, project_id=project_id, rel_path=rel, kind=kind, mime_type=mime, title=aid))
-                clips = [
-                    {
-                        "clip_no": 1, "scene_id": "S1", "location": "bar",
-                        "scene_summary": "推近蓝色手冲杯，展示杯身釉面",
-                        "narration_segment": "这只蓝色手冲杯", "duration_sec": 4,
-                        "character_key": "none", "subject_refs": [], "current_version": 1,
-                        "frame_options": [{"n": 1, "path": str(frame_path)}],
-                        "versions": [{
-                            "n": 1, "path": str(s1_1), "first_frame_source": "picked",
-                            "visual": {"frame_pick": 1}, "subject_versions": {},
-                            "script": graph.script_version({"scene_summary": "推近蓝色手冲杯，展示杯身釉面"}),
-                            "model": "seed-mock",
-                        }],
-                    },
-                    {
-                        "clip_no": 2, "scene_id": "S1", "location": "bar",
-                        "scene_summary": "俯拍热水注入蓝色手冲杯",
-                        "narration_segment": "细水流稳定萃取", "duration_sec": 4,
-                        "character_key": "none", "subject_refs": [], "current_version": 1,
-                        "frame_options": [],
-                        "versions": [{
-                            "n": 1, "path": str(s1_2), "first_frame_source": "chain",
-                            "chained_from": 1, "subject_versions": {},
-                            "script": graph.script_version({"scene_summary": "俯拍热水注入蓝色手冲杯"}),
-                            "model": "seed-mock",
-                        }],
-                    },
-                    {
-                        "clip_no": 3, "scene_id": "S2", "location": "table",
-                        "scene_summary": "蓝色手冲杯成品定格收尾",
-                        "narration_segment": "每天一杯好咖啡", "duration_sec": 4,
-                        "character_key": "none", "subject_refs": [], "current_version": 1,
-                        "frame_options": [{"n": 1, "path": str(frame_path)}],
-                        "versions": [{
-                            "n": 1, "path": str(s2), "first_frame_source": "picked",
-                            "visual": {"frame_pick": 1}, "subject_versions": {},
-                            "script": graph.script_version({"scene_summary": "蓝色手冲杯成品定格收尾"}),
-                            "model": "seed-mock",
-                        }],
-                    },
-                ]
-                db.add(
-                    ConversationState(
-                        conversation_id=project_id,
-                        payload={"completed_review": {"enriched_clips": clips, "subjects": [], "voice_key": "zh-mock"}},
-                    )
+            )
+            await db.flush()
+            for aid, rel, kind, mime in (
+                (f"{project_id}-f", f"{project_id}/s1_frame.png", "image", "image/png"),
+                (f"{project_id}-s1-1", f"{project_id}/s1_1.mp4", "video", "video/mp4"),
+                (f"{project_id}-s1-2", f"{project_id}/s1_2.mp4", "video", "video/mp4"),
+                (f"{project_id}-s2", f"{project_id}/s2_end.mp4", "video", "video/mp4"),
+            ):
+                db.add(WebAsset(id=aid, project_id=project_id, rel_path=rel, kind=kind, mime_type=mime, title=aid))
+            clips = [
+                {
+                    "clip_no": 1, "scene_id": "S1", "location": "bar",
+                    "scene_summary": "推近蓝色手冲杯，展示杯身釉面",
+                    "narration_segment": "这只蓝色手冲杯", "duration_sec": 4,
+                    "character_key": "none", "subject_refs": [], "current_version": 1,
+                    "frame_options": [{"n": 1, "path": str(frame_path)}],
+                    "versions": [{
+                        "n": 1, "path": str(s1_1), "first_frame_source": "picked",
+                        "visual": {"frame_pick": 1}, "subject_versions": {},
+                        "script": graph.script_version({"scene_summary": "推近蓝色手冲杯，展示杯身釉面"}),
+                        "model": "seed-mock",
+                    }],
+                },
+                {
+                    "clip_no": 2, "scene_id": "S1", "location": "bar",
+                    "scene_summary": "俯拍热水注入蓝色手冲杯",
+                    "narration_segment": "细水流稳定萃取", "duration_sec": 4,
+                    "character_key": "none", "subject_refs": [], "current_version": 1,
+                    "frame_options": [],
+                    "versions": [{
+                        "n": 1, "path": str(s1_2), "first_frame_source": "chain",
+                        "chained_from": 1, "subject_versions": {},
+                        "script": graph.script_version({"scene_summary": "俯拍热水注入蓝色手冲杯"}),
+                        "model": "seed-mock",
+                    }],
+                },
+                {
+                    "clip_no": 3, "scene_id": "S2", "location": "table",
+                    "scene_summary": "蓝色手冲杯成品定格收尾",
+                    "narration_segment": "每天一杯好咖啡", "duration_sec": 4,
+                    "character_key": "none", "subject_refs": [], "current_version": 1,
+                    "frame_options": [{"n": 1, "path": str(frame_path)}],
+                    "versions": [{
+                        "n": 1, "path": str(s2), "first_frame_source": "picked",
+                        "visual": {"frame_pick": 1}, "subject_versions": {},
+                        "script": graph.script_version({"scene_summary": "蓝色手冲杯成品定格收尾"}),
+                        "model": "seed-mock",
+                    }],
+                },
+            ]
+            db.add(
+                ConversationState(
+                    conversation_id=project_id,
+                    payload={"completed_review": {"enriched_clips": clips, "subjects": [], "voice_key": "zh-mock"}},
                 )
+            )
             await db.commit()
 
         base = await store.create(project_id, store.CreateBranch(request_id="demo-base"))
@@ -174,7 +254,6 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
             await render.run(row, ticket)
             return await budget.get(project_id, row.id)
 
-        # Render A (per_shot, 2x4s) + compose 12s
         qa = (await budget.preview(project_id, aid, sid1, budget.Options(revision=1, scope="new")))["per_shot"]
         oa = await run_one(aid, qa, "demo-ord-a-s1")
         await render.select_candidate(project_id, aid, render.Select(revision=1, order_id=oa["order_id"], request_id="demo-sel-a-s1"))
@@ -182,7 +261,6 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
         oca = await run_one(aid, qca, "demo-ord-a-comp")
         await render.select_candidate(project_id, aid, render.Select(revision=2, order_id=oca["order_id"], request_id="demo-sel-a-comp"))
 
-        # Render B (whole_scene, 1x8s) + compose 12s
         qb = (await budget.preview(project_id, bid, sid1, budget.Options(revision=1, scope="new")))["whole_scene"]
         ob = await run_one(bid, qb, "demo-ord-b-s1")
         await render.select_candidate(project_id, bid, render.Select(revision=1, order_id=ob["order_id"], request_id="demo-sel-b-s1"))
@@ -215,6 +293,7 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
         )
         return {
             "project_id": project_id,
+            "reused": False,
             "baseline_branch_id": bid0,
             "branch_a_id": aid,
             "branch_b_id": bid,
@@ -234,4 +313,4 @@ async def seed_demo(project_id: str = "CUP5EDEMO") -> dict:
 if __name__ == "__main__":
     pid = sys.argv[1] if len(sys.argv) > 1 else "CUP5EDEMO"
     res = asyncio.run(seed_demo(pid))
-    print(json.dumps({"ok": True, "project_id": res["project_id"], "A": res["branch_a_id"], "B": res["branch_b_id"], "S1": res["scene_s1_id"]}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "reused": res.get("reused", False), "project_id": res["project_id"], "A": res["branch_a_id"], "B": res["branch_b_id"], "S1": res["scene_s1_id"]}, ensure_ascii=False))

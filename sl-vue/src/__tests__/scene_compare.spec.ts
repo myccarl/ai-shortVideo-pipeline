@@ -340,6 +340,51 @@ describe("SceneCompare", () => {
     expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("hides workbench adopt button on scene scope even when ready (r2 issue 1)", async () => {
+    const sceneResp = mockResponse({
+      scope: "scene",
+      scene_id: "s1",
+      left: { ...mockResponse().data.comparison.left, scope: "scene", scene_id: "s1", adoption: { is_branch_chosen: false, is_workbench_adopted: false, is_in_final: true } },
+      right: { ...mockResponse().data.comparison.right, scope: "scene", scene_id: "s1", selectable_for_current: false, stale_for_current: true, ready: false, adoption: { is_branch_chosen: false, is_workbench_adopted: false, is_in_final: false } },
+    });
+    vi.mocked(client.get).mockResolvedValueOnce(sceneResp);
+    const w = mount(SceneCompare, {
+      props: { projectId: "P", branches, scenes, initialBranchId: "a", initialSceneId: "s1" },
+    });
+    await flushPromises();
+    expect(w.find("[data-testid='cmp-adopt-left']").exists()).toBe(false);
+    expect(w.find("[data-testid='cmp-adopt-right']").exists()).toBe(false);
+    expect(w.text()).toContain("完整成片级");
+  });
+
+  it("clears form and keeps notice after successful save; reuses request_id on timeout retry (r2 issue 4)", async () => {
+    const w = mount(SceneCompare, {
+      props: { projectId: "P", branches, scenes, initialBranchId: "a" },
+    });
+    await flushPromises();
+    for (const item of checklistItems) {
+      await w.find(`[data-testid='chk-${item.key}-pass']`).trigger("click");
+    }
+    await w.find("[data-testid='cmp-choose-left']").trigger("click");
+
+    // 1st attempt fails (timeout) -> must retain draft & request_id
+    vi.mocked(client.post).mockRejectedValueOnce(new Error("timeout"));
+    await w.find("[data-testid='cmp-submit']").trigger("click");
+    await flushPromises();
+    const firstReqId = (vi.mocked(client.post).mock.calls[0][1] as { request_id: string }).request_id;
+    expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(false);
+
+    // 2nd attempt succeeds with SAME request_id -> must clear form & keep success notice!
+    vi.mocked(client.post).mockResolvedValueOnce({ data: { choice: "left", replayed: false } });
+    await w.find("[data-testid='cmp-submit']").trigger("click");
+    await flushPromises();
+    const secondReqId = (vi.mocked(client.post).mock.calls[1][1] as { request_id: string }).request_id;
+    expect(secondReqId).toBe(firstReqId);
+    expect(w.text()).toContain("已追加保存人工对比决策");
+    expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
+    expect(w.find("[data-testid='chk-product_accuracy-pass']").classes()).not.toContain("active");
+  });
+
   it("swaps left/right sides and requests fresh comparison", async () => {
     const w = mount(SceneCompare, {
       props: { projectId: "P", branches, scenes, initialBranchId: "a" },

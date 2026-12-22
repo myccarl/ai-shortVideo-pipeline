@@ -329,11 +329,13 @@ def _extract_input_snapshot(
     scene_id: str | None,
     *,
     use_recorded_render_inputs: bool = False,
+    traced_shots: dict[str, dict] | None = None,
 ) -> dict:
     """Build an immutable snapshot strictly from the supplied revision document.
 
-    When use_recorded_render_inputs=True, prefer the actual rendered inputs stored inside
-    whole_scene["inputs"] / take["subjects"] rather than mutable draft fields.
+    When use_recorded_render_inputs=True, prefer traced per-take order snapshots
+    (via traced_shots) and whole_scene["inputs"] rather than mutable draft fields.
+    Legacy untraced takes whose script hash differs from draft report visual=None.
     """
     if scope == "scene":
         try:
@@ -363,8 +365,28 @@ def _extract_input_snapshot(
             item = doc["shots"][k]
             shot_order.append(k)
             visual = item["visual"]
-            subject_map = {p: recorded_subjects.get(p) for p in item.get("refs") or []}
-            if use_recorded_render_inputs and whole and k in (whole.get("inputs") or {}):
+            narration = item["narration"]
+            seconds = item["seconds"]
+            refs = list(item.get("refs") or [])
+            src_dict = item.get("source") or {}
+            subject_map = {p: recorded_subjects.get(p) for p in refs}
+            shot_prov = None
+            binding_val = sg.binding(doc, k) if not (whole and idx > 0) else {"whole_internal": True}
+
+            if use_recorded_render_inputs and traced_shots and k in traced_shots:
+                tr = traced_shots[k]
+                visual = tr.get("visual")
+                narration = tr.get("narration")
+                seconds = tr.get("seconds", seconds)
+                refs = list(tr.get("refs") if tr.get("refs") is not None else refs)
+                src_dict = tr.get("source") if tr.get("source") is not None else src_dict
+                if tr.get("subject_versions") is not None:
+                    subject_map = dict(tr["subject_versions"])
+                    recorded_subjects.update(subject_map)
+                if tr.get("binding") is not None:
+                    binding_val = tr["binding"]
+                shot_prov = tr.get("provenance")
+            elif use_recorded_render_inputs and whole and k in (whole.get("inputs") or {}):
                 win_in = whole["inputs"][k]
                 visual = win_in.get("visual", visual)
                 if win_in.get("subjects"):
@@ -375,8 +397,11 @@ def _extract_input_snapshot(
                 if take and take.get("subjects"):
                     subject_map = dict(take["subjects"])
                     recorded_subjects.update(take["subjects"])
+                if take and take.get("source") is not None:
+                    src_dict = take["source"]
+                if take and take.get("used_source") is not None:
+                    binding_val = take["used_source"]
 
-            src_dict = item.get("source") or {}
             shots.append(
                 {
                     "scene_id": s["id"],
@@ -384,18 +409,15 @@ def _extract_input_snapshot(
                     "shot_id": k,
                     "clip_no": item["clip_no"],
                     "visual": visual,
-                    "narration": item["narration"],
-                    "seconds": item["seconds"],
-                    "refs": list(item.get("refs") or []),
+                    "narration": narration,
+                    "seconds": seconds,
+                    "refs": refs,
                     "source_kind": _source_kind(src_dict),
                     "source": src_dict,
                     "selected": item["selected"],
                     "subject_versions": subject_map,
-                    "binding": (
-                        sg.binding(doc, k)
-                        if not (whole and idx > 0)
-                        else {"whole_internal": True}
-                    ),
+                    "binding": binding_val,
+                    **({"provenance": shot_prov} if shot_prov else {}),
                 }
             )
 
@@ -535,6 +557,19 @@ async def _build_side(
     incremental_quote_note: str = ""
     fallback_quote: dict | None = None
     provenance: dict = {"source": "none", "traced": False, "legacy_untraced": False, "branch_id": branch.id, "revision": revision}
+    rev_cache: dict[tuple[str, int], dict] = {(branch.id, revision): doc}
+
+    async def load_origin_doc(bid: str, rev_num: int) -> dict | None:
+        key = (bid, rev_num)
+        if key not in rev_cache:
+            ob = branch if bid == branch.id else await db.get(SceneBranch, bid)
+            if not ob:
+                return None
+            orev = await store._revision(db, ob, rev_num)
+            rev_cache[key] = orev.snapshot
+        return rev_cache[key]
+
+    traced_shots: dict[str, dict] = {}
     input_snapshot = _extract_input_snapshot(doc, scope, scene_id, use_recorded_render_inputs=True)
     draft_snapshot = _extract_input_snapshot(doc, scope, scene_id, use_recorded_render_inputs=False)
 
@@ -589,10 +624,12 @@ async def _build_side(
                     kind="whole_scene",
                 )
                 order_hit = by_asset.get(aid) if aid else None
+                whole_origin_doc = None
                 if order_hit:
                     provenance["order_id"] = order_hit[0].id
                     provenance["branch_id"] = order_hit[0].branch_id
                     provenance["revision"] = order_hit[0].revision
+                    whole_origin_doc = await load_origin_doc(order_hit[0].branch_id, order_hit[0].revision)
                     for step in (order_hit[0].quote or {}).get("steps") or []:
                         if step.get("source") in ("shared", "picked"):
                             reused_items.append(
@@ -602,14 +639,28 @@ async def _build_side(
                                     "shot_id": step["shots"][0]["id"] if step.get("shots") else None,
                                 }
                             )
-                for win in s["whole"]["timeline"]:
+                for idx, win in enumerate(s["whole"]["timeline"]):
+                    wk = win["shot_id"]
+                    w_in = (s["whole"].get("inputs") or {}).get(wk, {})
+                    o_shot = (whole_origin_doc or {}).get("shots", {}).get(wk)
+                    d_shot = doc["shots"][wk]
+                    traced_shots[wk] = {
+                        "visual": w_in.get("visual", o_shot["visual"] if o_shot else d_shot["visual"]),
+                        "narration": o_shot["narration"] if o_shot else d_shot["narration"],
+                        "seconds": o_shot["seconds"] if o_shot else d_shot["seconds"],
+                        "refs": list(o_shot.get("refs") or []) if o_shot else list(d_shot.get("refs") or []),
+                        "source": o_shot.get("source") if o_shot else d_shot.get("source"),
+                        "subject_versions": dict(w_in["subjects"]) if w_in.get("subjects") else None,
+                        "binding": s["whole"].get("source") if idx == 0 else {"whole_internal": True},
+                        "provenance": dict(provenance),
+                    }
                     ratio_start = win["start"] / planned_seconds if planned_seconds else 0.0
                     ratio_end = win["end"] / planned_seconds if planned_seconds else 0.0
                     segments.append(
                         {
-                            "shot_id": win["shot_id"],
-                            "clip_no": doc["shots"][win["shot_id"]]["clip_no"],
-                            "visual": (s["whole"].get("inputs", {}).get(win["shot_id"], {}).get("visual") or doc["shots"][win["shot_id"]]["visual"]),
+                            "shot_id": wk,
+                            "clip_no": doc["shots"][wk]["clip_no"],
+                            "visual": traced_shots[wk]["visual"],
                             "planned_start": win["start"],
                             "planned_end": win["end"],
                             "estimated_start": round(dur * ratio_start, 3) if dur else win["start"],
@@ -620,6 +671,9 @@ async def _build_side(
                             "boundaries_verified": False,
                         }
                     )
+                input_snapshot = _extract_input_snapshot(
+                    doc, scope, scene_id, use_recorded_render_inputs=True, traced_shots=traced_shots
+                )
                 available = bool(aid and aid not in unavailable_set)
                 if not available:
                     unavailable_reason = "整场视频缺失或内容校验失败"
@@ -656,6 +710,47 @@ async def _build_side(
                                 "asset_id": shot["source"]["frame"],
                             }
                         )
+                    # Trace each per-shot take strictly back to its generating order's immutable revision!
+                    take_hit = by_asset.get(aid) if aid else None
+                    if take_hit:
+                        to = take_hit[0]
+                        t_origin = await load_origin_doc(to.branch_id, to.revision)
+                        t_shot = (t_origin or {}).get("shots", {}).get(k)
+                        if t_shot:
+                            traced_shots[k] = {
+                                "visual": t_shot["visual"],
+                                "narration": t_shot["narration"],
+                                "seconds": t_shot["seconds"],
+                                "refs": list(t_shot.get("refs") or []),
+                                "source": t_shot.get("source") or {},
+                                "subject_versions": dict(take["subjects"]) if take and take.get("subjects") else None,
+                                "binding": take.get("used_source") if take else None,
+                                "provenance": {
+                                    "source": "take_order",
+                                    "traced": True,
+                                    "order_id": to.id,
+                                    "branch_id": to.branch_id,
+                                    "revision": to.revision,
+                                },
+                            }
+                    elif take:
+                        from services.generation import graph as _g
+                        draft_hash = _g.script_version({"scene_summary": shot["visual"]})
+                        matches_script = bool(take.get("script") and take.get("script") == draft_hash)
+                        traced_shots[k] = {
+                            "visual": shot["visual"] if matches_script else None,
+                            "narration": shot["narration"] if matches_script else None,
+                            "seconds": shot["seconds"],
+                            "refs": list(shot.get("refs") or []),
+                            "source": take.get("source") or {},
+                            "subject_versions": dict(take["subjects"]) if take.get("subjects") else {},
+                            "binding": take.get("used_source") or {},
+                            "provenance": {
+                                "source": "legacy_untraced",
+                                "traced": False,
+                                "reason": "旧素材无生成订单回执，无法完全还原原始输入",
+                            },
+                        }
                     if aid and aid not in unavailable_set:
                         asset_ids.append(aid)
                         asset_hashes.append(sha)
@@ -682,7 +777,7 @@ async def _build_side(
                         {
                             "shot_id": k,
                             "clip_no": shot["clip_no"],
-                            "visual": shot["visual"],
+                            "visual": traced_shots[k]["visual"] if k in traced_shots else shot["visual"],
                             "version": shot["selected"],
                             "planned_start": row["start"],
                             "planned_end": row["end"],
@@ -696,6 +791,9 @@ async def _build_side(
                         }
                     )
                     cursor += seg_len
+                input_snapshot = _extract_input_snapshot(
+                    doc, scope, scene_id, use_recorded_render_inputs=True, traced_shots=traced_shots
+                )
                 if all_ok and segments and all(seg.get("measured_seconds") is not None for seg in segments):
                     measured_seconds = round(sum(seg["measured_seconds"] for seg in segments), 3)
                 available = all_ok and bool(segments)
@@ -960,6 +1058,32 @@ async def _build_side(
     }
 
 
+def _compare_input_snapshots(li: dict, ri: dict) -> list[dict]:
+    """Unified field-level comparison shared by raw_input_diffs and draft_input_diffs."""
+    diffs: list[dict] = []
+    if li.get("shot_order") != ri.get("shot_order"):
+        diffs.append({"field": "shot_order", "left": li.get("shot_order"), "right": ri.get("shot_order")})
+    if li.get("subjects") != ri.get("subjects"):
+        diffs.append({"field": "subjects", "left": li.get("subjects"), "right": ri.get("subjects")})
+    for meta_field in ("voice", "audio", "resolution"):
+        if li.get(meta_field) != ri.get(meta_field):
+            diffs.append({"field": meta_field, "left": li.get(meta_field), "right": ri.get(meta_field)})
+
+    left_shots = {s["shot_id"]: s for s in li.get("shots") or []}
+    right_shots = {s["shot_id"]: s for s in ri.get("shots") or []}
+    for key in sorted(set(left_shots) | set(right_shots)):
+        ls, rs = left_shots.get(key), right_shots.get(key)
+        if not ls or not rs:
+            diffs.append({"shot_id": key, "field": "membership", "left": bool(ls), "right": bool(rs)})
+            continue
+        for field in ("visual", "narration", "seconds", "refs", "source_kind"):
+            if ls[field] != rs[field]:
+                diffs.append(
+                    {"shot_id": key, "clip_no": ls["clip_no"], "field": field, "left": ls[field], "right": rs[field]}
+                )
+    return diffs
+
+
 def _diff(left: dict, right: dict) -> dict:
     cross_mode = left["mode"] != right["mode"]
     duration_diff = (
@@ -984,27 +1108,10 @@ def _diff(left: dict, right: dict) -> dict:
 
     li = left["input_snapshot"]
     ri = right["input_snapshot"]
-    raw_input_diffs: list[dict] = []
-    if li.get("shot_order") != ri.get("shot_order"):
-        raw_input_diffs.append({"field": "shot_order", "left": li.get("shot_order"), "right": ri.get("shot_order")})
-    if li.get("subjects") != ri.get("subjects"):
-        raw_input_diffs.append({"field": "subjects", "left": li.get("subjects"), "right": ri.get("subjects")})
-    for meta_field in ("voice", "audio", "resolution"):
-        if li.get(meta_field) != ri.get(meta_field):
-            raw_input_diffs.append({"field": meta_field, "left": li.get(meta_field), "right": ri.get(meta_field)})
-
+    raw_input_diffs = _compare_input_snapshots(li, ri)
+    draft_input_diffs = _compare_input_snapshots(left["draft_snapshot"], right["draft_snapshot"])
     left_shots = {s["shot_id"]: s for s in li.get("shots") or []}
     right_shots = {s["shot_id"]: s for s in ri.get("shots") or []}
-    for key in sorted(set(left_shots) | set(right_shots)):
-        ls, rs = left_shots.get(key), right_shots.get(key)
-        if not ls or not rs:
-            raw_input_diffs.append({"shot_id": key, "field": "membership", "left": bool(ls), "right": bool(rs)})
-            continue
-        for field in ("visual", "narration", "seconds", "refs", "source_kind"):
-            if ls[field] != rs[field]:
-                raw_input_diffs.append(
-                    {"shot_id": key, "clip_no": ls["clip_no"], "field": field, "left": ls[field], "right": rs[field]}
-                )
 
     internal_version_diffs: list[dict] = []
     if left["mode"] != right["mode"]:
@@ -1021,13 +1128,6 @@ def _diff(left: dict, right: dict) -> dict:
             internal_version_diffs.append({"shot_id": key, "field": "binding", "left": ls.get("binding"), "right": rs.get("binding")})
 
     raw_input_equal = len(raw_input_diffs) == 0
-    draft_input_diffs = []
-    ld = left["draft_snapshot"]
-    rd = right["draft_snapshot"]
-    if ld.get("shot_order") != rd.get("shot_order"):
-        draft_input_diffs.append({"field": "shot_order", "left": ld.get("shot_order"), "right": rd.get("shot_order")})
-    if ld.get("subjects") != rd.get("subjects"):
-        draft_input_diffs.append({"field": "subjects", "left": ld.get("subjects"), "right": rd.get("subjects")})
     common_hashes = sorted(set(left.get("component_asset_hashes") or []) & set(right.get("component_asset_hashes") or []))
     return {
         "cross_mode": cross_mode,
