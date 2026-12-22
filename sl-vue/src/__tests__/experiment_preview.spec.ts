@@ -1192,7 +1192,13 @@ describe("6a review", () => {
       await el6(w, "preview-btn").trigger("click");
       await flushPromises();
       const slow = defer6();
-      get.mockReturnValueOnce(slow.promise).mockRejectedValueOnce(new Error("re-fetch 503"));
+      let expCalls = 0;
+      get.mockImplementation(async (url: string) => {
+        if (url.endsWith("/batches")) return { data: { batches: [] } };
+        expCalls++;
+        if (expCalls === 1) return slow.promise;
+        throw new Error("re-fetch 503");
+      });
       await el6(w, "unresolved-notice").get("button").trigger("click");
       await flushPromises();
       prev.resolve({ data: saved });

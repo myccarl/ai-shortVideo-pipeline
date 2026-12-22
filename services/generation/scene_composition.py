@@ -209,3 +209,217 @@ def compose(folder, paths, plan):
     path = folder / "preview.mp4"
     plan["measured"] = probe(path, plan["seconds"], final=True)
     return path
+
+
+DRY_VOICE_VERSION = "dry-voice-v1"
+
+
+def timeline_allowing_bgm(doc, assets, transition):
+    """Build verified visual+narration timeline for Stage 6b (BGM is validated & mixed separately)."""
+    paths, clips, windows = [], [], []
+    cursor = 0.0
+    scenes = sg.included(doc)
+    for si, scene in enumerate(scenes):
+        result = sg.render_version(doc, scene)
+        for i, media in enumerate(result["assets"]):
+            if not media:
+                raise AlignmentError("缺少已选镜头")
+            path = source(media, assets)
+            rows = result["timeline"] if scene["whole"] else result["timeline"][i : i + 1]
+            expected = rows[-1]["end"] - rows[0]["start"]
+            measured = probe(path, expected)
+            paths.append(path)
+            clips.append(
+                dict(
+                    asset_id=media["asset_id"],
+                    scene_id=scene["id"],
+                    seconds=measured,
+                    fade_in=bool(transition == "fade" and si and i == 0),
+                    fade_out=bool(
+                        transition == "fade"
+                        and si + 1 < len(scenes)
+                        and i + 1 == len(result["assets"])
+                    ),
+                )
+            )
+            for row in rows:
+                shot = doc["shots"][row["shot_id"]]
+                length = measured * (row["end"] - row["start"]) / expected
+                if len(shot["narration"].strip()) > length * get_settings().narration_chars_per_sec:
+                    raise AlignmentError("旁白超出窗口，请调整时长或文案")
+                windows.append(
+                    dict(
+                        shot_id=row["shot_id"],
+                        text=shot["narration"],
+                        start=round(cursor, 4),
+                        end=round(cursor + length, 4),
+                        estimated=bool(scene["whole"]),
+                    )
+                )
+                cursor += length
+    return paths, dict(
+        clips=clips, windows=windows, seconds=cursor, transition=transition, voice=doc["voice"]
+    )
+
+
+def build_batch_audio(
+    folder: Path,
+    plan: dict,
+    *,
+    reused_dry_voices: dict[str, dict],
+    assets: dict,
+    on_tts_call=None,
+) -> tuple[Path, list[dict]]:
+    """Assemble pure dry speech.wav, reusing verified per-shot dry voice tracks with 0 TTS calls for unchanged shots.
+
+    NEVER accepts a mixed track as dry voice.
+    """
+    inputs, filters, evidence = [], [], []
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, window in enumerate(plan["windows"]):
+        shot_id = window["shot_id"]
+        duration = round(window["end"] - window["start"], 4)
+        text = window["text"].strip()
+        text_hash = store._text_hash(text) if hasattr(store, "_text_hash") else _sha_text(text)
+        if not text:
+            inputs += ["-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={duration}"]
+            evidence.append(
+                {
+                    "shot_id": shot_id,
+                    "reused": True,
+                    "silent": True,
+                    "is_dry": True,
+                    "duration": duration,
+                    "text_hash": text_hash,
+                    "voice_version": DRY_VOICE_VERSION,
+                }
+            )
+        else:
+            composite_key = f"{shot_id}|{text_hash}|{plan.get('voice') or ''}"
+            cached = reused_dry_voices.get(composite_key) or reused_dry_voices.get(shot_id)
+            reused_path = None
+            if (
+                cached
+                and cached.get("is_dry") is True
+                and cached.get("text_hash") == text_hash
+                and cached.get("voice") == plan.get("voice")
+                and abs(float(cached.get("duration", 0)) - duration) <= 0.15
+                and cached.get("voice_version", DRY_VOICE_VERSION) == DRY_VOICE_VERSION
+                and cached.get("asset_id") in assets
+            ):
+                try:
+                    reused_path = source({"asset_id": cached["asset_id"], "sha256": cached["sha256"]}, assets)
+                except AlignmentError:
+                    reused_path = None
+            if reused_path is not None:
+                inputs += ["-i", str(reused_path)]
+                evidence.append(
+                    {
+                        "shot_id": shot_id,
+                        "reused": True,
+                        "is_dry": True,
+                        "asset_id": cached["asset_id"],
+                        "sha256": cached["sha256"],
+                        "duration": duration,
+                        "text_hash": text_hash,
+                        "voice": plan.get("voice"),
+                        "voice_version": DRY_VOICE_VERSION,
+                        "source_order_id": cached.get("source_order_id"),
+                    }
+                )
+            else:
+                name = folder / f"voice-{i}.mp3"
+                if on_tts_call is not None:
+                    on_tts_call(shot_id, text)
+                _, words = _synthesize_speech_like_tts(text, str(name), target_duration_sec=duration)
+                if words and words[-1].end_ms > duration * 1000:
+                    raise AlignmentError("模拟旁白超出镜头，停止合成")
+                inputs += ["-i", str(name)]
+                evidence.append(
+                    {
+                        "shot_id": shot_id,
+                        "reused": False,
+                        "is_dry": True,
+                        "local_path": name.name,
+                        "sha256": store._hash(name),
+                        "duration": duration,
+                        "text_hash": text_hash,
+                        "voice": plan.get("voice"),
+                        "voice_version": DRY_VOICE_VERSION,
+                    }
+                )
+        filters.append(f"[{i}:a]aresample=44100,aformat=channel_layouts=stereo,apad,atrim=duration={duration},asetpts=PTS-STARTPTS[a{i}]")
+    filters.append("".join(f"[a{i}]" for i in range(len(filters))) + f"concat=n={len(filters)}:v=0:a=1[a]")
+    speech_wav = folder / "speech.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            *inputs,
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[a]",
+            "-c:a",
+            "pcm_s16le",
+            str(speech_wav),
+        ],
+        timeout=120,
+        check=True,
+    )
+    return speech_wav, evidence
+
+
+def _sha_text(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def compose_with_audio(folder: Path, paths: list[Path], plan: dict, audio_path: Path, out_name: str = "preview.mp4") -> Path:
+    """Compose final MP4 from video clips, explicit audio track (dry speech.wav or mixed.wav), and captions.srt."""
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error"]
+    filters = []
+    for i, (path, clip) in enumerate(zip(paths, plan["clips"], strict=True)):
+        cmd += ["-i", str(path)]
+        op = (
+            f"[{i}:v]fps=24,scale=720:1280:force_original_aspect_ratio=decrease,"
+            "pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS"
+        )
+        if clip["fade_in"]:
+            op += ",fade=in:d=0.18"
+        if clip["fade_out"]:
+            op += f",fade=out:st={clip['seconds'] - 0.18}:d=0.18"
+        filters.append(op + f"[v{i}]")
+    cmd += ["-i", str(audio_path)]
+    concat = "".join(f"[v{i}]" for i in range(len(paths))) + f"concat=n={len(paths)}:v=1:a=0"
+    sub = (folder / "captions.srt").is_file() and (folder / "captions.srt").stat().st_size
+    if sub:
+        if _ffmpeg_has_filter("subtitles"):
+            concat += ",subtitles=captions.srt:force_style='Fontsize=15,MarginV=28'"
+        else:
+            cmd += ["-i", "captions.srt", "-map", f"{len(paths) + 1}:s", "-c:s", "mov_text"]
+    filters.append(concat + "[v]")
+    cmd += [
+        "-filter_complex",
+        ";".join(filters),
+        "-map",
+        "[v]",
+        "-map",
+        f"{len(paths)}:a",
+        "-c:a",
+        "aac",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-movflags",
+        "+faststart",
+        out_name,
+    ]
+    subprocess.run(cmd, cwd=folder, timeout=180, check=True)
+    path = folder / out_name
+    plan["measured"] = probe(path, plan["seconds"], final=True)
+    return path

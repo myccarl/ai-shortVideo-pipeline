@@ -19,6 +19,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     false,
+    true,
     Index,
     Integer,
     JSON,
@@ -1118,3 +1119,65 @@ class ExperimentVariant(Base):
     diff_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(24), default="draft", server_default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentBatch(Base):
+    """Stage 6b batch quote confirmation, atomic parent reservation, and sequential A/B/C execution."""
+    __tablename__ = "experiment_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_experiment_batch_request"),
+        Index("ix_experiment_batches_scope", "workspace_id", "project_id", "experiment_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    quote_id: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    rate_version: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24), default="queued", server_default="queued")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    total_limit_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    confirmed_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    settled_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    unverified_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    released_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    usage_charge_id: Mapped[Optional[int]] = mapped_column(ForeignKey("usage_charges.id", ondelete="SET NULL"))
+    quote_snapshot: Mapped[dict] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ExperimentBatchAction(Base):
+    """Deduplicated action-level ledger entry owned by a single billing arm within an ExperimentBatch."""
+    __tablename__ = "experiment_batch_actions"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "action_key", name="uq_experiment_batch_action_key"),
+        Index("ix_experiment_batch_actions_scope", "workspace_id", "project_id", "batch_id", "seq"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("experiment_batches.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    action_key: Mapped[str] = mapped_column(String(120))
+    seq: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(24))
+    owner_label: Mapped[str] = mapped_column(String(4))
+    consumers: Mapped[list] = mapped_column(JSONB)
+    target_node: Mapped[str] = mapped_column(String(120))
+    order_id: Mapped[Optional[str]] = mapped_column(ForeignKey("scene_orders.id", ondelete="SET NULL"))
+    task_id: Mapped[Optional[str]] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(24), default="ready", server_default="ready")
+    limit_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    settled_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4))
+    unverified_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    released_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    receipt: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

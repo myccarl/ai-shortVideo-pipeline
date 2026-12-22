@@ -69,11 +69,24 @@ async def scene_totals(db, project, exclude=None):
     for row in (await db.execute(query)).scalars():
         if row.id == exclude:
             continue
+        # Child audit orders created under an ExperimentBatch share the parent batch's UsageCharge hold.
+        if (row.quote or {}).get("parent_hold"):
+            continue
         if row.status in ("queued", "running", "pending"):
             reserved += Decimal(str(row.quote["total_cny"]))
         else:
-            spent += Decimal(str(row.outcome["settled_cny"]))
-            reserved += Decimal(str(row.outcome["unverified_cny"]))
+            outcome = row.outcome or {}
+            raw_settled = outcome.get("settled_cny")
+            raw_unverified = outcome.get("unverified_cny")
+            if raw_settled is None:
+                # Missing settlement receipt stays conservatively reserved at quote limit (or explicit unverified).
+                fallback_amt = Decimal(str(raw_unverified)) if raw_unverified is not None else Decimal(str((row.quote or {}).get("total_cny") or 0))
+                if raw_unverified in (None, 0, 0.0):
+                    fallback_amt = Decimal(str((row.quote or {}).get("total_cny") or 0))
+                reserved += fallback_amt
+            else:
+                spent += Decimal(str(raw_settled))
+                reserved += Decimal(str(raw_unverified or 0))
     return spent, reserved
 
 

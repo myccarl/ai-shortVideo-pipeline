@@ -1,0 +1,156 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import ExperimentBatch from "@/components/canvas2/ExperimentBatch.vue";
+
+const { get, post } = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+}));
+
+vi.mock("@/api/client", () => ({
+  default: { get, post },
+}));
+
+function sampleQuote(overrides: Record<string, unknown> = {}) {
+  return {
+    quote_id: "q".repeat(64),
+    input_hash: "i".repeat(64),
+    rule_version: "exp-batch-v1",
+    rate_version: "offline-cents-v1",
+    is_simulated: true,
+    transition: "cut",
+    control: {
+      label: "R",
+      branch_id: "BR",
+      branch_revision: 1,
+      final_asset_id: "RF",
+      final_sha256: "a".repeat(64),
+      new_cost_cny: 0,
+      history_paid_cny: 0.27,
+      known_history_subtotal_cny: 0.27,
+    },
+    variants: {
+      A: { label: "A", branch_id: "BA", branch_revision: 1, factor: "hook", title: "钩子", new_image_count: 0, new_video_count: 0, new_voice_count: 1, gross_limit_cny: 0.26, owned_limit_cny: 0.26, reused_items: [{}], shared_refs: [], total_seconds: 12 },
+      B: { label: "B", branch_id: "BB", branch_revision: 1, factor: "opening_shot", title: "俯拍", new_image_count: 0, new_video_count: 1, new_voice_count: 0, gross_limit_cny: 2.95, owned_limit_cny: 2.95, reused_items: [{}], shared_refs: [], total_seconds: 12 },
+      C: { label: "C", branch_id: "BC", branch_revision: 1, factor: "bgm", title: "音乐", new_image_count: 0, new_video_count: 0, new_voice_count: 0, gross_limit_cny: 0.25, owned_limit_cny: 0.25, reused_items: [{}], shared_refs: [], bgm: { filename: "chill_warm_pad.mp3" }, total_seconds: 12 },
+    },
+    actions: [],
+    shared_savings_cny: 0,
+    history_paid_cny: 0.27,
+    known_history_subtotal_cny: 0.27,
+    unknowns: [],
+    total_limit_cny: 3.46,
+    project_remaining_cny: 99.73,
+    workspace_remaining_cny: 499.73,
+    can_confirm: true,
+    affordable: true,
+    blockers: [],
+    ...overrides,
+  };
+}
+
+function sampleBatch(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "BATCH1",
+    experiment_id: "EXP1",
+    request_id: "req-1",
+    quote_id: "q".repeat(64),
+    status: "completed",
+    is_simulated: true,
+    total_limit_cny: 3.46,
+    confirmed_cny: 3.46,
+    settled_cny: 3.46,
+    unverified_cny: 0,
+    released_cny: 0,
+    frozen_cny: 0,
+    conservation_ok: true,
+    outcome: {
+      variants: {
+        A: { status: "completed", asset_id: "ASSTA", measured_sec: 12.0, branch_revision: 2 },
+        B: { status: "completed", asset_id: "ASSTB", measured_sec: 12.0, branch_revision: 2 },
+        C: { status: "completed", asset_id: "ASSTC", measured_sec: 12.0, branch_revision: 2, bgm: { filename: "chill_warm_pad.mp3" }, pcm_vs_r: { identical: false, rms_diff: 120.5 } },
+      },
+    },
+    actions: [
+      { id: "a1", action_key: "vid:1", seq: 0, kind: "video", owner_label: "B", consumers: ["B"], target_node: "shot:1", order_id: null, task_id: "t1", state: "done", limit_cny: 2.45, settled_cny: 2.45, unverified_cny: 0, released_cny: 0, frozen_cny: 0, receipt: {} },
+    ],
+    created_at: "2026-12-22T00:00:00Z",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  get.mockResolvedValue({ data: { batches: [] } });
+});
+
+describe("ExperimentBatch (6b)", () => {
+  it("quotes read-only, displays 0/1/0 video counts and simulated label, then confirms with exact quote_id", async () => {
+    const w = mount(ExperimentBatch, { props: { projectId: "P", experimentId: "EXP1" } });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid='batch-quote-btn']").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid='batch-quote-box']").text()).toContain("模拟报价");
+      expect(w.get("[data-testid='batch-quote-box']").text()).toContain("¥3.46");
+
+      post.mockResolvedValueOnce({ data: sampleBatch() });
+      await w.get("[data-testid='batch-confirm-btn']").trigger("click");
+      await flushPromises();
+      const confirmPayload = post.mock.calls[1][1];
+      expect(confirmPayload.quote_id).toBe("q".repeat(64));
+      expect(confirmPayload.maximum_cny).toBe(3.46);
+      expect(w.get("[data-testid='batch-active']").text()).toContain("守恒 ✓");
+      expect(w.get("[data-testid='batch-out-C']").text()).toContain("chill_warm_pad.mp3");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("retains the exact request_id on lost acknowledgement / 5xx and disables confirm when unaffordable", async () => {
+    const w = mount(ExperimentBatch, { props: { projectId: "P", experimentId: "EXP1" } });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ affordable: false, blockers: ["工作区月额度不足"] }) });
+      await w.get("[data-testid='batch-quote-btn']").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid='batch-confirm-btn']").attributes("disabled")).toBeDefined();
+
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid='batch-quote-btn']").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("Network Error"));
+      await w.get("[data-testid='batch-confirm-btn']").trigger("click");
+      await flushPromises();
+      const firstId = post.mock.calls[2][1].request_id;
+      expect(w.find("[data-testid='batch-unresolved']").exists()).toBe(true);
+      expect(w.get("[data-testid='batch-confirm-btn']").text()).toContain("原请求 ID");
+
+      post.mockResolvedValueOnce({ data: sampleBatch({ request_id: firstId }) });
+      await w.get("[data-testid='batch-confirm-btn']").trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[3][1].request_id).toBe(firstId);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("shows resume button on partial_failed and invokes /resume without re-confirming", async () => {
+    get.mockResolvedValueOnce({ data: { batches: [sampleBatch({ status: "partial_failed" })] } });
+    const w = mount(ExperimentBatch, { props: { projectId: "P", experimentId: "EXP1" } });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ status: "completed" }) });
+      await w.get("[data-testid='batch-resume-btn']").trigger("click");
+      await flushPromises();
+      expect(post).toHaveBeenCalledWith(
+        "/api/v1/web/projects/P/experiments/EXP1/resume",
+        { batch_id: "BATCH1" },
+      );
+      expect(w.get("[data-testid='batch-active']").text()).toContain("已完成");
+    } finally {
+      w.unmount();
+    }
+  });
+});

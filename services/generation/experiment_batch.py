@@ -1,0 +1,1624 @@
+"""Stage 6b batch quote, atomic parent reservation, sequential A/B/C incremental render & recovery.
+
+Strict guarantees:
+- Offline simulation only (requires WEB_FAKE_PIPELINE=1 and SCENE_RENDER_WORKSPACES opt-in).
+- Read-only quotes, lists, and reconciliation remain available even when generation is disabled.
+- All money arithmetic uses integer cents (Decimal ROUND_HALF_UP -> int cents), never binary floats.
+- One parent UsageCharge(kind="experiment_batch") per batch; child actions & audit SceneOrders never double-hold.
+- Shared actions are deduplicated by action_key with a single billing owner_label.
+- Dry voice tracks are strictly separated from mixed tracks (mixed audio is never reused as dry voice).
+- Conservation invariant always holds: total_limit_cents == settled_cents + unverified_cents + released_cents + frozen_cents.
+- Never modifies R, Studio selection, 4b, 4d, 5e, publish_records, or imports.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import shutil
+import subprocess
+from copy import deepcopy
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+
+from config.settings import get_settings
+from db import connection
+from db.models import (
+    Experiment,
+    ExperimentBatch,
+    ExperimentBatchAction,
+    ExperimentVariant,
+    SceneBranch,
+    SceneOrder,
+    SceneRevision,
+    UsageCharge,
+    WebAsset,
+)
+from layers.L3_visual.providers.fake_scene import FakeSceneProvider
+from layers.L3_visual.providers.kling_scene import encode_shots
+from layers.L3_visual.scene_contract import Shot, fingerprint
+from services.accounts import context, usage
+from services.generation import (
+    experiments as exp_mod,
+    scene_budget as budget,
+    scene_composition as comp,
+    scene_graph as sg,
+    scene_music,
+    scene_store as store,
+    subjects,
+)
+from services.generation.fakes import is_fake_pipeline_enabled
+from services.generation.gate import QueueBusy, get_generation_queue
+from services.generation.web_notifier import append_project_event, resolve_safe_asset_path
+
+log = logging.getLogger(__name__)
+
+RULE_VERSION = "exp-batch-v1"
+RATE_VERSION = "offline-cents-v1"
+ACTIVE_STATUSES = ("queued", "running")
+_batch_workers: dict[str, asyncio.Task] = {}
+
+# Optional test hook: callable(event_name, batch_id, action_key, action_dict) -> None (or raise)
+_fault_hook: Callable[[str, str, str, dict[str, Any]], Any] | None = None
+_tts_call_log: list[dict[str, str]] = []
+
+
+def set_fault_hook(hook: Callable[[str, str, str, dict[str, Any]], Any] | None) -> None:
+    global _fault_hook
+    _fault_hook = hook
+
+
+def clear_tts_call_log() -> None:
+    _tts_call_log.clear()
+
+
+def get_tts_call_log() -> list[dict[str, str]]:
+    return list(_tts_call_log)
+
+
+def to_cents(value: Any) -> int:
+    if value is None:
+        return 0
+    d = Decimal(str(value))
+    return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def cents_decimal(cents: int) -> Decimal:
+    return (Decimal(int(cents)) / Decimal(100)).quantize(Decimal("0.0001"))
+
+
+def cents_yuan(cents: int) -> float:
+    return float((Decimal(int(cents)) / Decimal(100)).quantize(Decimal("0.01")))
+
+
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def render_enabled() -> bool:
+    return exp_mod.enabled() and budget.enabled() and is_fake_pipeline_enabled()
+
+
+class BatchQuoteRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    transition: str | None = Field(default=None, pattern=r"^(cut|fade)$")
+
+
+class BatchConfirmRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    request_id: str = Field(min_length=1, max_length=80, pattern=r"^\S+$")
+    quote_id: str = Field(min_length=64, max_length=64)
+    input_hash: str = Field(min_length=64, max_length=64)
+    rule_version: str = Field(min_length=1, max_length=32)
+    rate_version: str = Field(min_length=1, max_length=32)
+    maximum_cny: float = Field(ge=0, allow_inf_nan=False)
+    transition: str | None = Field(default=None, pattern=r"^(cut|fade)$")
+
+
+class BatchCancelRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reason: str = Field(default="", max_length=200)
+
+
+class BatchResumeRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    action_keys: list[str] | None = None
+
+
+def _batch_folder(batch: ExperimentBatch) -> Path:
+    root = get_settings().output_dir.resolve()
+    proj_ns = hashlib.sha256(f"{batch.workspace_id}/{batch.project_id}".encode()).hexdigest()[:24]
+    path = (root / "experiment_batches" / proj_ns / batch.experiment_id / batch.id).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("批次目录不可用")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _variant_folder(batch: ExperimentBatch, label: str) -> Path:
+    if label not in ("A", "B", "C"):
+        raise ValueError(f"非法变体标签：{label}")
+    path = _batch_folder(batch) / label
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> dict[str, dict[str, Any]]:
+    """Collect ONLY verified pure dry voice tracks from completed compose orders / batch receipts.
+
+    Mixed tracks (is_dry != True) are strictly rejected.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    ordered = sorted(
+        orders,
+        key=lambda o: (o.created_at or datetime.min.replace(tzinfo=timezone.utc), o.id),
+        reverse=True,
+    )
+    for row in ordered:
+        if row.status != "completed":
+            continue
+        dry_list = (row.outcome or {}).get("dry_voices") or []
+        for dv in dry_list:
+            if not isinstance(dv, dict):
+                continue
+            if dv.get("is_dry") is not True:
+                continue
+            sid = dv.get("shot_id")
+            aid = dv.get("asset_id")
+            sha = dv.get("sha256")
+            if not sid or not aid or not sha or sid in out:
+                continue
+            if aid not in assets:
+                continue
+            try:
+                path = resolve_safe_asset_path(assets[aid].rel_path)
+                if not path.is_file() or store._hash(path) != sha:
+                    continue
+            except (OSError, ValueError):
+                continue
+            # Also key by (shot_id, text_hash, voice) so multiple dry voices can coexist cleanly!
+            k_full = f"{sid}|{dv.get('text_hash','')}|{dv.get('voice','')}"
+            if k_full not in out:
+                out[k_full] = {**dv, "source_order_id": row.id}
+            if sid not in out:
+                out[sid] = {**dv, "source_order_id": row.id}
+    return out
+
+
+def _find_dry_voice(
+    cache: dict[str, dict[str, Any]],
+    shot_id: str,
+    text: str,
+    voice: str,
+    duration: float,
+) -> dict[str, Any] | None:
+    th = _text_sha(text.strip())
+    cand = cache.get(f"{shot_id}|{th}|{voice}") or cache.get(shot_id)
+    if not cand:
+        return None
+    if cand.get("is_dry") is not True:
+        return None
+    if cand.get("text_hash") != th:
+        return None
+    if cand.get("voice") != voice:
+        return None
+    if cand.get("voice_version", comp.DRY_VOICE_VERSION) != comp.DRY_VOICE_VERSION:
+        return None
+    if abs(float(cand.get("duration", 0)) - duration) > 0.15:
+        return None
+    return cand
+
+
+def _verify_rate_cents(raw_cny: Any, *, allow_zero: bool = False) -> int:
+    c = to_cents(raw_cny)
+    if c < 0 or (not allow_zero and c == 0):
+        raise ValueError("模拟费率未配置或无效，无法确认新增费用上限")
+    return c
+
+
+def _voice_cost_cents(card: dict[str, Any], char_count: int) -> int:
+    if char_count <= 0:
+        return 0
+    raw = Decimal(str(card["voice"])) * Decimal(char_count)
+    c = int((raw * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    # Any non-zero billable TTS call with a positive rate costs at least 1 cent so it is never silently free.
+    if raw > 0 and c == 0:
+        return 1
+    return c
+
+
+def _video_cost_cents(card: dict[str, Any], mode: str, seconds: int) -> int:
+    raw = Decimal(str(card[mode])) * Decimal(str(card["exchange"])) * Decimal(seconds)
+    return _verify_rate_cents(raw, allow_zero=False)
+
+
+def _baseline_history_info(exp: Experiment, all_orders: list[SceneOrder]) -> tuple[int | None, int, list[dict[str, Any]]]:
+    """Compute historical paid baseline cost without guessing missing receipts."""
+    unknowns: list[dict[str, Any]] = []
+    known_cents = 0
+    r_branch = exp.parent_branch_id
+    r_orders = [
+        o for o in all_orders
+        if o.branch_id == r_branch and not (o.quote or {}).get("parent_hold")
+    ]
+    if not r_orders:
+        unknowns.append({"scope": "baseline", "field": "history_paid_cny", "reason": "未找到 R 分支历史订单回执"})
+        return None, 0, unknowns
+    has_missing = False
+    for o in r_orders:
+        outcome = o.outcome or {}
+        if outcome.get("settled_cny") is None:
+            has_missing = True
+            unknowns.append({"scope": f"order:{o.id}", "field": "settled_cny", "reason": "历史订单缺少结算金额回执"})
+        else:
+            known_cents += to_cents(outcome["settled_cny"])
+        if to_cents(outcome.get("unverified_cny") or 0) > 0:
+            has_missing = True
+            unknowns.append({"scope": f"order:{o.id}", "field": "unverified_cny", "reason": "历史订单仍有待核实金额"})
+    return (None if has_missing else known_cents), known_cents, unknowns
+
+
+async def _load_experiment_bundle(db, pid: str, exp_id: str, *, lock_project: bool = False):
+    owner = await exp_mod._project(db, pid, lock=lock_project)
+    exp = (
+        await db.execute(
+            select(Experiment).filter_by(
+                id=exp_id,
+                workspace_id=owner.workspace_id,
+                project_id=owner.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not exp:
+        raise LookupError("实验不存在")
+    variants = (
+        await db.execute(
+            select(ExperimentVariant).filter_by(
+                workspace_id=owner.workspace_id,
+                project_id=owner.id,
+                experiment_id=exp.id,
+            )
+        )
+    ).scalars().all()
+    by_label = {v.label: v for v in variants}
+    if not {"R", "A", "B", "C"}.issubset(by_label.keys()):
+        raise store.Conflict("实验变体记录不完整")
+    return owner, exp, by_label
+
+
+async def build_batch_quote(
+    db,
+    owner,
+    exp: Experiment,
+    by_label: dict[str, ExperimentVariant],
+    *,
+    transition_override: str | None = None,
+    exclude_batch: str | None = None,
+) -> dict[str, Any]:
+    """Single source of truth for batch action plan, reuse list, shared deduplication & integer-cent quote."""
+    card = budget.rates()
+    transition = transition_override or (exp.baseline_snapshot or {}).get("final", {}).get("transition") or "cut"
+    if transition not in ("cut", "fade"):
+        transition = "cut"
+
+    assets_list = await store._assets(db, owner.id)
+    assets = {a.id: a for a in assets_list}
+    all_orders = list(
+        (
+            await db.execute(
+                select(SceneOrder).filter_by(workspace_id=owner.workspace_id, project_id=owner.id)
+            )
+        ).scalars().all()
+    )
+    dry_cache = _dry_voice_index(all_orders, assets)
+    history_paid_cents, known_history_cents, unknowns = _baseline_history_info(exp, all_orders)
+
+    # Verify R baseline final file is still intact and matches frozen SHA-256.
+    r_branch = await store._branch(db, owner.id, exp.parent_branch_id)
+    r_rev = await store._revision(db, r_branch, exp.parent_revision)
+    r_report = await store._view(db, r_branch, r_rev)
+    if not exp.final_asset_id or exp.final_asset_id not in assets:
+        raise ValueError("基准成片 R 资产不存在或不属于当前项目")
+    r_path = resolve_safe_asset_path(assets[exp.final_asset_id].rel_path)
+    if not r_path.is_file() or store._hash(r_path) != exp.final_sha256:
+        raise ValueError("基准成片 R 文件已缺失或内容已变化")
+
+    latest_subjects = subjects.latest_versions([{"id": pid} for pid in r_rev.snapshot.get("subjects", {})])
+    missing_assets = set(r_report.get("unavailable_assets") or ())
+    bgm_catalog = exp_mod.load_bgm_catalog()
+
+    # Build deduplicated action plan across A, B, C in deterministic order.
+    actions_by_key: dict[str, dict[str, Any]] = {}
+    variant_summaries: dict[str, dict[str, Any]] = {}
+    shared_savings_cents = 0
+
+    def register_action(
+        action_key: str,
+        label: str,
+        kind: str,
+        target_node: str,
+        limit_cents: int,
+        payload: dict[str, Any],
+    ) -> tuple[bool, int]:
+        """Returns (is_newly_billed, limit_cents)."""
+        if action_key in actions_by_key:
+            act = actions_by_key[action_key]
+            if label not in act["consumers"]:
+                act["consumers"].append(label)
+            return False, act["limit_cents"]
+        actions_by_key[action_key] = {
+            "action_key": action_key,
+            "seq": len(actions_by_key),
+            "kind": kind,
+            "owner_label": label,
+            "consumers": [label],
+            "target_node": target_node,
+            "limit_cents": limit_cents,
+            "limit_cny": cents_yuan(limit_cents),
+            "payload": payload,
+        }
+        return True, limit_cents
+
+    can_confirm = True
+    blockers: list[str] = []
+
+    for label in ("A", "B", "C"):
+        v = by_label[label]
+        v_branch = await store._branch(db, owner.id, v.branch_id)
+        if v_branch.archived:
+            raise store.Conflict(f"变体 {label} 分支已归档，请先恢复")
+        v_rev = await store._revision(db, v_branch, v.branch_revision)
+        v_report = await store._view(db, v_branch, v_rev)
+        v_doc = deepcopy(v_rev.snapshot)
+        v_missing = set(v_report.get("unavailable_assets") or ()) | missing_assets
+        v_analyze = sg.analyze(v_doc, latest_subjects, v_missing)
+        planned_map = v_analyze["planned"]
+
+        v_reused: list[dict[str, Any]] = []
+        v_actions: list[str] = []
+        v_shared_refs: list[dict[str, Any]] = []
+        v_new_video_count = 0
+        v_new_image_count = 0
+        v_new_voice_count = 0
+        v_owned_cents = 0
+        v_gross_cents = 0
+        v_total_seconds = 0.0
+
+        # Validate included scenes & plan visual actions (respecting whole_scene / per_shot fallback).
+        eff_doc = deepcopy(v_doc)
+        eff_analyze = v_analyze
+        for s in sg.included(eff_doc):
+            snode = f"scene:{s['id']}"
+            needs_whole = bool(s["whole"] and snode in planned_map)
+            if needs_whole:
+                mat_err = budget.check_scene_material_availability(eff_doc, s, {**eff_analyze, "latest": latest_subjects, "unavailable_assets": sorted(v_missing)})
+                if mat_err:
+                    # Fall back to per-shot on a copy if whole is unavailable.
+                    ps_doc = deepcopy(eff_doc)
+                    ps_s = sg.find_scene(ps_doc, s["id"])
+                    ps_s["whole"] = None
+                    ps_rep = sg.analyze(ps_doc, latest_subjects, v_missing)
+                    ps_err = budget.check_scene_material_availability(ps_doc, ps_s, {**ps_rep, "latest": latest_subjects, "unavailable_assets": sorted(v_missing)})
+                    if ps_err:
+                        raise ValueError(f"变体 {label} 场景「{s['name']}」无可执行路径（整场：{mat_err}；逐镜：{ps_err}）")
+                    eff_doc = ps_doc
+                    eff_analyze = ps_rep
+                    planned_map = ps_rep["planned"]
+                    needs_whole = False
+                    s = ps_s
+            if needs_whole:
+                # Validate whole-scene encode constraints
+                try:
+                    parts = tuple(
+                        Shot(shot_id=k, seconds=eff_doc["shots"][k]["seconds"], visual=eff_doc["shots"][k]["visual"])
+                        for k in s["members"]
+                    )
+                    encode_shots(parts)
+                except Exception as exc:
+                    ps_doc = deepcopy(eff_doc)
+                    ps_s = sg.find_scene(ps_doc, s["id"])
+                    ps_s["whole"] = None
+                    ps_rep = sg.analyze(ps_doc, latest_subjects, v_missing)
+                    eff_doc = ps_doc
+                    eff_analyze = ps_rep
+                    planned_map = ps_rep["planned"]
+                    needs_whole = False
+                    s = ps_s
+            if needs_whole:
+                secs = sum(eff_doc["shots"][k]["seconds"] for k in s["members"])
+                v_total_seconds += secs
+                v_key = f"vid_whole:{s['id']}:{fingerprint({'members': s['members'], 'visuals': [eff_doc['shots'][k]['visual'] for k in s['members']], 'subjects': latest_subjects})[:16]}"
+                first_k = s["members"][0]
+                src = eff_doc["shots"][first_k]["source"]
+                if not src:
+                    img_key = f"img:{fingerprint({'shot': first_k, 'visual': eff_doc['shots'][first_k]['visual'], 'subjects': latest_subjects})[:16]}"
+                    ic = _verify_rate_cents(card["image"])
+                    rc = _verify_rate_cents(card["check"])
+                    is_new, amt = register_action(img_key, label, "image", f"shot:{first_k}", ic, {"variant": label, "shot_id": first_k, "visual": eff_doc["shots"][first_k]["visual"]})
+                    v_gross_cents += amt
+                    if is_new:
+                        v_owned_cents += amt
+                        v_new_image_count += 1
+                    else:
+                        shared_savings_cents += amt
+                        v_shared_refs.append({"action_key": img_key, "owner_label": actions_by_key[img_key]["owner_label"], "saved_cny": cents_yuan(amt)})
+                    v_actions.append(img_key)
+                    chk_key = f"chk:{img_key}"
+                    is_new_c, amt_c = register_action(chk_key, label, "review", f"shot:{first_k}", rc, {"variant": label, "review_of": img_key})
+                    v_gross_cents += amt_c
+                    if is_new_c:
+                        v_owned_cents += amt_c
+                    else:
+                        shared_savings_cents += amt_c
+                        v_shared_refs.append({"action_key": chk_key, "owner_label": actions_by_key[chk_key]["owner_label"], "saved_cny": cents_yuan(amt_c)})
+                    v_actions.append(chk_key)
+                else:
+                    v_reused.append({"kind": "frame_or_tail", "shot_id": first_k, "source": src})
+                vc = _video_cost_cents(card, "whole_scene", secs)
+                rev_c = _verify_rate_cents(card["review"])
+                is_new_v, amt_v = register_action(v_key, label, "video", snode, vc, {"variant": label, "mode": "whole_scene", "scene_id": s["id"], "members": list(s["members"]), "seconds": secs})
+                v_gross_cents += amt_v
+                if is_new_v:
+                    v_owned_cents += amt_v
+                    v_new_video_count += 1
+                else:
+                    shared_savings_cents += amt_v
+                    v_shared_refs.append({"action_key": v_key, "owner_label": actions_by_key[v_key]["owner_label"], "saved_cny": cents_yuan(amt_v)})
+                v_actions.append(v_key)
+                rv_key = f"rev:{v_key}"
+                is_new_r, amt_r = register_action(rv_key, label, "review", snode, rev_c, {"variant": label, "review_of": v_key})
+                v_gross_cents += amt_r
+                if is_new_r:
+                    v_owned_cents += amt_r
+                else:
+                    shared_savings_cents += amt_r
+                    v_shared_refs.append({"action_key": rv_key, "owner_label": actions_by_key[rv_key]["owner_label"], "saved_cny": cents_yuan(amt_r)})
+                v_actions.append(rv_key)
+            elif s["whole"]:
+                # Reuse intact whole-scene video
+                secs = sum(eff_doc["shots"][k]["seconds"] for k in s["members"])
+                v_total_seconds += secs
+                media = s["whole"]["assets"][0]
+                if not media or media["asset_id"] in v_missing:
+                    raise ValueError(f"变体 {label} 整场视频不可用：{s['name']}")
+                v_reused.append({"kind": "whole_scene_video", "scene_id": s["id"], "asset_id": media["asset_id"], "sha256": media["sha256"], "estimated_boundaries": True})
+            else:
+                for k in s["members"]:
+                    sh = eff_doc["shots"][k]
+                    v_total_seconds += sh["seconds"]
+                    knode = f"shot:{k}"
+                    take = sg._take(sh)
+                    take_media = (take or {}).get("media")
+                    take_ok = bool(take_media and take_media["asset_id"] not in v_missing)
+                    needs_shot_redo = (knode in planned_map) or (not take_ok)
+                    if not needs_shot_redo:
+                        v_reused.append({"kind": "video", "shot_id": k, "clip_no": sh["clip_no"], "asset_id": take_media["asset_id"], "sha256": take_media["sha256"]})
+                        if sh["source"].get("frame"):
+                            fid = sh["source"]["frame"]
+                            fmedia = sh["frames"].get(fid)
+                            if fmedia:
+                                v_reused.append({"kind": "frame", "shot_id": k, "asset_id": fmedia["asset_id"], "sha256": fmedia["sha256"]})
+                        continue
+                    # Shot needs video redo: check first frame source (reuses picked frame or tail -> NO new image!)
+                    src = sh["source"]
+                    if "frame" in src:
+                        fid = src["frame"]
+                        if fid in v_missing or fid not in assets:
+                            raise ValueError(f"变体 {label} 镜 {sh['clip_no']} 首帧不可用")
+                        fmedia = sh["frames"].get(fid)
+                        v_reused.append({"kind": "frame", "shot_id": k, "asset_id": fid, "sha256": fmedia["sha256"] if fmedia else None})
+                    elif "shot" in src:
+                        v_reused.append({"kind": "tail_source", "shot_id": k, "upstream_shot": src["shot"]})
+                    else:
+                        img_key = f"img:{fingerprint({'shot': k, 'visual': sh['visual'], 'subjects': {p: latest_subjects.get(p) for p in sh['refs']}})[:16]}"
+                        ic = _verify_rate_cents(card["image"])
+                        rc = _verify_rate_cents(card["check"])
+                        is_new, amt = register_action(img_key, label, "image", knode, ic, {"variant": label, "shot_id": k, "clip_no": sh["clip_no"], "visual": sh["visual"]})
+                        v_gross_cents += amt
+                        if is_new:
+                            v_owned_cents += amt
+                            v_new_image_count += 1
+                        else:
+                            shared_savings_cents += amt
+                            v_shared_refs.append({"action_key": img_key, "owner_label": actions_by_key[img_key]["owner_label"], "saved_cny": cents_yuan(amt)})
+                        v_actions.append(img_key)
+                        chk_key = f"chk:{img_key}"
+                        is_new_c, amt_c = register_action(chk_key, label, "review", knode, rc, {"variant": label, "review_of": img_key})
+                        v_gross_cents += amt_c
+                        if is_new_c:
+                            v_owned_cents += amt_c
+                        else:
+                            shared_savings_cents += amt_c
+                            v_shared_refs.append({"action_key": chk_key, "owner_label": actions_by_key[chk_key]["owner_label"], "saved_cny": cents_yuan(amt_c)})
+                        v_actions.append(chk_key)
+                    if type(sh["seconds"]) is not int or not 3 <= sh["seconds"] <= 15:
+                        raise ValueError(f"变体 {label} 镜 {sh['clip_no']} 时长须为 3–15 整秒")
+                    v_key = f"vid:{k}:{fingerprint({'visual': sh['visual'], 'seconds': sh['seconds'], 'src': src, 'subjects': {p: latest_subjects.get(p) for p in sh['refs']}})[:16]}"
+                    vc = _video_cost_cents(card, "per_shot", sh["seconds"])
+                    rev_c = _verify_rate_cents(card["review"])
+                    is_new_v, amt_v = register_action(v_key, label, "video", knode, vc, {"variant": label, "mode": "per_shot", "scene_id": s["id"], "shot_id": k, "clip_no": sh["clip_no"], "seconds": sh["seconds"]})
+                    v_gross_cents += amt_v
+                    if is_new_v:
+                        v_owned_cents += amt_v
+                        v_new_video_count += 1
+                    else:
+                        shared_savings_cents += amt_v
+                        v_shared_refs.append({"action_key": v_key, "owner_label": actions_by_key[v_key]["owner_label"], "saved_cny": cents_yuan(amt_v)})
+                    v_actions.append(v_key)
+                    rv_key = f"rev:{v_key}"
+                    is_new_r, amt_r = register_action(rv_key, label, "review", knode, rev_c, {"variant": label, "review_of": v_key})
+                    v_gross_cents += amt_r
+                    if is_new_r:
+                        v_owned_cents += amt_r
+                    else:
+                        shared_savings_cents += amt_r
+                        v_shared_refs.append({"action_key": rv_key, "owner_label": actions_by_key[rv_key]["owner_label"], "saved_cny": cents_yuan(amt_r)})
+                    v_actions.append(rv_key)
+
+        # Dry voice actions per shot (STRICT dry-voice reuse; zero TTS calls for verified unchanged shots!)
+        voice_id = eff_doc.get("voice") or ""
+        caption_lines: list[str] = []
+        for s in sg.included(eff_doc):
+            for k in s["members"]:
+                sh = eff_doc["shots"][k]
+                nar = (sh.get("narration") or "").strip()
+                if not nar:
+                    continue
+                if len(nar) > sh["seconds"] * get_settings().narration_chars_per_sec:
+                    raise ValueError(f"变体 {label} 镜 {sh['clip_no']} 旁白超出时长窗口")
+                caption_lines.append(f"{k}:{nar}")
+                cached_dv = _find_dry_voice(dry_cache, k, nar, voice_id, float(sh["seconds"]))
+                if cached_dv is not None:
+                    v_reused.append({
+                        "kind": "dry_voice",
+                        "shot_id": k,
+                        "clip_no": sh["clip_no"],
+                        "asset_id": cached_dv["asset_id"],
+                        "sha256": cached_dv["sha256"],
+                        "is_dry": True,
+                        "source_order_id": cached_dv.get("source_order_id"),
+                    })
+                else:
+                    vc_cents = _voice_cost_cents(card, len(nar))
+                    vk = f"voice:{k}:{_text_sha(nar)[:12]}:{voice_id or 'default'}"
+                    is_new_t, amt_t = register_action(
+                        vk, label, "voice", f"voice:{k}", vc_cents,
+                        {"variant": label, "shot_id": k, "clip_no": sh["clip_no"], "text": nar, "voice": voice_id, "seconds": sh["seconds"]},
+                    )
+                    v_gross_cents += amt_t
+                    if is_new_t:
+                        v_owned_cents += amt_t
+                        v_new_voice_count += 1
+                    else:
+                        shared_savings_cents += amt_t
+                        v_shared_refs.append({"action_key": vk, "owner_label": actions_by_key[vk]["owner_label"], "saved_cny": cents_yuan(amt_t)})
+                    v_actions.append(vk)
+
+        # Captions action
+        cap_key = f"cap:{label}:{fingerprint({'lines': caption_lines})[:12]}"
+        register_action(cap_key, label, "captions", f"captions:{label}", 0, {"variant": label, "lines": caption_lines})
+        v_actions.append(cap_key)
+
+        # Live BGM verification & mix action (only when variant specifies BGM)
+        bgm_norm = None
+        if v.bgm_intent:
+            try:
+                _, bgm_norm = scene_music.verify_bgm_live(v.bgm_intent, v_total_seconds, catalog=bgm_catalog)
+            except ValueError as exc:
+                raise ValueError(f"变体 {label} 背景音乐校验失败：{exc}") from exc
+            bgm_key = f"bgm:{label}:{bgm_norm['fingerprint'][:12]}"
+            register_action(bgm_key, label, "bgm", f"bgm:{label}", 0, {"variant": label, "bgm": bgm_norm})
+            v_actions.append(bgm_key)
+            mix_key = f"mix:{label}:{bgm_norm['fingerprint'][:12]}"
+            register_action(mix_key, label, "mix", f"mix:{label}", 0, {"variant": label, "bgm": bgm_norm})
+            v_actions.append(mix_key)
+        else:
+            v_reused.append({"kind": "bgm_none", "label": "保持无背景音乐"})
+
+        # Final compose action
+        post_cents = _verify_rate_cents(card["post"], allow_zero=False)
+        post_key = f"post:{label}"
+        register_action(
+            post_key, label, "post", f"final:{label}", post_cents,
+            {
+                "variant": label,
+                "branch_id": v.branch_id,
+                "branch_revision": v.branch_revision,
+                "transition": transition,
+                "has_bgm": bool(bgm_norm),
+                "total_seconds": v_total_seconds,
+            },
+        )
+        v_gross_cents += post_cents
+        v_owned_cents += post_cents
+        v_actions.append(post_key)
+
+        variant_summaries[label] = {
+            "label": label,
+            "branch_id": v.branch_id,
+            "branch_revision": v.branch_revision,
+            "factor": v.factor,
+            "title": v.title,
+            "intentional_changes": v.intentional_changes,
+            "cascade_redos": v.cascade_redos,
+            "reused_items": v_reused,
+            "shared_refs": v_shared_refs,
+            "action_keys": v_actions,
+            "new_image_count": v_new_image_count,
+            "new_video_count": v_new_video_count,
+            "new_voice_count": v_new_voice_count,
+            "gross_limit_cny": cents_yuan(v_gross_cents),
+            "owned_limit_cny": cents_yuan(v_owned_cents),
+            "owned_limit_cents": v_owned_cents,
+            "bgm": bgm_norm,
+            "total_seconds": v_total_seconds,
+        }
+
+    # Exact total across deduplicated actions in integer cents!
+    actions_list_out = list(actions_by_key.values())
+    total_limit_cents = sum(a["limit_cents"] for a in actions_list_out)
+
+    balances = await budget.funds(db, owner, exclude_batch=exclude_batch)
+    proj_rem_cents = to_cents(balances["project_remaining_cny"]) if balances["project_remaining_cny"] is not None else None
+    ws_rem_cents = to_cents(balances["workspace_remaining_cny"]) if balances["workspace_remaining_cny"] is not None else None
+    is_affordable = (
+        not balances["disabled"]
+        and can_confirm
+        and (proj_rem_cents is None or total_limit_cents <= proj_rem_cents)
+        and (ws_rem_cents is None or total_limit_cents <= ws_rem_cents)
+    )
+    if balances["disabled"]:
+        blockers.append("当前工作区已停用")
+    if proj_rem_cents is not None and total_limit_cents > proj_rem_cents:
+        blockers.append(f"项目可用预算不足（需 ¥{cents_yuan(total_limit_cents):.2f}，剩 ¥{cents_yuan(proj_rem_cents):.2f}）")
+    if ws_rem_cents is not None and total_limit_cents > ws_rem_cents:
+        blockers.append(f"工作区月额度不足（需 ¥{cents_yuan(total_limit_cents):.2f}，剩 ¥{cents_yuan(ws_rem_cents):.2f}）")
+
+    input_payload = {
+        "experiment_id": exp.id,
+        "experiment_preview_hash": exp.preview_hash,
+        "final_sha256": exp.final_sha256,
+        "transition": transition,
+        "variants": {
+            lbl: {
+                "branch_id": by_label[lbl].branch_id,
+                "branch_revision": by_label[lbl].branch_revision,
+                "diff_hash": by_label[lbl].diff_hash,
+                "bgm_fp": variant_summaries[lbl]["bgm"]["fingerprint"] if variant_summaries[lbl]["bgm"] else None,
+            }
+            for lbl in ("A", "B", "C")
+        },
+        "subjects": latest_subjects,
+        "dry_voice_hashes": {
+            lbl: [x.get("sha256") for x in variant_summaries[lbl]["reused_items"] if x.get("kind") == "dry_voice"]
+            for lbl in ("A", "B", "C")
+        },
+    }
+    input_hash = fingerprint(input_payload)
+    quote_core = {
+        "rule_version": RULE_VERSION,
+        "rate_version": RATE_VERSION,
+        "workspace_id": owner.workspace_id,
+        "project_id": owner.id,
+        "experiment_id": exp.id,
+        "input_hash": input_hash,
+        "rates": card,
+        "actions": [{k: a[k] for k in ("action_key", "kind", "owner_label", "consumers", "target_node", "limit_cents")} for a in actions_list_out],
+        "total_limit_cents": total_limit_cents,
+    }
+    quote_id = fingerprint(quote_core)
+
+    return {
+        "quote_id": quote_id,
+        "input_hash": input_hash,
+        "rule_version": RULE_VERSION,
+        "rate_version": RATE_VERSION,
+        "is_simulated": True,
+        "offline": True,
+        "experiment_id": exp.id,
+        "project_id": owner.id,
+        "workspace_id": owner.workspace_id,
+        "transition": transition,
+        "rates": card,
+        "control": {
+            "label": "R",
+            "branch_id": exp.parent_branch_id,
+            "branch_revision": exp.parent_revision,
+            "final_asset_id": exp.final_asset_id,
+            "final_sha256": exp.final_sha256,
+            "new_cost_cny": 0.0,
+            "history_paid_cny": cents_yuan(history_paid_cents) if history_paid_cents is not None else None,
+            "known_history_subtotal_cny": cents_yuan(known_history_cents),
+        },
+        "variants": variant_summaries,
+        "actions": actions_list_out,
+        "shared_savings_cny": cents_yuan(shared_savings_cents),
+        "history_paid_cny": cents_yuan(history_paid_cents) if history_paid_cents is not None else None,
+        "known_history_subtotal_cny": cents_yuan(known_history_cents),
+        "unknowns": unknowns,
+        "total_limit_cny": cents_yuan(total_limit_cents),
+        "total_limit_cents": total_limit_cents,
+        "project_remaining_cny": balances["project_remaining_cny"],
+        "workspace_remaining_cny": balances["workspace_remaining_cny"],
+        "disabled": balances["disabled"],
+        "can_confirm": can_confirm and render_enabled(),
+        "affordable": is_affordable,
+        "blockers": blockers,
+    }
+
+
+def _serialize_action(a: ExperimentBatchAction) -> dict[str, Any]:
+    lim = to_cents(a.limit_cny)
+    set_c = to_cents(a.settled_cny) if a.settled_cny is not None else None
+    unv_c = to_cents(a.unverified_cny)
+    rel_c = to_cents(a.released_cny)
+    frozen_c = max(0, lim - (set_c or 0) - unv_c - rel_c) if a.state in ("ready", "submitting", "submitted") else 0
+    return {
+        "id": a.id,
+        "action_key": a.action_key,
+        "seq": a.seq,
+        "kind": a.kind,
+        "owner_label": a.owner_label,
+        "consumers": a.consumers,
+        "target_node": a.target_node,
+        "order_id": a.order_id,
+        "task_id": a.task_id,
+        "state": a.state,
+        "limit_cny": cents_yuan(lim),
+        "settled_cny": cents_yuan(set_c) if set_c is not None else None,
+        "unverified_cny": cents_yuan(unv_c),
+        "released_cny": cents_yuan(rel_c),
+        "frozen_cny": cents_yuan(frozen_c),
+        "receipt": a.receipt,
+    }
+
+
+def _serialize_batch(batch: ExperimentBatch, actions: list[ExperimentBatchAction]) -> dict[str, Any]:
+    ordered = sorted(actions, key=lambda x: x.seq)
+    lim_c = to_cents(batch.total_limit_cny)
+    set_c = to_cents(batch.settled_cny)
+    unv_c = to_cents(batch.unverified_cny)
+    rel_c = to_cents(batch.released_cny)
+    frozen_c = max(0, lim_c - set_c - unv_c - rel_c)
+    return {
+        "id": batch.id,
+        "experiment_id": batch.experiment_id,
+        "project_id": batch.project_id,
+        "workspace_id": batch.workspace_id,
+        "request_id": batch.request_id,
+        "quote_id": batch.quote_id,
+        "input_hash": batch.input_hash,
+        "rule_version": batch.rule_version,
+        "rate_version": batch.rate_version,
+        "status": batch.status,
+        "is_simulated": batch.is_simulated,
+        "total_limit_cny": cents_yuan(lim_c),
+        "confirmed_cny": cents_yuan(to_cents(batch.confirmed_cny)),
+        "settled_cny": cents_yuan(set_c),
+        "unverified_cny": cents_yuan(unv_c),
+        "released_cny": cents_yuan(rel_c),
+        "frozen_cny": cents_yuan(frozen_c),
+        "conservation_ok": (lim_c == set_c + unv_c + rel_c + frozen_c),
+        "usage_charge_id": batch.usage_charge_id,
+        "quote": batch.quote_snapshot,
+        "outcome": batch.outcome,
+        "actions": [_serialize_action(a) for a in ordered],
+        "created_at": batch.created_at.isoformat() if batch.created_at else None,
+        "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
+    }
+
+
+async def quote_experiment(pid: str, exp_id: str, req: BatchQuoteRequest | None = None) -> dict[str, Any]:
+    async with connection.get_session_factory()() as db:
+        owner, exp, by_label = await _load_experiment_bundle(db, pid, exp_id)
+        return await build_batch_quote(
+            db, owner, exp, by_label, transition_override=req.transition if req else None
+        )
+
+
+async def list_batches(pid: str, exp_id: str) -> dict[str, Any]:
+    """Read-only batch listing (always available even when generation is disabled)."""
+    async with connection.get_session_factory()() as db:
+        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id)
+        rows = (
+            await db.execute(
+                select(ExperimentBatch)
+                .filter_by(workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
+                .order_by(ExperimentBatch.created_at.desc(), ExperimentBatch.id.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        if not rows:
+            return {"batches": []}
+        bids = [r.id for r in rows]
+        acts = (
+            await db.execute(
+                select(ExperimentBatchAction).where(
+                    ExperimentBatchAction.workspace_id == owner.workspace_id,
+                    ExperimentBatchAction.project_id == owner.id,
+                    ExperimentBatchAction.batch_id.in_(bids),
+                )
+            )
+        ).scalars().all()
+        by_batch: dict[str, list[ExperimentBatchAction]] = {}
+        for a in acts:
+            by_batch.setdefault(a.batch_id, []).append(a)
+        return {"batches": [_serialize_batch(b, by_batch.get(b.id, [])) for b in rows]}
+
+
+async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[ExperimentBatchAction], *, terminal: bool) -> None:
+    """Enforce exact integer-cent conservation: total_limit == settled + unverified + released + frozen."""
+    lim_c = to_cents(batch.total_limit_cny)
+    settled_c = 0
+    unverified_c = 0
+    released_c = 0
+    for a in actions:
+        al = to_cents(a.limit_cny)
+        if a.state == "done":
+            sc = to_cents(a.settled_cny if a.settled_cny is not None else al)
+            sc = min(al, max(0, sc))
+            a.settled_cny = cents_decimal(sc)
+            a.unverified_cny = Decimal("0")
+            a.released_cny = cents_decimal(al - sc)
+            settled_c += sc
+            released_c += (al - sc)
+        elif a.state in ("unknown", "submitting", "submitted") and terminal:
+            a.state = "unknown"
+            a.settled_cny = None
+            a.unverified_cny = cents_decimal(al)
+            a.released_cny = Decimal("0")
+            unverified_c += al
+        elif a.state in ("released", "cancelled", "failed") and terminal:
+            a.settled_cny = Decimal("0")
+            a.unverified_cny = Decimal("0")
+            a.released_cny = cents_decimal(al)
+            released_c += al
+        elif a.state == "ready" and terminal:
+            a.state = "released"
+            a.settled_cny = Decimal("0")
+            a.unverified_cny = Decimal("0")
+            a.released_cny = cents_decimal(al)
+            released_c += al
+        else:
+            # Active non-terminal action (ready/submitting/submitted) stays frozen inside parent hold
+            settled_c += to_cents(a.settled_cny or 0)
+            unverified_c += to_cents(a.unverified_cny or 0)
+            released_c += to_cents(a.released_cny or 0)
+    frozen_c = max(0, lim_c - settled_c - unverified_c - released_c)
+    batch.settled_cny = cents_decimal(settled_c)
+    batch.unverified_cny = cents_decimal(unverified_c)
+    batch.released_cny = cents_decimal(released_c)
+    if batch.usage_charge_id is not None:
+        uc = await db.get(UsageCharge, batch.usage_charge_id)
+        if uc is not None:
+            uc.amount_cny = cents_decimal(min(lim_c, settled_c + unverified_c + frozen_c))
+            if terminal:
+                if unverified_c > 0:
+                    uc.status = "unverified"
+                elif settled_c > 0:
+                    uc.status = "settled"
+                else:
+                    uc.status = "released"
+            else:
+                uc.status = "reserved"
+            uc.updated_at = datetime.now(timezone.utc)
+
+
+async def confirm_batch(
+    pid: str,
+    exp_id: str,
+    req: BatchConfirmRequest,
+    *,
+    execute_inline: bool = False,
+) -> dict[str, Any]:
+    """Atomically lock project + workspace, verify exact quote & budget, create 1 parent hold & batch."""
+    if not render_enabled():
+        raise LookupError("当前工作区未开放离线批量渲染")
+    req_hash = fingerprint({"experiment_id": exp_id, "body": req.model_dump()})
+    ticket = None
+    batch_id = None
+    owner_ws = context.current_workspace()
+
+    async with usage.reservation_lock, connection.get_session_factory()() as db:
+        owner, exp, by_label = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
+        owner_ws = owner.workspace_id
+        existing = (
+            await db.execute(
+                select(ExperimentBatch).filter_by(
+                    workspace_id=owner.workspace_id,
+                    project_id=owner.id,
+                    request_id=req.request_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            if existing.request_hash != req_hash:
+                raise store.Conflict("相同请求 ID 已用于其他批次参数")
+            acts = (
+                await db.execute(select(ExperimentBatchAction).filter_by(batch_id=existing.id))
+            ).scalars().all()
+            return _serialize_batch(existing, list(acts))
+
+        active_batch = (
+            await db.execute(
+                select(ExperimentBatch.id)
+                .filter_by(workspace_id=owner.workspace_id, project_id=owner.id)
+                .where(ExperimentBatch.status.in_(ACTIVE_STATUSES))
+                .limit(1)
+            )
+        ).first()
+        if active_batch:
+            raise store.Conflict("项目已有正在执行的实验批量渲染")
+
+        active_order = (
+            await db.execute(
+                select(SceneOrder.id)
+                .filter_by(workspace_id=owner.workspace_id, project_id=owner.id)
+                .where(SceneOrder.status.in_(budget.ACTIVE))
+                .limit(1)
+            )
+        ).first()
+        if active_order:
+            raise store.Conflict("项目已有未结束的场景订单")
+
+        q = await build_batch_quote(db, owner, exp, by_label, transition_override=req.transition)
+        if (
+            q["quote_id"] != req.quote_id
+            or q["input_hash"] != req.input_hash
+            or q["rule_version"] != req.rule_version
+            or q["rate_version"] != req.rate_version
+        ):
+            raise store.Conflict("报价、输入或费率已变化，请重新报价后再确认")
+
+        total_cents = q["total_limit_cents"]
+        confirmed_cents = to_cents(req.maximum_cny)
+        if confirmed_cents < total_cents:
+            raise usage.QuotaExceeded(
+                f"确认上限 ¥{cents_yuan(confirmed_cents):.2f} 低于报价总额 ¥{cents_yuan(total_cents):.2f}"
+            )
+
+        queue = get_generation_queue()
+        try:
+            ticket = queue.claim(pid, owner.workspace_id, "实验批量渲染")
+        except QueueBusy:
+            raise store.Conflict("项目正在执行任务") from None
+
+        try:
+            # Lock workspace row and check monthly limit inside the SAME transaction!
+            batch_id = uuid4().hex[:16].upper()
+            await usage.place_hold(
+                db,
+                owner.workspace_id,
+                "experiment_batch",
+                batch_id,
+                cents_decimal(total_cents),
+                f"{exp.name} 批量渲染",
+                context.current(),
+            )
+            await db.flush()
+            uc = (
+                await db.execute(
+                    select(UsageCharge)
+                    .filter_by(workspace_id=owner.workspace_id, kind="experiment_batch", ref_id=batch_id)
+                    .order_by(UsageCharge.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one()
+            # Also re-check project budget atomically under project lock.
+            if q["project_remaining_cny"] is not None and total_cents > to_cents(q["project_remaining_cny"]):
+                raise usage.QuotaExceeded("项目可用预算不足")
+
+            batch = ExperimentBatch(
+                id=batch_id,
+                workspace_id=owner.workspace_id,
+                project_id=owner.id,
+                experiment_id=exp.id,
+                request_id=req.request_id,
+                request_hash=req_hash,
+                quote_id=q["quote_id"],
+                input_hash=q["input_hash"],
+                rule_version=q["rule_version"],
+                rate_version=q["rate_version"],
+                status="queued",
+                is_simulated=True,
+                total_limit_cny=cents_decimal(total_cents),
+                confirmed_cny=cents_decimal(confirmed_cents),
+                settled_cny=Decimal("0"),
+                unverified_cny=Decimal("0"),
+                released_cny=Decimal("0"),
+                usage_charge_id=uc.id,
+                quote_snapshot=q,
+                outcome={"sequence": 0, "variants": {lbl: {"status": "queued"} for lbl in ("A", "B", "C")}},
+                actor=context.current().user_id or "system",
+            )
+            db.add(batch)
+            action_rows: list[ExperimentBatchAction] = []
+            for a in q["actions"]:
+                arow = ExperimentBatchAction(
+                    id=uuid4().hex[:16].upper(),
+                    batch_id=batch_id,
+                    workspace_id=owner.workspace_id,
+                    project_id=owner.id,
+                    experiment_id=exp.id,
+                    action_key=a["action_key"],
+                    seq=a["seq"],
+                    kind=a["kind"],
+                    owner_label=a["owner_label"],
+                    consumers=a["consumers"],
+                    target_node=a["target_node"],
+                    state="ready",
+                    limit_cny=cents_decimal(a["limit_cents"]),
+                    settled_cny=None,
+                    unverified_cny=Decimal("0"),
+                    released_cny=Decimal("0"),
+                    receipt={"payload": a["payload"]},
+                )
+                db.add(arow)
+                action_rows.append(arow)
+            await db.commit()
+            result = _serialize_batch(batch, action_rows)
+        except BaseException:
+            await db.rollback()
+            if ticket is not None:
+                queue.drop(ticket)
+            raise
+
+    if execute_inline:
+        await _run_batch(batch_id, owner_ws, ticket)
+        async with connection.get_session_factory()() as db:
+            b = await db.get(ExperimentBatch, batch_id)
+            acts = (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all()
+            return _serialize_batch(b, list(acts))
+
+    task = asyncio.create_task(_run_batch(batch_id, owner_ws, ticket))
+    _batch_workers[batch_id] = task
+    return result
+
+
+def _make_offline_video(path: Path, seconds: int, color_hex: str) -> None:
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-v", "error",
+            "-f", "lavfi", "-i", f"color=c=#{color_hex}:s=720x1280:r=24:d={seconds}",
+            "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            str(path),
+        ],
+        timeout=60,
+        check=True,
+    )
+
+
+def _extract_tail(video_path: Path, tail_path: Path) -> str:
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-v", "error",
+            "-sseof", "-0.1", "-i", str(video_path),
+            "-frames:v", "1", "-q:v", "2", str(tail_path),
+        ],
+        timeout=30,
+        check=True,
+    )
+    return store._hash(tail_path)
+
+
+async def _register_asset(db, project_id: str, path: Path, kind: str, mime: str) -> WebAsset:
+    out_root = get_settings().output_dir.resolve()
+    rel = path.resolve().relative_to(out_root).as_posix()
+    asset = WebAsset(
+        project_id=project_id,
+        kind=kind,
+        rel_path=rel,
+        title=path.name,
+        mime_type=mime,
+    )
+    db.add(asset)
+    await db.flush()
+    return asset
+
+
+async def _run_batch(batch_id: str, workspace_id: str, ticket) -> None:
+    _batch_workers[batch_id] = asyncio.current_task()
+    principal = context.Principal(workspace_id=workspace_id, user_id="system", username="system", is_admin=True)
+    tok = context.set_current(principal)
+    try:
+        async with get_generation_queue().run(ticket):
+            await _execute_batch_actions(batch_id)
+    except Exception:
+        log.exception("experiment batch %s stopped unexpectedly", batch_id)
+    finally:
+        context.reset_current(tok)
+        _batch_workers.pop(batch_id, None)
+
+
+async def _execute_batch_actions(batch_id: str) -> None:
+    sf = connection.get_session_factory()
+    async with sf() as db:
+        batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one_or_none()
+        if not batch or batch.status not in ACTIVE_STATUSES:
+            return
+        if (batch.outcome or {}).get("cancel_requested"):
+            acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
+            await _reconcile_batch_financials(db, batch, acts, terminal=True)
+            batch.status = "cancelled"
+            await db.commit()
+            return
+        batch.status = "running"
+        batch.outcome = {**(batch.outcome or {}), "sequence": (batch.outcome or {}).get("sequence", 0) + 1}
+        await db.commit()
+
+    # Load experiment, variants, assets, and dry-voice cache once (refreshed as actions complete).
+    async with sf() as db:
+        batch = await db.get(ExperimentBatch, batch_id)
+        exp = await db.get(Experiment, batch.experiment_id)
+        variants = {
+            v.label: v for v in (await db.execute(select(ExperimentVariant).filter_by(experiment_id=exp.id))).scalars().all()
+        }
+        assets = {a.id: a for a in await store._assets(db, batch.project_id)}
+        all_orders = list((await db.execute(select(SceneOrder).filter_by(workspace_id=batch.workspace_id, project_id=batch.project_id))).scalars().all())
+        dry_cache = _dry_voice_index(all_orders, assets)
+        r_asset = assets.get(exp.final_asset_id)
+        r_final_path = resolve_safe_asset_path(r_asset.rel_path) if r_asset else None
+        docs: dict[str, dict[str, Any]] = {}
+        for lbl in ("A", "B", "C"):
+            vb = await store._branch(db, batch.project_id, variants[lbl].branch_id)
+            vr = await store._revision(db, vb, variants[lbl].branch_revision)
+            docs[lbl] = deepcopy(vr.snapshot)
+        latest_subjects = subjects.latest_versions([{"id": pid} for pid in docs["A"].get("subjects", {})])
+
+    # Track produced media per action_key so shared actions feed all consumers cleanly.
+    produced_by_key: dict[str, dict[str, Any]] = {}
+    produced_dry_voices: dict[str, dict[str, Any]] = {}
+    produced_bgm: dict[str, tuple[Path, dict[str, Any]]] = {}
+    variant_outputs: dict[str, dict[str, Any]] = {}
+    variant_errors: dict[str, str] = {}
+    had_failure = False
+    had_unverified = False
+    cancelled = False
+
+    b_folder = _batch_folder(batch)
+    bgm_catalog = exp_mod.load_bgm_catalog()
+
+    async with sf() as db:
+        action_rows = list(
+            (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id).order_by(ExperimentBatchAction.seq))).scalars().all()
+        )
+        action_ids = [a.id for a in action_rows]
+
+    for aid in action_ids:
+        # Check cancellation & load fresh action state before starting each action!
+        async with sf() as db:
+            batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+            arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+            if arow.state == "done":
+                rec = arow.receipt or {}
+                if rec.get("media"):
+                    produced_by_key[arow.action_key] = rec["media"]
+                if rec.get("dry_voice"):
+                    dv = rec["dry_voice"]
+                    produced_dry_voices[f"{dv['shot_id']}|{dv.get('text_hash','')}|{dv.get('voice','')}"] = dv
+                if rec.get("bgm") and arow.kind == "bgm":
+                    bp, bn = scene_music.verify_bgm_live(rec["bgm"], 12.0, catalog=bgm_catalog)
+                    produced_bgm[arow.owner_label] = (bp, bn)
+                continue
+            if arow.state in ("unknown", "submitting", "submitted"):
+                # Never blind re-submit an unverified action during resume/recovery.
+                had_unverified = True
+                for lbl in arow.consumers:
+                    variant_errors[lbl] = "存在待核实的已提交动作，已暂停后续合成以防重复扣费"
+                continue
+            if (batch.outcome or {}).get("cancel_requested"):
+                cancelled = True
+                break
+            if arow.consumers and all(lbl in variant_errors for lbl in arow.consumers):
+                # Skip actions belonging exclusively to already-failed/unverified variants.
+                continue
+            arow.state = "submitting"
+            await db.commit()
+            a_key, a_kind, a_owner = arow.action_key, arow.kind, arow.owner_label
+            a_consumers = list(arow.consumers)
+            a_payload = dict((arow.receipt or {}).get("payload") or {})
+            a_limit_c = to_cents(arow.limit_cny)
+            a_task_id = arow.task_id or f"exp6b-{batch_id}-{arow.seq}"
+
+        try:
+            if _fault_hook:
+                _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
+
+            # Mark submitted with task_id before side effect so crashes can reconcile the original task!
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                arow.task_id = a_task_id
+                arow.state = "submitted"
+                await db.commit()
+
+            if _fault_hook:
+                _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
+
+            vdir = _variant_folder(batch, a_owner)
+            receipt_extra: dict[str, Any] = {}
+            new_asset: WebAsset | None = None
+
+            if a_kind == "image":
+                path = vdir / f"img-{a_key[-8:]}.png"
+                color = hashlib.sha256(a_payload.get("visual", "").encode()).hexdigest()[:6]
+                Image.new("RGB", (720, 1280), "#" + color).save(path)
+                sha = store._hash(path)
+                async with sf() as db:
+                    new_asset = await _register_asset(db, batch.project_id, path, "scene_image", "image/png")
+                    await db.commit()
+                    assets[new_asset.id] = new_asset
+                media = {"asset_id": new_asset.id, "sha256": sha}
+                produced_by_key[a_key] = media
+                receipt_extra["media"] = media
+
+            elif a_kind == "review":
+                receipt_extra["review"] = "offline_only"
+
+            elif a_kind == "video":
+                secs = int(a_payload["seconds"])
+                path = vdir / f"vid-{a_key[-8:]}.mp4"
+                seed_hex = hashlib.sha256(f"{a_owner}:{a_key}".encode()).hexdigest()[:6]
+                await asyncio.to_thread(_make_offline_video, path, secs, seed_hex)
+                measured = await asyncio.to_thread(comp.probe, path, secs, silent=True)
+                tail_path = vdir / f"tail-{a_key[-8:]}.jpg"
+                tail_sha = await asyncio.to_thread(_extract_tail, path, tail_path)
+                sha = store._hash(path)
+                provider = FakeSceneProvider(b_folder / "provider")
+                _ = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
+                async with sf() as db:
+                    new_asset = await _register_asset(db, batch.project_id, path, "scene_video", "video/mp4")
+                    await db.commit()
+                    assets[new_asset.id] = new_asset
+                media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
+                produced_by_key[a_key] = media
+                receipt_extra["media"] = media
+                # Apply new video take to every consuming variant's in-memory doc snapshot!
+                for lbl in a_consumers:
+                    cdoc = docs[lbl]
+                    if a_payload.get("mode") == "whole_scene":
+                        sc = sg.find_scene(cdoc, a_payload["scene_id"])
+                        sc["whole"] = sg.whole_version(
+                            cdoc, sc, media,
+                            render_id=a_task_id, input_hash=a_key,
+                            source_revision=variants[lbl].branch_revision,
+                            model="offline-kling3", parameters={"audio": "off"}, latest=latest_subjects,
+                        )
+                    else:
+                        sh = cdoc["shots"][a_payload["shot_id"]]
+                        label_num = str(max((int(x) for x in sh["takes"] if x.isdigit()), default=0) + 1)
+                        sh["takes"][label_num] = {
+                            "media": media,
+                            "script": hashlib.sha256(sh["visual"].encode()).hexdigest(),
+                            "subjects": {p: latest_subjects.get(p) for p in sh["refs"]},
+                            "source": sh["source"].copy(),
+                            "used_source": sg.binding(cdoc, a_payload["shot_id"]),
+                            "render_id": a_task_id,
+                        }
+                        sh["selected"] = label_num
+
+            elif a_kind == "voice":
+                text = str(a_payload["text"]).strip()
+                secs = float(a_payload["seconds"])
+                sid = str(a_payload["shot_id"])
+                voice_id = str(a_payload.get("voice") or "")
+                mp3_path = vdir / f"voice-{sid[:8]}-{_text_sha(text)[:8]}.mp3"
+                _tts_call_log.append({"batch_id": batch_id, "variant": a_owner, "shot_id": sid, "text": text})
+                from services.generation.fakes import _synthesize_speech_like_tts
+                _, words = await asyncio.to_thread(_synthesize_speech_like_tts, text, str(mp3_path), target_duration_sec=secs)
+                if words and words[-1].end_ms > secs * 1000:
+                    raise comp.AlignmentError(f"镜 {a_payload.get('clip_no', sid)} 模拟旁白超出时长窗口")
+                sha = store._hash(mp3_path)
+                async with sf() as db:
+                    new_asset = await _register_asset(db, batch.project_id, mp3_path, "scene_audio", "audio/mpeg")
+                    await db.commit()
+                    assets[new_asset.id] = new_asset
+                dv = {
+                    "shot_id": sid,
+                    "asset_id": new_asset.id,
+                    "sha256": sha,
+                    "is_dry": True,
+                    "text_hash": _text_sha(text),
+                    "voice": voice_id,
+                    "duration": secs,
+                    "voice_version": comp.DRY_VOICE_VERSION,
+                }
+                produced_dry_voices[f"{sid}|{dv['text_hash']}|{voice_id}"] = dv
+                dry_cache[f"{sid}|{dv['text_hash']}|{voice_id}"] = dv
+                receipt_extra["dry_voice"] = dv
+
+            elif a_kind == "captions":
+                lines = a_payload.get("lines") or []
+                receipt_extra["caption_count"] = len(lines)
+
+            elif a_kind == "bgm":
+                bgm_in = a_payload["bgm"]
+                total_sec = float((batch.quote_snapshot["variants"][a_owner] or {}).get("total_seconds", 12.0))
+                b_path, b_norm = scene_music.verify_bgm_live(bgm_in, total_sec, catalog=bgm_catalog)
+                produced_bgm[a_owner] = (b_path, b_norm)
+                receipt_extra["bgm"] = b_norm
+
+            elif a_kind == "mix":
+                receipt_extra["mix_version"] = scene_music.MIX_VERSION
+
+            elif a_kind == "post":
+                lbl = a_owner
+                cdoc = docs[lbl]
+                transition = a_payload.get("transition") or "cut"
+                paths, plan = await asyncio.to_thread(comp.timeline_allowing_bgm, cdoc, assets, transition)
+                comp.captions(vdir, plan)
+
+                # Build pure dry speech.wav reusing verified dry voices (0 TTS calls for unchanged shots!)
+                def _unexpected_tts(shot_id: str, text: str) -> None:
+                    _tts_call_log.append({"batch_id": batch_id, "variant": lbl, "shot_id": shot_id, "text": text, "unexpected_in_post": "1"})
+                    raise comp.AlignmentError(f"合成阶段检测到未报价的隐式配音：{shot_id}")
+
+                speech_wav, voice_ev = await asyncio.to_thread(
+                    comp.build_batch_audio,
+                    vdir,
+                    plan,
+                    reused_dry_voices=dry_cache,
+                    assets=assets,
+                    on_tts_call=_unexpected_tts,
+                )
+
+                # Mix BGM into separate mixed.wav ONLY if this variant has authorized BGM
+                audio_for_compose = speech_wav
+                bgm_ev = None
+                pcm_vs_r = None
+                if lbl in produced_bgm:
+                    b_path, b_norm = produced_bgm[lbl]
+                    mixed_wav = await asyncio.to_thread(
+                        scene_music.mix_audio_with_bgm,
+                        vdir,
+                        speech_wav,
+                        b_path,
+                        b_norm,
+                        plan["seconds"],
+                        vdir / "mixed.wav",
+                    )
+                    audio_for_compose = mixed_wav
+                    bgm_ev = {**b_norm, "mixed_sha256": store._hash(mixed_wav)}
+
+                final_path = await asyncio.to_thread(comp.compose_with_audio, vdir, paths, plan, audio_for_compose, f"{lbl}_final.mp4")
+                await asyncio.to_thread(scene_music._ffmpeg_full_decode_check, final_path)
+                final_sha = store._hash(final_path)
+                if r_final_path and r_final_path.is_file() and bgm_ev is not None:
+                    pcm_vs_r = await asyncio.to_thread(scene_music.pcm_diff_metrics, r_final_path, final_path)
+                async with sf() as db:
+                    final_asset = await _register_asset(db, batch.project_id, final_path, "scene_video", "video/mp4")
+                    # Stage variant branch revision with composed final cut & cut_inputs (NEVER touches R or Studio selection!)
+                    cdoc["cut"] = sg.cut_inputs(cdoc)
+                    cdoc["final"] = {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"], "bgm": bgm_ev}
+                    if bgm_ev:
+                        cdoc["bgm"] = bgm_ev
+                    vb = await store._branch(db, batch.project_id, variants[lbl].branch_id)
+                    req_stub = store.CreateBranch(
+                        request_id=f"batch:{batch_id}:{lbl}",
+                        parent_id=exp.parent_branch_id,
+                        revision=exp.parent_revision,
+                        name=vb.name,
+                    )
+                    staged_rev, _ = await store._stage_revision(db, vb, req_stub, cdoc, "experiment_batch_render")
+                    v_row = await db.get(ExperimentVariant, variants[lbl].id)
+                    v_row.branch_revision = staged_rev.revision
+                    v_row.status = "completed"
+                    await db.commit()
+                    assets[final_asset.id] = final_asset
+                receipt_extra = {
+                    "media": {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"]},
+                    "speech_sha256": store._hash(speech_wav),
+                    "dry_voices": voice_ev,
+                    "bgm": bgm_ev,
+                    "pcm_vs_r": pcm_vs_r,
+                    "branch_revision": staged_rev.revision,
+                    "timeline": plan,
+                }
+                variant_outputs[lbl] = {
+                    "status": "completed",
+                    "asset_id": final_asset.id,
+                    "sha256": final_sha,
+                    "measured_sec": plan["measured"],
+                    "branch_id": vb.id,
+                    "branch_revision": staged_rev.revision,
+                    "dry_voices": voice_ev,
+                    "bgm": bgm_ev,
+                    "pcm_vs_r": pcm_vs_r,
+                }
+
+            # Mark action done & settle exact limit amount
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                arow.state = "done"
+                arow.settled_cny = cents_decimal(a_limit_c)
+                arow.unverified_cny = Decimal("0")
+                arow.released_cny = Decimal("0")
+                arow.receipt = {**(arow.receipt or {}), **receipt_extra}
+                batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                if a_kind == "post":
+                    v_out = dict((batch.outcome or {}).get("variants") or {})
+                    v_out[a_owner] = variant_outputs[a_owner]
+                    batch.outcome = {**(batch.outcome or {}), "variants": v_out, "sequence": (batch.outcome or {}).get("sequence", 0) + 1}
+                await db.commit()
+
+        except UnverifiedError as exc:
+            had_unverified = True
+            for lbl in a_consumers:
+                variant_errors[lbl] = str(exc)
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                arow.state = "unknown"
+                arow.settled_cny = None
+                arow.unverified_cny = cents_decimal(a_limit_c)
+                arow.released_cny = Decimal("0")
+                arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
+                await db.commit()
+        except Exception as exc:
+            log.exception("batch %s action %s failed", batch_id, a_key)
+            had_failure = True
+            for lbl in a_consumers:
+                variant_errors[lbl] = str(exc)
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                arow.state = "failed"
+                arow.settled_cny = Decimal("0")
+                arow.unverified_cny = Decimal("0")
+                arow.released_cny = cents_decimal(a_limit_c)
+                arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
+                await db.commit()
+
+    # Final reconciliation keeping exact integer-cent conservation!
+    async with sf() as db:
+        batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
+        await _reconcile_batch_financials(db, batch, acts, terminal=True)
+        v_out = dict((batch.outcome or {}).get("variants") or {})
+        for lbl in ("A", "B", "C"):
+            lbl_unknown = any(lbl in (a.consumers or []) and a.state == "unknown" for a in acts)
+            if lbl in variant_outputs and not lbl_unknown:
+                v_out[lbl] = variant_outputs[lbl]
+            elif lbl_unknown:
+                v_out[lbl] = {"status": "unverified", "error": variant_errors.get(lbl, "存在待核实动作")}
+            elif lbl in variant_errors:
+                v_out[lbl] = {"status": "failed", "error": variant_errors[lbl]}
+            elif cancelled:
+                v_out[lbl] = {"status": "cancelled"}
+        any_unknown = had_unverified or any(a.state == "unknown" for a in acts)
+        if any_unknown:
+            batch.status = "unverified"
+        elif cancelled:
+            batch.status = "cancelled"
+        elif had_failure:
+            batch.status = "partial_failed" if variant_outputs else "failed"
+        else:
+            batch.status = "completed"
+        batch.outcome = {
+            **(batch.outcome or {}),
+            "variants": v_out,
+            "sequence": (batch.outcome or {}).get("sequence", 0) + 1,
+        }
+        await db.commit()
+    await append_project_event(batch.project_id, "experiment_batch", {"batch_id": batch_id, "status": batch.status})
+
+
+class UnverifiedError(RuntimeError):
+    """Raised when an action was submitted but its receipt/usage outcome is indeterminate."""
+
+
+async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
+    """Cancel only not-yet-started actions; preserve done/settled and keep unknown actions unverified."""
+    async with connection.get_session_factory()() as db:
+        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id)
+        batch = (
+            await db.execute(
+                select(ExperimentBatch)
+                .filter_by(id=batch_id, workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if not batch:
+            raise LookupError("批次不存在")
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
+        if batch.status in ACTIVE_STATUSES:
+            batch.outcome = {**(batch.outcome or {}), "cancel_requested": True}
+            if batch.status == "queued":
+                await _reconcile_batch_financials(db, batch, acts, terminal=True)
+                batch.status = "cancelled"
+            await db.commit()
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
+        return _serialize_batch(batch, acts)
+
+
+async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: bool = True) -> dict[str, Any]:
+    """Recover unknown actions by checking original task receipts (never blind re-submit) & retry unfinished actions."""
+    if not render_enabled():
+        raise LookupError("当前工作区未开放离线批量渲染")
+    async with connection.get_session_factory()() as db:
+        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
+        batch = (
+            await db.execute(
+                select(ExperimentBatch)
+                .filter_by(id=batch_id, workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if not batch:
+            raise LookupError("批次不存在")
+        if batch.status == "completed":
+            acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
+            return _serialize_batch(batch, acts)
+        if batch.status not in ("partial_failed", "failed", "unverified", "cancelled"):
+            raise store.Conflict(f"当前状态 ({batch.status}) 不支持续办")
+        acts = list(
+            (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all()
+        )
+        # First pass: reconcile unknown tasks (NEVER blind re-submit!) and collect blocked variants.
+        pending_count = 0
+        still_unverified = 0
+        blocked_variants: set[str] = set()
+        for a in acts:
+            if a.state in ("unknown", "submitting", "submitted"):
+                resolution = None
+                if _fault_hook:
+                    resolution = _fault_hook("reconcile_task", batch.id, a.action_key, {"task_id": a.task_id})
+                if resolution == "not_submitted":
+                    a.state = "ready"
+                    a.unverified_cny = Decimal("0")
+                    a.released_cny = Decimal("0")
+                    pending_count += 1
+                else:
+                    # Without confirmed task outcome, keep held as unverified — never auto re-submit!
+                    a.state = "unknown"
+                    a.unverified_cny = a.limit_cny
+                    still_unverified += 1
+                    blocked_variants.update(a.consumers or [])
+        # Second pass: retry only failed/released/cancelled actions whose consumers aren't blocked by an unknown task.
+        for a in acts:
+            if a.state == "done" or a.state == "unknown" or a.state == "ready":
+                continue
+            if a.state in ("failed", "released", "cancelled"):
+                if a.consumers and all(lbl in blocked_variants for lbl in a.consumers):
+                    continue
+                a.state = "ready"
+                a.released_cny = Decimal("0")
+                a.settled_cny = None
+                pending_count += 1
+        if pending_count == 0:
+            await _reconcile_batch_financials(db, batch, acts, terminal=True)
+            batch.status = "unverified" if still_unverified else batch.status
+            await db.commit()
+            return _serialize_batch(batch, acts)
+        # Re-verify workspace/project budget still covers the batch before re-holding released actions!
+        balances = await budget.funds(db, owner, exclude_batch=batch.id)
+        lim_c = to_cents(batch.total_limit_cny)
+        if balances["disabled"]:
+            raise usage.QuotaExceeded("当前工作区已停用")
+        if balances["workspace_remaining_cny"] is not None and lim_c > to_cents(balances["workspace_remaining_cny"]):
+            raise usage.QuotaExceeded("工作区月额度不足，无法续办")
+        if balances["project_remaining_cny"] is not None and lim_c > to_cents(balances["project_remaining_cny"]):
+            raise usage.QuotaExceeded("项目可用预算不足，无法续办")
+        queue = get_generation_queue()
+        try:
+            ticket = queue.claim(pid, owner.workspace_id, "实验批量续办")
+        except QueueBusy:
+            raise store.Conflict("项目正在执行任务") from None
+        batch.outcome = {**(batch.outcome or {}), "cancel_requested": False}
+        batch.status = "queued"
+        await _reconcile_batch_financials(db, batch, acts, terminal=False)
+        await db.commit()
+        ws = owner.workspace_id
+
+    if execute_inline:
+        await _run_batch(batch_id, ws, ticket)
+    else:
+        _batch_workers[batch_id] = asyncio.create_task(_run_batch(batch_id, ws, ticket))
+    async with connection.get_session_factory()() as db:
+        b = await db.get(ExperimentBatch, batch_id)
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
+        return _serialize_batch(b, acts)

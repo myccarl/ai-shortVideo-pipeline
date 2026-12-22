@@ -18,6 +18,7 @@ import {
   type ExperimentConfirmResolution,
   type PendingExperimentConfirm,
 } from "./experimentPending";
+import ExperimentBatch from "./ExperimentBatch.vue";
 import type { Branch } from "./sceneStudio";
 
 interface BgmTrack {
@@ -1206,6 +1207,12 @@ onBeforeUnmount(() => {
                     </p>
                   </article>
                 </div>
+                <ExperimentBatch
+                  v-if="selectedExp.id"
+                  :project-id="projectId"
+                  :experiment-id="selectedExp.id"
+                  :demo="demo"
+                />
               </div>
             </div>
           </section>
@@ -1444,17 +1451,20 @@ button.confirm {
   flex-direction: column;
   gap: 2px;
 }
+.exp-detail {
+  min-width: 0;
+}
 .exp-item.active {
   border-color: #1d4ed8;
   background: #eff6ff;
 }
 @media (max-width: 640px) {
   .list-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .variant-grid,
   .tree-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

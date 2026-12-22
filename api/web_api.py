@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
+from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -1166,6 +1166,54 @@ async def list_experiments(project_id: str):
 @router.get("/projects/{project_id}/experiments/{experiment_id}", dependencies=[Depends(require_web_auth)])
 async def get_experiment_detail(project_id: str, experiment_id: str):
     return await _scene_response(experiments.get_experiment(project_id, experiment_id))
+
+
+# ── Stage 6b: Batch quote, atomic reservation, incremental render & recovery ──
+
+
+class _BatchRefBody(BaseModel):
+    batch_id: str
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/batches", dependencies=[Depends(require_web_auth)])
+async def list_experiment_batches(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_batch.list_batches(project_id, experiment_id))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/quote", dependencies=[Depends(require_web_auth)])
+async def quote_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: experiment_batch.BatchQuoteRequest | None = None,
+):
+    return await _scene_response(experiment_batch.quote_experiment(project_id, experiment_id, body))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/confirm", dependencies=[Depends(require_web_auth)])
+async def confirm_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: experiment_batch.BatchConfirmRequest,
+):
+    return await _scene_response(experiment_batch.confirm_batch(project_id, experiment_id, body))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/cancel", dependencies=[Depends(require_web_auth)])
+async def cancel_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: _BatchRefBody,
+):
+    return await _scene_response(experiment_batch.cancel_batch(project_id, experiment_id, body.batch_id))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/resume", dependencies=[Depends(require_web_auth)])
+async def resume_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: _BatchRefBody,
+):
+    return await _scene_response(experiment_batch.resume_batch(project_id, experiment_id, body.batch_id, execute_inline=False))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

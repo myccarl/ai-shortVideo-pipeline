@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -29,6 +30,7 @@ CHINA_TZ = timezone(timedelta(hours=8))
 KIND_LABELS = {
     "project": "视频项目",
     "scene_mock": "场景模拟订单",
+    "experiment_batch": "实验批量渲染",
     "clip_regen": "重新生成镜头",
     "clip_reshoot": "已通过镜头重拍",
     "turnaround": "角色多视角",
@@ -36,7 +38,30 @@ KIND_LABELS = {
     "storyboard_preview": "分镜预览图",
     "frame_options": "首帧挑选图",
 }
-reservation_lock = asyncio.Lock()
+class _PerLoopLock:
+    """Async lock keyed per running event loop so concurrent tests across loops share no stale waiters."""
+
+    def __init__(self) -> None:
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+    def _get(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
+
+    async def __aenter__(self) -> asyncio.Lock:
+        lock = self._get()
+        await lock.acquire()
+        return lock
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        self._get().release()
+
+
+reservation_lock = _PerLoopLock()
 
 
 class QuotaExceeded(Exception):
