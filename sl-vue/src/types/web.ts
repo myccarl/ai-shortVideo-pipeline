@@ -50,6 +50,13 @@ export interface VideoProviderOption {
   max_ref_images: number;
   native_audio: "none" | "optional" | "always";
   multi_shot: boolean;
+  scene?: {
+    documented: boolean;
+    adapter: "offline_only";
+    price_verified: boolean;
+    purchasable: boolean;
+    reason: string;
+  };
   camera_control: boolean;
   verified: boolean;
   price_verified: boolean;
@@ -389,6 +396,10 @@ export interface WebProjectEvent {
 }
 
 export interface WebProjectDetail extends WebProjectSummary {
+  scene_graph_enabled?: boolean;
+  scene_render_enabled?: boolean;
+  scene_studio_enabled?: boolean;
+  studio_selection?: {branch_id:string;revision:number;name:string;asset_id:string|null;whole:boolean} | null;
   subjects?: ProductSubject[];
   preferences: {
     style_name: string;

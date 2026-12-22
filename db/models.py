@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    false,
     Index,
     Integer,
     JSON,
@@ -942,3 +943,117 @@ class ApprovalAudit(Base):
     details: Mapped[dict] = mapped_column(JSONB)
     actor: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SceneBranch(Base):
+    """The only mutable pointer in an arrangement. No shared current take."""
+    __tablename__ = "scene_branches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "creation_key", name="uq_scene_creation"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    creation_key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(String(80))
+    parent_id: Mapped[Optional[str]] = mapped_column(String(16))
+    parent_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    head: Mapped[int] = mapped_column(Integer)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    chosen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    meta_version: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class SceneBranchEvent(Base):
+    """Lifecycle actions are independent of content revisions and billing."""
+    __tablename__ = "scene_branch_events"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "request_id", name="uq_branch_event_request"),
+        Index("ix_branch_events", "workspace_id", "project_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SceneRevision(Base):
+    """Append-only edit history, including frozen take pointers and a checkable projection."""
+    __tablename__ = "scene_revisions"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "request_id", name="uq_scene_request"),
+        Index("ix_scene_history", "workspace_id", "project_id", "branch_id", "revision"),
+    )
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    actor: Mapped[str] = mapped_column(String(64))
+    undo_to: Mapped[Optional[int]] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    projection: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SceneOrder(Base):
+    """One confirmation and its durable action journal, scoped to an immutable revision."""
+    __tablename__ = "scene_orders"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_scene_order_request"),
+        Index("ix_scene_orders", "workspace_id", "project_id", "branch_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(String(16))
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    quote: Mapped[dict] = mapped_column(JSONB)
+    actions: Mapped[list] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SceneComparison(Base):
+    """Append-only cross-mode A/B human decisions. Isolated from 4b selection_events and 4d."""
+    __tablename__ = "scene_comparisons"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_scene_comparison_request"),
+        Index("ix_scene_comparisons", "workspace_id", "project_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    scope: Mapped[str] = mapped_column(String(16))
+    scene_id: Mapped[Optional[str]] = mapped_column(String(64))
+    left_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    left_revision: Mapped[int] = mapped_column(Integer)
+    right_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    right_revision: Mapped[int] = mapped_column(Integer)
+    presentation_id: Mapped[str] = mapped_column(String(64))
+    comparison_hash: Mapped[str] = mapped_column(String(64))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    choice: Mapped[str] = mapped_column(String(16))
+    chosen_branch_id: Mapped[Optional[str]] = mapped_column(String(16))
+    chosen_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    display_order: Mapped[list] = mapped_column(JSONB)
+    checklist: Mapped[dict] = mapped_column(JSONB)
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    diff: Mapped[dict] = mapped_column(JSONB)
+    left_snapshot: Mapped[dict] = mapped_column(JSONB)
+    right_snapshot: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

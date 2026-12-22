@@ -92,6 +92,15 @@ function openLegacy(name: "canvas" | "grid"): void {
       <button type="button" class="text-xs underline" @click="store.clearFeedback()">关闭</button>
     </div>
 
+    <div v-if="project?.studio_selection" class="shrink-0 flex flex-wrap items-center gap-3 bg-blue-50 px-5 py-2 text-sm">
+      <span>创作方案 · {{ project.studio_selection.name }} · 修订 {{ project.studio_selection.revision }}
+        {{ project.studio_selection.whole ? ' · 含整场素材' : '' }}</span>
+      <a v-if="project.studio_selection.asset_id" :href="buildAuthorizedAssetUrl('/api/v1/web/assets/' + project.studio_selection.asset_id)"
+        class="text-blue-700" target="_blank" rel="noopener">只读播放</a>
+      <span v-else>此修订暂无可用成片</span>
+      <button class="text-blue-700" @click="router.push({name:'project-canvas',params:{id},query:{studio:project.studio_selection.branch_id}})">进入创作模式编辑</button>
+    </div>
+
     <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">正在加载项目…</div>
 
     <div v-else-if="project" class="flex-1 min-h-0 grid grid-cols-[200px_minmax(0,1fr)_380px]" data-testid="studio">

@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from config.settings import get_settings
 from db import connection
-from db.models import TakeBatch, UsageCharge, WebProject
+from db.models import SceneOrder, TakeBatch, UsageCharge, WebProject
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
@@ -63,6 +63,20 @@ def pending_cost(review, provider, completed):
     return cost.estimate_plan_cost(remaining, provider).total
 
 
+async def scene_totals(db, project, exclude=None):
+    spent = reserved = Decimal(0)
+    query = select(SceneOrder).filter_by(workspace_id=current_workspace(), project_id=project)
+    for row in (await db.execute(query)).scalars():
+        if row.id == exclude:
+            continue
+        if row.status in ("queued", "running", "pending"):
+            reserved += Decimal(str(row.quote["total_cny"]))
+        else:
+            spent += Decimal(str(row.outcome["settled_cny"]))
+            reserved += Decimal(str(row.outcome["unverified_cny"]))
+    return spent, reserved
+
+
 async def quote(project, review, index, action, note, count, retries, rechain=False, exclude=None):
     cfg = get_settings()
     clips = review["enriched_clips"]
@@ -102,6 +116,9 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     reserved = pending_cost(review, provider, completed)
     # Reconcile returns persisted just before an interruption, prior to saving the conversation.
     async with connection.get_session_factory()() as db:
+        scene_spent, scene_reserved = await scene_totals(db, project)
+        spent += float(scene_spent)
+        reserved += float(scene_reserved)
         rows = (await db.execute(_scope(project))).scalars()
         accounted = review.get("accounted_takes", {})
         for row in rows:

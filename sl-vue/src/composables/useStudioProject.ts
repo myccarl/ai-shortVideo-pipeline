@@ -5,6 +5,7 @@ import { useWebProjectStore } from "@/stores/webProjectStore";
 
 export function useStudioProject(projectId: Ref<string>, onReset?: () => void) {
   const store = useWebProjectStore();
+  const sceneEvent = shallowRef<import("@/types/web").WebProjectEvent>();
   const sseController = shallowRef<ReturnType<typeof useProjectEvents> | null>(null);
 
   function disconnect(): void {
@@ -19,7 +20,10 @@ export function useStudioProject(projectId: Ref<string>, onReset?: () => void) {
     const ctrl = useProjectEvents({
       projectId: id,
       initialLastEventId: afterId,
-      onEvent: (ev) => store.applyEvent(ev),
+      onEvent: (ev) => {
+        if (ev.type === "scene_order") sceneEvent.value = ev;
+        else store.applyEvent(ev);
+      },
     });
     sseController.value = ctrl;
     ctrl.connect(afterId);
@@ -45,7 +49,7 @@ export function useStudioProject(projectId: Ref<string>, onReset?: () => void) {
 
   const connectionState = computed(() => sseController.value?.connectionState.value ?? "idle");
 
-  return { store, connectionState };
+  return { store, connectionState, sceneEvent };
 }
 
 export const CONNECTION_LABELS: Record<string, string> = {

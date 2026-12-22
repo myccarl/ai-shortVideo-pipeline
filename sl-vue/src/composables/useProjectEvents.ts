@@ -21,7 +21,7 @@ export interface UseProjectEventsOptions {
   maxReconnectMs?: number;
 }
 
-const NAMED_EVENTS = ["message", "file", "progress", "status"] as const;
+const NAMED_EVENTS = ["message", "file", "progress", "status", "scene_order"] as const;
 
 export function useProjectEvents(options: UseProjectEventsOptions): {
   connectionState: Ref<SseConnectionState>;

@@ -14,6 +14,7 @@ vi.mock("@/api/webApi", async (importOriginal) => {
   return {
     ...actual,
     fetchProject: vi.fn(),
+    fetchWebOptions: vi.fn().mockResolvedValue(null),
   };
 });
 

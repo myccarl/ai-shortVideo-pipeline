@@ -28,6 +28,7 @@ DB_TIMEOUT_SEC = 5.0
 CHINA_TZ = timezone(timedelta(hours=8))
 KIND_LABELS = {
     "project": "视频项目",
+    "scene_mock": "场景模拟订单",
     "clip_regen": "重新生成镜头",
     "clip_reshoot": "已通过镜头重拍",
     "turnaround": "角色多视角",

@@ -7,6 +7,9 @@ import { RouterLink, useRouter } from "vue-router";
 import { VueFlow, useVueFlow, type NodeDragEvent, type NodeMouseEvent } from "@vue-flow/core";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
 import ProductPicker from "@/components/ProductPicker.vue";
+import SceneStudio from "@/components/canvas2/SceneStudio.vue";
+import { DEMO_MODE } from "@/demo/mode";
+import SceneArrangement from "@/components/canvas2/SceneArrangement.vue";
 import SubjectEdge from "@/components/canvas2/SubjectEdge.vue";
 import SubjectNode from "@/components/canvas2/SubjectNode.vue";
 import TextNode from "@/components/canvas2/TextNode.vue";
@@ -43,6 +46,17 @@ const router = useRouter();
 const FLOW_ID = "project-canvas";
 const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport } = useVueFlow(FLOW_ID);
 
+const creating = ref(false);
+const entryBranch=ref<string>();
+function exitStudio(){
+  creating.value=false;
+  entryBranch.value=undefined;
+  if(router.currentRoute?.value.query.studio) {
+    const query={...router.currentRoute.value.query};
+    delete query.studio;
+    void router.replace({query});
+  }
+}
 const selectedNodeId = ref<string | null>(null);
 const positions = reactive<SavedPositions>({});
 const compact = window.matchMedia?.("(max-width: 767px)");
@@ -60,6 +74,7 @@ const compareIndex = ref<number | null>(null);
 let fittedFor = "";
 
 function resetLocal(): void {
+  creating.value = false;
   selectedNodeId.value = null;
   confirmStart.value = false;
   productDraft.value = null;
@@ -71,9 +86,16 @@ function resetLocal(): void {
   Object.assign(positions, loadPositions(props.id));
 }
 
-const { store, connectionState } = useStudioProject(toRef(props, "id"), resetLocal);
+const { store, connectionState, sceneEvent } = useStudioProject(toRef(props, "id"), resetLocal);
 
 const project = computed(() => store.currentProject);
+watch(project, p=>{
+  const target=router.currentRoute?.value.query.studio;
+  if(p?.scene_studio_enabled && typeof target==="string" && !creating.value){
+    entryBranch.value=target;
+    creating.value=true;
+  }
+},{immediate:true});
 const shots = computed(() => (project.value ? toStudioShots(project.value) : []));
 const finalUrl = computed(() => {
   const video = project.value?.final_video;
@@ -253,6 +275,7 @@ function resetLayout(): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (creating.value) return;
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (productDraft.value) {
@@ -346,6 +369,8 @@ async function startGeneration(): Promise<void> {
 
 <template>
   <div class="fixed inset-0 z-40 flex flex-col bg-[#f4f4f5] text-neutral-900 outline-none">
+    <SceneStudio v-if="creating && project && (project.scene_studio_enabled || DEMO_MODE)" :key="project.id"
+      :project="project" :demo="DEMO_MODE" :event="sceneEvent" :connection="connectionState" :initial-branch="entryBranch" @close="exitStudio" />
     <!-- 顶栏 -->
     <div class="h-12 shrink-0 flex items-center gap-1 md:gap-3 px-2 md:px-4 border-b border-black/[0.06] bg-white">
       <button type="button" class="w-8 h-8 rounded-full hover:bg-black/5 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
@@ -373,6 +398,8 @@ async function startGeneration(): Promise<void> {
           </template>
           <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
         </template>
+        <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-full bg-blue-700 text-white px-3 py-1.5" @click="creating = true">创作模式</button>
+        <SceneArrangement v-if="project?.scene_graph_enabled && !DEMO_MODE" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">
