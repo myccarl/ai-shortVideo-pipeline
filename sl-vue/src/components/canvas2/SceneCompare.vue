@@ -955,6 +955,7 @@ onBeforeUnmount(() => {
             <p v-for="s in side.input_snapshot.shots" :key="s.shot_id" class="snap-line">
               镜{{ s.clip_no }}（{{ s.seconds }}s · v{{ s.selected }}）：{{ s.visual ?? "未知（无订单回执且与草稿不符）" }}
               <span v-if="s.narration" class="muted">｜旁白：{{ s.narration }}</span>
+              <span v-else-if="s.narration === null" class="muted">｜旁白：未知</span>
             </p>
           </details>
 

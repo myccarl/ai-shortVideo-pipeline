@@ -1085,3 +1085,147 @@ async def test_r2_issue3_demo_script_safety_guards(web_env, tmp_path, monkeypatc
         await demo.seed_demo("CUPDEMO_T5")
     assert not (out_dir2 / "CUPDEMO_T5" / "s1_frame.png").exists()
     get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Round-3 regression tests (Codex round-3 review: 2 P1 + 2 P2)
+# ---------------------------------------------------------------------------
+
+
+async def test_r3_issue1_distinct_picked_first_frame_differs_and_same_bytes_equal(cup_env, monkeypatch):
+    """R3 Issue 1: Different picked first frame content MUST break raw_input_equal; reused_items must trace actual frame."""
+    client = cup_env["client"]
+    out = cup_env["output_dir"]
+    pdir = out / PID
+    alt_frame = pdir / "s1_frame_alt.png"
+    same_frame = pdir / "s1_frame_copy.png"
+    Image.new("RGB", (720, 1280), "#ef4444").save(alt_frame)
+    same_frame.write_bytes((pdir / "s1_frame.png").read_bytes())
+
+    # Register two extra frame options on clip 1 BEFORE baseline creation
+    async with cup_env["session_factory"]() as db:
+        db.add(WebAsset(id="f-alt", project_id=PID, rel_path=f"{PID}/s1_frame_alt.png", kind="image", mime_type="image/png", title="alt"))
+        db.add(WebAsset(id="f-copy", project_id=PID, rel_path=f"{PID}/s1_frame_copy.png", kind="image", mime_type="image/png", title="copy"))
+        state = await db.get(ConversationState, PID)
+        payload = deepcopy(state.payload)
+        payload["completed_review"]["enriched_clips"][0]["frame_options"].extend([
+            {"n": 2, "path": str(alt_frame)},
+            {"n": 3, "path": str(same_frame)},
+        ])
+        state.payload = payload
+        await db.commit()
+
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid1 = ctx["aid"], ctx["bid"], ctx["sid1"]
+    a_g = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    shot1 = a_g["scenes"][0]["members"][0]
+
+    # Switch A shot 1 to distinct frame (f-alt) WITHOUT re-shooting yet
+    pv = await _post(
+        client, f"{ROOT}/branches/{aid}/studio/preview", request_id="r3-alt", revision=3, action="connect", port="frame", source="f-alt", target=shot1
+    )
+    await _post(
+        client, f"{ROOT}/branches/{aid}/studio", request_id="r3-alt", revision=3, action="connect", port="frame", source="f-alt", target=shot1, preview_hash=pv["preview_hash"]
+    )
+
+    sc_before = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    # Draft diffs MUST report source_identity change immediately!
+    assert any(d.get("shot_id") == shot1 and d["field"] == "source_identity" for d in sc_before["diff"]["draft_input_diffs"])
+    # Reused items for the OLD rendered shot must NOT claim f-alt before re-shoot!
+    assert not any(r.get("asset_id") == "f-alt" for r in sc_before["left"]["reused_items"])
+
+    # Re-render A's S1 with f-alt and select it
+    qa = (await _post(client, f"{ROOT}/branches/{aid}/scenes/{sid1}/quote", revision=4, scope="refresh"))["per_shot"]
+    oa = await _run_order(client, aid, qa)
+    await _post(client, f"{ROOT}/branches/{aid}/select", revision=4, order_id=oa["order_id"])
+
+    sc_after = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert sc_after["diff"]["raw_input_equal"] is False
+    assert any(d.get("shot_id") == shot1 and d["field"] == "source_identity" for d in sc_after["diff"]["raw_input_diffs"])
+
+    # Switch A shot 1 to same-bytes copy frame (f-copy), re-render -> raw_input_equal MUST be True!
+    pv2 = await _post(
+        client, f"{ROOT}/branches/{aid}/studio/preview", request_id="r3-copy", revision=5, action="connect", port="frame", source="f-copy", target=shot1
+    )
+    await _post(
+        client, f"{ROOT}/branches/{aid}/studio", request_id="r3-copy", revision=5, action="connect", port="frame", source="f-copy", target=shot1, preview_hash=pv2["preview_hash"]
+    )
+    qa2 = (await _post(client, f"{ROOT}/branches/{aid}/scenes/{sid1}/quote", revision=6, scope="refresh"))["per_shot"]
+    oa2 = await _run_order(client, aid, qa2)
+    await _post(client, f"{ROOT}/branches/{aid}/select", revision=6, order_id=oa2["order_id"])
+
+    sc_same = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert sc_same["diff"]["raw_input_equal"] is True
+
+
+async def test_r3_issue3_legacy_shot_narration_and_refs_not_leaked_from_draft(cup_env, monkeypatch):
+    """R3 Issue 3: Editing only narration on untraced legacy S2 must NOT leak draft narration into actual input_snapshot."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid2 = ctx["aid"], ctx["bid"], ctx["sid2"]
+
+    a_g = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    s2_shot = a_g["scenes"][1]["members"][0]
+    await _post(client, f"{ROOT}/branches/{aid}/commands", revision=3, action="edit", shot_id=s2_shot, narration="全新未录制旁白")
+
+    sc = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid2, "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    actual_s2 = sc["left"]["input_snapshot"]["shots"][0]
+    draft_s2 = sc["left"]["draft_snapshot"]["shots"][0]
+    assert actual_s2["narration"] is None
+    assert draft_s2["narration"] == "全新未录制旁白"
+    assert any(d.get("shot_id") == s2_shot and d["field"] == "narration" for d in sc["diff"]["draft_input_diffs"])
+
+
+async def test_r3_issue2_and_4_demo_incomplete_and_project_id_bounds(web_env, tmp_path, monkeypatch):
+    """R3 Issue 2 & 4: Demo refuses incomplete existing project instead of reporting reused=True; validates <=16 char project ID and cleans up staging files on failure."""
+    from scripts import scene_compare_demo as demo
+    from db import connection as db_conn
+    from db.models import SceneBranch
+
+    monkeypatch.setattr(db_conn, "get_session_factory", lambda: web_env["session_factory"])
+    monkeypatch.setenv("WEB_FAKE_PIPELINE", "1")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@127.0.0.1:55439/scene5e_r3")
+    out_dir = tmp_path / "out_r3"
+    out_dir.mkdir()
+    monkeypatch.setenv("OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("SCENE_GRAPH_WORKSPACES", "default")
+    monkeypatch.setenv("SCENE_STUDIO_WORKSPACES", "default")
+    monkeypatch.setenv("SCENE_RENDER_WORKSPACES", "default")
+    get_settings.cache_clear()
+
+    # Issue 4: 17-char project ID rejected before creating dir/files
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("A" * 17)
+    assert not (out_dir / ("A" * 17)).exists()
+
+    # Issue 4: 11, 12, 16-char IDs pass validation (and derived asset IDs stay <= 16 chars)
+    for pid_ok in ("CUP5EDEMO11", "CUP5EDEMO123", "CUP5EDEMO1234567"):
+        demo._validate_env(pid_ok)
+        for suffix in ("f", "s1-1", "s1-2", "s2"):
+            assert len(demo._asset_id(pid_ok, suffix)) <= 16
+
+    # Issue 2: Incomplete existing demo (3 branches present, head=1, 0 orders, 0 decisions) MUST fail, NOT reused=True!
+    async with web_env["session_factory"]() as db:
+        db.add(WebProject(id="CUPLOW", conversation_id="CUPLOW", workspace_id="default", status="completed", title="low"))
+        await db.flush()
+        for ck, nm in (("baseline", "基线"), ("demo-fork-a", "A"), ("demo-fork-b", "B")):
+            db.add(SceneBranch(id=ck[:12], workspace_id="default", project_id="CUPLOW", creation_key=ck, name=nm, head=1))
+        await db.commit()
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPLOW")
+
+    # Issue 2: Disabled render switch refuses BEFORE creating project dir/files!
+    monkeypatch.setenv("SCENE_RENDER_WORKSPACES", "")
+    get_settings.cache_clear()
+    with pytest.raises(SystemExit):
+        await demo.seed_demo("CUPNOREND")
+    assert not (out_dir / "CUPNOREND").exists()
+    get_settings.cache_clear()

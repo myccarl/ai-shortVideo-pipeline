@@ -323,6 +323,28 @@ def _source_kind(source: dict | None) -> str:
     return "other"
 
 
+def _source_identity(src_dict: dict | None, binding_dict: dict | None, doc_shot: dict | None = None) -> dict:
+    """Content-based identity for creator-specified external first-frame or chain inputs.
+
+    - Same picked image bytes under a different asset ID compare EQUAL.
+    - Different picked image bytes compare DIFFERENT even when both are kind='frame'.
+    - Chain source identifies the upstream shot ID, NOT internal render-generated tail hashes.
+    """
+    if not src_dict:
+        return {"kind": "none"}
+    if "frame" in src_dict:
+        fid = src_dict["frame"]
+        sha = None
+        if binding_dict and isinstance(binding_dict.get("frame"), dict):
+            sha = binding_dict["frame"].get("sha256")
+        if not sha and doc_shot:
+            sha = ((doc_shot.get("frames") or {}).get(fid) or {}).get("sha256")
+        return {"kind": "frame", "sha256": sha}
+    if "shot" in src_dict:
+        return {"kind": "chain", "shot_id": src_dict["shot"]}
+    return {"kind": "other"}
+
+
 def _extract_input_snapshot(
     doc: dict,
     scope: Scope,
@@ -335,7 +357,7 @@ def _extract_input_snapshot(
 
     When use_recorded_render_inputs=True, prefer traced per-take order snapshots
     (via traced_shots) and whole_scene["inputs"] rather than mutable draft fields.
-    Legacy untraced takes whose script hash differs from draft report visual=None.
+    Legacy untraced takes report unknown fields explicitly as None (never draft leakage).
     """
     if scope == "scene":
         try:
@@ -364,10 +386,10 @@ def _extract_input_snapshot(
         for idx, k in enumerate(s["members"]):
             item = doc["shots"][k]
             shot_order.append(k)
-            visual = item["visual"]
-            narration = item["narration"]
+            visual: str | None = item["visual"]
+            narration: str | None = item["narration"]
             seconds = item["seconds"]
-            refs = list(item.get("refs") or [])
+            refs: list[str] | None = list(item.get("refs") or [])
             src_dict = item.get("source") or {}
             subject_map = {p: recorded_subjects.get(p) for p in refs}
             shot_prov = None
@@ -375,15 +397,20 @@ def _extract_input_snapshot(
 
             if use_recorded_render_inputs and traced_shots and k in traced_shots:
                 tr = traced_shots[k]
-                visual = tr.get("visual")
-                narration = tr.get("narration")
-                seconds = tr.get("seconds", seconds)
-                refs = list(tr.get("refs") if tr.get("refs") is not None else refs)
-                src_dict = tr.get("source") if tr.get("source") is not None else src_dict
+                if "visual" in tr:
+                    visual = tr["visual"]
+                if "narration" in tr:
+                    narration = tr["narration"]
+                if "seconds" in tr:
+                    seconds = tr["seconds"]
+                if "refs" in tr:
+                    refs = list(tr["refs"]) if tr["refs"] is not None else None
+                if "source" in tr and tr["source"] is not None:
+                    src_dict = tr["source"]
                 if tr.get("subject_versions") is not None:
                     subject_map = dict(tr["subject_versions"])
                     recorded_subjects.update(subject_map)
-                if tr.get("binding") is not None:
+                if "binding" in tr and tr["binding"] is not None:
                     binding_val = tr["binding"]
                 shot_prov = tr.get("provenance")
             elif use_recorded_render_inputs and whole and k in (whole.get("inputs") or {}):
@@ -402,6 +429,7 @@ def _extract_input_snapshot(
                 if take and take.get("used_source") is not None:
                     binding_val = take["used_source"]
 
+            src_ident = _source_identity(src_dict, binding_val, item)
             shots.append(
                 {
                     "scene_id": s["id"],
@@ -413,6 +441,7 @@ def _extract_input_snapshot(
                     "seconds": seconds,
                     "refs": refs,
                     "source_kind": _source_kind(src_dict),
+                    "source_identity": src_ident,
                     "source": src_dict,
                     "selected": item["selected"],
                     "subject_versions": subject_map,
@@ -434,6 +463,7 @@ def _extract_input_snapshot(
                 "seconds": sh["seconds"],
                 "refs": sh["refs"],
                 "source_kind": sh["source_kind"],
+                "source_identity": sh["source_identity"],
             }
             for sh in shots
         ],
@@ -701,13 +731,15 @@ async def _build_side(
                                 "asset_id": aid,
                             }
                         )
-                    if shot["source"].get("frame"):
+                    # Record actual used picked frame from take["used_source"], NEVER mutable draft doc["shots"][k]["source"]!
+                    used_frame = ((take or {}).get("used_source") or {}).get("frame") if take else None
+                    if used_frame and used_frame.get("asset_id"):
                         reused_items.append(
                             {
                                 "kind": "frame",
                                 "label": f"镜 {shot['clip_no']} 手选首帧",
                                 "shot_id": k,
-                                "asset_id": shot["source"]["frame"],
+                                "asset_id": used_frame["asset_id"],
                             }
                         )
                     # Trace each per-shot take strictly back to its generating order's immutable revision!
@@ -737,18 +769,21 @@ async def _build_side(
                         from services.generation import graph as _g
                         draft_hash = _g.script_version({"scene_summary": shot["visual"]})
                         matches_script = bool(take.get("script") and take.get("script") == draft_hash)
+                        # R3 Issue 3: script_version ONLY hashes scene_summary (visual).
+                        # Never leak draft narration or draft refs onto an untraced legacy take!
+                        traced_refs = sorted(take["subjects"].keys()) if isinstance(take.get("subjects"), dict) else None
                         traced_shots[k] = {
                             "visual": shot["visual"] if matches_script else None,
-                            "narration": shot["narration"] if matches_script else None,
+                            "narration": None,
                             "seconds": shot["seconds"],
-                            "refs": list(shot.get("refs") or []),
+                            "refs": traced_refs,
                             "source": take.get("source") or {},
                             "subject_versions": dict(take["subjects"]) if take.get("subjects") else {},
                             "binding": take.get("used_source") or {},
                             "provenance": {
                                 "source": "legacy_untraced",
                                 "traced": False,
-                                "reason": "旧素材无生成订单回执，无法完全还原原始输入",
+                                "reason": "旧素材无生成订单回执，原始旁白及未记录字段无法确认",
                             },
                         }
                     if aid and aid not in unavailable_set:
@@ -1076,7 +1111,7 @@ def _compare_input_snapshots(li: dict, ri: dict) -> list[dict]:
         if not ls or not rs:
             diffs.append({"shot_id": key, "field": "membership", "left": bool(ls), "right": bool(rs)})
             continue
-        for field in ("visual", "narration", "seconds", "refs", "source_kind"):
+        for field in ("visual", "narration", "seconds", "refs", "source_kind", "source_identity"):
             if ls[field] != rs[field]:
                 diffs.append(
                     {"shot_id": key, "clip_no": ls["clip_no"], "field": field, "left": ls[field], "right": rs[field]}
