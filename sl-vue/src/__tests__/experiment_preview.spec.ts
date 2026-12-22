@@ -1227,3 +1227,42 @@ describe("6a review", () => {
     }
   });
 });
+
+it("isolates batch confirmations between two actors opening the same experiment", async () => {
+  const oldGet = get.getMockImplementation()!;
+  const entry = { ...previewPayload("a".repeat(64)), id: "SAME-EXPERIMENT", request_id: "demo" };
+  get.mockImplementation(async (url: string) => {
+    if (url.endsWith("/experiments")) return { data: { experiments: [entry] } };
+    if (url.endsWith("/batches")) return { data: { batches: [] } };
+    return oldGet(url);
+  });
+  const open = async (actorId: string) => {
+    const w = mount(ExperimentPreview, { props: {
+      projectId: "P", branches, initialBranchId: "B1", workspaceId: "workspace-1", actorId,
+    } });
+    await flushPromises();
+    await w.get("[data-testid='exp-tab-list']").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-testid='exp-batch-panel']").exists()).toBe(true);
+    return w;
+  };
+  const q = {
+    experiment_id: entry.id, quote_id: "e".repeat(64), input_hash: "a".repeat(64), total_limit_cny: 3.43,
+    can_confirm: true, affordable: true, blockers: [], unknowns: [], control: {}, actions: [], variants: {},
+    rule_version: "v1", rate_version: "v1", shared_savings_cny: 0, history_paid_cny: 0.27,
+  };
+  const a = await open("alice");
+  try {
+    post.mockResolvedValueOnce({ data: q });
+    await a.get("[data-testid='batch-quote-btn']").trigger("click");
+    await flushPromises();
+    post.mockRejectedValueOnce(new Error("ack lost"));
+    await a.get("[data-testid='batch-confirm-btn']").trigger("click");
+    await flushPromises();
+    expect(a.find("[data-testid='batch-unresolved']").exists()).toBe(true);
+  } finally { a.unmount(); }
+  const b = await open("bob");
+  try {
+    expect(b.find("[data-testid='batch-unresolved']").exists()).toBe(false);
+  } finally { b.unmount(); }
+});

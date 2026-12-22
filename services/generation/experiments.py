@@ -390,7 +390,7 @@ async def _freeze_baseline(
     transition: str | None = None
     compose_provenance: dict[str, Any]
     unknowns: list[dict[str, Any]] = []
-    if compose_hit and (compose_hit[0].quote or {}).get("mode") == "compose":
+    if compose_hit and (compose_hit[0].quote or {}).get("mode") in ("compose", "post"):
         candidate_order = compose_hit[0]
         if candidate_order.workspace_id == owner.workspace_id and candidate_order.project_id == owner.id:
             compose_order = candidate_order

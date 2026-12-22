@@ -17,6 +17,7 @@ interface Quote {
   history_cny: number;
   reserved_cny: number;
   affordable: boolean;
+  parent_hold?: boolean;
   breakdown_cny: Record<string, number>;
   steps: { shots: { clip_no: number; seconds: number }[]; source: string; reuse: boolean; cost_cny: number }[];
 }
@@ -189,7 +190,8 @@ function change(o: Order, action: "select" | "resume" | "cancel") {
           <strong>{{ modes[o.quote.mode] }} · {{ states[o.status] }}</strong>
           <span v-if="o.quote.scene_id" class="text-xs">{{ scenes.find(s => s.id === o.quote.scene_id)?.name || '历史场景' }}</span>
           <span class="text-xs">修订 {{ o.revision }} · {{ o.order_id.slice(0,8) }}</span>
-          <button v-if="o.status === 'completed'" :disabled="active" @click="change(o, 'select')">免费选用</button>
+          <button v-if="o.status === 'completed' && !o.quote?.parent_hold" :disabled="active" @click="change(o, 'select')">免费选用</button>
+          <span v-else-if="o.quote?.parent_hold" class="text-xs text-slate-500">实验批次子单（只读溯源）</span>
           <button v-if="o.status === 'pending'" @click="change(o, 'resume')">查询原任务</button>
           <button v-if="['queued','running','pending'].includes(o.status)" :disabled="o.cancel_requested" @click="change(o, 'cancel')">{{ o.cancel_requested ? "已申请取消" : "取消后续动作" }}</button>
         </div>

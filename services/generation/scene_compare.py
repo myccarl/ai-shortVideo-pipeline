@@ -140,10 +140,16 @@ def _index_orders(rows: list[SceneOrder]) -> tuple[dict[str, tuple[SceneOrder, d
     for row in rows:
         by_id[row.id] = row
         for action in row.actions or []:
-            media = action.get("media") or {}
+            media = action.get("media") or ((action.get("receipt") or {}).get("media")) or {}
             aid = media.get("asset_id")
             if aid and aid not in by_asset:
                 by_asset[aid] = (row, action)
+        outcome = row.outcome or {}
+        for key in ("final", "media"):
+            media = outcome.get(key) or {}
+            aid = media.get("asset_id")
+            if aid and aid not in by_asset:
+                by_asset[aid] = (row, {"kind": (row.quote or {}).get("mode", key), "media": media})
     return by_asset, by_id
 
 

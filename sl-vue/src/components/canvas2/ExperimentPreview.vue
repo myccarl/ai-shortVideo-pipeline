@@ -237,20 +237,36 @@ let unsubscribeConfirm: (() => void) | null = null;
 const UNRESOLVED_MSG =
   "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
 
-function getScopePrefix(): string {
-  let ws = props.workspaceId || "default";
-  let actor = props.actorId || "local";
+const resolvedWorkspaceId = computed(() => {
+  if (props.workspaceId) return props.workspaceId;
   const pinia = getActivePinia();
-  if (!props.workspaceId && !props.actorId && pinia) {
+  if (pinia) {
     try {
       const auth = useAuthStore(pinia);
-      if (auth.me?.workspace?.id) ws = auth.me.workspace.id;
-      if (auth.me?.user_id || auth.me?.username) actor = auth.me.user_id || auth.me.username;
+      if (auth.me?.workspace?.id) return auth.me.workspace.id;
     } catch {
       // fall back cleanly when store isn't registered
     }
   }
-  return buildExperimentScopePrefix(ws, actor, props.projectId);
+  return "default";
+});
+
+const resolvedActorId = computed(() => {
+  if (props.actorId) return props.actorId;
+  const pinia = getActivePinia();
+  if (pinia) {
+    try {
+      const auth = useAuthStore(pinia);
+      if (auth.me?.user_id || auth.me?.username) return auth.me.user_id || auth.me.username;
+    } catch {
+      // fall back cleanly when store isn't registered
+    }
+  }
+  return "local";
+});
+
+function getScopePrefix(): string {
+  return buildExperimentScopePrefix(resolvedWorkspaceId.value, resolvedActorId.value, props.projectId);
 }
 
 function isIndeterminateError(e: unknown): boolean {
@@ -1211,6 +1227,8 @@ onBeforeUnmount(() => {
                   v-if="selectedExp.id"
                   :project-id="projectId"
                   :experiment-id="selectedExp.id"
+                  :workspace-id="resolvedWorkspaceId"
+                  :user-id="resolvedActorId"
                   :demo="demo"
                 />
               </div>

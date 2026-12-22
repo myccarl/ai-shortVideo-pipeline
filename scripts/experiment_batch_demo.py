@@ -141,7 +141,7 @@ async def seed(project_id: str) -> dict:
         "s1_1.mp4", "s1_2.mp4", "s2_3.mp4",
         "s1_1_tail.jpg", "s1_2_tail.jpg", "s2_3_tail.jpg",
         "dry_voice_1.mp3", "dry_voice_2.mp3", "dry_voice_3.mp3",
-        "R_final.mp4",
+        "captions.srt", "speech.wav", "R_final.mp4",
     )
 
     with _as_principal(principal):
@@ -176,10 +176,24 @@ async def seed(project_id: str) -> dict:
                     afp = (out_root / a_row.rel_path).resolve()
                     if not afp.is_relative_to(out_root) or not afp.is_file():
                         raise SystemExit(f"Existing project {project_id!r} missing asset file: {afp}")
-                # Verify baseline compose order & dry voice receipts exist.
+                # Verify baseline compose order & ALL dry voice receipts (file existence, ownership, SHA-256).
                 r_ords = (await db.execute(select(SceneOrder).filter_by(workspace_id=ws, project_id=project_id, branch_id=r_br.id))).scalars().all()
-                if not any((o.outcome or {}).get("dry_voices") for o in r_ords if o.status == "completed"):
+                completed_dry_lists = [(o.outcome or {}).get("dry_voices") or [] for o in r_ords if o.status == "completed" and (o.outcome or {}).get("dry_voices")]
+                if not completed_dry_lists:
                     raise SystemExit(f"Existing project {project_id!r} missing completed baseline dry_voices receipts.")
+                verified_dry_count = 0
+                for dv in completed_dry_lists[0]:
+                    dv_aid = dv.get("asset_id")
+                    dv_sha = dv.get("sha256")
+                    dv_row = assets_rows.get(dv_aid)
+                    if not dv_row or not dv_sha or dv_row.project_id != project_id:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice receipt invalid/foreign: {dv_aid}")
+                    dv_fp = (out_root / dv_row.rel_path).resolve()
+                    if not dv_fp.is_relative_to(out_root) or not dv_fp.is_file() or _sha_file(dv_fp) != dv_sha:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice file missing or SHA-256 mismatch: {dv_fp}")
+                    verified_dry_count += 1
+                if verified_dry_count < 3:
+                    raise SystemExit(f"Existing project {project_id!r} incomplete dry voices ({verified_dry_count}/3).")
                 return {
                     "ok": True,
                     "reused": True,
@@ -389,12 +403,27 @@ async def seed(project_id: str) -> dict:
                     "duration": 4.0,
                     "voice_version": comp.DRY_VOICE_VERSION,
                 }
-            paths, plan = comp.timeline_allowing_bgm(doc, assets_map, "cut")
-            comp.captions(proj_dir, plan)
-            speech_wav, dry_ev = comp.build_batch_audio(
-                proj_dir, plan, reused_dry_voices=dry_seed, assets=assets_map
-            )
-            r_final = comp.compose_with_audio(proj_dir, paths, plan, speech_wav, "R_final.mp4")
+            try:
+                paths, plan = comp.timeline_allowing_bgm(doc, assets_map, "cut")
+                comp_stage = Path(tempfile.mkdtemp(prefix=".stage6b_comp_", dir=str(proj_dir)))
+                try:
+                    comp.captions(comp_stage, plan)
+                    staged_speech, dry_ev = comp.build_batch_audio(
+                        comp_stage, plan, reused_dry_voices=dry_seed, assets=assets_map
+                    )
+                    staged_r = comp.compose_with_audio(comp_stage, paths, plan, staged_speech, "R_final.mp4")
+                    if (comp_stage / "captions.srt").is_file():
+                        _commit_staged(comp_stage / "captions.srt", "captions.srt")
+                    speech_wav = _commit_staged(staged_speech, "speech.wav")
+                    r_final = _commit_staged(staged_r, "R_final.mp4")
+                finally:
+                    shutil.rmtree(comp_stage, ignore_errors=True)
+            except BaseException:
+                for fp in created_files:
+                    fp.unlink(missing_ok=True)
+                if created_dir:
+                    shutil.rmtree(proj_dir, ignore_errors=True)
+                raise
             r_sha = _sha_file(r_final)
             r_asset = WebAsset(
                 id=_det_id(project_id, "RFINAL"),

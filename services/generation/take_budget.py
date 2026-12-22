@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from config.settings import get_settings
 from db import connection
-from db.models import ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject
+from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
@@ -205,16 +205,25 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
             raise Changed("已有未结算批次，请刷新")
         budget_limit = Decimal(str(get_settings().project_budget_cny or 0))
         if budget_limit > 0:
+            # Re-read COMPLETE project spend & reservations inside the locked transaction (never trust stale snapshot).
+            from services.generation import graph_store
+            conv_row = await db.get(ConversationState, owner.conversation_id)
+            live_review = graph_store.review_of(conv_row.payload if conv_row else {})
+            live_spent = Decimal(str(live_review.get("spent_cny") or 0))
+            completed = bool(live_review.get("final_version") or live_review.get("composed_from"))
+            live_reserved = Decimal(str(pending_cost(live_review, live_review.get("video_provider"), completed)))
+            accounted = live_review.get("accounted_takes", {}) or {}
+            for tb in (await db.execute(_scope(proj.id))).scalars():
+                if tb.status in ACTIVE:
+                    live_reserved += Decimal(str((tb.quote or {}).get("total_cny") or 0))
+                else:
+                    live_spent += Decimal(str(max(0, (tb.outcome or {}).get("settled_cny", 0) - accounted.get(tb.id, 0))))
             scene_spent, scene_reserved = await scene_totals(db, proj.id)
             batch_spent, batch_reserved = await experiment_batch_totals(db, proj.id)
-            proj_spent = Decimal(str(plan.get("spent_cny") or 0))
-            proj_reserved = Decimal(str(plan.get("reserved_cny") or 0))
-            # Re-verify current DB totals under lock (never trust stale quote snapshot alone).
-            live_spent = scene_spent + batch_spent
-            live_reserved = scene_reserved + batch_reserved
-            # Add non-scene/non-batch baseline already counted in plan only if absent; always enforce live DB cap.
+            live_spent += scene_spent + batch_spent
+            live_reserved += scene_reserved + batch_reserved
             if live_spent + live_reserved + Decimal(str(amount)) > budget_limit:
-                raise usage.QuotaExceeded("项目可用预算不足（确认前已按最新批次及订单重算）")
+                raise usage.QuotaExceeded("项目可用预算不足（确认前已按完整历史支出、批次及订单重算）")
         await usage.place_hold(db, ws, kind, batch.id, Decimal(str(amount)), proj.title or proj.theme, current())
         db.add(batch)
         await db.commit()

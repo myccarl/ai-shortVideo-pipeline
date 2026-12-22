@@ -188,7 +188,7 @@ async def test_manual_branch_edit_during_execution_is_never_overwritten(batch_en
 
 @pytest.mark.pg
 @pytest.mark.asyncio
-async def test_pg_project_id_widths_12_13_16_and_safe_downgrade_and_subprocess_recover(tmp_path: Path):
+async def test_pg_project_id_widths_12_13_16_and_safe_downgrade_and_subprocess_recover(tmp_path: Path, monkeypatch):
     url = os.environ.get("DATABASE_URL", "")
     if not url.startswith("postgresql+asyncpg://") or os.environ.get("REVIEW_ISOLATED") != "1":
         pytest.skip("requires isolated PostgreSQL and REVIEW_ISOLATED=1")
@@ -206,9 +206,9 @@ async def test_pg_project_id_widths_12_13_16_and_safe_downgrade_and_subprocess_r
         "ex": cfg.experiment_workspaces,
         "pb": cfg.project_budget_cny,
     }
-    connection.get_session_factory = lambda: sf
-    os.environ["OUTPUT_DIR"] = str(tmp_path)
-    os.environ["DEMO_WORKSPACE_ID"] = ws
+    monkeypatch.setattr(connection, "get_session_factory", lambda: sf)
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("DEMO_WORKSPACE_ID", ws)
     cfg.output_dir = tmp_path
     cfg.scene_graph_workspaces = ws
     cfg.scene_studio_workspaces = ws

@@ -587,9 +587,11 @@ async def select_candidate(pid, bid, request: Select):
         rev = await store._revision(db, branch, branch.head)
         doc = deepcopy(rev.snapshot)
         latest = subjects.latest_versions([{"id": pid} for pid in doc["subjects"]])
-        q = order.quote
+        q = order.quote or {}
+        if q.get("parent_hold"):
+            raise store.Conflict("该记录属于实验批量渲染动作明细（只读溯源），请前往发布实验面板查看或采用成片")
         original = await store._revision(db, branch, order.revision)
-        sid = q["scene_id"]
+        sid = q.get("scene_id")
         if fingerprint({"snapshot": original.projection["hash"], "subjects": latest}) != q[
             "input_hash"
         ] or selection_inputs(doc, sid) != selection_inputs(original.snapshot, sid):

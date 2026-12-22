@@ -236,3 +236,67 @@ describe("6b request lifecycle (independent review)", () => {
     } finally { w.unmount(); }
   });
 });
+
+describe("Round two batch request ordering", () => {
+  it("does not restore a consumed quote after the exact success was reconciled", async () => {
+    const w = mount(ExperimentBatch, { props: { projectId: "PX1", experimentId: "EXP1" } });
+    const click = async (name: string) => {
+      await w.get(`[data-testid="batch-${name}-btn"]`).trigger("click");
+      await flushPromises();
+    };
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click("quote");
+      post.mockRejectedValueOnce(new Error("ack lost"));
+      await click("confirm");
+      const rid = post.mock.calls[1][1].request_id;
+      let release!: (r: unknown) => void;
+      post.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      await click("quote");
+      get.mockResolvedValueOnce({ data: { batches: [sampleBatch({ request_id: rid })] } });
+      await click("refresh");
+      expect(w.find("[data-testid='batch-unresolved']").exists()).toBe(false);
+      expect(w.get("[data-testid='batch-active']").text()).toContain("BATCH1");
+      release({ data: sampleQuote() });
+      await flushPromises();
+      const confirm = w.find("[data-testid='batch-confirm-btn']");
+      expect(confirm.exists() && confirm.attributes("disabled") === undefined).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it("does not lose the newer pending request to a late success for an older ID in the same scope", async () => {
+    const w = mount(ExperimentBatch, { props: { projectId: "PX2", experimentId: "EXP1" } });
+    const click = async (name: string) => {
+      await w.get(`[data-testid="batch-${name}-btn"]`).trigger("click");
+      await flushPromises();
+    };
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click("quote");
+      let release!: (r: unknown) => void;
+      post.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      await click("confirm");
+      const old = post.mock.calls[1][1].request_id;
+      await w.setProps({ experimentId: "EXP2" });
+      await flushPromises();
+      get.mockResolvedValueOnce({ data: { batches: [sampleBatch({ request_id: old })] } });
+      await w.setProps({ experimentId: "EXP1" });
+      await flushPromises();
+      expect(w.get("[data-testid='batch-active']").text()).toContain("BATCH1");
+      const q2 = sampleQuote({ quote_id: "2".repeat(64) });
+      post.mockResolvedValueOnce({ data: q2 });
+      await click("quote");
+      post.mockRejectedValueOnce(new Error("second ack lost"));
+      await click("confirm");
+      const current = post.mock.calls[3][1];
+      expect(current.request_id).not.toBe(old);
+      release({ data: sampleBatch({ request_id: old }) });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ id: "BATCH2", request_id: current.request_id }) });
+      await click("confirm");
+      expect(post.mock.calls[4][1]).toEqual(current);
+    } finally { w.unmount(); }
+  });
+});

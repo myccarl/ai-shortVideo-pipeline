@@ -183,6 +183,14 @@ function clearPending(scope: string): void {
   }
 }
 
+function clearPendingIfMatches(scope: string, quoteId: string, requestId: string): boolean {
+  const cur = readPending(scope);
+  if (!cur) return false;
+  if (cur.quote_id !== quoteId || cur.request_id !== requestId) return false;
+  clearPending(scope);
+  return true;
+}
+
 const quote = ref<BatchQuoteData | null>(null);
 const batches = ref<BatchData[]>([]);
 const activeBatch = computed(() => batches.value[0] || null);
@@ -299,12 +307,16 @@ async function loadBatches() {
     batches.value = incoming;
     const pending = readPending(scope);
     if (pending && batches.value.some((b) => b.request_id === pending.request_id)) {
-      clearPending(scope);
+      const matched = batches.value.find((b) => b.request_id === pending.request_id);
+      clearPendingIfMatches(scope, pending.quote_id, pending.request_id);
       hasPendingConfirm.value = false;
       pendingQuoteId.value = null;
       unresolvedNotice.value = "";
       quote.value = null;
-      notice.value = `已核对批次 ${batches.value.find((b) => b.request_id === pending.request_id)?.id || ""}，不再重复提交。`;
+      // P2-01: Discard any in-flight quote request that started before this exact success was reconciled!
+      quoteSeq += 1;
+      quoting.value = false;
+      notice.value = `已核对批次 ${matched?.id || ""}，不再重复提交。`;
     } else if (existingIds.size > 0 && pending) {
       syncPendingNotice(scope);
     }
@@ -369,13 +381,17 @@ async function confirmBatch() {
   confirming.value = true;
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
-    // Exact scope guard: late X confirm success clears X's pending record ONLY, never writes into Y!
-    clearPending(scope);
+    // P1-12: Clear ONLY the exact matching (scope, quote_id, request_id) record! Late R1 MUST NOT wipe R2!
+    const cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
     if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
-    hasPendingConfirm.value = false;
-    pendingQuoteId.value = null;
-    unresolvedNotice.value = "";
+    if (cleared) {
+      hasPendingConfirm.value = false;
+      pendingQuoteId.value = null;
+      unresolvedNotice.value = "";
+    }
     quote.value = null;
+    quoteSeq += 1;
+    quoting.value = false;
     // Advance floor so any in-flight pre-confirm GET is strictly discarded!
     confirmedSeqFloor = ++loadSeq;
     batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
@@ -383,16 +399,19 @@ async function confirmBatch() {
     schedulePollIfActive();
   } catch (e: unknown) {
     const status = (e as { response?: { status?: number } })?.response?.status;
+    let cleared = false;
     if (status && status < 500) {
-      clearPending(scope);
+      cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
     }
     if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
     if (!status || status >= 500) {
       syncPendingNotice(scope);
-    } else {
+    } else if (cleared) {
       hasPendingConfirm.value = false;
       pendingQuoteId.value = null;
       unresolvedNotice.value = "";
+      error.value = extractApiError(e);
+    } else {
       error.value = extractApiError(e);
     }
   } finally {

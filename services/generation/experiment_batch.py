@@ -188,6 +188,8 @@ def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> d
                 continue
             if dv.get("is_dry") is not True:
                 continue
+            if dv.get("voice_version", comp.DRY_VOICE_VERSION) != comp.DRY_VOICE_VERSION:
+                continue
             sid = dv.get("shot_id")
             aid = dv.get("asset_id")
             sha = dv.get("sha256")
@@ -307,8 +309,9 @@ def _baseline_history_info(
     seen_ids: set[str] = set()
     r_orders: list[SceneOrder] = []
     for o in all_orders:
-        if o.id in seen_ids or (o.quote or {}).get("parent_hold"):
+        if o.id in seen_ids:
             continue
+        is_child = bool((o.quote or {}).get("parent_hold"))
         outcome = o.outcome or {}
         final_info = outcome.get("final") or {}
         final_aid = final_info.get("asset_id")
@@ -317,14 +320,14 @@ def _baseline_history_info(
         if exp.final_asset_id and final_aid == exp.final_asset_id:
             if not exp.final_sha256 or not final_sha or final_sha == exp.final_sha256:
                 matched = True
-        elif not final_aid and o.branch_id == r_branch:
-            # Non-final shot/whole order whose produced media is actually adopted in R.
+        elif not final_aid and (o.branch_id == r_branch or is_child):
+            # Non-final shot/whole order (including Stage 6b child orders) whose produced media is actually adopted in R.
             produced_aids: set[str] = set()
             if (outcome.get("media") or {}).get("asset_id"):
                 produced_aids.add(outcome["media"]["asset_id"])
             for act in (o.actions or []):
                 if isinstance(act, dict):
-                    maid = ((act.get("receipt") or {}).get("media") or {}).get("asset_id")
+                    maid = (act.get("media") or ((act.get("receipt") or {}).get("media")) or {}).get("asset_id")
                     if maid:
                         produced_aids.add(maid)
             if produced_aids & r_asset_ids:
@@ -719,19 +722,24 @@ async def build_batch_quote(
         register_action(cap_key, label, "captions", f"captions:{label}", 0, {"variant": label, "lines": caption_lines})
         v_actions.append(cap_key)
 
-        # Live BGM verification & mix action (only when variant specifies BGM)
+        # Live BGM verification & mix action (supports BOTH explicit variant BGM and inherited baseline R BGM!)
+        r_bgm_src = v_doc.get("bgm") or r_rev.snapshot.get("bgm") or (exp.baseline_snapshot or {}).get("bgm")
+        effective_bgm_intent = v.bgm_intent if v.bgm_intent is not None else r_bgm_src
+        bgm_inherited = bool(v.bgm_intent is None and r_bgm_src is not None)
         bgm_norm = None
-        if v.bgm_intent:
+        if effective_bgm_intent:
             try:
-                _, bgm_norm = scene_music.verify_bgm_live(v.bgm_intent, v_total_seconds, catalog=bgm_catalog)
+                _, bgm_norm = scene_music.verify_bgm_live(effective_bgm_intent, v_total_seconds, catalog=bgm_catalog)
             except ValueError as exc:
                 raise ValueError(f"变体 {label} 背景音乐校验失败：{exc}") from exc
             bgm_key = f"bgm:{label}:{bgm_norm['fingerprint'][:12]}"
-            register_action(bgm_key, label, "bgm", f"bgm:{label}", 0, {"variant": label, "bgm": bgm_norm})
+            register_action(bgm_key, label, "bgm", f"bgm:{label}", 0, {"variant": label, "bgm": bgm_norm, "inherited": bgm_inherited})
             v_actions.append(bgm_key)
             mix_key = f"mix:{label}:{bgm_norm['fingerprint'][:12]}"
-            register_action(mix_key, label, "mix", f"mix:{label}", 0, {"variant": label, "bgm": bgm_norm})
+            register_action(mix_key, label, "mix", f"mix:{label}", 0, {"variant": label, "bgm": bgm_norm, "inherited": bgm_inherited})
             v_actions.append(mix_key)
+            if bgm_inherited:
+                v_reused.append({"kind": "bgm", "filename": bgm_norm["filename"], "sha256": bgm_norm["sha256"], "inherited": True})
         else:
             v_reused.append({"kind": "bgm_none", "label": "保持无背景音乐"})
 
@@ -1010,20 +1018,71 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
     batch.settled_cny = cents_decimal(settled_c)
     batch.unverified_cny = cents_decimal(unverified_c)
     batch.released_cny = cents_decimal(released_c)
-    if batch.usage_charge_id is not None:
-        uc = await db.get(UsageCharge, batch.usage_charge_id)
-        if uc is not None:
-            uc.amount_cny = cents_decimal(min(lim_c, settled_c + unverified_c + frozen_c))
-            if terminal:
-                if unverified_c > 0:
-                    uc.status = "unverified"
-                elif settled_c > 0:
-                    uc.status = "settled"
-                else:
-                    uc.status = "released"
-            else:
-                uc.status = "reserved"
-            uc.updated_at = datetime.now(timezone.utc)
+
+    # Period-accurate monthly accounting (P1-02): never move prior-month charges into current month!
+    charges = list(
+        (
+            await db.execute(
+                select(UsageCharge)
+                .filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
+                .order_by(UsageCharge.created_at.asc(), UsageCharge.id.asc())
+            )
+        ).scalars().all()
+    )
+    if not charges and batch.usage_charge_id is not None:
+        uc0 = await db.get(UsageCharge, batch.usage_charge_id)
+        if uc0 is not None:
+            charges = [uc0]
+    def _as_utc(dt: datetime | None) -> datetime | None:
+        if dt is None:
+            return None
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+    m_start = usage.month_start()
+    now = datetime.now(timezone.utc)
+    prior_charges = [c for c in charges if c.created_at is not None and _as_utc(c.created_at) < m_start]
+    current_charges = [c for c in charges if c not in prior_charges]
+    prior_sum_c = sum(to_cents(c.amount_cny) for c in prior_charges)
+    total_effective_c = min(lim_c, settled_c + unverified_c + frozen_c)
+    current_needed_c = max(0, total_effective_c - prior_sum_c)
+
+    def _target_status(amt_c: int) -> str:
+        if not terminal:
+            return "reserved" if amt_c > 0 else "released"
+        if unverified_c > 0 and amt_c > 0:
+            return "unverified"
+        if amt_c > 0:
+            return "settled"
+        return "released"
+
+    if current_charges:
+        primary = current_charges[-1]
+        primary.amount_cny = cents_decimal(current_needed_c)
+        primary.status = _target_status(current_needed_c)
+        primary.updated_at = now
+        for extra in current_charges[:-1]:
+            extra.amount_cny = Decimal("0")
+            extra.status = "released"
+            extra.updated_at = now
+    elif current_needed_c > 0:
+        # Cross-month resume/delta: create a NEW current-month charge while preserving prior-month charge untouched!
+        new_uc = UsageCharge(
+            workspace_id=batch.workspace_id,
+            kind="experiment_batch",
+            ref_id=batch.id,
+            title=f"实验批量续办（跨月增量）",
+            amount_cny=cents_decimal(current_needed_c),
+            status=_target_status(current_needed_c),
+            user_id=batch.actor,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(new_uc)
+        await db.flush()
+    elif prior_charges and terminal:
+        # No current-month delta needed; keep prior-month amounts intact (do not inflate or shift created_at).
+        for pc in prior_charges:
+            pc.updated_at = now
 
 
 async def confirm_batch(
@@ -1542,6 +1601,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 # Skip actions belonging exclusively to already-failed/unverified variants.
                 continue
             arow.state = "submitting"
+            arow.receipt = {**(arow.receipt or {}), "phase": "pre_submit"}
             await _sync_child_order(db, arow, status="running")
             await db.commit()
             a_key, a_kind, a_owner = arow.action_key, arow.kind, arow.owner_label
@@ -1555,11 +1615,12 @@ async def _execute_batch_actions(batch_id: str) -> None:
             if _fault_hook:
                 _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
 
-            # Mark submitted with task_id before side effect so crashes can reconcile the original task!
+            # Mark submitted with local idempotency key BEFORE side effect so crashes can reconcile the original task!
             async with sf() as db:
                 arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
                 arow.task_id = a_task_id
                 arow.state = "submitted"
+                arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
                 await _sync_child_order(db, arow, status="running")
                 await db.commit()
             submitted_committed = True
@@ -1597,7 +1658,22 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 tail_sha = await asyncio.to_thread(_extract_tail, path, tail_path)
                 sha = store._hash(path)
                 provider = FakeSceneProvider(b_folder / "provider")
-                _ = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
+                sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
+                provider_task_id = ((sub_resp or {}).get("data") or {}).get("id") or ""
+                if provider_task_id:
+                    # Persist provider_task_id immediately BEFORE asset registration so poll() can query original submission!
+                    async with sf() as db:
+                        arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                        arow.task_id = provider_task_id
+                        arow.receipt = {
+                            **(arow.receipt or {}),
+                            "local_task_id": a_task_id,
+                            "provider_task_id": provider_task_id,
+                        }
+                        await _sync_child_order(db, arow, status="running")
+                        await db.commit()
+                    a_task_id = provider_task_id
+                    receipt_extra["provider_task_id"] = provider_task_id
                 async with sf() as db:
                     new_asset = await _register_asset(db, batch.project_id, path, "scene_video", "video/mp4")
                     await db.commit()
@@ -1685,6 +1761,11 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 audio_for_compose = speech_wav
                 bgm_ev = None
                 pcm_vs_r = None
+                if lbl not in produced_bgm:
+                    q_bgm = ((batch.quote_snapshot or {}).get("variants", {}).get(lbl) or {}).get("bgm")
+                    if q_bgm:
+                        b_path, b_norm = scene_music.verify_bgm_live(q_bgm, plan["seconds"], catalog=bgm_catalog)
+                        produced_bgm[lbl] = (b_path, b_norm)
                 if lbl in produced_bgm:
                     b_path, b_norm = produced_bgm[lbl]
                     mixed_wav = await asyncio.to_thread(
@@ -1798,16 +1879,24 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 await _sync_child_order(db, arow, status="failed", error=str(exc))
                 await db.commit()
         except asyncio.CancelledError as exc:
-            if submitted_committed:
-                async with sf() as db:
-                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                if submitted_committed:
                     arow.state = "unknown"
                     arow.settled_cny = None
                     arow.unverified_cny = cents_decimal(a_limit_c)
                     arow.released_cny = Decimal("0")
                     arow.receipt = {**(arow.receipt or {}), "error": f"任务执行被中断（结果待核实）：{type(exc).__name__}"}
                     await _sync_child_order(db, arow, status="unverified", error=arow.receipt["error"])
-                    await db.commit()
+                else:
+                    # Proven pre-submit cancellation: keep phase=pre_submit so recover() knows provider was NOT called.
+                    arow.state = "released"
+                    arow.settled_cny = Decimal("0")
+                    arow.unverified_cny = Decimal("0")
+                    arow.released_cny = cents_decimal(a_limit_c)
+                    arow.receipt = {**(arow.receipt or {}), "phase": "pre_submit", "error": f"提交前被中断（未发出）：{type(exc).__name__}"}
+                    await _sync_child_order(db, arow, status="cancelled", error=arow.receipt["error"])
+                await db.commit()
             raise
         except UnverifiedError as exc:
             had_unverified = True
@@ -1857,6 +1946,15 @@ async def _execute_batch_actions(batch_id: str) -> None:
         batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
         await _reconcile_batch_financials(db, batch, acts, terminal=True)
+        for a in acts:
+            if a.state == "released":
+                await _sync_child_order(db, a, status="cancelled")
+            elif a.state == "failed":
+                await _sync_child_order(db, a, status="failed")
+            elif a.state == "unknown":
+                await _sync_child_order(db, a, status="unverified")
+            elif a.state == "done":
+                await _sync_child_order(db, a, status="completed")
         v_out = dict((batch.outcome or {}).get("variants") or {})
         for lbl in ("A", "B", "C"):
             lbl_unknown = any(lbl in (a.consumers or []) and a.state == "unknown" for a in acts)
@@ -1941,6 +2039,19 @@ async def recover() -> dict[str, int]:
                 ).scalars().all()
             )
             assets = {a.id: a for a in await store._assets(db, batch.project_id)}
+            variants_by_lbl = {
+                v.label: v
+                for v in (
+                    await db.execute(
+                        select(ExperimentVariant).filter_by(
+                            workspace_id=batch.workspace_id,
+                            project_id=batch.project_id,
+                            experiment_id=batch.experiment_id,
+                        )
+                    )
+                ).scalars().all()
+            }
+            v_out = dict((batch.outcome or {}).get("variants") or {})
             has_done = False
             has_unknown = False
             for a in acts:
@@ -1948,9 +2059,19 @@ async def recover() -> dict[str, int]:
                     has_done = True
                     await _sync_child_order(db, a, status="completed")
                     continue
-                rec = a.receipt or {}
-                if a.state in ("submitting", "submitted"):
-                    # Check durable evidence: if media/dry_voice receipt was already persisted & matches disk, finalize as done!
+                rec = dict(a.receipt or {})
+                if a.state == "submitting" and rec.get("phase") == "pre_submit" and not a.task_id and not rec.get("provider_task_id"):
+                    # Proven pre-submit interruption (provider never invoked): release safely so resume can retry!
+                    a.state = "released"
+                    a.settled_cny = Decimal("0")
+                    a.unverified_cny = Decimal("0")
+                    a.released_cny = a.limit_cny
+                    rec["error"] = rec.get("error") or "提交前中断（未发出至供应商，可安全续办）"
+                    a.receipt = rec
+                    await _sync_child_order(db, a, status="cancelled", error=rec["error"])
+                    continue
+                if a.state in ("submitting", "submitted", "unknown"):
+                    # 1) Persisted media/dry_voice receipt matching disk -> finalize as done idempotently!
                     persisted_media = rec.get("media") or rec.get("dry_voice")
                     if persisted_media and _verify_hydrated_media(persisted_media, assets):
                         al = to_cents(a.limit_cny)
@@ -1960,18 +2081,55 @@ async def recover() -> dict[str, int]:
                         a.released_cny = Decimal("0")
                         await _sync_child_order(db, a, status="completed")
                         has_done = True
-                    else:
-                        a.state = "unknown"
-                        a.settled_cny = None
-                        a.unverified_cny = a.limit_cny
-                        a.released_cny = Decimal("0")
-                        rec["error"] = rec.get("error") or "进程中断前已提交，结果待核实（已保留预留额度）"
-                        a.receipt = rec
-                        await _sync_child_order(db, a, status="unverified", error=rec["error"])
-                        has_unknown = True
-                elif a.state == "unknown":
+                        continue
+                    # 2) P1-07: For post actions, check if SceneRevision was already durably committed before crash!
+                    if a.kind == "post" and a.owner_label in variants_by_lbl:
+                        var_row = variants_by_lbl[a.owner_label]
+                        req_key = f"batch:{batch.id}:{a.owner_label}"
+                        dur_rev = (
+                            await db.execute(
+                                select(SceneRevision).filter_by(
+                                    workspace_id=batch.workspace_id,
+                                    project_id=batch.project_id,
+                                    branch_id=var_row.branch_id,
+                                    request_id=req_key,
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if dur_rev is not None:
+                            final_media = (dur_rev.snapshot or {}).get("final")
+                            if final_media and _verify_hydrated_media(final_media, assets):
+                                al = to_cents(a.limit_cny)
+                                a.state = "done"
+                                a.settled_cny = cents_decimal(al)
+                                a.unverified_cny = Decimal("0")
+                                a.released_cny = Decimal("0")
+                                rec["media"] = final_media
+                                rec["branch_revision"] = dur_rev.revision
+                                rec.pop("error", None)
+                                a.receipt = rec
+                                var_row.branch_revision = dur_rev.revision
+                                var_row.status = "completed"
+                                v_out[a.owner_label] = {
+                                    "status": "completed",
+                                    "asset_id": final_media["asset_id"],
+                                    "sha256": final_media["sha256"],
+                                    "measured_sec": final_media.get("measured"),
+                                    "branch_id": var_row.branch_id,
+                                    "branch_revision": dur_rev.revision,
+                                    "bgm": final_media.get("bgm") or (dur_rev.snapshot or {}).get("bgm"),
+                                }
+                                await _sync_child_order(db, a, status="completed", receipt_extra={"media": final_media, "branch_revision": dur_rev.revision})
+                                has_done = True
+                                continue
+                    a.state = "unknown"
+                    a.settled_cny = None
+                    a.unverified_cny = a.limit_cny
+                    a.released_cny = Decimal("0")
+                    rec["error"] = rec.get("error") or "进程中断前已提交，结果待核实（已保留预留额度）"
+                    a.receipt = rec
+                    await _sync_child_order(db, a, status="unverified", error=rec["error"])
                     has_unknown = True
-                    await _sync_child_order(db, a, status="unverified")
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
             for a in acts:
                 if a.state == "released":
@@ -1988,7 +2146,6 @@ async def recover() -> dict[str, int]:
             else:
                 batch.status = "cancelled"
                 summary["recovered_cancelled"] += 1
-            v_out = dict((batch.outcome or {}).get("variants") or {})
             for lbl in ("A", "B", "C"):
                 if any(lbl in (a.consumers or []) and a.state == "unknown" for a in acts):
                     v_out[lbl] = {"status": "unverified", "error": "进程中断，存在待核实动作"}
@@ -2072,12 +2229,53 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         pending_actions: list[ExperimentBatchAction] = []
         still_unverified = 0
         blocked_variants: set[str] = set()
+        b_folder = _batch_folder(batch)
         for a in acts:
             if a.state in ("unknown", "submitting", "submitted"):
+                rec = dict(a.receipt or {})
+                # Proven pre-submit action (never reached provider): safe to retry!
+                if a.state == "submitting" and rec.get("phase") == "pre_submit" and not a.task_id and not rec.get("provider_task_id"):
+                    a.state = "ready"
+                    a.unverified_cny = Decimal("0")
+                    a.released_cny = Decimal("0")
+                    pending_actions.append(a)
+                    continue
                 resolution = None
                 if _fault_hook:
-                    resolution = _fault_hook("reconcile_task", batch.id, a.action_key, {"task_id": a.task_id})
-                if resolution == "not_submitted":
+                    resolution = _fault_hook("reconcile_task", batch.id, a.action_key, {"task_id": a.task_id, "provider_task_id": rec.get("provider_task_id")})
+                # P1-06: Normal reconciliation path queries original provider submission when provider_task_id exists!
+                prov_tid = rec.get("provider_task_id") or (a.task_id if a.task_id and a.task_id.startswith("mock-vid:") else None)
+                if resolution is None and a.kind == "video" and prov_tid:
+                    try:
+                        provider = FakeSceneProvider(b_folder / "provider")
+                        polled = await provider.poll(prov_tid)
+                        items = (polled or {}).get("data") or []
+                        st = (items[0].get("status") if isinstance(items, list) and items else None) or ""
+                        st_l = str(st).lower()
+                        if st_l in ("failed", "cancelled", "not_submitted"):
+                            resolution = "not_submitted"
+                            rec["provider_poll_status"] = st_l
+                            a.receipt = rec
+                        elif st_l in ("succeeded", "completed"):
+                            rec["provider_poll_status"] = st_l
+                            a.receipt = rec
+                            # Keep unknown unless media receipt is durably verified (never re-buy succeeded job!).
+                            if rec.get("media"):
+                                resolution = "verified_done"
+                        else:
+                            rec["provider_poll_status"] = st_l or "unknown"
+                            a.receipt = rec
+                    except Exception as exc:
+                        rec["provider_poll_error"] = str(exc)
+                        a.receipt = rec
+                if resolution == "verified_done":
+                    al = to_cents(a.limit_cny)
+                    a.state = "done"
+                    a.settled_cny = cents_decimal(al)
+                    a.unverified_cny = Decimal("0")
+                    a.released_cny = Decimal("0")
+                    await _sync_child_order(db, a, status="completed")
+                elif resolution == "not_submitted":
                     a.state = "ready"
                     a.unverified_cny = Decimal("0")
                     a.released_cny = Decimal("0")
@@ -2098,11 +2296,11 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                 pending_actions.append(a)
         if not pending_actions:
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
-            batch.status = "unverified" if still_unverified else batch.status
+            batch.status = "unverified" if still_unverified else ("completed" if all(a.state == "done" for a in acts) else batch.status)
             await db.commit()
             return _serialize_batch(batch, acts)
 
-        # Pre-resume validation (P1-06): re-verify rule/rate card, materials, first frames, and price increases!
+        # Pre-resume validation (P1-03 & P1-06): re-verify rule/rate card, ALL reused media/files, first frames, and price increases!
         live_rates = budget.rates()
         _validate_rate_card(live_rates)
         orig_quote = batch.quote_snapshot or {}
@@ -2110,26 +2308,35 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             raise store.Conflict("报价规则或费率版本已变化，请重新报价并确认后再续办")
 
         assets = {a.id: a for a in await store._assets(db, owner.id)}
+        # P1-03: Check EVERY reused video, frame, and dry_voice for ALL pending consumers BEFORE changing state or submitting!
+        pending_consumers = {lbl for a in pending_actions for lbl in (a.consumers or [])}
+        for lbl in sorted(pending_consumers):
+            reused = ((orig_quote.get("variants") or {}).get(lbl) or {}).get("reused_items") or []
+            for item in reused:
+                kind = item.get("kind")
+                if kind in ("video", "whole_scene_video", "frame", "dry_voice"):
+                    aid_ref = item.get("asset_id")
+                    sha_ref = item.get("sha256")
+                    if aid_ref and sha_ref and not _verify_hydrated_media({"asset_id": aid_ref, "sha256": sha_ref}, assets):
+                        raise store.Conflict(
+                            f"变体 {lbl} 复用的 {kind} 素材（{aid_ref}）已缺失或被篡改，已暂停续办，请恢复文件或重新报价"
+                        )
         # Check live frame/source availability for every remaining action & detect any rate increase.
         live_trans = (orig_quote.get("transition") or "cut")
         # Validate materials via fresh read-only quote (exclude_batch=batch.id so we inspect pure input/rate validity).
         fresh_q = await build_batch_quote(db, owner, exp, by_label, transition_override=live_trans, exclude_batch=batch.id)
         fresh_by_key = {a["action_key"]: a for a in fresh_q["actions"]}
         for a in pending_actions:
-            if a.kind == "video" and a.action_key in fresh_by_key:
-                new_lim = fresh_by_key[a.action_key]["limit_cents"]
-                old_lim = to_cents(a.limit_cny)
-                if new_lim > old_lim:
-                    raise store.Conflict(
-                        f"动作 {a.action_key} 单价已上涨（原 ¥{cents_yuan(old_lim):.2f} → 现 ¥{cents_yuan(new_lim):.2f}），请重新确认报价"
-                    )
-            elif a.action_key in fresh_by_key:
-                new_lim = fresh_by_key[a.action_key]["limit_cents"]
-                old_lim = to_cents(a.limit_cny)
-                if new_lim > old_lim:
-                    raise store.Conflict(
-                        f"动作 {a.action_key} 费用上限已上涨（原 ¥{cents_yuan(old_lim):.2f} → 现 ¥{cents_yuan(new_lim):.2f}），请重新确认报价"
-                    )
+            if a.action_key not in fresh_by_key:
+                raise store.Conflict(
+                    f"续办计划发生变化（原动作 {a.action_key} 已不在最新报价中），请重新确认报价后再执行"
+                )
+            new_lim = fresh_by_key[a.action_key]["limit_cents"]
+            old_lim = to_cents(a.limit_cny)
+            if new_lim > old_lim:
+                raise store.Conflict(
+                    f"动作 {a.action_key} 费用上限已上涨（原 ¥{cents_yuan(old_lim):.2f} → 现 ¥{cents_yuan(new_lim):.2f}），请重新确认报价"
+                )
             # Also verify any referenced frame in the remaining video's variant doc is still intact on disk.
             if a.kind == "video":
                 payload = (a.receipt or {}).get("payload") or {}
