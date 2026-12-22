@@ -113,16 +113,75 @@ interface BatchData {
   created_at: string | null;
 }
 
+interface PendingConfirmRecord {
+  scopeKey: string;
+  quote_id: string;
+  request_id: string;
+  payload: Record<string, unknown>;
+}
+
 const props = defineProps<{
   projectId: string;
   experimentId: string;
   demo?: boolean;
+  workspaceId?: string;
+  userId?: string;
 }>();
 
 const base = computed(
   () =>
     `/api/v1/web/projects/${encodeURIComponent(props.projectId)}/experiments/${encodeURIComponent(props.experimentId)}`,
 );
+
+function currentScopeKey(): string {
+  return `${props.workspaceId || "default"}|${props.userId || "anon"}|${props.projectId}|${props.experimentId}`;
+}
+
+function storageKey(scope: string): string {
+  return `exp6b_pending:${scope}`;
+}
+
+// Persistent per-scope store surviving switch X->Y->X, close/reopen, reload, and list 503.
+const pendingMemory = new Map<string, PendingConfirmRecord>();
+
+function readPending(scope: string): PendingConfirmRecord | null {
+  const mem = pendingMemory.get(scope);
+  if (mem) return mem;
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(storageKey(scope)) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingConfirmRecord;
+    if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
+      pendingMemory.set(scope, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignore storage quota/JSON errors; memory map still tracks current session.
+  }
+  return null;
+}
+
+function writePending(rec: PendingConfirmRecord): void {
+  pendingMemory.set(rec.scopeKey, rec);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(storageKey(rec.scopeKey), JSON.stringify(rec));
+    }
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function clearPending(scope: string): void {
+  pendingMemory.delete(scope);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.removeItem(storageKey(scope));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 const quote = ref<BatchQuoteData | null>(null);
 const batches = ref<BatchData[]>([]);
@@ -133,10 +192,39 @@ const acting = ref(false);
 const error = ref("");
 const notice = ref("");
 const unresolvedNotice = ref("");
-let pendingConfirm: { quote_id: string; request_id: string; payload: Record<string, unknown> } | null = null;
+const hasPendingConfirm = ref(false);
+const pendingQuoteId = ref<string | null>(null);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let unmounted = false;
+let scopeEpoch = 0;
 let loadSeq = 0;
+let quoteSeq = 0;
+let actionSeq = 0;
+let confirmedSeqFloor = 0;
+
+function isCurrent(scope: string, epoch: number): boolean {
+  return !unmounted && epoch === scopeEpoch && scope === currentScopeKey();
+}
+
+function syncPendingNotice(scope: string): void {
+  const pending = readPending(scope);
+  hasPendingConfirm.value = Boolean(pending);
+  pendingQuoteId.value = pending ? pending.quote_id : null;
+  if (pending) {
+    unresolvedNotice.value = `存在待核对的确认请求（ID: ${pending.request_id.slice(0, 8)}…），已保留原请求体与 ID，请先刷新核对批次列表或沿用原 ID 重试。`;
+  } else {
+    unresolvedNotice.value = "";
+  }
+}
+
+function resetPendingConfirm(): void {
+  const scope = currentScopeKey();
+  clearPending(scope);
+  hasPendingConfirm.value = false;
+  pendingQuoteId.value = null;
+  unresolvedNotice.value = "";
+  notice.value = "已放弃待确认记录，可重新获取报价并发起新批次。";
+}
 
 const statusLabel: Record<string, string> = {
   queued: "排队中",
@@ -187,54 +275,80 @@ function schedulePollIfActive() {
   stopPoll();
   if (unmounted) return;
   if (activeBatch.value && (activeBatch.value.status === "queued" || activeBatch.value.status === "running")) {
+    const scope = currentScopeKey();
+    const epoch = scopeEpoch;
     pollTimer = setTimeout(() => {
-      void loadBatches();
+      if (isCurrent(scope, epoch)) void loadBatches();
     }, 1000);
   }
 }
 
 async function loadBatches() {
+  const scope = currentScopeKey();
+  const epoch = scopeEpoch;
   const seq = ++loadSeq;
   try {
     const { data } = await client.get(`${base.value}/batches`);
-    if (unmounted || seq !== loadSeq) return;
-    batches.value = data.batches || [];
-    if (pendingConfirm && batches.value.some((b) => b.request_id === pendingConfirm?.request_id)) {
-      pendingConfirm = null;
+    if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
+    const incoming: BatchData[] = data.batches || [];
+    // Never let an empty/older list response erase a batch already accepted in this epoch.
+    const existingIds = new Set(incoming.map((b) => b.id));
+    if (batches.value.length > 0 && seq <= confirmedSeqFloor) {
+      return;
+    }
+    batches.value = incoming;
+    const pending = readPending(scope);
+    if (pending && batches.value.some((b) => b.request_id === pending.request_id)) {
+      clearPending(scope);
+      hasPendingConfirm.value = false;
+      pendingQuoteId.value = null;
       unresolvedNotice.value = "";
       quote.value = null;
+      notice.value = `已核对批次 ${batches.value.find((b) => b.request_id === pending.request_id)?.id || ""}，不再重复提交。`;
+    } else if (existingIds.size > 0 && pending) {
+      syncPendingNotice(scope);
     }
     schedulePollIfActive();
   } catch (e) {
-    if (unmounted || seq !== loadSeq) return;
+    if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
     error.value = `读取批次记录失败：${extractApiError(e)}`;
+    syncPendingNotice(scope);
   }
 }
 
 async function fetchQuote() {
-  if (quoting.value) return;
+  const scope = currentScopeKey();
+  const epoch = scopeEpoch;
+  const seq = ++quoteSeq;
+  if (confirming.value && isCurrent(scope, epoch)) return;
   error.value = "";
   notice.value = "";
   quoting.value = true;
   try {
     const { data } = await client.post(`${base.value}/quote`, {});
-    if (unmounted) return;
+    if (!isCurrent(scope, epoch) || seq !== quoteSeq) return;
+    if (data?.experiment_id && data.experiment_id !== props.experimentId) return;
     quote.value = data;
+    syncPendingNotice(scope);
   } catch (e) {
-    if (!unmounted) error.value = extractApiError(e);
+    if (isCurrent(scope, epoch) && seq === quoteSeq) error.value = extractApiError(e);
   } finally {
-    if (!unmounted) quoting.value = false;
+    if (isCurrent(scope, epoch) && seq === quoteSeq) quoting.value = false;
   }
 }
 
 async function confirmBatch() {
+  const scope = currentScopeKey();
+  const epoch = scopeEpoch;
   if (props.demo || !quote.value || confirming.value || !quote.value.can_confirm || !quote.value.affordable) return;
   error.value = "";
   notice.value = "";
   const qid = quote.value.quote_id;
-  if (!pendingConfirm || pendingConfirm.quote_id !== qid) {
+  let pending = readPending(scope);
+  if (!pending || pending.quote_id !== qid) {
     const rid = crypto.randomUUID();
-    pendingConfirm = {
+    pending = {
+      scopeKey: scope,
       quote_id: qid,
       request_id: rid,
       payload: {
@@ -246,63 +360,85 @@ async function confirmBatch() {
         maximum_cny: quote.value.total_limit_cny,
       },
     };
+    writePending(pending);
+    hasPendingConfirm.value = true;
+    pendingQuoteId.value = pending.quote_id;
   }
-  const req = pendingConfirm;
+  const req = pending;
+  const seq = ++actionSeq;
   confirming.value = true;
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
-    if (unmounted) return;
-    pendingConfirm = null;
+    // Exact scope guard: late X confirm success clears X's pending record ONLY, never writes into Y!
+    clearPending(scope);
+    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    hasPendingConfirm.value = false;
+    pendingQuoteId.value = null;
     unresolvedNotice.value = "";
     quote.value = null;
+    // Advance floor so any in-flight pre-confirm GET is strictly discarded!
+    confirmedSeqFloor = ++loadSeq;
     batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
     notice.value = `已确认批次 ${data.id}（整组上限 ${fmtMoney(data.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
     schedulePollIfActive();
   } catch (e: unknown) {
-    if (unmounted) return;
     const status = (e as { response?: { status?: number } })?.response?.status;
+    if (status && status < 500) {
+      clearPending(scope);
+    }
+    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
     if (!status || status >= 500) {
-      unresolvedNotice.value = "批次确认结果待确认（网络中断或超时），已保留原请求 ID，请先刷新核对批次列表或沿用原 ID 重试。";
+      syncPendingNotice(scope);
     } else {
-      pendingConfirm = null;
+      hasPendingConfirm.value = false;
+      pendingQuoteId.value = null;
+      unresolvedNotice.value = "";
       error.value = extractApiError(e);
     }
   } finally {
-    if (!unmounted) confirming.value = false;
+    if (isCurrent(scope, epoch) && seq === actionSeq) confirming.value = false;
   }
 }
 
 async function cancelActiveBatch() {
+  const scope = currentScopeKey();
+  const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value) return;
+  const seq = ++actionSeq;
   error.value = "";
   acting.value = true;
   try {
     const { data } = await client.post(`${base.value}/cancel`, { batch_id: activeBatch.value.id });
-    if (unmounted) return;
+    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    confirmedSeqFloor = ++loadSeq;
     batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
     notice.value = `批次 ${data.id} 已请求取消，未开始动作已释放额度。`;
     schedulePollIfActive();
   } catch (e) {
-    if (!unmounted) error.value = extractApiError(e);
+    if (isCurrent(scope, epoch) && seq === actionSeq) error.value = extractApiError(e);
   } finally {
-    if (!unmounted) acting.value = false;
+    if (isCurrent(scope, epoch) && seq === actionSeq) acting.value = false;
   }
 }
 
 async function resumeActiveBatch() {
+  const scope = currentScopeKey();
+  const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value) return;
+  const seq = ++actionSeq;
   error.value = "";
   acting.value = true;
   try {
     const { data } = await client.post(`${base.value}/resume`, { batch_id: activeBatch.value.id });
-    if (unmounted) return;
+    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    confirmedSeqFloor = ++loadSeq;
     batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
     notice.value = `批次 ${data.id} 已续办（仅重试未完成动作，不重买成功项）。`;
     schedulePollIfActive();
   } catch (e) {
-    if (!unmounted) error.value = extractApiError(e);
+    if (isCurrent(scope, epoch) && seq === actionSeq) error.value = extractApiError(e);
   } finally {
-    if (!unmounted) acting.value = false;
+    if (isCurrent(scope, epoch) && seq === actionSeq) acting.value = false;
   }
 }
 
@@ -312,15 +448,21 @@ function assetUrl(assetId?: string): string {
 }
 
 watch(
-  () => [props.projectId, props.experimentId],
+  () => [props.workspaceId || "default", props.userId || "anon", props.projectId, props.experimentId],
   () => {
+    scopeEpoch += 1;
+    quoteSeq += 1;
+    actionSeq += 1;
+    confirmedSeqFloor = 0;
     stopPoll();
+    quoting.value = false;
+    confirming.value = false;
+    acting.value = false;
     quote.value = null;
     batches.value = [];
     error.value = "";
     notice.value = "";
-    unresolvedNotice.value = "";
-    pendingConfirm = null;
+    syncPendingNotice(currentScopeKey());
     void loadBatches();
   },
   { immediate: true },
@@ -350,7 +492,18 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="error" class="err" role="alert" data-testid="batch-error">{{ error }}</p>
-    <p v-if="unresolvedNotice" class="warn" role="status" data-testid="batch-unresolved">{{ unresolvedNotice }}</p>
+    <div v-if="unresolvedNotice" class="warn" role="status" data-testid="batch-unresolved">
+      <span>{{ unresolvedNotice }}</span>
+      <button
+        v-if="hasPendingConfirm"
+        type="button"
+        class="outline tiny-btn"
+        data-testid="batch-reset-pending-btn"
+        @click="resetPendingConfirm"
+      >
+        放弃待确认并新建
+      </button>
+    </div>
     <p v-if="notice" class="ok" role="status" data-testid="batch-notice">{{ notice }}</p>
 
     <div v-if="quote" class="quote-box" data-testid="batch-quote-box">
@@ -417,7 +570,7 @@ onBeforeUnmount(() => {
           {{
             confirming
               ? "预留并启动中…"
-              : pendingConfirm?.quote_id === quote.quote_id
+              : hasPendingConfirm && pendingQuoteId === quote.quote_id
                 ? `用原请求 ID 核对/重试（上限 ${fmtMoney(quote.total_limit_cny)}）`
                 : `确认本次批量渲染（上限 ${fmtMoney(quote.total_limit_cny)}，模拟额度）`
           }}

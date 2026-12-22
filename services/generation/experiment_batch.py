@@ -40,6 +40,7 @@ from db.models import (
     SceneRevision,
     UsageCharge,
     WebAsset,
+    Workspace,
 )
 from layers.L3_visual.providers.fake_scene import FakeSceneProvider
 from layers.L3_visual.providers.kling_scene import encode_shots
@@ -47,6 +48,7 @@ from layers.L3_visual.scene_contract import Shot, fingerprint
 from services.accounts import context, usage
 from services.generation import (
     experiments as exp_mod,
+    graph,
     scene_budget as budget,
     scene_composition as comp,
     scene_graph as sg,
@@ -103,7 +105,23 @@ def _text_sha(text: str) -> str:
 
 
 def render_enabled() -> bool:
-    return exp_mod.enabled() and budget.enabled() and is_fake_pipeline_enabled()
+    return exp_mod.enabled() and store.studio_enabled() and budget.enabled() and is_fake_pipeline_enabled()
+
+
+async def _lock_workspace(db, ws_id: str) -> Workspace | None:
+    return (
+        await db.execute(select(Workspace).where(Workspace.id == ws_id).with_for_update())
+    ).scalar_one_or_none()
+
+
+def _parse_finite_decimal(raw: Any, label: str = "费率") -> Decimal:
+    try:
+        d = Decimal(str(raw))
+    except Exception as exc:
+        raise ValueError(f"{label}不是有效数值") from exc
+    if not d.is_finite():
+        raise ValueError(f"{label}必须为有限数值")
+    return d
 
 
 class BatchQuoteRequest(BaseModel):
@@ -173,7 +191,10 @@ def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> d
             sid = dv.get("shot_id")
             aid = dv.get("asset_id")
             sha = dv.get("sha256")
-            if not sid or not aid or not sha or sid in out:
+            if not sid or not aid or not sha:
+                continue
+            k_full = f"{sid}|{dv.get('text_hash','')}|{dv.get('voice','')}"
+            if k_full in out:
                 continue
             if aid not in assets:
                 continue
@@ -183,10 +204,8 @@ def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> d
                     continue
             except (OSError, ValueError):
                 continue
-            # Also key by (shot_id, text_hash, voice) so multiple dry voices can coexist cleanly!
-            k_full = f"{sid}|{dv.get('text_hash','')}|{dv.get('voice','')}"
-            if k_full not in out:
-                out[k_full] = {**dv, "source_order_id": row.id}
+            # Full composite key preserves multiple distinct dry voices for the same shot.
+            out[k_full] = {**dv, "source_order_id": row.id}
             if sid not in out:
                 out[sid] = {**dv, "source_order_id": row.id}
     return out
@@ -216,17 +235,34 @@ def _find_dry_voice(
     return cand
 
 
+def _validate_rate_card(card: dict[str, Any]) -> None:
+    for key in ("per_shot", "whole_scene", "exchange", "image", "check", "review", "voice", "post"):
+        if key not in card:
+            raise ValueError(f"缺少费率项：{key}")
+        d = _parse_finite_decimal(card[key], f"费率 {key}")
+        if d < 0:
+            raise ValueError(f"费率 {key} 不能为负数：{d}")
+        if key == "exchange" and d <= 0:
+            raise ValueError("汇率 exchange 必须大于 0")
+
+
 def _verify_rate_cents(raw_cny: Any, *, allow_zero: bool = False) -> int:
-    c = to_cents(raw_cny)
+    d = _parse_finite_decimal(raw_cny, "金额/费率")
+    if d < 0:
+        raise ValueError("模拟费率或金额不能为负数")
+    c = int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     if c < 0 or (not allow_zero and c == 0):
         raise ValueError("模拟费率未配置或无效，无法确认新增费用上限")
     return c
 
 
 def _voice_cost_cents(card: dict[str, Any], char_count: int) -> int:
+    rate = _parse_finite_decimal(card["voice"], "配音费率 voice")
+    if rate < 0:
+        raise ValueError("配音费率不能为负数")
     if char_count <= 0:
         return 0
-    raw = Decimal(str(card["voice"])) * Decimal(char_count)
+    raw = rate * Decimal(char_count)
     c = int((raw * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     # Any non-zero billable TTS call with a positive rate costs at least 1 cent so it is never silently free.
     if raw > 0 and c == 0:
@@ -235,21 +271,70 @@ def _voice_cost_cents(card: dict[str, Any], char_count: int) -> int:
 
 
 def _video_cost_cents(card: dict[str, Any], mode: str, seconds: int) -> int:
-    raw = Decimal(str(card[mode])) * Decimal(str(card["exchange"])) * Decimal(seconds)
+    rate = _parse_finite_decimal(card[mode], f"视频费率 {mode}")
+    ex = _parse_finite_decimal(card["exchange"], "汇率 exchange")
+    if rate < 0 or ex <= 0:
+        raise ValueError("视频费率或汇率无效")
+    raw = rate * ex * Decimal(seconds)
     return _verify_rate_cents(raw, allow_zero=False)
 
 
-def _baseline_history_info(exp: Experiment, all_orders: list[SceneOrder]) -> tuple[int | None, int, list[dict[str, Any]]]:
-    """Compute historical paid baseline cost without guessing missing receipts."""
+def _baseline_history_info(
+    exp: Experiment,
+    all_orders: list[SceneOrder],
+    r_doc: dict[str, Any] | None = None,
+) -> tuple[int | None, int, list[dict[str, Any]]]:
+    """Compute historical paid baseline cost strictly from R's actual final/in-cut asset receipts, deduplicated."""
     unknowns: list[dict[str, Any]] = []
     known_cents = 0
     r_branch = exp.parent_branch_id
-    r_orders = [
-        o for o in all_orders
-        if o.branch_id == r_branch and not (o.quote or {}).get("parent_hold")
-    ]
+    r_asset_ids: set[str] = set()
+    if exp.final_asset_id:
+        r_asset_ids.add(exp.final_asset_id)
+    if r_doc:
+        for sc in sg.included(r_doc):
+            if sc.get("whole"):
+                for m in (sc["whole"].get("assets") or []):
+                    if m and m.get("asset_id"):
+                        r_asset_ids.add(m["asset_id"])
+            else:
+                for k in sc["members"]:
+                    take = sg._take(r_doc["shots"][k])
+                    media = (take or {}).get("media")
+                    if media and media.get("asset_id"):
+                        r_asset_ids.add(media["asset_id"])
+
+    seen_ids: set[str] = set()
+    r_orders: list[SceneOrder] = []
+    for o in all_orders:
+        if o.id in seen_ids or (o.quote or {}).get("parent_hold"):
+            continue
+        outcome = o.outcome or {}
+        final_info = outcome.get("final") or {}
+        final_aid = final_info.get("asset_id")
+        final_sha = final_info.get("sha256")
+        matched = False
+        if exp.final_asset_id and final_aid == exp.final_asset_id:
+            if not exp.final_sha256 or not final_sha or final_sha == exp.final_sha256:
+                matched = True
+        elif not final_aid and o.branch_id == r_branch:
+            # Non-final shot/whole order whose produced media is actually adopted in R.
+            produced_aids: set[str] = set()
+            if (outcome.get("media") or {}).get("asset_id"):
+                produced_aids.add(outcome["media"]["asset_id"])
+            for act in (o.actions or []):
+                if isinstance(act, dict):
+                    maid = ((act.get("receipt") or {}).get("media") or {}).get("asset_id")
+                    if maid:
+                        produced_aids.add(maid)
+            if produced_aids & r_asset_ids:
+                matched = True
+        if matched:
+            seen_ids.add(o.id)
+            r_orders.append(o)
+
     if not r_orders:
-        unknowns.append({"scope": "baseline", "field": "history_paid_cny", "reason": "未找到 R 分支历史订单回执"})
+        unknowns.append({"scope": "baseline", "field": "history_paid_cny", "reason": "未找到与 R 实际成片/入片资产匹配的历史订单回执"})
         return None, 0, unknowns
     has_missing = False
     for o in r_orders:
@@ -304,6 +389,7 @@ async def build_batch_quote(
 ) -> dict[str, Any]:
     """Single source of truth for batch action plan, reuse list, shared deduplication & integer-cent quote."""
     card = budget.rates()
+    _validate_rate_card(card)
     transition = transition_override or (exp.baseline_snapshot or {}).get("final", {}).get("transition") or "cut"
     if transition not in ("cut", "fade"):
         transition = "cut"
@@ -318,12 +404,12 @@ async def build_batch_quote(
         ).scalars().all()
     )
     dry_cache = _dry_voice_index(all_orders, assets)
-    history_paid_cents, known_history_cents, unknowns = _baseline_history_info(exp, all_orders)
 
     # Verify R baseline final file is still intact and matches frozen SHA-256.
     r_branch = await store._branch(db, owner.id, exp.parent_branch_id)
     r_rev = await store._revision(db, r_branch, exp.parent_revision)
     r_report = await store._view(db, r_branch, r_rev)
+    history_paid_cents, known_history_cents, unknowns = _baseline_history_info(exp, all_orders, r_rev.snapshot)
     if not exp.final_asset_id or exp.final_asset_id not in assets:
         raise ValueError("基准成片 R 资产不存在或不属于当前项目")
     r_path = resolve_safe_asset_path(assets[exp.final_asset_id].rel_path)
@@ -369,11 +455,35 @@ async def build_batch_quote(
     can_confirm = True
     blockers: list[str] = []
 
+    prior_unverified = (
+        await db.execute(
+            select(ExperimentBatchAction)
+            .filter_by(workspace_id=owner.workspace_id, project_id=owner.id)
+            .where(ExperimentBatchAction.state.in_(("unknown", "submitting", "submitted")))
+        )
+    ).scalars().all()
+    if prior_unverified:
+        can_confirm = False
+        unv_keys = sorted({a.action_key for a in prior_unverified})
+        blockers.append(f"存在 {len(prior_unverified)} 个待核实的已提交动作，请先对账后再发起新批次")
+        for a in prior_unverified:
+            if a.batch_id != exclude_batch:
+                unknowns.append({
+                    "scope": f"batch:{a.batch_id}",
+                    "field": a.action_key,
+                    "reason": f"原任务 {a.task_id or '未知'} 结果待核实，禁止重买（¥{cents_yuan(to_cents(a.unverified_cny or a.limit_cny)):.2f}）",
+                })
+        _ = unv_keys
+
     for label in ("A", "B", "C"):
         v = by_label[label]
         v_branch = await store._branch(db, owner.id, v.branch_id)
         if v_branch.archived:
             raise store.Conflict(f"变体 {label} 分支已归档，请先恢复")
+        if v_branch.head != v.branch_revision:
+            raise store.Conflict(
+                f"变体 {label} 分支已存在新修订（当前头 r{v_branch.head}，实验绑定 r{v.branch_revision}），请勿覆盖用户手动编辑"
+            )
         v_rev = await store._revision(db, v_branch, v.branch_revision)
         v_report = await store._view(db, v_branch, v_rev)
         v_doc = deepcopy(v_rev.snapshot)
@@ -384,6 +494,7 @@ async def build_batch_quote(
         v_reused: list[dict[str, Any]] = []
         v_actions: list[str] = []
         v_shared_refs: list[dict[str, Any]] = []
+        cleared_whole_scenes: list[str] = []
         v_new_video_count = 0
         v_new_image_count = 0
         v_new_voice_count = 0
@@ -411,6 +522,7 @@ async def build_batch_quote(
                     eff_doc = ps_doc
                     eff_analyze = ps_rep
                     planned_map = ps_rep["planned"]
+                    cleared_whole_scenes.append(s["id"])
                     needs_whole = False
                     s = ps_s
             if needs_whole:
@@ -429,6 +541,7 @@ async def build_batch_quote(
                     eff_doc = ps_doc
                     eff_analyze = ps_rep
                     planned_map = ps_rep["planned"]
+                    cleared_whole_scenes.append(s["id"])
                     needs_whole = False
                     s = ps_s
             if needs_whole:
@@ -659,6 +772,8 @@ async def build_batch_quote(
             "owned_limit_cents": v_owned_cents,
             "bgm": bgm_norm,
             "total_seconds": v_total_seconds,
+            "cleared_whole_scenes": cleared_whole_scenes,
+            "effective_edges": eff_analyze.get("edges", []),
         }
 
     # Exact total across deduplicated actions in integer cents!
@@ -927,6 +1042,8 @@ async def confirm_batch(
     owner_ws = context.current_workspace()
 
     async with usage.reservation_lock, connection.get_session_factory()() as db:
+        owner_ws = context.current_workspace()
+        await _lock_workspace(db, owner_ws)
         owner, exp, by_label = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
         owner_ws = owner.workspace_id
         existing = (
@@ -957,6 +1074,17 @@ async def confirm_batch(
         if active_batch:
             raise store.Conflict("项目已有正在执行的实验批量渲染")
 
+        prior_unverified = (
+            await db.execute(
+                select(ExperimentBatchAction.id)
+                .filter_by(workspace_id=owner.workspace_id, project_id=owner.id)
+                .where(ExperimentBatchAction.state.in_(("unknown", "submitting", "submitted")))
+                .limit(1)
+            )
+        ).first()
+        if prior_unverified:
+            raise store.Conflict("项目存在待核实的已提交实验动作，请先核对原任务后再发起新批次")
+
         active_order = (
             await db.execute(
                 select(SceneOrder.id)
@@ -977,6 +1105,8 @@ async def confirm_batch(
         ):
             raise store.Conflict("报价、输入或费率已变化，请重新报价后再确认")
 
+        if not q["can_confirm"]:
+            raise store.Conflict("；".join(q["blockers"]) or "当前报价不可确认")
         total_cents = q["total_limit_cents"]
         confirmed_cents = to_cents(req.maximum_cny)
         if confirmed_cents < total_cents:
@@ -1041,6 +1171,41 @@ async def confirm_batch(
             db.add(batch)
             action_rows: list[ExperimentBatchAction] = []
             for a in q["actions"]:
+                order_id = None
+                if a["kind"] in ("image", "video", "voice", "review", "post"):
+                    order_id = f"eb{batch_id[:10]}{a['seq']:03d}"
+                    owner_var = by_label[a["owner_label"]]
+                    db.add(SceneOrder(
+                        id=order_id,
+                        workspace_id=owner.workspace_id,
+                        project_id=owner.id,
+                        branch_id=owner_var.branch_id,
+                        revision=owner_var.branch_revision,
+                        request_id=f"eb:{batch_id}:{a['seq']}:{a['action_key']}"[:80],
+                        request_hash=fingerprint({"batch_id": batch_id, "action_key": a["action_key"], "limit_cents": a["limit_cents"]}),
+                        status="queued",
+                        quote={
+                            "parent_hold": True,
+                            "parent_batch_id": batch_id,
+                            "parent_usage_charge_id": uc.id,
+                            "mode": a["kind"],
+                            "action_key": a["action_key"],
+                            "owner_label": a["owner_label"],
+                            "consumers": a["consumers"],
+                            "target_node": a["target_node"],
+                            "total_cny": cents_yuan(a["limit_cents"]),
+                            "offline": True,
+                            "rates": q["rates"],
+                        },
+                        actions=[],
+                        outcome={
+                            "settled_cny": None,
+                            "unverified_cny": 0.0,
+                            "released_cny": 0.0,
+                            "billing_status": "reserved",
+                        },
+                    ))
+                    await db.flush()
                 arow = ExperimentBatchAction(
                     id=uuid4().hex[:16].upper(),
                     batch_id=batch_id,
@@ -1053,6 +1218,7 @@ async def confirm_batch(
                     owner_label=a["owner_label"],
                     consumers=a["consumers"],
                     target_node=a["target_node"],
+                    order_id=order_id,
                     state="ready",
                     limit_cny=cents_decimal(a["limit_cents"]),
                     settled_cny=None,
@@ -1137,6 +1303,118 @@ async def _run_batch(batch_id: str, workspace_id: str, ticket) -> None:
         _batch_workers.pop(batch_id, None)
 
 
+def _apply_video_media_to_docs(
+    docs: dict[str, dict[str, Any]],
+    variants: dict[str, ExperimentVariant],
+    latest_subjects: dict[str, str],
+    consumers: list[str],
+    payload: dict[str, Any],
+    media: dict[str, Any],
+    action_key: str,
+    task_id: str,
+) -> None:
+    """Shared path applying produced or recovered video media to EVERY consuming variant doc."""
+    for lbl in consumers:
+        cdoc = docs[lbl]
+        if payload.get("mode") == "whole_scene":
+            sc = sg.find_scene(cdoc, payload["scene_id"])
+            sc["whole"] = sg.whole_version(
+                cdoc, sc, media,
+                render_id=task_id, input_hash=action_key,
+                source_revision=variants[lbl].branch_revision,
+                model="offline-kling3", parameters={"audio": "off"}, latest=latest_subjects,
+            )
+        else:
+            shot_id = payload["shot_id"]
+            sh = cdoc["shots"][shot_id]
+            # Avoid duplicating identical take on repeated hydration/resume.
+            existing_label = next(
+                (t_lbl for t_lbl, t_val in sh["takes"].items() if (t_val.get("media") or {}).get("asset_id") == media.get("asset_id")),
+                None,
+            )
+            if existing_label is not None:
+                sh["selected"] = existing_label
+                continue
+            label_num = str(max((int(x) for x in sh["takes"] if x.isdigit()), default=0) + 1)
+            sh["takes"][label_num] = {
+                "media": media,
+                "script": graph.script_version({"scene_summary": sh["visual"]}),
+                "subjects": {p: latest_subjects.get(p) for p in sh["refs"]},
+                "source": sh["source"].copy(),
+                "used_source": sg.binding(cdoc, shot_id),
+                "render_id": task_id,
+            }
+            sh["selected"] = label_num
+
+
+async def _sync_child_order(
+    db,
+    arow: ExperimentBatchAction,
+    *,
+    status: str,
+    receipt_extra: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> None:
+    if not arow.order_id:
+        return
+    ord_row = await db.get(SceneOrder, arow.order_id)
+    if ord_row is None:
+        return
+    ord_row.status = status
+    if receipt_extra and receipt_extra.get("branch_revision"):
+        ord_row.revision = int(receipt_extra["branch_revision"])
+    rec = {**(arow.receipt or {}), **(receipt_extra or {})}
+    if error is not None:
+        rec["error"] = error
+    outcome: dict[str, Any] = {
+        **(ord_row.outcome or {}),
+        "settled_cny": float(arow.settled_cny) if arow.settled_cny is not None else None,
+        "unverified_cny": float(arow.unverified_cny or 0),
+        "released_cny": float(arow.released_cny or 0),
+        "task_id": arow.task_id,
+        "billing_status": (
+            "settled" if arow.state == "done"
+            else "unverified" if arow.state == "unknown"
+            else "released" if arow.state in ("failed", "released", "cancelled")
+            else "reserved"
+        ),
+    }
+    if rec.get("media"):
+        if arow.kind == "post":
+            outcome["final"] = rec["media"]
+        else:
+            outcome["media"] = rec["media"]
+    if rec.get("dry_voice"):
+        outcome["dry_voices"] = [rec["dry_voice"]]
+    elif rec.get("dry_voices"):
+        outcome["dry_voices"] = rec["dry_voices"]
+    if rec.get("timeline"):
+        outcome["timeline"] = rec["timeline"]
+    if error is not None:
+        outcome["error"] = error
+    ord_row.outcome = outcome
+    ord_row.actions = [{
+        "action_key": arow.action_key,
+        "kind": arow.kind,
+        "state": arow.state,
+        "task_id": arow.task_id,
+        "consumers": list(arow.consumers or []),
+        "receipt": {k: v for k, v in rec.items() if k != "payload"},
+    }]
+
+
+def _verify_hydrated_media(media: dict[str, Any], assets: dict[str, WebAsset]) -> bool:
+    aid = media.get("asset_id")
+    sha = media.get("sha256")
+    if not aid or not sha or aid not in assets:
+        return False
+    try:
+        fp = resolve_safe_asset_path(assets[aid].rel_path)
+        return fp.is_file() and store._hash(fp) == sha
+    except (OSError, ValueError):
+        return False
+
+
 async def _execute_batch_actions(batch_id: str) -> None:
     sf = connection.get_session_factory()
     async with sf() as db:
@@ -1169,7 +1447,14 @@ async def _execute_batch_actions(batch_id: str) -> None:
         for lbl in ("A", "B", "C"):
             vb = await store._branch(db, batch.project_id, variants[lbl].branch_id)
             vr = await store._revision(db, vb, variants[lbl].branch_revision)
-            docs[lbl] = deepcopy(vr.snapshot)
+            d_copy = deepcopy(vr.snapshot)
+            # Replay exact confirmed effective path (e.g. 513-char whole-scene fallback to per-shot).
+            cleared_ids = set(((batch.quote_snapshot or {}).get("variants", {}).get(lbl) or {}).get("cleared_whole_scenes") or ())
+            if cleared_ids:
+                for sc in d_copy.get("scenes") or []:
+                    if sc.get("id") in cleared_ids:
+                        sc["whole"] = None
+            docs[lbl] = d_copy
         latest_subjects = subjects.latest_versions([{"id": pid} for pid in docs["A"].get("subjects", {})])
 
     # Track produced media per action_key so shared actions feed all consumers cleanly.
@@ -1198,14 +1483,51 @@ async def _execute_batch_actions(batch_id: str) -> None:
             arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
             if arow.state == "done":
                 rec = arow.receipt or {}
-                if rec.get("media"):
+                payload = dict(rec.get("payload") or {})
+                if arow.kind == "video" and rec.get("media"):
+                    if not _verify_hydrated_media(rec["media"], assets):
+                        had_failure = True
+                        for lbl in arow.consumers:
+                            variant_errors[lbl] = f"已结算视频素材校验失败：{rec['media'].get('asset_id')}"
+                        continue
                     produced_by_key[arow.action_key] = rec["media"]
-                if rec.get("dry_voice"):
+                    _apply_video_media_to_docs(
+                        docs, variants, latest_subjects, list(arow.consumers or []),
+                        payload, rec["media"], arow.action_key, arow.task_id or f"exp6b-{batch_id}-{arow.seq}",
+                    )
+                elif arow.kind == "image" and rec.get("media"):
+                    if not _verify_hydrated_media(rec["media"], assets):
+                        had_failure = True
+                        for lbl in arow.consumers:
+                            variant_errors[lbl] = f"已结算首帧素材校验失败：{rec['media'].get('asset_id')}"
+                        continue
+                    produced_by_key[arow.action_key] = rec["media"]
+                elif arow.kind == "voice" and rec.get("dry_voice"):
                     dv = rec["dry_voice"]
-                    produced_dry_voices[f"{dv['shot_id']}|{dv.get('text_hash','')}|{dv.get('voice','')}"] = dv
-                if rec.get("bgm") and arow.kind == "bgm":
-                    bp, bn = scene_music.verify_bgm_live(rec["bgm"], 12.0, catalog=bgm_catalog)
+                    if not _verify_hydrated_media(dv, assets):
+                        had_failure = True
+                        for lbl in arow.consumers:
+                            variant_errors[lbl] = f"已结算干声素材校验失败：{dv.get('asset_id')}"
+                        continue
+                    k_full = f"{dv['shot_id']}|{dv.get('text_hash','')}|{dv.get('voice','')}"
+                    produced_dry_voices[k_full] = dv
+                    dry_cache[k_full] = dv
+                elif arow.kind == "bgm" and rec.get("bgm"):
+                    total_sec = float((batch.quote_snapshot["variants"][arow.owner_label] or {}).get("total_seconds", 12.0))
+                    bp, bn = scene_music.verify_bgm_live(rec["bgm"], total_sec, catalog=bgm_catalog)
                     produced_bgm[arow.owner_label] = (bp, bn)
+                elif arow.kind == "post" and rec.get("media"):
+                    variant_outputs[arow.owner_label] = {
+                        "status": "completed",
+                        "asset_id": rec["media"]["asset_id"],
+                        "sha256": rec["media"]["sha256"],
+                        "measured_sec": rec["media"].get("measured"),
+                        "branch_id": variants[arow.owner_label].branch_id,
+                        "branch_revision": rec.get("branch_revision", variants[arow.owner_label].branch_revision),
+                        "dry_voices": rec.get("dry_voices"),
+                        "bgm": rec.get("bgm"),
+                        "pcm_vs_r": rec.get("pcm_vs_r"),
+                    }
                 continue
             if arow.state in ("unknown", "submitting", "submitted"):
                 # Never blind re-submit an unverified action during resume/recovery.
@@ -1220,6 +1542,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 # Skip actions belonging exclusively to already-failed/unverified variants.
                 continue
             arow.state = "submitting"
+            await _sync_child_order(db, arow, status="running")
             await db.commit()
             a_key, a_kind, a_owner = arow.action_key, arow.kind, arow.owner_label
             a_consumers = list(arow.consumers)
@@ -1227,6 +1550,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
             a_limit_c = to_cents(arow.limit_cny)
             a_task_id = arow.task_id or f"exp6b-{batch_id}-{arow.seq}"
 
+        submitted_committed = False
         try:
             if _fault_hook:
                 _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
@@ -1236,7 +1560,9 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
                 arow.task_id = a_task_id
                 arow.state = "submitted"
+                await _sync_child_order(db, arow, status="running")
                 await db.commit()
+            submitted_committed = True
 
             if _fault_hook:
                 _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
@@ -1279,29 +1605,16 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
                 produced_by_key[a_key] = media
                 receipt_extra["media"] = media
-                # Apply new video take to every consuming variant's in-memory doc snapshot!
-                for lbl in a_consumers:
-                    cdoc = docs[lbl]
-                    if a_payload.get("mode") == "whole_scene":
-                        sc = sg.find_scene(cdoc, a_payload["scene_id"])
-                        sc["whole"] = sg.whole_version(
-                            cdoc, sc, media,
-                            render_id=a_task_id, input_hash=a_key,
-                            source_revision=variants[lbl].branch_revision,
-                            model="offline-kling3", parameters={"audio": "off"}, latest=latest_subjects,
-                        )
-                    else:
-                        sh = cdoc["shots"][a_payload["shot_id"]]
-                        label_num = str(max((int(x) for x in sh["takes"] if x.isdigit()), default=0) + 1)
-                        sh["takes"][label_num] = {
-                            "media": media,
-                            "script": hashlib.sha256(sh["visual"].encode()).hexdigest(),
-                            "subjects": {p: latest_subjects.get(p) for p in sh["refs"]},
-                            "source": sh["source"].copy(),
-                            "used_source": sg.binding(cdoc, a_payload["shot_id"]),
-                            "render_id": a_task_id,
-                        }
-                        sh["selected"] = label_num
+                # Persist media receipt immediately so crash recovery after asset registration knows it succeeded.
+                async with sf() as db:
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.receipt = {**(arow.receipt or {}), "media": media}
+                    await _sync_child_order(db, arow, status="running", receipt_extra={"media": media})
+                    await db.commit()
+                # Apply new video take to every consuming variant's in-memory doc snapshot using shared helper!
+                _apply_video_media_to_docs(
+                    docs, variants, latest_subjects, a_consumers, a_payload, media, a_key, a_task_id,
+                )
 
             elif a_kind == "voice":
                 text = str(a_payload["text"]).strip()
@@ -1392,13 +1705,34 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 if r_final_path and r_final_path.is_file() and bgm_ev is not None:
                     pcm_vs_r = await asyncio.to_thread(scene_music.pcm_diff_metrics, r_final_path, final_path)
                 async with sf() as db:
+                    vb = (
+                        await db.execute(
+                            select(SceneBranch)
+                            .where(
+                                SceneBranch.id == variants[lbl].branch_id,
+                                SceneBranch.workspace_id == batch.workspace_id,
+                                SceneBranch.project_id == batch.project_id,
+                            )
+                            .with_for_update()
+                        )
+                    ).scalar_one_or_none()
+                    if not vb:
+                        raise LookupError(f"变体 {lbl} 分支不存在")
+                    if vb.archived:
+                        raise store.Conflict(f"变体 {lbl} 分支已归档，暂停写入以保护历史")
+                    expected_rev = variants[lbl].branch_revision
+                    if vb.head != expected_rev:
+                        raise store.Conflict(
+                            f"变体 {lbl} 分支在执行期间已被修改（当前 r{vb.head}，预期 r{expected_rev}），拒绝覆盖用户编辑"
+                        )
                     final_asset = await _register_asset(db, batch.project_id, final_path, "scene_video", "video/mp4")
-                    # Stage variant branch revision with composed final cut & cut_inputs (NEVER touches R or Studio selection!)
-                    cdoc["cut"] = sg.cut_inputs(cdoc)
-                    cdoc["final"] = {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"], "bgm": bgm_ev}
+                    # Persist final BGM config BEFORE computing cut_inputs so scene_graph fingerprint matches 100%!
                     if bgm_ev:
                         cdoc["bgm"] = bgm_ev
-                    vb = await store._branch(db, batch.project_id, variants[lbl].branch_id)
+                    else:
+                        cdoc.pop("bgm", None)
+                    cdoc["cut"] = sg.cut_inputs(cdoc)
+                    cdoc["final"] = {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"], "bgm": bgm_ev}
                     req_stub = store.CreateBranch(
                         request_id=f"batch:{batch_id}:{lbl}",
                         parent_id=exp.parent_branch_id,
@@ -1411,6 +1745,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     v_row.status = "completed"
                     await db.commit()
                     assets[final_asset.id] = final_asset
+                    variants[lbl].branch_revision = staged_rev.revision
                 receipt_extra = {
                     "media": {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"]},
                     "speech_sha256": store._hash(speech_wav),
@@ -1440,6 +1775,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 arow.unverified_cny = Decimal("0")
                 arow.released_cny = Decimal("0")
                 arow.receipt = {**(arow.receipt or {}), **receipt_extra}
+                await _sync_child_order(db, arow, status="completed", receipt_extra=receipt_extra)
                 batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
                 if a_kind == "post":
                     v_out = dict((batch.outcome or {}).get("variants") or {})
@@ -1447,6 +1783,32 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     batch.outcome = {**(batch.outcome or {}), "variants": v_out, "sequence": (batch.outcome or {}).get("sequence", 0) + 1}
                 await db.commit()
 
+        except (NotSubmittedError, ConfirmedFailureError) as exc:
+            log.warning("batch %s action %s explicitly failed/not submitted: %s", batch_id, a_key, exc)
+            had_failure = True
+            for lbl in a_consumers:
+                variant_errors[lbl] = str(exc)
+            async with sf() as db:
+                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                arow.state = "failed"
+                arow.settled_cny = Decimal("0")
+                arow.unverified_cny = Decimal("0")
+                arow.released_cny = cents_decimal(a_limit_c)
+                arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
+                await _sync_child_order(db, arow, status="failed", error=str(exc))
+                await db.commit()
+        except asyncio.CancelledError as exc:
+            if submitted_committed:
+                async with sf() as db:
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.state = "unknown"
+                    arow.settled_cny = None
+                    arow.unverified_cny = cents_decimal(a_limit_c)
+                    arow.released_cny = Decimal("0")
+                    arow.receipt = {**(arow.receipt or {}), "error": f"任务执行被中断（结果待核实）：{type(exc).__name__}"}
+                    await _sync_child_order(db, arow, status="unverified", error=arow.receipt["error"])
+                    await db.commit()
+            raise
         except UnverifiedError as exc:
             had_unverified = True
             for lbl in a_consumers:
@@ -1458,20 +1820,37 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 arow.unverified_cny = cents_decimal(a_limit_c)
                 arow.released_cny = Decimal("0")
                 arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
+                await _sync_child_order(db, arow, status="unverified", error=str(exc))
                 await db.commit()
         except Exception as exc:
-            log.exception("batch %s action %s failed", batch_id, a_key)
-            had_failure = True
-            for lbl in a_consumers:
-                variant_errors[lbl] = str(exc)
-            async with sf() as db:
-                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
-                arow.state = "failed"
-                arow.settled_cny = Decimal("0")
-                arow.unverified_cny = Decimal("0")
-                arow.released_cny = cents_decimal(a_limit_c)
-                arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
-                await db.commit()
+            log.exception("batch %s action %s failed (submitted=%s)", batch_id, a_key, submitted_committed)
+            if submitted_committed:
+                # ANY exception after task submission (e.g. TimeoutError/OSError/drop) keeps hold as unknown!
+                had_unverified = True
+                for lbl in a_consumers:
+                    variant_errors[lbl] = str(exc)
+                async with sf() as db:
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.state = "unknown"
+                    arow.settled_cny = None
+                    arow.unverified_cny = cents_decimal(a_limit_c)
+                    arow.released_cny = Decimal("0")
+                    arow.receipt = {**(arow.receipt or {}), "error": f"已提交但回执异常（结果待核实）：{exc}"}
+                    await _sync_child_order(db, arow, status="unverified", error=arow.receipt["error"])
+                    await db.commit()
+            else:
+                had_failure = True
+                for lbl in a_consumers:
+                    variant_errors[lbl] = str(exc)
+                async with sf() as db:
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.state = "failed"
+                    arow.settled_cny = Decimal("0")
+                    arow.unverified_cny = Decimal("0")
+                    arow.released_cny = cents_decimal(a_limit_c)
+                    arow.receipt = {**(arow.receipt or {}), "error": str(exc)}
+                    await _sync_child_order(db, arow, status="failed", error=str(exc))
+                    await db.commit()
 
     # Final reconciliation keeping exact integer-cent conservation!
     async with sf() as db:
@@ -1511,10 +1890,125 @@ class UnverifiedError(RuntimeError):
     """Raised when an action was submitted but its receipt/usage outcome is indeterminate."""
 
 
+class NotSubmittedError(RuntimeError):
+    """Raised only when evidence proves an action never reached execution/provider."""
+
+
+class ConfirmedFailureError(RuntimeError):
+    """Raised only when provider/pipeline explicitly confirmed failure with zero charge."""
+
+
+async def recover() -> dict[str, int]:
+    """Startup & idempotent recovery for queued/running experiment batches across all workspaces.
+
+    Always safe to run even when generation/studio switches are turned off.
+    - Persisted media/dry_voice receipt -> idempotently finalize as done (no re-charge).
+    - submitting/submitted without receipt -> keep unverified hold as unknown (never blind re-submit!).
+    - ready actions on interrupted batch -> release unused allowance cleanly.
+    """
+    sf = connection.get_session_factory()
+    summary = {"scanned": 0, "recovered_unverified": 0, "recovered_cancelled": 0, "recovered_partial": 0, "recovered_completed": 0}
+    async with sf() as db:
+        active_ids = list(
+            (
+                await db.execute(
+                    select(ExperimentBatch.id).where(ExperimentBatch.status.in_(ACTIVE_STATUSES))
+                )
+            ).scalars().all()
+        )
+    for bid in active_ids:
+        if bid in _batch_workers and not _batch_workers[bid].done():
+            continue
+        summary["scanned"] += 1
+        async with usage.reservation_lock, sf() as db:
+            meta = await db.get(ExperimentBatch, bid)
+            if not meta or meta.status not in ACTIVE_STATUSES:
+                continue
+            await _lock_workspace(db, meta.workspace_id)
+            batch = (
+                await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == bid).with_for_update())
+            ).scalar_one_or_none()
+            if not batch or batch.status not in ACTIVE_STATUSES:
+                continue
+            acts = list(
+                (
+                    await db.execute(
+                        select(ExperimentBatchAction)
+                        .filter_by(batch_id=bid)
+                        .order_by(ExperimentBatchAction.seq)
+                        .with_for_update()
+                    )
+                ).scalars().all()
+            )
+            assets = {a.id: a for a in await store._assets(db, batch.project_id)}
+            has_done = False
+            has_unknown = False
+            for a in acts:
+                if a.state == "done":
+                    has_done = True
+                    await _sync_child_order(db, a, status="completed")
+                    continue
+                rec = a.receipt or {}
+                if a.state in ("submitting", "submitted"):
+                    # Check durable evidence: if media/dry_voice receipt was already persisted & matches disk, finalize as done!
+                    persisted_media = rec.get("media") or rec.get("dry_voice")
+                    if persisted_media and _verify_hydrated_media(persisted_media, assets):
+                        al = to_cents(a.limit_cny)
+                        a.state = "done"
+                        a.settled_cny = cents_decimal(al)
+                        a.unverified_cny = Decimal("0")
+                        a.released_cny = Decimal("0")
+                        await _sync_child_order(db, a, status="completed")
+                        has_done = True
+                    else:
+                        a.state = "unknown"
+                        a.settled_cny = None
+                        a.unverified_cny = a.limit_cny
+                        a.released_cny = Decimal("0")
+                        rec["error"] = rec.get("error") or "进程中断前已提交，结果待核实（已保留预留额度）"
+                        a.receipt = rec
+                        await _sync_child_order(db, a, status="unverified", error=rec["error"])
+                        has_unknown = True
+                elif a.state == "unknown":
+                    has_unknown = True
+                    await _sync_child_order(db, a, status="unverified")
+            await _reconcile_batch_financials(db, batch, acts, terminal=True)
+            for a in acts:
+                if a.state == "released":
+                    await _sync_child_order(db, a, status="cancelled")
+            if has_unknown:
+                batch.status = "unverified"
+                summary["recovered_unverified"] += 1
+            elif has_done and all(a.state == "done" for a in acts):
+                batch.status = "completed"
+                summary["recovered_completed"] += 1
+            elif has_done:
+                batch.status = "partial_failed"
+                summary["recovered_partial"] += 1
+            else:
+                batch.status = "cancelled"
+                summary["recovered_cancelled"] += 1
+            v_out = dict((batch.outcome or {}).get("variants") or {})
+            for lbl in ("A", "B", "C"):
+                if any(lbl in (a.consumers or []) and a.state == "unknown" for a in acts):
+                    v_out[lbl] = {"status": "unverified", "error": "进程中断，存在待核实动作"}
+                elif (v_out.get(lbl) or {}).get("status") in ("queued", "running"):
+                    v_out[lbl] = {"status": "cancelled" if batch.status == "cancelled" else "failed"}
+            batch.outcome = {
+                **(batch.outcome or {}),
+                "variants": v_out,
+                "recovered_at": datetime.now(timezone.utc).isoformat(),
+                "sequence": (batch.outcome or {}).get("sequence", 0) + 1,
+            }
+            await db.commit()
+    return summary
+
+
 async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
     """Cancel only not-yet-started actions; preserve done/settled and keep unknown actions unverified."""
-    async with connection.get_session_factory()() as db:
-        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id)
+    async with usage.reservation_lock, connection.get_session_factory()() as db:
+        await _lock_workspace(db, context.current_workspace())
+        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
         batch = (
             await db.execute(
                 select(ExperimentBatch)
@@ -1524,23 +2018,39 @@ async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
         ).scalar_one_or_none()
         if not batch:
             raise LookupError("批次不存在")
-        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all())
         if batch.status in ACTIVE_STATUSES:
             batch.outcome = {**(batch.outcome or {}), "cancel_requested": True}
-            if batch.status == "queued":
+            worker_alive = batch.id in _batch_workers and not _batch_workers[batch.id].done()
+            if batch.status == "queued" or not worker_alive:
+                for a in acts:
+                    if a.state in ("submitting", "submitted"):
+                        a.state = "unknown"
+                        a.settled_cny = None
+                        a.unverified_cny = a.limit_cny
+                        a.released_cny = Decimal("0")
+                        await _sync_child_order(db, a, status="unverified", error="取消时动作已提交，保留待核实")
+                has_unknown = any(a.state == "unknown" for a in acts)
                 await _reconcile_batch_financials(db, batch, acts, terminal=True)
-                batch.status = "cancelled"
+                for a in acts:
+                    if a.state == "released":
+                        await _sync_child_order(db, a, status="cancelled")
+                batch.status = "unverified" if has_unknown else "cancelled"
             await db.commit()
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
         return _serialize_batch(batch, acts)
 
 
 async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: bool = True) -> dict[str, Any]:
-    """Recover unknown actions by checking original task receipts (never blind re-submit) & retry unfinished actions."""
+    """Recover unknown actions (never blind re-submit), re-validate remaining inputs/rates/budget, & resume net delta."""
     if not render_enabled():
-        raise LookupError("当前工作区未开放离线批量渲染")
-    async with connection.get_session_factory()() as db:
-        owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
+        raise LookupError("当前工作区未开放离线批量渲染或创作模式")
+    ticket = None
+    ws = context.current_workspace()
+    async with usage.reservation_lock, connection.get_session_factory()() as db:
+        await _lock_workspace(db, ws)
+        owner, exp, by_label = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
+        ws = owner.workspace_id
         batch = (
             await db.execute(
                 select(ExperimentBatch)
@@ -1559,7 +2069,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all()
         )
         # First pass: reconcile unknown tasks (NEVER blind re-submit!) and collect blocked variants.
-        pending_count = 0
+        pending_actions: list[ExperimentBatchAction] = []
         still_unverified = 0
         blocked_variants: set[str] = set()
         for a in acts:
@@ -1571,48 +2081,104 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                     a.state = "ready"
                     a.unverified_cny = Decimal("0")
                     a.released_cny = Decimal("0")
-                    pending_count += 1
+                    pending_actions.append(a)
                 else:
                     # Without confirmed task outcome, keep held as unverified — never auto re-submit!
                     a.state = "unknown"
                     a.unverified_cny = a.limit_cny
                     still_unverified += 1
                     blocked_variants.update(a.consumers or [])
-        # Second pass: retry only failed/released/cancelled actions whose consumers aren't blocked by an unknown task.
+        # Second pass: identify failed/released/cancelled actions whose consumers aren't blocked by an unknown task.
         for a in acts:
-            if a.state == "done" or a.state == "unknown" or a.state == "ready":
+            if a.state in ("done", "unknown", "ready"):
                 continue
             if a.state in ("failed", "released", "cancelled"):
                 if a.consumers and all(lbl in blocked_variants for lbl in a.consumers):
                     continue
-                a.state = "ready"
-                a.released_cny = Decimal("0")
-                a.settled_cny = None
-                pending_count += 1
-        if pending_count == 0:
+                pending_actions.append(a)
+        if not pending_actions:
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
             batch.status = "unverified" if still_unverified else batch.status
             await db.commit()
             return _serialize_batch(batch, acts)
-        # Re-verify workspace/project budget still covers the batch before re-holding released actions!
-        balances = await budget.funds(db, owner, exclude_batch=batch.id)
-        lim_c = to_cents(batch.total_limit_cny)
+
+        # Pre-resume validation (P1-06): re-verify rule/rate card, materials, first frames, and price increases!
+        live_rates = budget.rates()
+        _validate_rate_card(live_rates)
+        orig_quote = batch.quote_snapshot or {}
+        if orig_quote.get("rule_version") != RULE_VERSION or orig_quote.get("rate_version") != RATE_VERSION:
+            raise store.Conflict("报价规则或费率版本已变化，请重新报价并确认后再续办")
+
+        assets = {a.id: a for a in await store._assets(db, owner.id)}
+        # Check live frame/source availability for every remaining action & detect any rate increase.
+        live_trans = (orig_quote.get("transition") or "cut")
+        # Validate materials via fresh read-only quote (exclude_batch=batch.id so we inspect pure input/rate validity).
+        fresh_q = await build_batch_quote(db, owner, exp, by_label, transition_override=live_trans, exclude_batch=batch.id)
+        fresh_by_key = {a["action_key"]: a for a in fresh_q["actions"]}
+        for a in pending_actions:
+            if a.kind == "video" and a.action_key in fresh_by_key:
+                new_lim = fresh_by_key[a.action_key]["limit_cents"]
+                old_lim = to_cents(a.limit_cny)
+                if new_lim > old_lim:
+                    raise store.Conflict(
+                        f"动作 {a.action_key} 单价已上涨（原 ¥{cents_yuan(old_lim):.2f} → 现 ¥{cents_yuan(new_lim):.2f}），请重新确认报价"
+                    )
+            elif a.action_key in fresh_by_key:
+                new_lim = fresh_by_key[a.action_key]["limit_cents"]
+                old_lim = to_cents(a.limit_cny)
+                if new_lim > old_lim:
+                    raise store.Conflict(
+                        f"动作 {a.action_key} 费用上限已上涨（原 ¥{cents_yuan(old_lim):.2f} → 现 ¥{cents_yuan(new_lim):.2f}），请重新确认报价"
+                    )
+            # Also verify any referenced frame in the remaining video's variant doc is still intact on disk.
+            if a.kind == "video":
+                payload = (a.receipt or {}).get("payload") or {}
+                sid = payload.get("shot_id")
+                if sid:
+                    v_var = by_label[a.owner_label]
+                    vb = await store._branch(db, owner.id, v_var.branch_id)
+                    vr = await store._revision(db, vb, v_var.branch_revision)
+                    sh = (vr.snapshot.get("shots") or {}).get(sid) or {}
+                    fid = (sh.get("source") or {}).get("frame")
+                    if fid:
+                        fmedia = (sh.get("frames") or {}).get(fid)
+                        if not fmedia or not _verify_hydrated_media(fmedia, assets):
+                            raise store.Conflict(f"镜 {sh.get('clip_no', sid)} 首帧素材已缺失或损坏，无法续办")
+
+        # Net delta to re-hold (ONLY actions transitioning back to ready; already-settled & unverified stay counted!)
+        delta_cents = sum(to_cents(a.limit_cny) for a in pending_actions if a.state != "ready")
+        balances = await budget.funds(db, owner, exclude_batch=None)
         if balances["disabled"]:
             raise usage.QuotaExceeded("当前工作区已停用")
-        if balances["workspace_remaining_cny"] is not None and lim_c > to_cents(balances["workspace_remaining_cny"]):
-            raise usage.QuotaExceeded("工作区月额度不足，无法续办")
-        if balances["project_remaining_cny"] is not None and lim_c > to_cents(balances["project_remaining_cny"]):
-            raise usage.QuotaExceeded("项目可用预算不足，无法续办")
+        if balances["workspace_remaining_cny"] is not None and delta_cents > to_cents(balances["workspace_remaining_cny"]):
+            raise usage.QuotaExceeded(
+                f"工作区月额度不足：本次续办需补冻结 ¥{cents_yuan(delta_cents):.2f}，当前仅剩 ¥{balances['workspace_remaining_cny']:.2f}"
+            )
+        if balances["project_remaining_cny"] is not None and delta_cents > to_cents(balances["project_remaining_cny"]):
+            raise usage.QuotaExceeded(
+                f"项目可用预算不足：本次续办需补冻结 ¥{cents_yuan(delta_cents):.2f}，当前仅剩 ¥{balances['project_remaining_cny']:.2f}"
+            )
+
         queue = get_generation_queue()
         try:
             ticket = queue.claim(pid, owner.workspace_id, "实验批量续办")
         except QueueBusy:
             raise store.Conflict("项目正在执行任务") from None
-        batch.outcome = {**(batch.outcome or {}), "cancel_requested": False}
-        batch.status = "queued"
-        await _reconcile_batch_financials(db, batch, acts, terminal=False)
-        await db.commit()
-        ws = owner.workspace_id
+
+        try:
+            for a in pending_actions:
+                a.state = "ready"
+                a.released_cny = Decimal("0")
+                a.settled_cny = None
+                await _sync_child_order(db, a, status="queued")
+            batch.outcome = {**(batch.outcome or {}), "cancel_requested": False}
+            batch.status = "queued"
+            await _reconcile_batch_financials(db, batch, acts, terminal=False)
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            queue.drop(ticket)
+            raise
 
     if execute_inline:
         await _run_batch(batch_id, ws, ticket)

@@ -154,3 +154,85 @@ describe("ExperimentBatch (6b)", () => {
     }
   });
 });
+
+describe("6b request lifecycle (independent review)", () => {
+  const props = { projectId: "P", experimentId: "EXP1" };
+  const click = async (w: ReturnType<typeof mount>, name: string) => {
+    await w.get(`[data-testid="batch-${name}-btn"]`).trigger("click");
+    await flushPromises();
+  };
+
+  it("does not attach a late EXP1 quote to EXP2", async () => {
+    const w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      let finish!: (response: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      await click(w, "quote");
+      await w.setProps({ experimentId: "EXP2" });
+      await flushPromises();
+      finish({ data: sampleQuote() });
+      await flushPromises();
+      expect(w.find("[data-testid='batch-confirm-btn']").exists()).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it("does not display EXP1 output under EXP2 on late confirm", async () => {
+    const w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w, "quote");
+      let finish!: (response: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      await click(w, "confirm");
+      await w.setProps({ experimentId: "EXP2" });
+      await flushPromises();
+      finish({ data: sampleBatch({ id: "STALE-EXP1" }) });
+      await flushPromises();
+      expect(w.text()).not.toContain("STALE-EXP1");
+    } finally { w.unmount(); }
+  });
+
+  it("retains the request and body after a lost acknowledgement and EXP1 to EXP2 to EXP1", async () => {
+    const w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w, "quote");
+      post.mockRejectedValueOnce(new Error("Network Error"));
+      await click(w, "confirm");
+      const original = post.mock.calls[1][1];
+      expect(original.request_id).toBeTruthy();
+      await w.setProps({ experimentId: "EXP2" });
+      await flushPromises();
+      await w.setProps({ experimentId: "EXP1" });
+      await flushPromises();
+      if (!w.find("[data-testid='batch-confirm-btn']").exists()) {
+        post.mockResolvedValueOnce({ data: sampleQuote() });
+        await click(w, "quote");
+      }
+      post.mockResolvedValueOnce({ data: sampleBatch({ request_id: original.request_id }) });
+      await click(w, "confirm");
+      const payloads = post.mock.calls.filter(([url]) => url.endsWith("/confirm")).map(([, body]) => body);
+      expect(payloads).toEqual([original, original]);
+    } finally { w.unmount(); }
+  });
+
+  it("never lets a pre-confirm GET erase the accepted batch", async () => {
+    let finish!: (response: unknown) => void;
+    get.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w, "quote");
+      post.mockResolvedValueOnce({ data: sampleBatch({ status: "queued" }) });
+      await click(w, "confirm");
+      expect(w.get("[data-testid='batch-active']").text()).toContain("BATCH1");
+      finish({ data: { batches: [] } });
+      await flushPromises();
+      expect(w.find("[data-testid='batch-active']").exists()).toBe(true);
+    } finally { w.unmount(); }
+  });
+});

@@ -119,11 +119,14 @@ async def seed(project_id: str) -> dict:
         if ws not in allowed:
             raise SystemExit(f"Workspace {ws!r} must be enabled in {attr.upper()}.")
 
-    proj_dir = out_root / project_id
-    proj_dir.mkdir(parents=True, exist_ok=True)
+    proj_dir = (out_root / project_id).resolve()
+    if not proj_dir.is_relative_to(out_root):
+        raise SystemExit(f"Unsafe project output directory: {proj_dir}")
     sf = connection.get_session_factory()
     principal = context.Principal(workspace_id=ws, user_id="demo6b", username="demo6b", is_admin=True)
     from contextlib import contextmanager
+    import shutil
+    import tempfile
 
     @contextmanager
     def _as_principal(p):
@@ -133,57 +136,134 @@ async def seed(project_id: str) -> dict:
         finally:
             context.reset_current(tok)
 
+    expected_names = (
+        "f1.png", "f2.png", "f3.png",
+        "s1_1.mp4", "s1_2.mp4", "s2_3.mp4",
+        "s1_1_tail.jpg", "s1_2_tail.jpg", "s2_3_tail.jpg",
+        "dry_voice_1.mp3", "dry_voice_2.mp3", "dry_voice_3.mp3",
+        "R_final.mp4",
+    )
+
     with _as_principal(principal):
         async with sf() as db:
             existing_proj = await db.get(WebProject, project_id)
             if existing_proj:
+                if (existing_proj.workspace_id or "default") != ws:
+                    raise SystemExit(f"Project {project_id!r} belongs to another workspace; refusing to reuse.")
                 exps = (await db.execute(select(exp_mod.Experiment).filter_by(workspace_id=ws, project_id=project_id))).scalars().all()
                 brs = (await db.execute(select(SceneBranch).filter_by(workspace_id=ws, project_id=project_id))).scalars().all()
-                r_br = next((b for b in brs if b.chosen), None) or brs[0]
+                r_br = next((b for b in brs if b.chosen), None)
+                if not r_br:
+                    raise SystemExit(f"Existing project {project_id!r} is missing chosen baseline branch R.")
+                if not exps:
+                    raise SystemExit(f"Existing project {project_id!r} is missing Stage 6a experiment.")
+                exp0 = exps[0]
+                if not exp0.final_asset_id:
+                    raise SystemExit(f"Existing project {project_id!r} experiment missing baseline final_asset_id.")
+                assets_rows = {
+                    a.id: a for a in (await db.execute(select(WebAsset).filter_by(project_id=project_id))).scalars().all()
+                }
+                r_asset_row = assets_rows.get(exp0.final_asset_id)
+                if not r_asset_row:
+                    raise SystemExit(f"Existing project {project_id!r} baseline R asset row missing.")
+                r_fp = (out_root / r_asset_row.rel_path).resolve()
+                if not r_fp.is_relative_to(out_root) or not r_fp.is_file():
+                    raise SystemExit(f"Existing project {project_id!r} baseline R file missing: {r_fp}")
+                if exp0.final_sha256 and _sha_file(r_fp) != exp0.final_sha256:
+                    raise SystemExit(f"Existing project {project_id!r} baseline R SHA-256 mismatch.")
+                # Verify all registered assets exist on disk.
+                for a_row in assets_rows.values():
+                    afp = (out_root / a_row.rel_path).resolve()
+                    if not afp.is_relative_to(out_root) or not afp.is_file():
+                        raise SystemExit(f"Existing project {project_id!r} missing asset file: {afp}")
+                # Verify baseline compose order & dry voice receipts exist.
+                r_ords = (await db.execute(select(SceneOrder).filter_by(workspace_id=ws, project_id=project_id, branch_id=r_br.id))).scalars().all()
+                if not any((o.outcome or {}).get("dry_voices") for o in r_ords if o.status == "completed"):
+                    raise SystemExit(f"Existing project {project_id!r} missing completed baseline dry_voices receipts.")
                 return {
                     "ok": True,
                     "reused": True,
                     "project_id": project_id,
                     "branch_r": r_br.id,
-                    "experiment_id": exps[0].id if exps else None,
+                    "experiment_id": exp0.id,
                 }
+
+            # Preflight: refuse to overwrite ANY pre-existing files in target project directory!
+            if proj_dir.exists():
+                conflicts = [name for name in expected_names if (proj_dir / name).exists()]
+                if conflicts:
+                    raise SystemExit(
+                        f"Target directory {proj_dir} already contains conflicting files: {', '.join(conflicts)}; refusing to overwrite."
+                    )
 
             ws_row = await db.get(Workspace, ws)
             if not ws_row:
                 db.add(Workspace(id=ws, name=f"Workspace {ws}", monthly_budget_cny=Decimal("500.00"), disabled=False))
                 await db.flush()
 
-            # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices, and composed 12s R MP4
-            s1_id = _det_id(project_id, "scene1").lower()
-            s2_id = _det_id(project_id, "scene2").lower()
-            k1 = _det_id(project_id, "shot1").lower()
-            k2 = _det_id(project_id, "shot2").lower()
-            k3 = _det_id(project_id, "shot3").lower()
+            created_dir = not proj_dir.exists()
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            created_files: list[Path] = []
+            try:
+                stage_dir = Path(tempfile.mkdtemp(prefix=".stage6b_", dir=str(proj_dir)))
+            except Exception:
+                if created_dir:
+                    shutil.rmtree(proj_dir, ignore_errors=True)
+                raise
 
-            f1 = proj_dir / "f1.png"
-            f2 = proj_dir / "f2.png"
-            f3 = proj_dir / "f3.png"
-            Image.new("RGB", (720, 1280), "#194f89").save(f1)
-            Image.new("RGB", (720, 1280), "#3f9eac").save(f2)
-            Image.new("RGB", (720, 1280), "#e5c981").save(f3)
+            def _commit_staged(src: Path, dest_name: str) -> Path:
+                dest = proj_dir / dest_name
+                if dest.exists():
+                    raise SystemExit(f"Refusing to overwrite existing file: {dest}")
+                shutil.move(str(src), str(dest))
+                created_files.append(dest)
+                return dest
 
-            v1 = proj_dir / "s1_1.mp4"
-            v2 = proj_dir / "s1_2.mp4"
-            v3 = proj_dir / "s2_3.mp4"
-            _make_video(v1, 4, "0x194f89")
-            _make_video(v2, 4, "0x3f9eac")
-            _make_video(v3, 4, "0xe5c981")
-            t1 = _extract_tail(v1, proj_dir / "s1_1_tail.jpg")
-            t2 = _extract_tail(v2, proj_dir / "s1_2_tail.jpg")
-            t3 = _extract_tail(v3, proj_dir / "s2_3_tail.jpg")
+            try:
+                # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices inside stage_dir
+                s1_id = _det_id(project_id, "scene1").lower()
+                s2_id = _det_id(project_id, "scene2").lower()
+                k1 = _det_id(project_id, "shot1").lower()
+                k2 = _det_id(project_id, "shot2").lower()
+                k3 = _det_id(project_id, "shot3").lower()
 
-            # Real per-shot dry voice MP3 files (4s windows)
-            voice_id = "demo_zh_female"
-            a1 = proj_dir / "dry_voice_1.mp3"
-            a2 = proj_dir / "dry_voice_2.mp3"
-            a3 = proj_dir / "dry_voice_3.mp3"
-            for mp3, txt in ((a1, SHOT1_NARRATION), (a2, SHOT2_NARRATION), (a3, SHOT3_NARRATION)):
-                _synthesize_speech_like_tts(txt, str(mp3), target_duration_sec=4.0)
+                Image.new("RGB", (720, 1280), "#194f89").save(stage_dir / "f1.png")
+                Image.new("RGB", (720, 1280), "#3f9eac").save(stage_dir / "f2.png")
+                Image.new("RGB", (720, 1280), "#e5c981").save(stage_dir / "f3.png")
+
+                _make_video(stage_dir / "s1_1.mp4", 4, "0x194f89")
+                _make_video(stage_dir / "s1_2.mp4", 4, "0x3f9eac")
+                _make_video(stage_dir / "s2_3.mp4", 4, "0xe5c981")
+                t1 = _extract_tail(stage_dir / "s1_1.mp4", stage_dir / "s1_1_tail.jpg")
+                t2 = _extract_tail(stage_dir / "s1_2.mp4", stage_dir / "s1_2_tail.jpg")
+                t3 = _extract_tail(stage_dir / "s2_3.mp4", stage_dir / "s2_3_tail.jpg")
+
+                # Real per-shot dry voice MP3 files (4s windows)
+                voice_id = "demo_zh_female"
+                for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
+                    _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
+
+                f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
+                f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
+                f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
+                v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
+                v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
+                v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
+                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
+                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
+                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
+                a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
+                a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
+                a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
+            except BaseException:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                for fp in created_files:
+                    fp.unlink(missing_ok=True)
+                if created_dir:
+                    shutil.rmtree(proj_dir, ignore_errors=True)
+                raise
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
             db.add(WebProject(
                 id=project_id,

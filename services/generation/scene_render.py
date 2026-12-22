@@ -532,6 +532,8 @@ async def recover():
             (await db.execute(select(SceneOrder).where(SceneOrder.status.in_(budget.ACTIVE)))).scalars().all()
         )
     for row in rows:
+        if (row.quote or {}).get("parent_hold"):
+            continue
         token = context.set_current(context.Principal(row.workspace_id))
         try:
             if row.status == "queued":

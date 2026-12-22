@@ -92,19 +92,9 @@ async def funds(db, owner, exclude=None, exclude_batch=None):
             known = review.get("accounted_takes", {}).get(batch.id, 0)
             spent += Decimal(str(max(0, batch.outcome.get("settled_cny", 0) - known)))
     scene_spent, scene_reserved = await take_budget.scene_totals(db, owner.id, exclude)
-    spent += scene_spent
-    reserved += scene_reserved
-    # Count Stage 6b ExperimentBatch holds once (child audit SceneOrders carry parent_hold=True).
-    for eb in (
-        await db.execute(select(ExperimentBatch).filter_by(project_id=owner.id, workspace_id=owner.workspace_id))
-    ).scalars():
-        if eb.id == exclude_batch:
-            continue
-        if eb.status in ("queued", "running"):
-            reserved += Decimal(str(eb.total_limit_cny))
-        else:
-            spent += Decimal(str(eb.settled_cny or 0))
-            reserved += Decimal(str(eb.unverified_cny or 0))
+    batch_spent, batch_reserved = await take_budget.experiment_batch_totals(db, owner.id, exclude_batch)
+    spent += scene_spent + batch_spent
+    reserved += scene_reserved + batch_reserved
     limit = Decimal(str(get_settings().project_budget_cny))
     ws = await db.get(Workspace, owner.workspace_id)
     left = None

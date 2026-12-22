@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from config.settings import get_settings
 from db import connection
-from db.models import SceneOrder, TakeBatch, UsageCharge, WebProject
+from db.models import ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
@@ -90,6 +90,24 @@ async def scene_totals(db, project, exclude=None):
     return spent, reserved
 
 
+async def experiment_batch_totals(db, project, exclude_batch=None):
+    """Single source of truth for Stage 6b ExperimentBatch project spending & holds.
+
+    Child audit SceneOrders carry parent_hold=True and are skipped by scene_totals().
+    """
+    spent = reserved = Decimal(0)
+    query = select(ExperimentBatch).filter_by(workspace_id=current_workspace(), project_id=project)
+    for eb in (await db.execute(query)).scalars():
+        if eb.id == exclude_batch:
+            continue
+        if eb.status in ("queued", "running"):
+            reserved += Decimal(str(eb.total_limit_cny or 0))
+        else:
+            spent += Decimal(str(eb.settled_cny or 0))
+            reserved += Decimal(str(eb.unverified_cny or 0))
+    return spent, reserved
+
+
 async def quote(project, review, index, action, note, count, retries, rechain=False, exclude=None):
     cfg = get_settings()
     clips = review["enriched_clips"]
@@ -130,8 +148,9 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     # Reconcile returns persisted just before an interruption, prior to saving the conversation.
     async with connection.get_session_factory()() as db:
         scene_spent, scene_reserved = await scene_totals(db, project)
-        spent += float(scene_spent)
-        reserved += float(scene_reserved)
+        batch_spent, batch_reserved = await experiment_batch_totals(db, project)
+        spent += float(scene_spent + batch_spent)
+        reserved += float(scene_reserved + batch_reserved)
         rows = (await db.execute(_scope(project))).scalars()
         accounted = review.get("accounted_takes", {})
         for row in rows:
@@ -184,6 +203,18 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
         if owner.status != expected_status or (await db.execute(_scope(proj.id).where(
                 TakeBatch.status.in_(ACTIVE)))).scalars().first():
             raise Changed("已有未结算批次，请刷新")
+        budget_limit = Decimal(str(get_settings().project_budget_cny or 0))
+        if budget_limit > 0:
+            scene_spent, scene_reserved = await scene_totals(db, proj.id)
+            batch_spent, batch_reserved = await experiment_batch_totals(db, proj.id)
+            proj_spent = Decimal(str(plan.get("spent_cny") or 0))
+            proj_reserved = Decimal(str(plan.get("reserved_cny") or 0))
+            # Re-verify current DB totals under lock (never trust stale quote snapshot alone).
+            live_spent = scene_spent + batch_spent
+            live_reserved = scene_reserved + batch_reserved
+            # Add non-scene/non-batch baseline already counted in plan only if absent; always enforce live DB cap.
+            if live_spent + live_reserved + Decimal(str(amount)) > budget_limit:
+                raise usage.QuotaExceeded("项目可用预算不足（确认前已按最新批次及订单重算）")
         await usage.place_hold(db, ws, kind, batch.id, Decimal(str(amount)), proj.title or proj.theme, current())
         db.add(batch)
         await db.commit()
