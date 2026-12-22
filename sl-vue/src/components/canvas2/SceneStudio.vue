@@ -6,6 +6,7 @@ import type { WebProjectDetail, WebProjectEvent } from "@/types/web";
 import SceneBoard from "./SceneBoard.vue";
 import SceneCompare from "./SceneCompare.vue";
 import ExperimentPreview from "./ExperimentPreview.vue";
+import type { PendingExperimentConfirm } from "./experimentPending";
 import SceneJobs from "./SceneJobs.vue";
 import {
   acceptEvent,
@@ -60,6 +61,7 @@ type Panel = "edit" | "add" | "branches" | "jobs" | "impact" | "fork" | "";
 const panel = ref<Panel>("branches");
 const comparing = ref(false);
 const experimenting = ref(false);
+const pendingExperimentConfirms = new Map<string, PendingExperimentConfirm>();
 const initialMode = ref<Mode>();
 const name = ref(""),
   visual = ref(""),
@@ -701,6 +703,8 @@ function keydown(e: KeyboardEvent) {
       :branches="branches"
       :initial-branch-id="doc.branch_id"
       :demo="demo"
+      :pending-confirms="pendingExperimentConfirms"
+      :on-background-created="() => { if (!stopped) void run(() => load(doc?.branch_id)); }"
       @close="experimenting = false"
       @created="() => run(() => load(doc?.branch_id))"
     />

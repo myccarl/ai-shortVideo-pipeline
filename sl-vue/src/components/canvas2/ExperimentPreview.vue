@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { getActivePinia } from "pinia";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
+import { useAuthStore } from "@/stores/auth";
+import {
+  buildExperimentConfirmKey,
+  buildExperimentScopePrefix,
+  type PendingExperimentConfirm,
+} from "./experimentPending";
 import type { Branch } from "./sceneStudio";
 
 interface BgmTrack {
@@ -123,6 +130,7 @@ interface BaselineView {
 
 interface ExperimentPreviewData {
   id?: string;
+  request_id?: string;
   name: string;
   parent_branch_id: string;
   parent_revision: number;
@@ -148,6 +156,10 @@ const props = defineProps<{
   branches: Branch[];
   initialBranchId: string;
   demo?: boolean;
+  workspaceId?: string;
+  actorId?: string;
+  pendingConfirms?: Map<string, PendingExperimentConfirm>;
+  onBackgroundCreated?: (experimentId: string) => void;
 }>();
 
 const emit = defineEmits<{
@@ -203,28 +215,56 @@ const listError = ref("");
 let previewSeq = 0;
 let confirmSeq = 0;
 let shotSeq = 0;
+let listSeq = 0;
 let previewAbort: AbortController | null = null;
-interface PendingConfirm {
-  request_id: string;
-  preview_hash: string;
-  payload: Record<string, unknown>;
-  state: "submitting" | "unresolved";
-}
-const pendingConfirms = new Map<string, PendingConfirm>();
+const pendingConfirms = props.pendingConfirms ?? new Map<string, PendingExperimentConfirm>();
 const hasUnresolvedForActive = ref(false);
 let unmounted = false;
+
+const UNRESOLVED_MSG =
+  "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
+
+function getScopePrefix(): string {
+  let ws = props.workspaceId || "default";
+  let actor = props.actorId || "local";
+  const pinia = getActivePinia();
+  if (!props.workspaceId && !props.actorId && pinia) {
+    try {
+      const auth = useAuthStore(pinia);
+      if (auth.me?.workspace?.id) ws = auth.me.workspace.id;
+      if (auth.me?.user_id || auth.me?.username) actor = auth.me.user_id || auth.me.username;
+    } catch {
+      // fall back cleanly when store isn't registered
+    }
+  }
+  return buildExperimentScopePrefix(ws, actor, props.projectId);
+}
 
 function isIndeterminateError(e: unknown): boolean {
   const status = (e as { response?: { status?: number } })?.response?.status;
   return !status || status >= 500;
 }
 
+function scopeEntries(): PendingExperimentConfirm[] {
+  const prefix = getScopePrefix();
+  return [...pendingConfirms.values()].filter((p) => p.scope_prefix === prefix);
+}
+
 function syncUnresolvedIndicator() {
+  const prefix = getScopePrefix();
   const activeHash = previewData.value?.preview_hash;
+  const activeEntry = activeHash
+    ? pendingConfirms.get(buildExperimentConfirmKey(prefix, activeHash))
+    : undefined;
   hasUnresolvedForActive.value = Boolean(
-    activeHash && pendingConfirms.get(activeHash)?.state === "unresolved",
+    activeEntry && (activeEntry.state === "unresolved" || activeEntry.state === "submitting"),
   );
-  if (![...pendingConfirms.values()].some((p) => p.state === "unresolved")) {
+  const hasAnyPending = scopeEntries().some(
+    (p) => p.state === "unresolved" || (p.state === "submitting" && !confirming.value),
+  );
+  if (hasAnyPending) {
+    if (!unresolvedNotice.value) unresolvedNotice.value = UNRESOLVED_MSG;
+  } else {
     unresolvedNotice.value = "";
   }
 }
@@ -361,18 +401,53 @@ function onBranchChange() {
   void loadShotsForBranch(parentBranchId.value, parentRevision.value);
 }
 
-async function loadList() {
-  if (props.demo) return;
-  const { data } = await client.get(`${root}/experiments`);
-  if (unmounted) return;
-  experiments.value = data.experiments || [];
-  if (!selectedExp.value && experiments.value.length) selectedExp.value = experiments.value[0];
+async function refreshList(mode: "init" | "create" | "verify" | "retry"): Promise<boolean> {
+  if (props.demo) return true;
+  const seq = ++listSeq;
+  try {
+    const { data } = await client.get(`${root}/experiments`);
+    if (unmounted || seq !== listSeq) return false;
+    const list: ExperimentPreviewData[] = data.experiments || [];
+    experiments.value = list;
+    if (!selectedExp.value && list.length) selectedExp.value = list[0];
+    listError.value = "";
+    // Clear pending records ONLY when their exact request_id is verified present in the fetched list.
+    const verifiedIds = new Set(list.map((item) => item.request_id).filter(Boolean));
+    if (verifiedIds.size) {
+      const prefix = getScopePrefix();
+      for (const [k, entry] of pendingConfirms.entries()) {
+        if (entry.scope_prefix === prefix && verifiedIds.has(entry.request_id)) {
+          pendingConfirms.delete(k);
+        }
+      }
+      syncUnresolvedIndicator();
+    }
+    return true;
+  } catch (e) {
+    if (unmounted || seq !== listSeq) return false;
+    // Never clear pendingConfirms on list refresh failure — stale lists must not be treated as proof of absence.
+    const detail = extractApiError(e);
+    if (mode === "verify") {
+      listError.value = `本次核对失败，当前列表可能未更新：${detail}`;
+    } else if (mode === "create") {
+      listError.value = `实验已创建，但刷新列表失败：${detail}`;
+    } else {
+      listError.value = `刷新列表失败，当前列表可能未更新：${detail}`;
+    }
+    return false;
+  }
+}
+
+function onVerifyList() {
+  tab.value = "list";
+  void refreshList("verify");
 }
 
 async function init() {
   if (props.demo) return;
   loading.value = true;
   error.value = "";
+  syncUnresolvedIndicator();
   try {
     const { data } = await client.get(`${root}/experiments/options`);
     if (unmounted) return;
@@ -383,11 +458,11 @@ async function init() {
     const firstAuthorized = bgmCatalog.value.find((t) => t.authorized);
     if (firstAuthorized && !bgmFilename.value) bgmFilename.value = firstAuthorized.filename;
     if (parentBranchId.value) await loadShotsForBranch(parentBranchId.value, parentRevision.value);
-    await loadList();
+    await refreshList("init");
   } catch (e) {
-    error.value = extractApiError(e);
+    if (!unmounted) error.value = extractApiError(e);
   } finally {
-    loading.value = false;
+    if (!unmounted) loading.value = false;
   }
 }
 
@@ -427,13 +502,16 @@ async function confirmCreate() {
   listError.value = "";
   notice.value = "";
   const activeHash = previewData.value.preview_hash;
-  // Retain exact request_id and payload per preview_hash across edits, timeouts, and lost acknowledgements.
-  let reqRecord = pendingConfirms.get(activeHash);
+  const prefix = getScopePrefix();
+  const confirmKey = buildExperimentConfirmKey(prefix, activeHash);
+  // Retain exact request_id and payload scoped by (workspace, actor, project, preview_hash) across edits & dialog reopen.
+  let reqRecord = pendingConfirms.get(confirmKey);
   if (!reqRecord) {
     const requestId = crypto.randomUUID();
     reqRecord = {
       request_id: requestId,
       preview_hash: activeHash,
+      scope_prefix: prefix,
       payload: {
         ...buildPayload(),
         request_id: requestId,
@@ -441,7 +519,7 @@ async function confirmCreate() {
       },
       state: "submitting",
     };
-    pendingConfirms.set(activeHash, reqRecord);
+    pendingConfirms.set(confirmKey, reqRecord);
   } else {
     reqRecord.state = "submitting";
   }
@@ -449,8 +527,11 @@ async function confirmCreate() {
   confirming.value = true;
   try {
     const { data } = await client.post(`${root}/experiments`, reqRecord.payload);
-    if (unmounted) return;
-    pendingConfirms.delete(reqRecord.preview_hash);
+    pendingConfirms.delete(confirmKey);
+    if (unmounted) {
+      props.onBackgroundCreated?.(data.id);
+      return;
+    }
     // Always record the committed experiment & emit created immediately (never duplicate on list failure).
     if (!experiments.value.some((e) => e.id === data.id)) {
       experiments.value = [data, ...experiments.value];
@@ -474,22 +555,19 @@ async function confirmCreate() {
       ? `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
       : `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
     emit("created", data.id);
-    try {
-      await loadList();
-    } catch (listErr) {
-      if (!unmounted) listError.value = `实验已创建，但刷新列表失败：${extractApiError(listErr)}`;
-    }
+    await refreshList("create");
   } catch (e: unknown) {
-    if (unmounted) return;
-    const isCurrentConfirm = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
     if (isIndeterminateError(e)) {
-      // Network loss, timeout, or 5xx: server may have committed! Keep request_id and never claim failure.
+      // Network loss, timeout, or 5xx: server may have committed! Keep request_id in scoped registry across unmount.
       reqRecord.state = "unresolved";
-      unresolvedNotice.value =
-        "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
-      syncUnresolvedIndicator();
+      if (!unmounted) {
+        unresolvedNotice.value = UNRESOLVED_MSG;
+        syncUnresolvedIndicator();
+      }
     } else {
-      pendingConfirms.delete(reqRecord.preview_hash);
+      pendingConfirms.delete(confirmKey);
+      if (unmounted) return;
+      const isCurrentConfirm = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
       syncUnresolvedIndicator();
       if (isCurrentConfirm) {
         error.value = extractApiError(e);
@@ -499,7 +577,7 @@ async function confirmCreate() {
       }
     }
   } finally {
-    if (seq === confirmSeq) confirming.value = false;
+    if (!unmounted && seq === confirmSeq) confirming.value = false;
   }
 }
 
@@ -531,6 +609,7 @@ onBeforeUnmount(() => {
   unmounted = true;
   previewSeq++;
   shotSeq++;
+  listSeq++;
   if (previewAbort) previewAbort.abort();
 });
 </script>
@@ -557,7 +636,7 @@ onBeforeUnmount(() => {
         <p v-if="error" class="err" role="alert" data-testid="exp-error">{{ error }}</p>
         <p v-if="unresolvedNotice" class="warn" role="status" data-testid="exp-unresolved-notice">
           {{ unresolvedNotice }}
-          <button class="outline" @click="tab = 'list'; void loadList()">刷新列表核对</button>
+          <button class="outline" @click="onVerifyList">刷新列表核对</button>
         </p>
         <p v-if="staleError" class="warn" role="status" data-testid="exp-stale-error">{{ staleError }}</p>
         <p v-if="notice" class="ok" role="status" data-testid="exp-notice">{{ notice }}</p>
@@ -778,7 +857,7 @@ onBeforeUnmount(() => {
           <section class="card" data-testid="exp-list-section">
             <p v-if="listError" class="warn" data-testid="exp-list-error">
               {{ listError }}
-              <button class="outline" @click="loadList().then(() => (listError = '')).catch((err) => (listError = extractApiError(err)))">
+              <button class="outline" @click="void refreshList('retry')">
                 重试刷新
               </button>
             </p>

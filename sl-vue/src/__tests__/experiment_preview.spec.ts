@@ -511,4 +511,209 @@ describe("6a review", () => {
       w.unmount();
     }
   });
+
+  it("preserves unresolved confirmation when the experiment dialog is closed and reopened in SceneStudio", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    get.mockResolvedValueOnce({ data: { branches, history: [] } });
+    get.mockResolvedValueOnce({ data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } });
+    const w = mount(SceneStudio, {
+      props: {
+        project,
+        demo: false,
+      },
+    });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "b".repeat(64);
+    const showPreview = async () => {
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+    };
+    try {
+      await flushPromises();
+      await showPreview();
+      post.mockRejectedValueOnce(new Error("acknowledgement lost"));
+      await button("exp-confirm-btn").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+      const original = post.mock.calls[1][1];
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      await showPreview();
+      const confirm = w.find("[data-testid='exp-confirm-btn']");
+      if (confirm.exists() && confirm.attributes("disabled") === undefined) {
+        post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP1" } });
+        await confirm.trigger("click");
+        await flushPromises();
+      }
+      const attempts = post.mock.calls.map(([, payload]) => payload)
+        .filter((x) => x?.request_id && x?.preview_hash === digest);
+      expect(attempts.length).toBeGreaterThan(0);
+      for (const payload of attempts) expect(payload).toEqual(original);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("shows a list error and preserves the unresolved request when verification GET fails", async () => {
+    const w = await createPreview();
+    try {
+      post.mockRejectedValueOnce(new Error("acknowledgement lost"));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      get.mockRejectedValueOnce(new Error("verification list unavailable"));
+      await w.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+      expect(w.find("[data-testid='exp-list-error']").exists()).toBe(true);
+      expect(w.get("[data-testid='exp-list-error']").text()).toContain("verification list unavailable");
+      expect(post.mock.calls.filter(([, payload]) => payload?.request_id)).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("preserves in-flight confirmation across close/reopen and recovers on late failure or success", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    get.mockResolvedValueOnce({ data: { branches, history: [] } });
+    get.mockResolvedValueOnce({ data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } });
+    const w = mount(SceneStudio, { props: { project, demo: false } });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "b".repeat(64);
+    try {
+      await flushPromises();
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+
+      let failInFlight!: (err: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (failInFlight = reject)));
+      await button("exp-confirm-btn").trigger("click");
+      const firstReq = post.mock.calls[1][1];
+      // Close BEFORE POST settles, then network fails while dialog is closed!
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      failInFlight(new Error("timeout while closed"));
+      await flushPromises();
+
+      // Reopen dialog: unresolved notice shows immediately even before re-previewing.
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-active']").exists()).toBe(true);
+      post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP-REC" } });
+      await button("exp-confirm-btn").trigger("click");
+      await flushPromises();
+      const retryReq = post.mock.calls[post.mock.calls.length - 1][1];
+      expect(retryReq).toEqual(firstReq);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("verifies list recovery only by exact request_id and never guesses by preview_hash", async () => {
+    const w = await createPreview();
+    try {
+      const digest = "d".repeat(64);
+      post.mockRejectedValueOnce(new Error("acknowledgement lost"));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      const firstId = post.mock.calls[1][1].request_id;
+
+      // 1) Verify GET returns 503 -> keeps unresolved notice & shows list error.
+      get.mockRejectedValueOnce(new Error("503 down"));
+      await w.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+      expect(w.get("[data-testid='exp-list-error']").text()).toContain("本次核对失败");
+
+      // 2) Retry GET returns another experiment with SAME preview_hash but DIFFERENT request_id -> must NOT clear!
+      get.mockResolvedValueOnce({
+        data: { experiments: [{ ...previewPayload(digest), id: "OTHER", request_id: "different-req-id" }] },
+      });
+      await w.get("[data-testid='exp-list-error'] button").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-list-error']").exists()).toBe(false);
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+
+      // 3) Verify GET returns matching request_id -> clears unresolved notice cleanly without reposting!
+      get.mockResolvedValueOnce({
+        data: { experiments: [{ ...previewPayload(digest), id: "MINE", request_id: firstId }] },
+      });
+      await w.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(post.mock.calls.filter(([, payload]) => payload?.request_id)).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("ignores out-of-order list GET responses and isolates pending confirms across scopes", async () => {
+    const sharedMap = new Map();
+    const wA = mount(ExperimentPreview, {
+      props: {
+        projectId: "PA",
+        workspaceId: "W1",
+        actorId: "U1",
+        branches,
+        initialBranchId: "B1",
+        pendingConfirms: sharedMap,
+      },
+    });
+    const wB = mount(ExperimentPreview, {
+      props: {
+        projectId: "PB",
+        workspaceId: "W2",
+        actorId: "U2",
+        branches,
+        initialBranchId: "B1",
+        pendingConfirms: sharedMap,
+      },
+    });
+    try {
+      await flushPromises();
+      const digest = "d".repeat(64);
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await wA.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("lost PA"));
+      await wA.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      expect(wA.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+
+      // Different workspace/actor/project sharing the same map must NOT inherit PA's unresolved state.
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await wB.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      expect(wB.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(wB.find("[data-testid='exp-unresolved-active']").exists()).toBe(false);
+
+      // Out-of-order list GETs on wA: slow older GET must NOT overwrite faster newer GET.
+      let resolveOld!: (v: unknown) => void;
+      get.mockImplementationOnce(() => new Promise((r) => (resolveOld = r)));
+      await wA.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      get.mockResolvedValueOnce({
+        data: { experiments: [{ ...previewPayload("f".repeat(64)), id: "NEWEST", name: "最新列表" }] },
+      });
+      await wA.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      await flushPromises();
+      resolveOld({
+        data: { experiments: [{ ...previewPayload("e".repeat(64)), id: "STALE", name: "过期列表" }] },
+      });
+      await flushPromises();
+      expect(wA.text()).toContain("最新列表");
+      expect(wA.text()).not.toContain("过期列表");
+    } finally {
+      wA.unmount();
+      wB.unmount();
+    }
+  });
 });

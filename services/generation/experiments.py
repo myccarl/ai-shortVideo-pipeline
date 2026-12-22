@@ -816,25 +816,28 @@ def _build_variant_plan(
         fallback_redo_shots: set[str] = set()
         handled_fallback_shots: set[str] = set()
 
-        def _check_whole_scene(sc: dict[str, Any]) -> dict[str, Any]:
-            mat_err = budget.check_scene_material_availability(draft, sc, report_v_ctx)
+        def _check_whole_scene(
+            sc: dict[str, Any], eff_doc: dict[str, Any], eff_rep: dict[str, Any]
+        ) -> dict[str, Any]:
+            eff_ctx = {**eff_rep, "latest": latest_subjects, "unavailable_assets": sorted(missing)}
+            mat_err = budget.check_scene_material_availability(eff_doc, sc, eff_ctx)
             if mat_err:
                 return {"available": False, "reason": mat_err}
             members = sc["members"]
             if not 2 <= len(members) <= 6:
                 return {"available": False, "reason": "整场只支持 2–6 镜"}
-            total = sum(draft["shots"][k]["seconds"] for k in members)
+            total = sum(eff_doc["shots"][k]["seconds"] for k in members)
             if not 3 <= total <= 15:
                 return {"available": False, "reason": "整场时长须为 3–15 秒"}
             if any(
-                draft["shots"][k]["source"] and draft["shots"][k]["source"].get("shot") != members[i - 1]
+                eff_doc["shots"][k]["source"] and eff_doc["shots"][k]["source"].get("shot") != members[i - 1]
                 for i, k in enumerate(members)
                 if i
             ):
                 return {"available": False, "reason": "中间镜头指定了独立首帧或其他上游"}
             try:
                 parts = tuple(
-                    Shot(shot_id=k, seconds=draft["shots"][k]["seconds"], visual=draft["shots"][k]["visual"])
+                    Shot(shot_id=k, seconds=eff_doc["shots"][k]["seconds"], visual=eff_doc["shots"][k]["visual"])
                     for k in members
                 )
                 encode_shots(parts)
@@ -842,7 +845,9 @@ def _build_variant_plan(
                 return {"available": False, "reason": str(exc)}
             return {"available": True, "reason": None}
 
-        def _check_per_shot(sc: dict[str, Any], members: list[str], eff_doc: dict[str, Any], eff_rep: dict[str, Any]) -> dict[str, Any]:
+        def _check_per_shot(
+            sc: dict[str, Any], members: list[str], eff_doc: dict[str, Any], eff_rep: dict[str, Any]
+        ) -> dict[str, Any]:
             eff_ctx = {**eff_rep, "latest": latest_subjects, "unavailable_assets": sorted(missing)}
             mat_err = budget.check_scene_material_availability(eff_doc, sc, eff_ctx)
             if mat_err:
@@ -858,7 +863,7 @@ def _build_variant_plan(
         # Whole-scene cannot be sliced per shot — validate whole_scene & per_shot paths using the same helper as quotes!
         if scene_obj["whole"]:
             whole_node = f"scene:{scene_obj['id']}"
-            whole_check = _check_whole_scene(scene_obj)
+            whole_check = _check_whole_scene(scene_obj, draft, report_v)
             ps_draft = deepcopy(draft)
             ps_scene = sg.find_scene(ps_draft, scene_obj["id"])
             ps_scene["whole"] = None
@@ -968,7 +973,10 @@ def _build_variant_plan(
                 needed_owners.add(parent)
                 stack.append(parent)
 
-        # Propagated downstream dependencies (tail-frame chains into included shots/scenes only!)
+        # Propagated downstream dependencies (tail-frame chains into included scenes and their required parents!)
+        checked_downstream_scenes: set[str] = set()
+        downstream_fallback_scenes: set[str] = set()
+        downstream_fallback_redos: dict[str, set[str]] = {}
         for node, reasons in sorted(planned_map.items()):
             if node == "final":
                 continue
@@ -985,6 +993,14 @@ def _build_variant_plan(
             target_id = node.split(":", 1)[1]
             if node.startswith("shot:"):
                 tshot = effective_draft["shots"].get(target_id)
+                tscene = next((s for s in effective_draft["scenes"] if target_id in s["members"]), None)
+                if tscene and tscene["id"] not in checked_downstream_scenes:
+                    checked_downstream_scenes.add(tscene["id"])
+                    ps_check = _check_per_shot(tscene, tscene["members"], effective_draft, effective_report)
+                    if not ps_check["available"]:
+                        raise ValueError(
+                            f"变体 {spec.label} 连带场景「{tscene['name']}」逐镜路径不可用：{ps_check['reason']}"
+                        )
                 cascade_redos.append(
                     {
                         "node": node,
@@ -1003,7 +1019,68 @@ def _build_variant_plan(
                     }
                 )
             elif node.startswith("scene:"):
-                tscene = next((s for s in sg.included(effective_draft) if s["id"] == target_id), None)
+                tscene = next((s for s in effective_draft["scenes"] if s["id"] == target_id), None)
+                if tscene and tscene["id"] not in checked_downstream_scenes:
+                    checked_downstream_scenes.add(tscene["id"])
+                    if tscene["whole"]:
+                        dw_check = _check_whole_scene(tscene, effective_draft, effective_report)
+                        ps_tdraft = deepcopy(effective_draft)
+                        ps_tscene = sg.find_scene(ps_tdraft, tscene["id"])
+                        ps_tscene["whole"] = None
+                        ps_treport = sg.analyze(ps_tdraft, latest_subjects, missing)
+                        dp_check = _check_per_shot(ps_tscene, ps_tscene["members"], ps_tdraft, ps_treport)
+                        if not dw_check["available"] and not dp_check["available"]:
+                            raise ValueError(
+                                f"变体 {spec.label} 连带场景「{tscene['name']}」无可执行重做路径"
+                                f"（整场：{dw_check['reason']}；逐镜：{dp_check['reason']}）"
+                            )
+                        if not dw_check["available"] and dp_check["available"]:
+                            downstream_fallback_scenes.add(tscene["id"])
+                            redo_set: set[str] = set()
+                            cascade_redos.append(
+                                {
+                                    "node": node,
+                                    "scene_id": target_id,
+                                    "affected_shots": list(tscene["members"]),
+                                    "reason": "whole_scene_unavailable_fallback_per_shot",
+                                    "estimated_boundaries": True,
+                                    "message": f"{tscene['name']} 整场路径不可用（{dw_check['reason']}），须改走逐镜方案连带重做",
+                                }
+                            )
+                            for k in tscene["members"]:
+                                k_shot = ps_tdraft["shots"][k]
+                                k_node = f"shot:{k}"
+                                take_k = sg._take(k_shot)
+                                take_ok = bool(
+                                    take_k and take_k.get("media") and take_k["media"]["asset_id"] not in missing
+                                )
+                                if (k_node in ps_treport["planned"]) or (not take_ok):
+                                    redo_set.add(k)
+                                    cascade_redos.append(
+                                        {
+                                            "node": k_node,
+                                            "shot_id": k,
+                                            "clip_no": k_shot["clip_no"],
+                                            "reason": "chain_tail_dependency",
+                                            "estimated_boundaries": False,
+                                            "message": f"镜 {k_shot['clip_no']} 回退逐镜后需连带重做",
+                                        }
+                                    )
+                                    pending_outputs.append(
+                                        {
+                                            "node": k_node,
+                                            "kind": "shot_video",
+                                            "label": f"镜 {k_shot['clip_no']} 连带重拍（逐镜回退）",
+                                        }
+                                    )
+                            downstream_fallback_redos[tscene["id"]] = redo_set
+                            continue
+                    else:
+                        dp_check = _check_per_shot(tscene, tscene["members"], effective_draft, effective_report)
+                        if not dp_check["available"]:
+                            raise ValueError(
+                                f"变体 {spec.label} 连带场景「{tscene['name']}」逐镜路径不可用：{dp_check['reason']}"
+                            )
                 cascade_redos.append(
                     {
                         "node": node,
@@ -1026,7 +1103,8 @@ def _build_variant_plan(
         redo_nodes = set(planned_map.keys())
         for s in sg.included(effective_draft):
             snode = f"scene:{s['id']}"
-            if s["whole"] and not (fallback_active and s["id"] == scene_obj["id"]):
+            is_fb_scene = (fallback_active and s["id"] == scene_obj["id"]) or (s["id"] in downstream_fallback_scenes)
+            if s["whole"] and not is_fb_scene:
                 if snode not in redo_nodes:
                     media = s["whole"]["assets"][0]
                     reused_items.append(
@@ -1062,7 +1140,12 @@ def _build_variant_plan(
                     take = sg._take(sh)
                     media = (take or {}).get("media")
                     media_ok = bool(media and media.get("asset_id") not in missing)
-                    is_reused = (k not in fallback_redo_shots and media_ok) if (fallback_active and s["id"] == scene_obj["id"]) else (unit not in redo_nodes and media_ok)
+                    if fallback_active and s["id"] == scene_obj["id"]:
+                        is_reused = k not in fallback_redo_shots and media_ok
+                    elif s["id"] in downstream_fallback_scenes:
+                        is_reused = k not in downstream_fallback_redos.get(s["id"], set()) and media_ok
+                    else:
+                        is_reused = unit not in redo_nodes and media_ok
                     if is_reused:
                         reused_items.append(
                             {
@@ -1318,6 +1401,7 @@ def _serialize_experiment(exp: Experiment, variants: list[ExperimentVariant]) ->
     render_paths_map = (exp.summary or {}).get("variant_render_paths") or {}
     return {
         "id": exp.id,
+        "request_id": exp.request_id,
         "project_id": exp.project_id,
         "name": exp.name,
         "status": exp.status,
