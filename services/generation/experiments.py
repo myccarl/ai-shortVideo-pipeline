@@ -806,6 +806,11 @@ def _build_variant_plan(
         report_v = sg.analyze(draft, latest_subjects, set())
         direct_nodes = set(report_v["direct"].keys())
         planned_map = report_v["planned"]
+        effective_draft = draft
+        effective_report = report_v
+        fallback_active = False
+        fallback_redo_shots: set[str] = set()
+        handled_fallback_shots: set[str] = set()
 
         def _check_whole_scene(sc: dict[str, Any]) -> dict[str, Any]:
             members = sc["members"]
@@ -869,6 +874,13 @@ def _build_variant_plan(
                     }
                 )
             else:
+                # Mirror scene_budget._steps: release whole_scene on a copy and recompute per-shot DAG!
+                fallback_active = True
+                effective_draft = deepcopy(draft)
+                sg.find_scene(effective_draft, scene_obj["id"])["whole"] = None
+                effective_report = sg.analyze(effective_draft, latest_subjects, set())
+                direct_nodes = set(effective_report["direct"].keys())
+                planned_map = effective_report["planned"]
                 cascade_redos.append(
                     {
                         "node": whole_node,
@@ -879,13 +891,45 @@ def _build_variant_plan(
                         "message": f"整场路径不可用（{whole_check['reason']}），须改走逐镜方案重做",
                     }
                 )
-                pending_outputs.append(
-                    {
-                        "node": f"shot:{sid}",
-                        "kind": "shot_video",
-                        "label": f"镜 {shot['clip_no']} 改走逐镜重拍（整场不可用）",
-                    }
-                )
+                for k in scene_obj["members"]:
+                    k_shot = effective_draft["shots"][k]
+                    k_node = f"shot:{k}"
+                    redo_k = (k_node in planned_map) or (not sg._take(k_shot))
+                    handled_fallback_shots.add(k_node)
+                    if redo_k:
+                        fallback_redo_shots.add(k)
+                        if k == sid:
+                            pending_outputs.append(
+                                {
+                                    "node": k_node,
+                                    "kind": "shot_video",
+                                    "label": f"镜 {k_shot['clip_no']} 改走逐镜重拍（整场不可用）",
+                                }
+                            )
+                        else:
+                            reason_code = "chain_tail_dependency" if "chain" in planned_map.get(k_node, []) else "missing_per_shot_take"
+                            msg = (
+                                f"镜 {k_shot['clip_no']} 依赖上游尾帧，回退逐镜后需连带重做"
+                                if reason_code == "chain_tail_dependency"
+                                else f"镜 {k_shot['clip_no']} 缺少有效逐镜旧片，回退逐镜后需重拍"
+                            )
+                            cascade_redos.append(
+                                {
+                                    "node": k_node,
+                                    "shot_id": k,
+                                    "clip_no": k_shot["clip_no"],
+                                    "reason": reason_code,
+                                    "estimated_boundaries": False,
+                                    "message": msg,
+                                }
+                            )
+                            pending_outputs.append(
+                                {
+                                    "node": k_node,
+                                    "kind": "shot_video",
+                                    "label": f"镜 {k_shot['clip_no']} 连带重拍（逐镜回退）",
+                                }
+                            )
         else:
             per_shot_check = _check_per_shot([sid])
             render_paths = {"per_shot": per_shot_check}
@@ -899,19 +943,32 @@ def _build_variant_plan(
                 }
             )
 
-        # Propagated downstream dependencies (tail-frame chains into next shot or next scene!)
+        # Restrict cascade & pending outputs strictly to included scenes and their upstream dependencies!
+        eff_owners, eff_deps, _ = sg.validate(effective_draft)
+        needed_owners = {eff_owners[k] for sc in sg.included(effective_draft) for k in sc["members"]}
+        stack = list(needed_owners)
+        while stack:
+            for parent in eff_deps[stack.pop()] - needed_owners:
+                needed_owners.add(parent)
+                stack.append(parent)
+
+        # Propagated downstream dependencies (tail-frame chains into included shots/scenes only!)
         for node, reasons in sorted(planned_map.items()):
             if node == "final":
                 continue
+            if node not in needed_owners:
+                continue
+            if node in handled_fallback_shots:
+                continue
             if node == f"shot:{sid}" and not scene_obj["whole"]:
                 continue
-            if scene_obj["whole"] and node == f"scene:{scene_obj['id']}":
+            if scene_obj["whole"] and not fallback_active and node == f"scene:{scene_obj['id']}":
                 continue
             if node in direct_nodes and "chain" not in reasons:
                 continue
             target_id = node.split(":", 1)[1]
             if node.startswith("shot:"):
-                tshot = draft["shots"].get(target_id)
+                tshot = effective_draft["shots"].get(target_id)
                 cascade_redos.append(
                     {
                         "node": node,
@@ -930,7 +987,7 @@ def _build_variant_plan(
                     }
                 )
             elif node.startswith("scene:"):
-                tscene = next((s for s in included_scenes if s["id"] == target_id), None)
+                tscene = next((s for s in sg.included(effective_draft) if s["id"] == target_id), None)
                 cascade_redos.append(
                     {
                         "node": node,
@@ -951,9 +1008,9 @@ def _build_variant_plan(
 
         # Track what IS reused (whole-scene listed ONCE, independent shots, frames, subjects, narration/captions)
         redo_nodes = set(planned_map.keys())
-        for s in included_scenes:
+        for s in sg.included(effective_draft):
             snode = f"scene:{s['id']}"
-            if s["whole"]:
+            if s["whole"] and not (fallback_active and s["id"] == scene_obj["id"]):
                 if snode not in redo_nodes:
                     media = s["whole"]["assets"][0]
                     reused_items.append(
@@ -969,7 +1026,7 @@ def _build_variant_plan(
                         }
                     )
                 for k in s["members"]:
-                    sh = draft["shots"][k]
+                    sh = effective_draft["shots"][k]
                     if sh["source"].get("frame"):
                         fid = sh["source"]["frame"]
                         fmedia = sh["frames"].get(fid)
@@ -984,9 +1041,10 @@ def _build_variant_plan(
                         )
             else:
                 for k in s["members"]:
-                    sh = draft["shots"][k]
+                    sh = effective_draft["shots"][k]
                     unit = f"shot:{k}"
-                    if unit not in redo_nodes:
+                    is_reused = (k not in fallback_redo_shots and bool(sg._take(sh))) if (fallback_active and s["id"] == scene_obj["id"]) else (unit not in redo_nodes)
+                    if is_reused:
                         take = sg._take(sh)
                         media = (take or {}).get("media")
                         reused_items.append(
@@ -1184,6 +1242,8 @@ async def _compute_preview(db, owner, req: PreviewRequest):
         "workspace_id": owner.workspace_id,
         "project_id": owner.id,
         "parent_branch_id": branch.id,
+        "parent_branch_name": branch.name,
+        "control_title": control_variant["title"],
         "parent_revision": rev.revision,
         "parent_head": branch.head,
         "source_revision": source_revision,
@@ -1209,6 +1269,8 @@ async def _compute_preview(db, owner, req: PreviewRequest):
     preview_body = {
         "name": req.name.strip(),
         "parent_branch_id": branch.id,
+        "parent_branch_name": branch.name,
+        "control_title": control_variant["title"],
         "parent_revision": rev.revision,
         "source_revision": source_revision,
         "platform": req.platform,
@@ -1234,6 +1296,7 @@ async def _compute_preview(db, owner, req: PreviewRequest):
 
 def _serialize_experiment(exp: Experiment, variants: list[ExperimentVariant]) -> dict[str, Any]:
     ordered = sorted(variants, key=lambda v: {"R": 0, "A": 1, "B": 2, "C": 3}.get(v.label, 9))
+    render_paths_map = (exp.summary or {}).get("variant_render_paths") or {}
     return {
         "id": exp.id,
         "project_id": exp.project_id,
@@ -1273,6 +1336,7 @@ def _serialize_experiment(exp: Experiment, variants: list[ExperimentVariant]) ->
                 "reused_items": v.reused_items,
                 "pending_outputs": v.pending_outputs,
                 "bgm_intent": v.bgm_intent,
+                "render_paths": render_paths_map.get(v.label),
                 "diff_hash": v.diff_hash,
                 "status": v.status,
             }
@@ -1349,6 +1413,11 @@ async def create(pid: str, req: CreateExperimentRequest) -> dict[str, Any]:
                     "parent_branch_name": parent_branch.name,
                     "has_unknowns": body["baseline"]["has_unknowns"],
                     "unknown_count": len(body["baseline"]["unknowns"]),
+                    "variant_render_paths": {
+                        v["label"]: v.get("render_paths")
+                        for v in body["variants"]
+                        if v.get("render_paths") is not None
+                    },
                     "import_enabled": False,
                     "render_enabled_in_6a": False,
                 },

@@ -255,13 +255,26 @@ async def test_p2_5_ownership_audit_checks_actual_adopted_asset_not_just_last_vi
 
         audit = await build_ownership_audit(db)
         assert audit["summary"]["studio_adopted_without_video_record"] == 1
-        assert audit["studio_without_video_record"][0]["reason"] == "unrelated_last_video_id"
+        assert audit["studio_without_video_record"][0]["reason"] == "external_root_path"
         assert audit["summary"]["studio_matched_video_records"] == 0
         assert "publish_records_audit" in audit
         assert "creator_memories_audit" in audit
 
-        # Now point VideoRecord.video_path to the actual adopted asset path -> matched!
+        # Different file inside trusted output_dir -> unrelated_last_video_id
         old_vid = await db.get(VideoRecord, "OLDVID")
+        old_vid.video_path = str(exp_env["files"]["s1"])
+        await db.commit()
+        audit_other = await build_ownership_audit(db)
+        assert audit_other["summary"]["studio_matched_video_records"] == 0
+        assert audit_other["studio_without_video_record"][0]["reason"] == "unrelated_last_video_id"
+
+        # Relative path under trusted output_dir pointing to actual adopted asset -> matched!
+        old_vid.video_path = "P/cut.mp4"
+        await db.commit()
+        audit_rel = await build_ownership_audit(db)
+        assert audit_rel["summary"]["studio_matched_video_records"] == 1
+
+        # Exact canonical path matching adopted asset -> matched!
         old_vid.video_path = str(exp_env["files"]["cut"])
         await db.commit()
         audit2 = await build_ownership_audit(db)

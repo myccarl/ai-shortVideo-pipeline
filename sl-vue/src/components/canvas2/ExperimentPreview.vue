@@ -162,6 +162,7 @@ const loading = ref(false);
 const previewing = ref(false);
 const confirming = ref(false);
 const error = ref("");
+const staleError = ref("");
 const notice = ref("");
 
 const platforms = ref<OptionItem[]>([]);
@@ -367,8 +368,9 @@ async function init() {
 }
 
 async function runPreview() {
-  if (props.demo) return;
+  if (props.demo || confirming.value) return;
   error.value = "";
+  staleError.value = "";
   notice.value = "";
   previewDirty.value = false;
   if (previewAbort) previewAbort.abort();
@@ -396,6 +398,7 @@ async function runPreview() {
 async function confirmCreate() {
   if (props.demo || !previewData.value || confirming.value) return;
   error.value = "";
+  staleError.value = "";
   listError.value = "";
   notice.value = "";
   const activeHash = previewData.value.preview_hash;
@@ -424,6 +427,13 @@ async function confirmCreate() {
     }
     const isCurrentPreview = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
     if (isCurrentPreview) {
+      // Cancel any in-flight parallel preview so it cannot restore an already-confirmed preview card.
+      if (previewAbort) {
+        previewAbort.abort();
+        previewAbort = null;
+      }
+      previewSeq++;
+      previewing.value = false;
       previewData.value = null;
       previewDirty.value = false;
       pendingConfirm = null;
@@ -442,11 +452,17 @@ async function confirmCreate() {
   } catch (e: unknown) {
     if (unmounted) return;
     const status = (e as { response?: { status?: number } })?.response?.status;
-    // Clear pending request_id only on deterministic client conflict/validation errors; keep on timeout/network/5xx.
-    if (seq === confirmSeq && status && status >= 400 && status < 500) {
-      pendingConfirm = null;
+    const isCurrentConfirm = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
+    if (isCurrentConfirm) {
+      // Clear pending request_id only on deterministic client conflict/validation errors; keep on timeout/network/5xx.
+      if (status && status >= 400 && status < 500) {
+        pendingConfirm = null;
+      }
+      error.value = extractApiError(e);
+    } else {
+      // Never leak an old confirmation failure into the active new preview's error banner.
+      staleError.value = `上次提交未成功：${extractApiError(e)}`;
     }
-    error.value = extractApiError(e);
   } finally {
     if (seq === confirmSeq) confirming.value = false;
   }
@@ -504,6 +520,7 @@ onBeforeUnmount(() => {
       <div class="exp-body">
         <p v-if="demo" class="warn">只读演示模式下不开放发布实验写入。</p>
         <p v-if="error" class="err" role="alert" data-testid="exp-error">{{ error }}</p>
+        <p v-if="staleError" class="warn" role="status" data-testid="exp-stale-error">{{ staleError }}</p>
         <p v-if="notice" class="ok" role="status" data-testid="exp-notice">{{ notice }}</p>
         <p v-if="loading" class="muted">正在加载本地曲库与实验列表…</p>
 
@@ -629,7 +646,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="actions">
-              <button class="primary" :disabled="previewing" data-testid="exp-preview-btn" @click="runPreview">
+              <button class="primary" :disabled="previewing || confirming" data-testid="exp-preview-btn" @click="runPreview">
                 {{ previewing ? "预览计算中…" : "生成三版差异预览" }}
               </button>
               <button class="outline" @click="emit('close')">取消</button>

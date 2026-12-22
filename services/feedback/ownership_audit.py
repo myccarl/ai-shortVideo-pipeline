@@ -145,21 +145,43 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
                 }
             )
 
-    # Check studio_selection (5e adopted cuts) against the ACTUAL adopted asset, not just presence of last_video_id.
+    # Check studio_selection (5e adopted cuts) against the ACTUAL adopted asset under trusted output_dir.
+    import hashlib
     from pathlib import Path
 
+    from config.settings import get_settings
+
+    trusted_root = get_settings().output_dir.resolve()
     asset_rows = (
         await session.execute(select(WebAsset.id, WebAsset.project_id, WebAsset.rel_path))
     ).all()
     asset_map = {(pid, aid): rel for aid, pid, rel in asset_rows}
     video_path_map = {vid: (vpath or "") for vid, vpath in (await session.execute(select(VideoRecord.id, VideoRecord.video_path))).all()}
 
-    def _matches_asset(vpath: str, rel_path: str) -> bool:
+    def _verify_asset_match(vpath: str, rel_path: str, expected_sha: str | None) -> tuple[bool, str]:
         if not vpath or not rel_path:
-            return False
-        vp = Path(vpath).as_posix().rstrip("/")
-        rp = rel_path.replace("\\", "/").lstrip("/")
-        return vp == rp or vp.endswith("/" + rp)
+            return False, "unrelated_last_video_id"
+        raw_rel = Path(rel_path)
+        if raw_rel.is_absolute():
+            return False, "invalid_asset_rel_path"
+        asset_path = (trusted_root / raw_rel).resolve()
+        if not asset_path.is_relative_to(trusted_root):
+            return False, "invalid_asset_rel_path"
+        raw_vp = Path(vpath)
+        candidate = raw_vp.resolve() if raw_vp.is_absolute() else (trusted_root / raw_vp).resolve()
+        if not candidate.is_relative_to(trusted_root):
+            return False, "external_root_path"
+        if candidate != asset_path:
+            return False, "unrelated_last_video_id"
+        if not asset_path.is_file() or asset_path.stat().st_size == 0:
+            return False, "missing_file"
+        if expected_sha:
+            with asset_path.open("rb") as fh:
+                actual_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+            if actual_sha != expected_sha:
+                return False, "sha256_mismatch"
+            return True, "canonical_path_and_sha256"
+        return True, "canonical_path_under_output_dir"
 
     choose_events = (
         await session.execute(
@@ -222,30 +244,34 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
                     "reason": "ambiguous_last_video_id",
                 }
             )
-        elif _matches_asset(video_path_map.get(last_vid, ""), rel_path):
-            studio_matched_video_records.append(
-                {
-                    "workspace_id": ws,
-                    "project_id": pid,
-                    "branch_id": bid,
-                    "revision": rev,
-                    "final_asset_id": final_aid,
-                    "video_id": last_vid,
-                    "proof": "matched_asset_rel_path",
-                }
-            )
         else:
-            studio_without_video_record.append(
-                {
-                    "workspace_id": ws,
-                    "project_id": pid,
-                    "branch_id": bid,
-                    "revision": rev,
-                    "final_asset_id": final_aid,
-                    "last_video_id": last_vid,
-                    "reason": "unrelated_last_video_id",
-                }
+            matched, match_reason = _verify_asset_match(
+                video_path_map.get(last_vid, ""), rel_path, final_media.get("sha256")
             )
+            if matched:
+                studio_matched_video_records.append(
+                    {
+                        "workspace_id": ws,
+                        "project_id": pid,
+                        "branch_id": bid,
+                        "revision": rev,
+                        "final_asset_id": final_aid,
+                        "video_id": last_vid,
+                        "proof": match_reason,
+                    }
+                )
+            else:
+                studio_without_video_record.append(
+                    {
+                        "workspace_id": ws,
+                        "project_id": pid,
+                        "branch_id": bid,
+                        "revision": rev,
+                        "final_asset_id": final_aid,
+                        "last_video_id": last_vid,
+                        "reason": match_reason,
+                    }
+                )
 
     metrics = (await session.execute(select(VideoMetric.id, VideoMetric.video_id, VideoMetric.platform))).all()
     unassigned_metrics = [

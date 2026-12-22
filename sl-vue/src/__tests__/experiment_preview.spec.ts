@@ -307,4 +307,55 @@ describe("6a review", () => {
     expect(w.get("[data-testid='exp-variant-A']").text()).toContain("新的预览");
     w.unmount();
   });
+
+  it("does not restore an already confirmed preview when a parallel preview resolves late", async () => {
+    const w = await createPreview();
+    try {
+      const data = previewPayload("d".repeat(64));
+      let finishCreate!: (r: unknown) => void;
+      let finishPreview!: (r: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((r) => (finishCreate = r)));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      const preview = w.get("[data-testid='exp-preview-btn']");
+      post.mockImplementationOnce(() => new Promise((r) => (finishPreview = r)));
+      if (preview.attributes("disabled") === undefined) await preview.trigger("click");
+      finishCreate({ data: { ...data, id: "EXP1" } });
+      await flushPromises();
+      if (finishPreview) finishPreview({ data });
+      await flushPromises();
+      await w.get("[data-testid='exp-tab-new']").trigger("click");
+      await flushPromises();
+      expect(w.emitted("created")?.length).toBe(1);
+      expect(w.find("[data-testid='exp-confirm-btn']").exists()).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("does not show an old creation failure as an error on the new preview", async () => {
+    const w = await createPreview();
+    try {
+      let fail!: (reason: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      const hook = w.get("[data-testid='exp-a-narration']");
+      if (hook.attributes("disabled") !== undefined) {
+        fail(new Error("request failed"));
+        await flushPromises();
+        return;
+      }
+      await hook.setValue("新钩子");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload("c".repeat(64), "新钩子") });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      fail({ isAxiosError: true, response: { status: 409, data: { detail: "旧请求已过期" } } });
+      await flushPromises();
+      expect(w.get("[data-testid='exp-variant-A']").text()).toContain("新钩子");
+      const err = w.find("[data-testid='exp-error']");
+      expect(err.exists() ? err.text() : "").not.toBe("旧请求已过期");
+    } finally {
+      w.unmount();
+    }
+  });
 });
