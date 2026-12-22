@@ -365,6 +365,10 @@ async def reserve(pid, bid, request: Confirm):
         raise LookupError("场景模拟未启用")
     digest = fingerprint({"branch": bid, "body": request.model_dump()})
     async with usage.reservation_lock, connection.get_session_factory()() as db:
+        # Global lock order (P1-02): Workspace -> WebProject -> SceneOrder.
+        from db.models import Workspace
+        ws_id = context.current_workspace()
+        await db.execute(select(Workspace).where(Workspace.id == ws_id).with_for_update())
         owner = await store._project(db, pid, lock=True)
         existing = (
             await db.execute(orders(pid).filter_by(request_id=request.request_id))

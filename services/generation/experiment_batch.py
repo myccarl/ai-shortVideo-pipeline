@@ -40,6 +40,7 @@ from db.models import (
     SceneRevision,
     UsageCharge,
     WebAsset,
+    WebProject,
     Workspace,
 )
 from layers.L3_visual.providers.fake_scene import FakeSceneProvider
@@ -196,7 +197,8 @@ def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> d
             if not sid or not aid or not sha:
                 continue
             k_full = f"{sid}|{dv.get('text_hash','')}|{dv.get('voice','')}"
-            if k_full in out:
+            dur_key = f"{k_full}|{round(float(dv.get('duration', 0)), 2):.2f}"
+            if dur_key in out and k_full in out:
                 continue
             if aid not in assets:
                 continue
@@ -206,10 +208,14 @@ def _dry_voice_index(orders: list[SceneOrder], assets: dict[str, WebAsset]) -> d
                     continue
             except (OSError, ValueError):
                 continue
-            # Full composite key preserves multiple distinct dry voices for the same shot.
-            out[k_full] = {**dv, "source_order_id": row.id}
+            rec = {**dv, "source_order_id": row.id}
+            # Preserve multiple distinct durations/texts for the same shot (P2-02) while keeping dict values compatible.
+            if dur_key not in out:
+                out[dur_key] = rec
+            if k_full not in out:
+                out[k_full] = rec
             if sid not in out:
-                out[sid] = {**dv, "source_order_id": row.id}
+                out[sid] = rec
     return out
 
 
@@ -221,20 +227,38 @@ def _find_dry_voice(
     duration: float,
 ) -> dict[str, Any] | None:
     th = _text_sha(text.strip())
-    cand = cache.get(f"{shot_id}|{th}|{voice}") or cache.get(shot_id)
-    if not cand:
-        return None
-    if cand.get("is_dry") is not True:
-        return None
-    if cand.get("text_hash") != th:
-        return None
-    if cand.get("voice") != voice:
-        return None
-    if cand.get("voice_version", comp.DRY_VOICE_VERSION) != comp.DRY_VOICE_VERSION:
-        return None
-    if abs(float(cand.get("duration", 0)) - duration) > 0.15:
-        return None
-    return cand
+    k_full = f"{shot_id}|{th}|{voice}"
+    dur_key = f"{k_full}|{round(float(duration), 2):.2f}"
+    # Prefer exact (shot, text, voice, duration) match first, then scan all compatible candidates in cache.
+    candidates: list[dict[str, Any]] = []
+    for key in (dur_key, k_full, shot_id):
+        v = cache.get(key)
+        if isinstance(v, dict):
+            candidates.append(v)
+    prefix = f"{k_full}|"
+    for key, v in cache.items():
+        if key.startswith(prefix) and isinstance(v, dict):
+            candidates.append(v)
+    seen_aids: set[str] = set()
+    for cand in candidates:
+        aid = cand.get("asset_id") or ""
+        if aid in seen_aids:
+            continue
+        seen_aids.add(aid)
+        if cand.get("is_dry") is not True:
+            continue
+        if cand.get("shot_id") != shot_id:
+            continue
+        if cand.get("text_hash") != th:
+            continue
+        if cand.get("voice") != voice:
+            continue
+        if cand.get("voice_version", comp.DRY_VOICE_VERSION) != comp.DRY_VOICE_VERSION:
+            continue
+        if abs(float(cand.get("duration", 0)) - duration) > 0.15:
+            continue
+        return cand
+    return None
 
 
 def _validate_rate_card(card: dict[str, Any]) -> None:
@@ -308,33 +332,64 @@ def _baseline_history_info(
 
     seen_ids: set[str] = set()
     r_orders: list[SceneOrder] = []
+
+    def _order_media_ids(o: SceneOrder) -> set[str]:
+        ids: set[str] = set()
+        outcome = o.outcome or {}
+        if (outcome.get("media") or {}).get("asset_id"):
+            ids.add(outcome["media"]["asset_id"])
+        if (outcome.get("dry_voice") or {}).get("asset_id"):
+            ids.add(outcome["dry_voice"]["asset_id"])
+        for dv in (outcome.get("dry_voices") or []):
+            if isinstance(dv, dict) and dv.get("asset_id"):
+                ids.add(dv["asset_id"])
+        for act in (o.actions or []):
+            if not isinstance(act, dict):
+                continue
+            rec = act.get("receipt") or {}
+            maid = (act.get("media") or rec.get("media") or {}).get("asset_id")
+            if maid:
+                ids.add(maid)
+            dvid = (act.get("dry_voice") or rec.get("dry_voice") or {}).get("asset_id")
+            if dvid:
+                ids.add(dvid)
+            for dv in (act.get("dry_voices") or rec.get("dry_voices") or []):
+                if isinstance(dv, dict) and dv.get("asset_id"):
+                    ids.add(dv["asset_id"])
+        return ids
+
+    # Pass 1: Match baseline compose/post final order and collect its actually-composed dry_voices (P2-01)!
+    for o in all_orders:
+        if o.id in seen_ids:
+            continue
+        outcome = o.outcome or {}
+        final_info = outcome.get("final") or {}
+        final_aid = final_info.get("asset_id")
+        final_sha = final_info.get("sha256")
+        if exp.final_asset_id and final_aid == exp.final_asset_id:
+            if not exp.final_sha256 or not final_sha or final_sha == exp.final_sha256:
+                seen_ids.add(o.id)
+                r_orders.append(o)
+                for dv in (outcome.get("dry_voices") or []):
+                    if isinstance(dv, dict) and dv.get("asset_id"):
+                        r_asset_ids.add(dv["asset_id"])
+                for act in (o.actions or []):
+                    if isinstance(act, dict):
+                        for dv in ((act.get("receipt") or {}).get("dry_voices") or act.get("dry_voices") or []):
+                            if isinstance(dv, dict) and dv.get("asset_id"):
+                                r_asset_ids.add(dv["asset_id"])
+
+    # Pass 2: Match non-final video/whole/voice child orders whose produced assets are actually in R (deduplicated).
     for o in all_orders:
         if o.id in seen_ids:
             continue
         is_child = bool((o.quote or {}).get("parent_hold"))
         outcome = o.outcome or {}
-        final_info = outcome.get("final") or {}
-        final_aid = final_info.get("asset_id")
-        final_sha = final_info.get("sha256")
-        matched = False
-        if exp.final_asset_id and final_aid == exp.final_asset_id:
-            if not exp.final_sha256 or not final_sha or final_sha == exp.final_sha256:
-                matched = True
-        elif not final_aid and (o.branch_id == r_branch or is_child):
-            # Non-final shot/whole order (including Stage 6b child orders) whose produced media is actually adopted in R.
-            produced_aids: set[str] = set()
-            if (outcome.get("media") or {}).get("asset_id"):
-                produced_aids.add(outcome["media"]["asset_id"])
-            for act in (o.actions or []):
-                if isinstance(act, dict):
-                    maid = (act.get("media") or ((act.get("receipt") or {}).get("media")) or {}).get("asset_id")
-                    if maid:
-                        produced_aids.add(maid)
-            if produced_aids & r_asset_ids:
-                matched = True
-        if matched:
-            seen_ids.add(o.id)
-            r_orders.append(o)
+        final_aid = (outcome.get("final") or {}).get("asset_id")
+        if not final_aid and (o.branch_id == r_branch or is_child):
+            if _order_media_ids(o) & r_asset_ids:
+                seen_ids.add(o.id)
+                r_orders.append(o)
 
     if not r_orders:
         unknowns.append({"scope": "baseline", "field": "history_paid_cny", "reason": "未找到与 R 实际成片/入片资产匹配的历史订单回执"})
@@ -1042,9 +1097,7 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
     now = datetime.now(timezone.utc)
     prior_charges = [c for c in charges if c.created_at is not None and _as_utc(c.created_at) < m_start]
     current_charges = [c for c in charges if c not in prior_charges]
-    prior_sum_c = sum(to_cents(c.amount_cny) for c in prior_charges)
     total_effective_c = min(lim_c, settled_c + unverified_c + frozen_c)
-    current_needed_c = max(0, total_effective_c - prior_sum_c)
 
     def _target_status(amt_c: int) -> str:
         if not terminal:
@@ -1054,6 +1107,47 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
         if amt_c > 0:
             return "settled"
         return "released"
+
+    # P1-01: Never treat prior-month OPEN `reserved` holds as finalized prior spend!
+    # Keep prior `settled` charges intact (never shift created_at or inflate).
+    # Release/cap prior `reserved` (and excess prior `unverified` if proven released) down to what is actually due.
+    prior_settled_c = sum(to_cents(c.amount_cny) for c in prior_charges if c.status == "settled")
+    prior_other_c = sum(to_cents(c.amount_cny) for c in prior_charges if c.status not in ("settled", "reserved", "unverified"))
+    prior_unv = [c for c in prior_charges if c.status == "unverified"]
+    prior_open = [c for c in prior_charges if c.status == "reserved"]
+
+    rem_after_settled = max(0, total_effective_c - prior_settled_c - prior_other_c)
+    prior_unv_kept_c = 0
+    for pu in prior_unv:
+        pu_amt = to_cents(pu.amount_cny)
+        keep_c = min(pu_amt, rem_after_settled)
+        rem_after_settled -= keep_c
+        if keep_c != pu_amt:
+            pu.amount_cny = cents_decimal(keep_c)
+            pu.status = "settled" if (keep_c > 0 and unverified_c == 0) else ("unverified" if keep_c > 0 else "released")
+            pu.updated_at = now
+        elif terminal and unverified_c == 0 and keep_c > 0:
+            pu.status = "settled"
+            pu.updated_at = now
+        prior_unv_kept_c += keep_c
+
+    prior_open_kept_c = 0
+    for po in prior_open:
+        po_amt = to_cents(po.amount_cny)
+        keep_c = min(po_amt, rem_after_settled)
+        rem_after_settled -= keep_c
+        po.amount_cny = cents_decimal(keep_c)
+        if terminal:
+            po.status = _target_status(keep_c)
+        elif keep_c == 0:
+            po.status = "released"
+        else:
+            po.status = "settled" if unverified_c == 0 else "unverified"
+        po.updated_at = now
+        prior_open_kept_c += keep_c
+
+    prior_sum_c = prior_settled_c + prior_other_c + prior_unv_kept_c + prior_open_kept_c
+    current_needed_c = max(0, total_effective_c - prior_sum_c)
 
     if current_charges:
         primary = current_charges[-1]
@@ -1569,7 +1663,9 @@ async def _execute_batch_actions(batch_id: str) -> None:
                             variant_errors[lbl] = f"已结算干声素材校验失败：{dv.get('asset_id')}"
                         continue
                     k_full = f"{dv['shot_id']}|{dv.get('text_hash','')}|{dv.get('voice','')}"
+                    dur_key = f"{k_full}|{round(float(dv.get('duration', 0)), 2):.2f}"
                     produced_dry_voices[k_full] = dv
+                    dry_cache[dur_key] = dv
                     dry_cache[k_full] = dv
                 elif arow.kind == "bgm" and rec.get("bgm"):
                     total_sec = float((batch.quote_snapshot["variants"][arow.owner_label] or {}).get("total_seconds", 12.0))
@@ -1813,7 +1909,15 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     else:
                         cdoc.pop("bgm", None)
                     cdoc["cut"] = sg.cut_inputs(cdoc)
-                    cdoc["final"] = {"asset_id": final_asset.id, "sha256": final_sha, "measured": plan["measured"], "bgm": bgm_ev}
+                    cdoc["final"] = {
+                        "asset_id": final_asset.id,
+                        "sha256": final_sha,
+                        "measured": plan["measured"],
+                        "bgm": bgm_ev,
+                        "dry_voices": voice_ev,
+                        "speech_sha256": store._hash(speech_wav),
+                        "timeline": plan,
+                    }
                     req_stub = store.CreateBranch(
                         request_id=f"batch:{batch_id}:{lbl}",
                         parent_id=exp.parent_branch_id,
@@ -1848,8 +1952,9 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     "pcm_vs_r": pcm_vs_r,
                 }
 
-            # Mark action done & settle exact limit amount
+            # Mark action done & settle exact limit amount (lock order: ExperimentBatch -> ExperimentBatchAction)
             async with sf() as db:
+                batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
                 arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
                 arow.state = "done"
                 arow.settled_cny = cents_decimal(a_limit_c)
@@ -1857,7 +1962,6 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 arow.released_cny = Decimal("0")
                 arow.receipt = {**(arow.receipt or {}), **receipt_extra}
                 await _sync_child_order(db, arow, status="completed", receipt_extra=receipt_extra)
-                batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
                 if a_kind == "post":
                     v_out = dict((batch.outcome or {}).get("variants") or {})
                     v_out[a_owner] = variant_outputs[a_owner]
@@ -1942,9 +2046,14 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     await db.commit()
 
     # Final reconciliation keeping exact integer-cent conservation!
+    # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
     async with sf() as db:
+        meta = await db.get(ExperimentBatch, batch_id)
+        if meta is not None:
+            await _lock_workspace(db, meta.workspace_id)
+            await db.execute(select(WebProject).filter_by(id=meta.project_id, workspace_id=meta.workspace_id).with_for_update())
         batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
-        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
+        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id).order_by(ExperimentBatchAction.seq).with_for_update())).scalars().all())
         await _reconcile_batch_financials(db, batch, acts, terminal=True)
         for a in acts:
             if a.state == "released":
@@ -1996,37 +2105,174 @@ class ConfirmedFailureError(RuntimeError):
     """Raised only when provider/pipeline explicitly confirmed failure with zero charge."""
 
 
+async def _try_recover_post_from_revision(
+    db,
+    batch: ExperimentBatch,
+    a: ExperimentBatchAction,
+    variants_by_lbl: dict[str, ExperimentVariant],
+    assets: dict[str, WebAsset],
+    v_out: dict[str, Any],
+) -> bool:
+    """Shared idempotent evidence check for post actions whose SceneRevision committed before crash/timeout (P1-05)."""
+    if a.kind != "post" or a.owner_label not in variants_by_lbl:
+        return False
+    var_row = variants_by_lbl[a.owner_label]
+    req_key = f"batch:{batch.id}:{a.owner_label}"
+    dur_rev = (
+        await db.execute(
+            select(SceneRevision).filter_by(
+                workspace_id=batch.workspace_id,
+                project_id=batch.project_id,
+                branch_id=var_row.branch_id,
+                request_id=req_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if dur_rev is None:
+        return False
+    snap = dur_rev.snapshot or {}
+    final_media = snap.get("final")
+    if not final_media or not _verify_hydrated_media(final_media, assets):
+        return False
+    rec = dict(a.receipt or {})
+    al = to_cents(a.limit_cny)
+    a.state = "done"
+    a.settled_cny = cents_decimal(al)
+    a.unverified_cny = Decimal("0")
+    a.released_cny = Decimal("0")
+    bgm_ev = final_media.get("bgm") or snap.get("bgm") or rec.get("bgm")
+    dry_ev = final_media.get("dry_voices") or rec.get("dry_voices")
+    timeline_ev = final_media.get("timeline") or rec.get("timeline")
+    speech_sha = final_media.get("speech_sha256") or rec.get("speech_sha256")
+    media_clean = {
+        "asset_id": final_media["asset_id"],
+        "sha256": final_media["sha256"],
+        "measured": final_media.get("measured"),
+    }
+    rec["media"] = media_clean
+    rec["branch_revision"] = dur_rev.revision
+    if bgm_ev is not None:
+        rec["bgm"] = bgm_ev
+    if dry_ev is not None:
+        rec["dry_voices"] = dry_ev
+    if timeline_ev is not None:
+        rec["timeline"] = timeline_ev
+    if speech_sha is not None:
+        rec["speech_sha256"] = speech_sha
+    rec.pop("error", None)
+    a.receipt = rec
+    # Never overwrite a newer manual branch revision if the user already moved head forward.
+    if (var_row.branch_revision or 0) <= dur_rev.revision:
+        var_row.branch_revision = dur_rev.revision
+        var_row.status = "completed"
+    v_out[a.owner_label] = {
+        "status": "completed",
+        "asset_id": media_clean["asset_id"],
+        "sha256": media_clean["sha256"],
+        "measured_sec": media_clean.get("measured"),
+        "branch_id": var_row.branch_id,
+        "branch_revision": dur_rev.revision,
+        "dry_voices": dry_ev,
+        "bgm": bgm_ev,
+        "pcm_vs_r": rec.get("pcm_vs_r"),
+    }
+    child_extra: dict[str, Any] = {"media": media_clean, "branch_revision": dur_rev.revision}
+    if bgm_ev is not None:
+        child_extra["bgm"] = bgm_ev
+    if dry_ev is not None:
+        child_extra["dry_voices"] = dry_ev
+    if timeline_ev is not None:
+        child_extra["timeline"] = timeline_ev
+    if speech_sha is not None:
+        child_extra["speech_sha256"] = speech_sha
+    await _sync_child_order(db, a, status="completed", receipt_extra=child_extra)
+    return True
+
+
+def _reconcile_provider_poll_response(
+    polled: Any,
+    prov_tid: str,
+    rec: dict[str, Any],
+    assets: dict[str, WebAsset],
+) -> tuple[str | None, dict[str, Any]]:
+    """Strictly verify poll envelope, exact task ID, terminal state, and local media integrity (P1-04)."""
+    new_rec = dict(rec)
+    if not isinstance(polled, dict) or polled.get("code") != 0:
+        new_rec["provider_poll_status"] = "invalid_envelope"
+        return None, new_rec
+    items = polled.get("data")
+    if not isinstance(items, list):
+        new_rec["provider_poll_status"] = "invalid_data"
+        return None, new_rec
+    matched = [it for it in items if isinstance(it, dict) and it.get("id") == prov_tid]
+    if len(matched) != 1:
+        # Unrelated task IDs, missing items, or duplicate conflicting entries MUST NOT trigger retry/settlement!
+        new_rec["provider_poll_status"] = "task_id_mismatch"
+        return None, new_rec
+    item = matched[0]
+    st_l = str(item.get("status") or "").strip().lower()
+    new_rec["provider_poll_status"] = st_l or "unknown"
+    new_rec.pop("provider_poll_error", None)
+    if st_l == "not_submitted":
+        return "not_submitted", new_rec
+    if st_l in ("failed", "cancelled"):
+        new_rec["provider_confirmed_failed"] = True
+        return "not_submitted", new_rec
+    if st_l in ("succeeded", "completed"):
+        media = new_rec.get("media")
+        if media and _verify_hydrated_media(media, assets):
+            new_rec.pop("provider_media_invalid", None)
+            new_rec.pop("error", None)
+            return "verified_done", new_rec
+        # Provider succeeded but local file is missing/corrupt/unregistered: keep unverified (NEVER mark done or re-buy)!
+        new_rec["provider_media_invalid"] = bool(media)
+        new_rec["error"] = (
+            "供应商任务已完成，但本地产物文件缺失或校验失败（暂不可用，保持待核实）"
+            if media
+            else "供应商任务已完成，但本地产物尚未登记（保持待核实）"
+        )
+        return None, new_rec
+    return None, new_rec
+
+
 async def recover() -> dict[str, int]:
-    """Startup & idempotent recovery for queued/running experiment batches across all workspaces.
+    """Startup & idempotent recovery for queued/running (and durably recoverable unverified) batches.
 
     Always safe to run even when generation/studio switches are turned off.
-    - Persisted media/dry_voice receipt -> idempotently finalize as done (no re-charge).
+    - Persisted media/dry_voice receipt matching disk -> idempotently finalize as done (no re-charge).
+    - Post action with committed SceneRevision & matching disk SHA-256 -> finalize as done idempotently.
     - submitting/submitted without receipt -> keep unverified hold as unknown (never blind re-submit!).
     - ready actions on interrupted batch -> release unused allowance cleanly.
     """
     sf = connection.get_session_factory()
     summary = {"scanned": 0, "recovered_unverified": 0, "recovered_cancelled": 0, "recovered_partial": 0, "recovered_completed": 0}
     async with sf() as db:
-        active_ids = list(
+        scan_ids = list(
             (
                 await db.execute(
-                    select(ExperimentBatch.id).where(ExperimentBatch.status.in_(ACTIVE_STATUSES))
+                    select(ExperimentBatch.id).where(ExperimentBatch.status.in_(ACTIVE_STATUSES + ("unverified",)))
                 )
             ).scalars().all()
         )
-    for bid in active_ids:
+    for bid in scan_ids:
         if bid in _batch_workers and not _batch_workers[bid].done():
             continue
-        summary["scanned"] += 1
         async with usage.reservation_lock, sf() as db:
             meta = await db.get(ExperimentBatch, bid)
-            if not meta or meta.status not in ACTIVE_STATUSES:
+            if not meta or meta.status not in (ACTIVE_STATUSES + ("unverified",)):
                 continue
+            was_unverified = meta.status == "unverified"
+            # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
             await _lock_workspace(db, meta.workspace_id)
+            await db.execute(
+                select(WebProject)
+                .filter_by(id=meta.project_id, workspace_id=meta.workspace_id)
+                .with_for_update()
+            )
             batch = (
                 await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == bid).with_for_update())
             ).scalar_one_or_none()
-            if not batch or batch.status not in ACTIVE_STATUSES:
+            if not batch or batch.status not in (ACTIVE_STATUSES + ("unverified",)):
                 continue
             acts = list(
                 (
@@ -2054,13 +2300,15 @@ async def recover() -> dict[str, int]:
             v_out = dict((batch.outcome or {}).get("variants") or {})
             has_done = False
             has_unknown = False
+            recovered_any = False
             for a in acts:
                 if a.state == "done":
                     has_done = True
-                    await _sync_child_order(db, a, status="completed")
+                    if not was_unverified:
+                        await _sync_child_order(db, a, status="completed")
                     continue
                 rec = dict(a.receipt or {})
-                if a.state == "submitting" and rec.get("phase") == "pre_submit" and not a.task_id and not rec.get("provider_task_id"):
+                if not was_unverified and a.state == "submitting" and rec.get("phase") == "pre_submit" and not a.task_id and not rec.get("provider_task_id"):
                     # Proven pre-submit interruption (provider never invoked): release safely so resume can retry!
                     a.state = "released"
                     a.settled_cny = Decimal("0")
@@ -2069,6 +2317,7 @@ async def recover() -> dict[str, int]:
                     rec["error"] = rec.get("error") or "提交前中断（未发出至供应商，可安全续办）"
                     a.receipt = rec
                     await _sync_child_order(db, a, status="cancelled", error=rec["error"])
+                    recovered_any = True
                     continue
                 if a.state in ("submitting", "submitted", "unknown"):
                     # 1) Persisted media/dry_voice receipt matching disk -> finalize as done idempotently!
@@ -2081,55 +2330,25 @@ async def recover() -> dict[str, int]:
                         a.released_cny = Decimal("0")
                         await _sync_child_order(db, a, status="completed")
                         has_done = True
+                        recovered_any = True
                         continue
-                    # 2) P1-07: For post actions, check if SceneRevision was already durably committed before crash!
-                    if a.kind == "post" and a.owner_label in variants_by_lbl:
-                        var_row = variants_by_lbl[a.owner_label]
-                        req_key = f"batch:{batch.id}:{a.owner_label}"
-                        dur_rev = (
-                            await db.execute(
-                                select(SceneRevision).filter_by(
-                                    workspace_id=batch.workspace_id,
-                                    project_id=batch.project_id,
-                                    branch_id=var_row.branch_id,
-                                    request_id=req_key,
-                                )
-                            )
-                        ).scalar_one_or_none()
-                        if dur_rev is not None:
-                            final_media = (dur_rev.snapshot or {}).get("final")
-                            if final_media and _verify_hydrated_media(final_media, assets):
-                                al = to_cents(a.limit_cny)
-                                a.state = "done"
-                                a.settled_cny = cents_decimal(al)
-                                a.unverified_cny = Decimal("0")
-                                a.released_cny = Decimal("0")
-                                rec["media"] = final_media
-                                rec["branch_revision"] = dur_rev.revision
-                                rec.pop("error", None)
-                                a.receipt = rec
-                                var_row.branch_revision = dur_rev.revision
-                                var_row.status = "completed"
-                                v_out[a.owner_label] = {
-                                    "status": "completed",
-                                    "asset_id": final_media["asset_id"],
-                                    "sha256": final_media["sha256"],
-                                    "measured_sec": final_media.get("measured"),
-                                    "branch_id": var_row.branch_id,
-                                    "branch_revision": dur_rev.revision,
-                                    "bgm": final_media.get("bgm") or (dur_rev.snapshot or {}).get("bgm"),
-                                }
-                                await _sync_child_order(db, a, status="completed", receipt_extra={"media": final_media, "branch_revision": dur_rev.revision})
-                                has_done = True
-                                continue
-                    a.state = "unknown"
-                    a.settled_cny = None
-                    a.unverified_cny = a.limit_cny
-                    a.released_cny = Decimal("0")
-                    rec["error"] = rec.get("error") or "进程中断前已提交，结果待核实（已保留预留额度）"
-                    a.receipt = rec
-                    await _sync_child_order(db, a, status="unverified", error=rec["error"])
+                    # 2) Shared idempotent post recovery via durable SceneRevision (P1-05 & P1-07)!
+                    if await _try_recover_post_from_revision(db, batch, a, variants_by_lbl, assets, v_out):
+                        has_done = True
+                        recovered_any = True
+                        continue
+                    if not was_unverified:
+                        a.state = "unknown"
+                        a.settled_cny = None
+                        a.unverified_cny = a.limit_cny
+                        a.released_cny = Decimal("0")
+                        rec["error"] = rec.get("error") or "进程中断前已提交，结果待核实（已保留预留额度）"
+                        a.receipt = rec
+                        await _sync_child_order(db, a, status="unverified", error=rec["error"])
                     has_unknown = True
+            if was_unverified and not recovered_any:
+                continue
+            summary["scanned"] += 1
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
             for a in acts:
                 if a.state == "released":
@@ -2226,6 +2445,8 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all()
         )
         # First pass: reconcile unknown tasks (NEVER blind re-submit!) and collect blocked variants.
+        assets_pre = {a.id: a for a in await store._assets(db, owner.id)}
+        v_out_resume = dict((batch.outcome or {}).get("variants") or {})
         pending_actions: list[ExperimentBatchAction] = []
         still_unverified = 0
         blocked_variants: set[str] = set()
@@ -2240,31 +2461,22 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                     a.released_cny = Decimal("0")
                     pending_actions.append(a)
                     continue
+                # P1-05: Shared idempotent post recovery via durable SceneRevision before blocking!
+                if await _try_recover_post_from_revision(db, batch, a, by_label, assets_pre, v_out_resume):
+                    continue
                 resolution = None
                 if _fault_hook:
                     resolution = _fault_hook("reconcile_task", batch.id, a.action_key, {"task_id": a.task_id, "provider_task_id": rec.get("provider_task_id")})
-                # P1-06: Normal reconciliation path queries original provider submission when provider_task_id exists!
+                # P1-03 & P1-04: Call real poll(task_id, count) signature & strictly verify envelope, exact task ID, & disk SHA-256!
                 prov_tid = rec.get("provider_task_id") or (a.task_id if a.task_id and a.task_id.startswith("mock-vid:") else None)
                 if resolution is None and a.kind == "video" and prov_tid:
                     try:
                         provider = FakeSceneProvider(b_folder / "provider")
-                        polled = await provider.poll(prov_tid)
-                        items = (polled or {}).get("data") or []
-                        st = (items[0].get("status") if isinstance(items, list) and items else None) or ""
-                        st_l = str(st).lower()
-                        if st_l in ("failed", "cancelled", "not_submitted"):
-                            resolution = "not_submitted"
-                            rec["provider_poll_status"] = st_l
-                            a.receipt = rec
-                        elif st_l in ("succeeded", "completed"):
-                            rec["provider_poll_status"] = st_l
-                            a.receipt = rec
-                            # Keep unknown unless media receipt is durably verified (never re-buy succeeded job!).
-                            if rec.get("media"):
-                                resolution = "verified_done"
-                        else:
-                            rec["provider_poll_status"] = st_l or "unknown"
-                            a.receipt = rec
+                        payload = rec.get("payload") or {}
+                        expected_count = len(payload.get("shot_ids") or ()) or 1
+                        polled = await provider.poll(prov_tid, expected_count)
+                        resolution, new_rec = _reconcile_provider_poll_response(polled, prov_tid, rec, assets_pre)
+                        a.receipt = new_rec
                     except Exception as exc:
                         rec["provider_poll_error"] = str(exc)
                         a.receipt = rec
@@ -2296,6 +2508,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                 pending_actions.append(a)
         if not pending_actions:
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
+            batch.outcome = {**(batch.outcome or {}), "variants": v_out_resume}
             batch.status = "unverified" if still_unverified else ("completed" if all(a.state == "done" for a in acts) else batch.status)
             await db.commit()
             return _serialize_batch(batch, acts)

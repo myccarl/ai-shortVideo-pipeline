@@ -300,3 +300,73 @@ describe("Round two batch request ordering", () => {
     } finally { w.unmount(); }
   });
 });
+
+describe("6b round 3 acknowledgement and action isolation", () => {
+  const openBatch = (projectId: string) => mount(ExperimentBatch, { props: { projectId, experimentId: "EXP1" } });
+  const click = async (w: ReturnType<typeof openBatch>, name: string) => {
+    await w.get(`[data-testid="batch-${name}-btn"]`).trigger("click");
+    await flushPromises();
+  };
+
+  it("keeps R2 after an unmounted R1 owner responds then the editor reopens", async () => {
+    const a = openBatch("R3REL");
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click(a, "quote");
+    let release!: (r: unknown) => void;
+    post.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await click(a, "confirm");
+    const r1 = post.mock.calls[1][1].request_id;
+    a.unmount();
+    const done = sampleBatch({ request_id: r1 });
+    get.mockResolvedValue({ data: { batches: [done] } });
+    const b = openBatch("R3REL");
+    await flushPromises();
+    expect(b.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+    const quote2 = sampleQuote({ quote_id: "2".repeat(64) });
+    post.mockResolvedValueOnce({ data: quote2 });
+    await click(b, "quote");
+    post.mockRejectedValueOnce(new Error("R2 acknowledgement lost"));
+    await click(b, "confirm");
+    const payload = post.mock.calls[3][1];
+    expect(payload.request_id).not.toBe(r1);
+    expect(b.find("[data-testid=batch-unresolved]").exists()).toBe(true);
+    release({ data: done });
+    await flushPromises();
+    b.unmount();
+    const c = openBatch("R3REL");
+    try {
+      await flushPromises();
+      const restored = c.find("[data-testid=batch-unresolved]").exists();
+      post.mockResolvedValueOnce({ data: quote2 });
+      await click(c, "quote");
+      post.mockRejectedValueOnce(new Error("retry"));
+      await click(c, "confirm");
+      console.log("R3 reopened after stale owner", restored, payload.request_id, post.mock.calls[5][1].request_id);
+      expect(post.mock.calls[5][1]).toEqual(payload);
+      expect(restored).toBe(true);
+    } finally { c.unmount(); }
+  });
+
+  it("does not leave confirmation or resume permanently busy when both buttons are used", async () => {
+    const previous = sampleBatch({ status: "partial_failed" });
+    get.mockResolvedValue({ data: { batches: [previous] } });
+    const w = openBatch("R3BUSY");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w, "quote");
+      let release!: (r: unknown) => void;
+      post.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      await click(w, "confirm");
+      post.mockResolvedValueOnce({ data: previous });
+      const resume = w.find("[data-testid=batch-resume-btn]");
+      if (resume.exists() && resume.attributes("disabled") === undefined) await click(w, "resume");
+      release({ data: sampleBatch({ id: "SECOND", request_id: post.mock.calls[1][1].request_id }) });
+      await flushPromises();
+      console.log("R3 overlap", post.mock.calls.length, w.get("[data-testid=batch-quote-btn]").attributes("disabled"));
+      expect(w.get("[data-testid=batch-quote-btn]").attributes("disabled")).toBeUndefined();
+      expect(w.get("[data-testid=batch-active]").text()).toContain("SECOND");
+    } finally { w.unmount(); }
+  });
+});

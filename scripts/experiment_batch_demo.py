@@ -176,13 +176,53 @@ async def seed(project_id: str) -> dict:
                     afp = (out_root / a_row.rel_path).resolve()
                     if not afp.is_relative_to(out_root) or not afp.is_file():
                         raise SystemExit(f"Existing project {project_id!r} missing asset file: {afp}")
-                # Verify baseline compose order & ALL dry voice receipts (file existence, ownership, SHA-256).
+                # Verify baseline compose order bound to EXACT R final asset & ALL unique shots' dry voice receipts (P2-03).
+                r_rev = (
+                    await db.execute(
+                        select(SceneRevision).filter_by(
+                            workspace_id=ws, project_id=project_id, branch_id=r_br.id, revision=r_br.head
+                        )
+                    )
+                ).scalar_one_or_none()
+                if not r_rev or not isinstance(r_rev.snapshot, dict):
+                    raise SystemExit(f"Existing project {project_id!r} missing baseline revision snapshot.")
+                r_doc = r_rev.snapshot
+                r_shots = r_doc.get("shots") or {}
+                if len(r_shots) < 3:
+                    raise SystemExit(f"Existing project {project_id!r} baseline missing 3 shots.")
+                r_voice_id = str(r_doc.get("voice") or "")
                 r_ords = (await db.execute(select(SceneOrder).filter_by(workspace_id=ws, project_id=project_id, branch_id=r_br.id))).scalars().all()
-                completed_dry_lists = [(o.outcome or {}).get("dry_voices") or [] for o in r_ords if o.status == "completed" and (o.outcome or {}).get("dry_voices")]
-                if not completed_dry_lists:
-                    raise SystemExit(f"Existing project {project_id!r} missing completed baseline dry_voices receipts.")
-                verified_dry_count = 0
-                for dv in completed_dry_lists[0]:
+                matched_ord = next(
+                    (
+                        o for o in r_ords
+                        if o.status == "completed"
+                        and ((o.outcome or {}).get("final") or {}).get("asset_id") == exp0.final_asset_id
+                        and (not exp0.final_sha256 or ((o.outcome or {}).get("final") or {}).get("sha256") == exp0.final_sha256)
+                    ),
+                    None,
+                )
+                if matched_ord is None:
+                    raise SystemExit(f"Existing project {project_id!r} missing completed compose order matching baseline R final asset.")
+                dv_list = (matched_ord.outcome or {}).get("dry_voices") or []
+                matched_shots: set[str] = set()
+                for dv in dv_list:
+                    if not isinstance(dv, dict) or dv.get("is_dry") is not True:
+                        raise SystemExit(f"Existing project {project_id!r} contains invalid dry voice receipt.")
+                    sid = dv.get("shot_id")
+                    if sid not in r_shots:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice references unknown shot: {sid}")
+                    if sid in matched_shots:
+                        raise SystemExit(f"Existing project {project_id!r} duplicate dry voice receipt for shot: {sid}")
+                    sh = r_shots[sid]
+                    expected_th = _sha_text(str(sh.get("narration") or "").strip())
+                    if dv.get("text_hash") != expected_th:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice text_hash mismatch for shot: {sid}")
+                    if dv.get("voice") != r_voice_id:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice id mismatch for shot: {sid}")
+                    if dv.get("voice_version", comp.DRY_VOICE_VERSION) != comp.DRY_VOICE_VERSION:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice version mismatch for shot: {sid}")
+                    if abs(float(dv.get("duration", 0)) - float(sh.get("seconds", 0))) > 0.15:
+                        raise SystemExit(f"Existing project {project_id!r} dry voice duration mismatch for shot: {sid}")
                     dv_aid = dv.get("asset_id")
                     dv_sha = dv.get("sha256")
                     dv_row = assets_rows.get(dv_aid)
@@ -191,9 +231,9 @@ async def seed(project_id: str) -> dict:
                     dv_fp = (out_root / dv_row.rel_path).resolve()
                     if not dv_fp.is_relative_to(out_root) or not dv_fp.is_file() or _sha_file(dv_fp) != dv_sha:
                         raise SystemExit(f"Existing project {project_id!r} dry voice file missing or SHA-256 mismatch: {dv_fp}")
-                    verified_dry_count += 1
-                if verified_dry_count < 3:
-                    raise SystemExit(f"Existing project {project_id!r} incomplete dry voices ({verified_dry_count}/3).")
+                    matched_shots.add(sid)
+                if matched_shots != set(r_shots.keys()):
+                    raise SystemExit(f"Existing project {project_id!r} incomplete dry voices ({len(matched_shots)}/{len(r_shots)} shots).")
                 return {
                     "ok": True,
                     "reused": True,
@@ -215,195 +255,223 @@ async def seed(project_id: str) -> dict:
                 db.add(Workspace(id=ws, name=f"Workspace {ws}", monthly_budget_cny=Decimal("500.00"), disabled=False))
                 await db.flush()
 
-            created_dir = not proj_dir.exists()
             proj_dir.mkdir(parents=True, exist_ok=True)
-            created_files: list[Path] = []
-            try:
-                stage_dir = Path(tempfile.mkdtemp(prefix=".stage6b_", dir=str(proj_dir)))
-            except Exception:
-                if created_dir:
-                    shutil.rmtree(proj_dir, ignore_errors=True)
-                raise
+            # Track ONLY files we exclusively created, keyed by (st_dev, st_ino), so rollback NEVER touches foreign files (P1-06).
+            created_files: list[tuple[Path, tuple[int, int] | None]] = []
+
+            def _safe_rmdir_if_empty(target: Path) -> None:
+                try:
+                    target.rmdir()
+                except OSError:
+                    pass
+
+            def _rollback_unreferenced(referenced_rel_paths: set[str] | None = None) -> None:
+                refs = referenced_rel_paths or set()
+                for fp, orig_ident in reversed(created_files):
+                    try:
+                        rel = fp.resolve().relative_to(out_root).as_posix()
+                        if rel in refs:
+                            continue
+                        st = fp.lstat()
+                        if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
+                            continue
+                        fp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                _safe_rmdir_if_empty(proj_dir)
 
             def _commit_staged(src: Path, dest_name: str) -> Path:
                 dest = proj_dir / dest_name
-                if dest.exists():
-                    raise SystemExit(f"Refusing to overwrite existing file: {dest}")
-                shutil.move(str(src), str(dest))
-                created_files.append(dest)
-                return dest
+                try:
+                    # Atomic exclusive link prevents TOCTOU overwrite of any concurrent writer's file.
+                    os.link(src, dest)
+                    st = dest.lstat()
+                    created_files.append((dest, (st.st_dev, st.st_ino)))
+                    return dest
+                except FileExistsError:
+                    raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
+                except OSError:
+                    # Cross-device fallback: atomic exclusive create ('xb').
+                    try:
+                        with open(dest, "xb") as out_f, open(src, "rb") as in_f:
+                            shutil.copyfileobj(in_f, out_f)
+                        st = dest.lstat()
+                        created_files.append((dest, (st.st_dev, st.st_ino)))
+                        return dest
+                    except FileExistsError:
+                        raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
 
+            commit_attempted = False
             try:
-                # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices inside stage_dir
-                s1_id = _det_id(project_id, "scene1").lower()
-                s2_id = _det_id(project_id, "scene2").lower()
-                k1 = _det_id(project_id, "shot1").lower()
-                k2 = _det_id(project_id, "shot2").lower()
-                k3 = _det_id(project_id, "shot3").lower()
+                try:
+                    stage_dir = Path(tempfile.mkdtemp(prefix=".stage6b_", dir=str(proj_dir)))
+                except Exception:
+                    _rollback_unreferenced()
+                    raise
 
-                Image.new("RGB", (720, 1280), "#194f89").save(stage_dir / "f1.png")
-                Image.new("RGB", (720, 1280), "#3f9eac").save(stage_dir / "f2.png")
-                Image.new("RGB", (720, 1280), "#e5c981").save(stage_dir / "f3.png")
+                try:
+                    # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices inside stage_dir
+                    s1_id = _det_id(project_id, "scene1").lower()
+                    s2_id = _det_id(project_id, "scene2").lower()
+                    k1 = _det_id(project_id, "shot1").lower()
+                    k2 = _det_id(project_id, "shot2").lower()
+                    k3 = _det_id(project_id, "shot3").lower()
 
-                _make_video(stage_dir / "s1_1.mp4", 4, "0x194f89")
-                _make_video(stage_dir / "s1_2.mp4", 4, "0x3f9eac")
-                _make_video(stage_dir / "s2_3.mp4", 4, "0xe5c981")
-                t1 = _extract_tail(stage_dir / "s1_1.mp4", stage_dir / "s1_1_tail.jpg")
-                t2 = _extract_tail(stage_dir / "s1_2.mp4", stage_dir / "s1_2_tail.jpg")
-                t3 = _extract_tail(stage_dir / "s2_3.mp4", stage_dir / "s2_3_tail.jpg")
+                    Image.new("RGB", (720, 1280), "#194f89").save(stage_dir / "f1.png")
+                    Image.new("RGB", (720, 1280), "#3f9eac").save(stage_dir / "f2.png")
+                    Image.new("RGB", (720, 1280), "#e5c981").save(stage_dir / "f3.png")
 
-                # Real per-shot dry voice MP3 files (4s windows)
-                voice_id = "demo_zh_female"
-                for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
-                    _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
+                    _make_video(stage_dir / "s1_1.mp4", 4, "0x194f89")
+                    _make_video(stage_dir / "s1_2.mp4", 4, "0x3f9eac")
+                    _make_video(stage_dir / "s2_3.mp4", 4, "0xe5c981")
+                    t1 = _extract_tail(stage_dir / "s1_1.mp4", stage_dir / "s1_1_tail.jpg")
+                    t2 = _extract_tail(stage_dir / "s1_2.mp4", stage_dir / "s1_2_tail.jpg")
+                    t3 = _extract_tail(stage_dir / "s2_3.mp4", stage_dir / "s2_3_tail.jpg")
 
-                f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
-                f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
-                f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
-                v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
-                v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
-                v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
-                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
-                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
-                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
-                a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
-                a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
-                a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
-            except BaseException:
-                shutil.rmtree(stage_dir, ignore_errors=True)
-                for fp in created_files:
-                    fp.unlink(missing_ok=True)
-                if created_dir:
-                    shutil.rmtree(proj_dir, ignore_errors=True)
-                raise
-            finally:
-                shutil.rmtree(stage_dir, ignore_errors=True)
+                    # Real per-shot dry voice MP3 files (4s windows)
+                    voice_id = "demo_zh_female"
+                    for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
+                        _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
 
-            db.add(WebProject(
-                id=project_id,
-                workspace_id=ws,
-                conversation_id=f"conv-{project_id}",
-                title="蓝色手冲杯 12 秒（6b 主案例）",
-                status="storyboard_ready",
-            ))
-            await db.flush()
+                    f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
+                    f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
+                    f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
+                    v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
+                    v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
+                    v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
+                    _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
+                    _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
+                    _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
+                    a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
+                    a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
+                    a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
+                finally:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
 
-            asset_specs = [
-                ("F1", f1, "scene_image", "image/png"),
-                ("F2", f2, "scene_image", "image/png"),
-                ("F3", f3, "scene_image", "image/png"),
-                ("V1", v1, "scene_video", "video/mp4"),
-                ("V2", v2, "scene_video", "video/mp4"),
-                ("V3", v3, "scene_video", "video/mp4"),
-                ("DV1", a1, "scene_audio", "audio/mpeg"),
-                ("DV2", a2, "scene_audio", "audio/mpeg"),
-                ("DV3", a3, "scene_audio", "audio/mpeg"),
-            ]
-            asset_objs: dict[str, WebAsset] = {}
-            for key, path, kind, mime in asset_specs:
-                aid = _det_id(project_id, key)
-                obj = WebAsset(
-                    id=aid,
-                    project_id=project_id,
-                    kind=kind,
-                    rel_path=path.resolve().relative_to(out_root).as_posix(),
-                    title=path.name,
-                    mime_type=mime,
-                )
-                db.add(obj)
-                asset_objs[key] = obj
-            await db.flush()
+                db.add(WebProject(
+                    id=project_id,
+                    workspace_id=ws,
+                    conversation_id=f"conv-{project_id}",
+                    title="蓝色手冲杯 12 秒（6b 主案例）",
+                    status="storyboard_ready",
+                ))
+                await db.flush()
 
-            def _take_obj(v_key: str, tail_sha: str, f_key: str, visual: str) -> dict:
-                v_path = {"V1": v1, "V2": v2, "V3": v3}[v_key]
-                f_path = {"F1": f1, "F2": f2, "F3": f3}[f_key]
-                aid = asset_objs[v_key].id
-                fid = asset_objs[f_key].id
-                return {
-                    "selected": "1",
-                    "takes": {
-                        "1": {
-                            "media": {"asset_id": aid, "sha256": _sha_file(v_path), "tail": tail_sha, "measured": 4.0},
-                            "script": graph.script_version({"scene_summary": visual}),
-                            "subjects": {},
-                            "source": {"frame": fid},
-                            "used_source": {"frame": {"asset_id": fid, "sha256": _sha_file(f_path)}},
-                            "render_id": f"seed-{v_key.lower()}",
-                        }
-                    },
-                }
+                asset_specs = [
+                    ("F1", f1, "scene_image", "image/png"),
+                    ("F2", f2, "scene_image", "image/png"),
+                    ("F3", f3, "scene_image", "image/png"),
+                    ("V1", v1, "scene_video", "video/mp4"),
+                    ("V2", v2, "scene_video", "video/mp4"),
+                    ("V3", v3, "scene_video", "video/mp4"),
+                    ("DV1", a1, "scene_audio", "audio/mpeg"),
+                    ("DV2", a2, "scene_audio", "audio/mpeg"),
+                    ("DV3", a3, "scene_audio", "audio/mpeg"),
+                ]
+                asset_objs: dict[str, WebAsset] = {}
+                for key, path, kind, mime in asset_specs:
+                    aid = _det_id(project_id, key)
+                    obj = WebAsset(
+                        id=aid,
+                        project_id=project_id,
+                        kind=kind,
+                        rel_path=path.resolve().relative_to(out_root).as_posix(),
+                        title=path.name,
+                        mime_type=mime,
+                    )
+                    db.add(obj)
+                    asset_objs[key] = obj
+                await db.flush()
 
-            doc = {
-                "voice": voice_id,
-                "subjects": {},
-                "scenes": [
-                    {"id": s1_id, "name": "第一场：杯身与注水", "included": True, "whole": None, "members": [k1, k2]},
-                    {"id": s2_id, "name": "第二场：独立收尾", "included": True, "whole": None, "members": [k3]},
-                ],
-                "shots": {
-                    k1: {
-                        "clip_no": 1,
-                        "seconds": 4,
-                        "visual": "推近蓝色手冲杯，展现釉面纹理",
-                        "narration": SHOT1_NARRATION,
-                        "hint": "咖啡吧台",
-                        "location": "工作室吧台",
-                        "character": "",
-                        "refs": [],
-                        "source": {"frame": asset_objs["F1"].id},
-                        "frames": {asset_objs["F1"].id: {"asset_id": asset_objs["F1"].id, "sha256": _sha_file(f1)}},
-                        **_take_obj("V1", t1, "F1", "推近蓝色手冲杯，展现釉面纹理"),
-                    },
-                    k2: {
-                        "clip_no": 2,
-                        "seconds": 4,
-                        "visual": "热水缓缓注入蓝色手冲杯，独立来源",
-                        "narration": SHOT2_NARRATION,
-                        "hint": "咖啡吧台",
-                        "location": "工作室吧台",
-                        "character": "",
-                        "refs": [],
-                        "source": {"frame": asset_objs["F2"].id},
-                        "frames": {asset_objs["F2"].id: {"asset_id": asset_objs["F2"].id, "sha256": _sha_file(f2)}},
-                        **_take_obj("V2", t2, "F2", "热水缓缓注入蓝色手冲杯，独立来源"),
-                    },
-                    k3: {
-                        "clip_no": 3,
-                        "seconds": 4,
-                        "visual": "手冲完成杯面特写，独立收尾",
-                        "narration": SHOT3_NARRATION,
-                        "hint": "木质桌面",
-                        "location": "展示区桌面",
-                        "character": "",
-                        "refs": [],
-                        "source": {"frame": asset_objs["F3"].id},
-                        "frames": {asset_objs["F3"].id: {"asset_id": asset_objs["F3"].id, "sha256": _sha_file(f3)}},
-                        **_take_obj("V3", t3, "F3", "手冲完成杯面特写，独立收尾"),
-                    },
-                },
-                "cut": {},
-                "final": None,
-            }
+                def _take_obj(v_key: str, tail_sha: str, f_key: str, visual: str) -> dict:
+                    v_path = {"V1": v1, "V2": v2, "V3": v3}[v_key]
+                    f_path = {"F1": f1, "F2": f2, "F3": f3}[f_key]
+                    aid = asset_objs[v_key].id
+                    fid = asset_objs[f_key].id
+                    return {
+                        "selected": "1",
+                        "takes": {
+                            "1": {
+                                "media": {"asset_id": aid, "sha256": _sha_file(v_path), "tail": tail_sha, "measured": 4.0},
+                                "script": graph.script_version({"scene_summary": visual}),
+                                "subjects": {},
+                                "source": {"frame": fid},
+                                "used_source": {"frame": {"asset_id": fid, "sha256": _sha_file(f_path)}},
+                                "render_id": f"seed-{v_key.lower()}",
+                            }
+                        },
+                    }
 
-            # Compose real 12s baseline R MP4 (no BGM, reusing the 3 dry voice MP3s!)
-            assets_map = {a.id: a for a in asset_objs.values()}
-            dry_seed = {}
-            for k, dv_key, path, txt in (
-                (k1, "DV1", a1, SHOT1_NARRATION),
-                (k2, "DV2", a2, SHOT2_NARRATION),
-                (k3, "DV3", a3, SHOT3_NARRATION),
-            ):
-                dry_seed[k] = {
-                    "shot_id": k,
-                    "asset_id": asset_objs[dv_key].id,
-                    "sha256": _sha_file(path),
-                    "is_dry": True,
-                    "text_hash": _sha_text(txt),
+                doc = {
                     "voice": voice_id,
-                    "duration": 4.0,
-                    "voice_version": comp.DRY_VOICE_VERSION,
+                    "subjects": {},
+                    "scenes": [
+                        {"id": s1_id, "name": "第一场：杯身与注水", "included": True, "whole": None, "members": [k1, k2]},
+                        {"id": s2_id, "name": "第二场：独立收尾", "included": True, "whole": None, "members": [k3]},
+                    ],
+                    "shots": {
+                        k1: {
+                            "clip_no": 1,
+                            "seconds": 4,
+                            "visual": "推近蓝色手冲杯，展现釉面纹理",
+                            "narration": SHOT1_NARRATION,
+                            "hint": "咖啡吧台",
+                            "location": "工作室吧台",
+                            "character": "",
+                            "refs": [],
+                            "source": {"frame": asset_objs["F1"].id},
+                            "frames": {asset_objs["F1"].id: {"asset_id": asset_objs["F1"].id, "sha256": _sha_file(f1)}},
+                            **_take_obj("V1", t1, "F1", "推近蓝色手冲杯，展现釉面纹理"),
+                        },
+                        k2: {
+                            "clip_no": 2,
+                            "seconds": 4,
+                            "visual": "热水缓缓注入蓝色手冲杯，独立来源",
+                            "narration": SHOT2_NARRATION,
+                            "hint": "咖啡吧台",
+                            "location": "工作室吧台",
+                            "character": "",
+                            "refs": [],
+                            "source": {"frame": asset_objs["F2"].id},
+                            "frames": {asset_objs["F2"].id: {"asset_id": asset_objs["F2"].id, "sha256": _sha_file(f2)}},
+                            **_take_obj("V2", t2, "F2", "热水缓缓注入蓝色手冲杯，独立来源"),
+                        },
+                        k3: {
+                            "clip_no": 3,
+                            "seconds": 4,
+                            "visual": "手冲完成杯面特写，独立收尾",
+                            "narration": SHOT3_NARRATION,
+                            "hint": "木质桌面",
+                            "location": "展示区桌面",
+                            "character": "",
+                            "refs": [],
+                            "source": {"frame": asset_objs["F3"].id},
+                            "frames": {asset_objs["F3"].id: {"asset_id": asset_objs["F3"].id, "sha256": _sha_file(f3)}},
+                            **_take_obj("V3", t3, "F3", "手冲完成杯面特写，独立收尾"),
+                        },
+                    },
+                    "cut": {},
+                    "final": None,
                 }
-            try:
+
+                # Compose real 12s baseline R MP4 (no BGM, reusing the 3 dry voice MP3s!)
+                assets_map = {a.id: a for a in asset_objs.values()}
+                dry_seed = {}
+                for k, dv_key, path, txt in (
+                    (k1, "DV1", a1, SHOT1_NARRATION),
+                    (k2, "DV2", a2, SHOT2_NARRATION),
+                    (k3, "DV3", a3, SHOT3_NARRATION),
+                ):
+                    dry_seed[k] = {
+                        "shot_id": k,
+                        "asset_id": asset_objs[dv_key].id,
+                        "sha256": _sha_file(path),
+                        "is_dry": True,
+                        "text_hash": _sha_text(txt),
+                        "voice": voice_id,
+                        "duration": 4.0,
+                        "voice_version": comp.DRY_VOICE_VERSION,
+                    }
                 paths, plan = comp.timeline_allowing_bgm(doc, assets_map, "cut")
                 comp_stage = Path(tempfile.mkdtemp(prefix=".stage6b_comp_", dir=str(proj_dir)))
                 try:
@@ -418,112 +486,132 @@ async def seed(project_id: str) -> dict:
                     r_final = _commit_staged(staged_r, "R_final.mp4")
                 finally:
                     shutil.rmtree(comp_stage, ignore_errors=True)
+                r_sha = _sha_file(r_final)
+                r_asset = WebAsset(
+                    id=_det_id(project_id, "RFINAL"),
+                    project_id=project_id,
+                    kind="scene_video",
+                    rel_path=r_final.resolve().relative_to(out_root).as_posix(),
+                    title="R_final.mp4",
+                    mime_type="video/mp4",
+                )
+                db.add(r_asset)
+                await db.flush()
+
+                doc["cut"] = sg.cut_inputs(doc)
+                doc["final"] = {"asset_id": r_asset.id, "sha256": r_sha, "measured": plan["measured"], "bgm": None}
+
+                br_r = SceneBranch(
+                    id=_det_id(project_id, "BRR"),
+                    workspace_id=ws,
+                    project_id=project_id,
+                    creation_key="baseline",
+                    name="基准原片 R（逐镜 12s）",
+                    head=1,
+                    chosen=True,
+                    archived=False,
+                )
+                db.add(br_r)
+                await db.flush()
+                db.add(SceneRevision(
+                    workspace_id=ws,
+                    project_id=project_id,
+                    branch_id=br_r.id,
+                    revision=1,
+                    action="seed_r",
+                    actor="demo6b",
+                    request_id=f"seed6b-{project_id}-r1",
+                    request_hash=fingerprint({"seed": project_id}),
+                    snapshot=doc,
+                    projection=sg.projection(doc),
+                ))
+                db.add(SceneBranchEvent(
+                    workspace_id=ws,
+                    project_id=project_id,
+                    branch_id=br_r.id,
+                    revision=1,
+                    actor="demo6b",
+                    action="choose",
+                    request_id=f"seed6b-{project_id}-choose",
+                    request_hash=fingerprint({"choose": project_id}),
+                    details={"name": br_r.name, "final": {"asset_id": r_asset.id, "sha256": r_sha}},
+                ))
+
+                # Completed baseline compose order carrying verified dry_voices & simulated settled cost
+                ord_id = _det_id(project_id, "ORDR")
+                db.add(SceneOrder(
+                    id=ord_id,
+                    workspace_id=ws,
+                    project_id=project_id,
+                    branch_id=br_r.id,
+                    revision=1,
+                    request_id=f"seed6b-{project_id}-comp",
+                    request_hash=fingerprint({"comp": project_id}),
+                    status="completed",
+                    quote={
+                        "mode": "compose",
+                        "transition": "cut",
+                        "total_cny": 0.27,
+                        "offline": True,
+                        "scene_id": None,
+                        "scope": "refresh",
+                        "version": budget.VERSION,
+                        "rates": budget.rates(),
+                        "steps": [],
+                        "actions": [{"kind": "post", "step": 0, "limit_cny": 0.25}],
+                    },
+                    outcome={
+                        "settled_cny": 0.27,
+                        "unverified_cny": 0.0,
+                        "released_cny": 0.0,
+                        "billing_status": "settled",
+                        "sequence": 1,
+                        "final": {"asset_id": r_asset.id, "sha256": r_sha, "measured": plan["measured"]},
+                        "dry_voices": list(dry_seed.values()),
+                        "speech_sha256": _sha_file(speech_wav),
+                        "timeline": plan,
+                    },
+                    actions=[],
+                ))
+                now = datetime.now(timezone.utc)
+                db.add(UsageCharge(
+                    workspace_id=ws,
+                    kind="scene_mock",
+                    ref_id=ord_id,
+                    title="R 基线合成（模拟）",
+                    amount_cny=Decimal("0.2700"),
+                    status="settled",
+                    user_id="demo6b",
+                    created_at=now,
+                    updated_at=now,
+                ))
+                commit_attempted = True
+                await db.commit()
             except BaseException:
-                for fp in created_files:
-                    fp.unlink(missing_ok=True)
-                if created_dir:
-                    shutil.rmtree(proj_dir, ignore_errors=True)
+                # P1-07: Roll back the failed session first so uncommitted flushed rows cannot masquerade
+                # as committed records on shared-connection backends; if commit truly succeeded with a lost
+                # ack, rollback is a no-op and a fresh session still sees the committed WebProject/WebAssets.
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                refs: set[str] = set()
+                if commit_attempted:
+                    try:
+                        async with sf() as check_db:
+                            persisted = await check_db.get(WebProject, project_id)
+                            if persisted is not None:
+                                rows = (
+                                    await check_db.execute(select(WebAsset.rel_path).filter_by(project_id=project_id))
+                                ).scalars().all()
+                                refs = {str(r) for r in rows if r}
+                                _rollback_unreferenced(refs)
+                                raise
+                    except Exception:
+                        # Ambiguous DB check: do not guess and delete potentially committed files!
+                        raise
+                _rollback_unreferenced(refs)
                 raise
-            r_sha = _sha_file(r_final)
-            r_asset = WebAsset(
-                id=_det_id(project_id, "RFINAL"),
-                project_id=project_id,
-                kind="scene_video",
-                rel_path=r_final.resolve().relative_to(out_root).as_posix(),
-                title="R_final.mp4",
-                mime_type="video/mp4",
-            )
-            db.add(r_asset)
-            await db.flush()
-
-            doc["cut"] = sg.cut_inputs(doc)
-            doc["final"] = {"asset_id": r_asset.id, "sha256": r_sha, "measured": plan["measured"], "bgm": None}
-
-            br_r = SceneBranch(
-                id=_det_id(project_id, "BRR"),
-                workspace_id=ws,
-                project_id=project_id,
-                creation_key="baseline",
-                name="基准原片 R（逐镜 12s）",
-                head=1,
-                chosen=True,
-                archived=False,
-            )
-            db.add(br_r)
-            await db.flush()
-            db.add(SceneRevision(
-                workspace_id=ws,
-                project_id=project_id,
-                branch_id=br_r.id,
-                revision=1,
-                action="seed_r",
-                actor="demo6b",
-                request_id=f"seed6b-{project_id}-r1",
-                request_hash=fingerprint({"seed": project_id}),
-                snapshot=doc,
-                projection=sg.projection(doc),
-            ))
-            db.add(SceneBranchEvent(
-                workspace_id=ws,
-                project_id=project_id,
-                branch_id=br_r.id,
-                revision=1,
-                actor="demo6b",
-                action="choose",
-                request_id=f"seed6b-{project_id}-choose",
-                request_hash=fingerprint({"choose": project_id}),
-                details={"name": br_r.name, "final": {"asset_id": r_asset.id, "sha256": r_sha}},
-            ))
-
-            # Completed baseline compose order carrying verified dry_voices & simulated settled cost
-            ord_id = _det_id(project_id, "ORDR")
-            db.add(SceneOrder(
-                id=ord_id,
-                workspace_id=ws,
-                project_id=project_id,
-                branch_id=br_r.id,
-                revision=1,
-                request_id=f"seed6b-{project_id}-comp",
-                request_hash=fingerprint({"comp": project_id}),
-                status="completed",
-                quote={
-                    "mode": "compose",
-                    "transition": "cut",
-                    "total_cny": 0.27,
-                    "offline": True,
-                    "scene_id": None,
-                    "scope": "refresh",
-                    "version": budget.VERSION,
-                    "rates": budget.rates(),
-                    "steps": [],
-                    "actions": [{"kind": "post", "step": 0, "limit_cny": 0.25}],
-                },
-                outcome={
-                    "settled_cny": 0.27,
-                    "unverified_cny": 0.0,
-                    "released_cny": 0.0,
-                    "billing_status": "settled",
-                    "sequence": 1,
-                    "final": {"asset_id": r_asset.id, "sha256": r_sha, "measured": plan["measured"]},
-                    "dry_voices": list(dry_seed.values()),
-                    "speech_sha256": _sha_file(speech_wav),
-                    "timeline": plan,
-                },
-                actions=[],
-            ))
-            now = datetime.now(timezone.utc)
-            db.add(UsageCharge(
-                workspace_id=ws,
-                kind="scene_mock",
-                ref_id=ord_id,
-                title="R 基线合成（模拟）",
-                amount_cny=Decimal("0.2700"),
-                status="settled",
-                user_id="demo6b",
-                created_at=now,
-                updated_at=now,
-            ))
-            await db.commit()
 
         # Create the frozen Stage 6a Experiment deriving A / B / C cleanly via existing API service!
         p_req = exp_mod.PreviewRequest(

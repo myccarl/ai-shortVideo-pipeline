@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from config.settings import get_settings
 from db import connection
-from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject
+from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject, Workspace
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
@@ -197,6 +197,8 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
                       status="queued", quote={**plan, "confirmed_cny": maximum, "restore": proj.status},
                       receipts=[], outcome={}, created_at=datetime.now(timezone.utc))
     async with usage.reservation_lock, connection.get_session_factory()() as db:
+        # Global lock order (P1-02): Workspace -> WebProject -> TakeBatch/SceneOrder/ExperimentBatch.
+        await db.execute(select(Workspace).where(Workspace.id == ws).with_for_update())
         owner = (await db.execute(select(WebProject).filter_by(id=proj.id, workspace_id=ws)
                                   .with_for_update())).scalar_one()
         expected_status = "generating" if plan.get("parent") else proj.status

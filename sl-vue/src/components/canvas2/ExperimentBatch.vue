@@ -141,39 +141,43 @@ function storageKey(scope: string): string {
   return `exp6b_pending:${scope}`;
 }
 
-// Persistent per-scope store surviving switch X->Y->X, close/reopen, reload, and list 503.
-const pendingMemory = new Map<string, PendingConfirmRecord>();
+// Fallback store used ONLY when sessionStorage is unavailable (e.g. restricted sandbox).
+// When sessionStorage IS available, it is the single authoritative cross-instance source of truth (P1-08)
+// so an unmounted dialog instance can NEVER wipe a newer pending request using stale in-memory state.
+const pendingFallback = new Map<string, PendingConfirmRecord>();
 
 function readPending(scope: string): PendingConfirmRecord | null {
-  const mem = pendingMemory.get(scope);
-  if (mem) return mem;
   try {
-    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(storageKey(scope)) : null;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as PendingConfirmRecord;
-    if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
-      pendingMemory.set(scope, parsed);
-      return parsed;
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(storageKey(scope));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as PendingConfirmRecord;
+      if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
+        return parsed;
+      }
+      return null;
     }
   } catch {
-    // Ignore storage quota/JSON errors; memory map still tracks current session.
+    // Fall back to in-memory map only if sessionStorage throws/is inaccessible.
   }
-  return null;
+  return pendingFallback.get(scope) || null;
 }
 
 function writePending(rec: PendingConfirmRecord): void {
-  pendingMemory.set(rec.scopeKey, rec);
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.setItem(storageKey(rec.scopeKey), JSON.stringify(rec));
+      pendingFallback.delete(rec.scopeKey);
+      return;
     }
   } catch {
-    // Ignore storage quota errors.
+    // Ignore storage quota errors; keep fallback for this session.
   }
+  pendingFallback.set(rec.scopeKey, rec);
 }
 
 function clearPending(scope: string): void {
-  pendingMemory.delete(scope);
+  pendingFallback.delete(scope);
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.removeItem(storageKey(scope));
@@ -184,9 +188,10 @@ function clearPending(scope: string): void {
 }
 
 function clearPendingIfMatches(scope: string, quoteId: string, requestId: string): boolean {
+  // Always inspect the current authoritative record before removing!
   const cur = readPending(scope);
   if (!cur) return false;
-  if (cur.quote_id !== quoteId || cur.request_id !== requestId) return false;
+  if (cur.scopeKey !== scope || cur.quote_id !== quoteId || cur.request_id !== requestId) return false;
   clearPending(scope);
   return true;
 }
@@ -207,7 +212,8 @@ let unmounted = false;
 let scopeEpoch = 0;
 let loadSeq = 0;
 let quoteSeq = 0;
-let actionSeq = 0;
+let confirmSeq = 0;
+let batchActionSeq = 0;
 let confirmedSeqFloor = 0;
 
 function isCurrent(scope: string, epoch: number): boolean {
@@ -352,7 +358,7 @@ async function fetchQuote() {
 async function confirmBatch() {
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
-  if (props.demo || !quote.value || confirming.value || !quote.value.can_confirm || !quote.value.affordable) return;
+  if (props.demo || !quote.value || confirming.value || acting.value || !quote.value.can_confirm || !quote.value.affordable) return;
   error.value = "";
   notice.value = "";
   const qid = quote.value.quote_id;
@@ -377,13 +383,14 @@ async function confirmBatch() {
     pendingQuoteId.value = pending.quote_id;
   }
   const req = pending;
-  const seq = ++actionSeq;
+  // P2-04: Separate confirmSeq from batchActionSeq so cancel/resume never cancels confirm's completion/finally!
+  const seq = ++confirmSeq;
   confirming.value = true;
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
-    // P1-12: Clear ONLY the exact matching (scope, quote_id, request_id) record! Late R1 MUST NOT wipe R2!
+    // P1-08 / P1-12: Clear ONLY the exact matching (scope, quote_id, request_id) from the authoritative store!
     const cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
-    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
     if (cleared) {
       hasPendingConfirm.value = false;
       pendingQuoteId.value = null;
@@ -392,7 +399,7 @@ async function confirmBatch() {
     quote.value = null;
     quoteSeq += 1;
     quoting.value = false;
-    // Advance floor so any in-flight pre-confirm GET is strictly discarded!
+    // Advance floor so any in-flight pre-confirm GET or older resume response is strictly discarded!
     confirmedSeqFloor = ++loadSeq;
     batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
     notice.value = `已确认批次 ${data.id}（整组上限 ${fmtMoney(data.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
@@ -403,7 +410,7 @@ async function confirmBatch() {
     if (status && status < 500) {
       cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
     }
-    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
     if (!status || status >= 500) {
       syncPendingNotice(scope);
     } else if (cleared) {
@@ -415,49 +422,49 @@ async function confirmBatch() {
       error.value = extractApiError(e);
     }
   } finally {
-    if (isCurrent(scope, epoch) && seq === actionSeq) confirming.value = false;
+    if (isCurrent(scope, epoch) && seq === confirmSeq) confirming.value = false;
   }
 }
 
 async function cancelActiveBatch() {
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
-  if (!activeBatch.value || acting.value) return;
-  const seq = ++actionSeq;
+  if (!activeBatch.value || acting.value || confirming.value) return;
+  const seq = ++batchActionSeq;
   error.value = "";
   acting.value = true;
   try {
     const { data } = await client.post(`${base.value}/cancel`, { batch_id: activeBatch.value.id });
-    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
     confirmedSeqFloor = ++loadSeq;
     batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
     notice.value = `批次 ${data.id} 已请求取消，未开始动作已释放额度。`;
     schedulePollIfActive();
   } catch (e) {
-    if (isCurrent(scope, epoch) && seq === actionSeq) error.value = extractApiError(e);
+    if (isCurrent(scope, epoch) && seq === batchActionSeq) error.value = extractApiError(e);
   } finally {
-    if (isCurrent(scope, epoch) && seq === actionSeq) acting.value = false;
+    if (isCurrent(scope, epoch) && seq === batchActionSeq) acting.value = false;
   }
 }
 
 async function resumeActiveBatch() {
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
-  if (!activeBatch.value || acting.value) return;
-  const seq = ++actionSeq;
+  if (!activeBatch.value || acting.value || confirming.value) return;
+  const seq = ++batchActionSeq;
   error.value = "";
   acting.value = true;
   try {
     const { data } = await client.post(`${base.value}/resume`, { batch_id: activeBatch.value.id });
-    if (!isCurrent(scope, epoch) || seq !== actionSeq) return;
+    if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
     confirmedSeqFloor = ++loadSeq;
     batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
     notice.value = `批次 ${data.id} 已续办（仅重试未完成动作，不重买成功项）。`;
     schedulePollIfActive();
   } catch (e) {
-    if (isCurrent(scope, epoch) && seq === actionSeq) error.value = extractApiError(e);
+    if (isCurrent(scope, epoch) && seq === batchActionSeq) error.value = extractApiError(e);
   } finally {
-    if (isCurrent(scope, epoch) && seq === actionSeq) acting.value = false;
+    if (isCurrent(scope, epoch) && seq === batchActionSeq) acting.value = false;
   }
 }
 
@@ -471,7 +478,8 @@ watch(
   () => {
     scopeEpoch += 1;
     quoteSeq += 1;
-    actionSeq += 1;
+    confirmSeq += 1;
+    batchActionSeq += 1;
     confirmedSeqFloor = 0;
     stopPoll();
     quoting.value = false;
@@ -582,7 +590,7 @@ onBeforeUnmount(() => {
       <div class="batch-actions-bar">
         <button
           class="confirm"
-          :disabled="demo || confirming || !quote.can_confirm || !quote.affordable"
+          :disabled="demo || confirming || acting || !quote.can_confirm || !quote.affordable"
           data-testid="batch-confirm-btn"
           @click="confirmBatch"
         >
@@ -613,7 +621,7 @@ onBeforeUnmount(() => {
         <button
           v-if="activeBatch.status === 'queued' || activeBatch.status === 'running'"
           class="outline"
-          :disabled="acting"
+          :disabled="acting || confirming"
           data-testid="batch-cancel-btn"
           @click="cancelActiveBatch"
         >
@@ -622,7 +630,7 @@ onBeforeUnmount(() => {
         <button
           v-if="['partial_failed', 'failed', 'unverified', 'cancelled'].includes(activeBatch.status)"
           class="outline"
-          :disabled="acting"
+          :disabled="acting || confirming"
           data-testid="batch-resume-btn"
           @click="resumeActiveBatch"
         >
