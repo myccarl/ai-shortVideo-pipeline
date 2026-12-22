@@ -1024,3 +1024,36 @@ class SceneOrder(Base):
     actions: Mapped[list] = mapped_column(JSONB)
     outcome: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SceneComparison(Base):
+    """Append-only cross-mode A/B human decisions. Isolated from 4b selection_events and 4d."""
+    __tablename__ = "scene_comparisons"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_scene_comparison_request"),
+        Index("ix_scene_comparisons", "workspace_id", "project_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    scope: Mapped[str] = mapped_column(String(16))
+    scene_id: Mapped[Optional[str]] = mapped_column(String(64))
+    left_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    left_revision: Mapped[int] = mapped_column(Integer)
+    right_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    right_revision: Mapped[int] = mapped_column(Integer)
+    presentation_id: Mapped[str] = mapped_column(String(64))
+    comparison_hash: Mapped[str] = mapped_column(String(64))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    choice: Mapped[str] = mapped_column(String(16))
+    chosen_branch_id: Mapped[Optional[str]] = mapped_column(String(16))
+    chosen_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    display_order: Mapped[list] = mapped_column(JSONB)
+    checklist: Mapped[dict] = mapped_column(JSONB)
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    diff: Mapped[dict] = mapped_column(JSONB)
+    left_snapshot: Mapped[dict] = mapped_column(JSONB)
+    right_snapshot: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

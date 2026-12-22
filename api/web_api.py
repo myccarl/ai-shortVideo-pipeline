@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, scene_graph, scene_store, scene_budget, scene_render, scene_studio
+from services.generation import approval_policy, auto_approval, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -1109,6 +1109,34 @@ async def cancel_scene_order(project_id: str, order_id: str):
 @router.post("/projects/{project_id}/branches/{branch_id}/select", dependencies=[Depends(require_web_auth)])
 async def select_scene_result(project_id: str, branch_id: str, body: scene_render.Select):
     return await _scene_response(scene_render.select_candidate(project_id, branch_id, body))
+
+
+@router.get("/projects/{project_id}/comparisons", dependencies=[Depends(require_web_auth)])
+async def get_scene_comparisons(
+    project_id: str,
+    scope: scene_compare.Scope = Query("final"),
+    left_branch_id: str | None = Query(None),
+    left_revision: int | None = Query(None, ge=1),
+    right_branch_id: str | None = Query(None),
+    right_revision: int | None = Query(None, ge=1),
+    scene_id: str | None = Query(None),
+):
+    return await _scene_response(
+        scene_compare.read_comparison(
+            project_id,
+            scope=scope,
+            left_branch_id=left_branch_id,
+            left_revision=left_revision,
+            right_branch_id=right_branch_id,
+            right_revision=right_revision,
+            scene_id=scene_id,
+        )
+    )
+
+
+@router.post("/projects/{project_id}/comparisons/decisions", dependencies=[Depends(require_web_auth)])
+async def create_scene_comparison_decision(project_id: str, body: scene_compare.Decision):
+    return await _scene_response(scene_compare.record_decision(project_id, body))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

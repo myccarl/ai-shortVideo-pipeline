@@ -1,0 +1,660 @@
+"""Stage 5e end-to-end acceptance: Blue pour-over cup, A/B compare, negative matrix & 4b/4d isolation."""
+
+from __future__ import annotations
+
+import subprocess
+from copy import deepcopy
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from PIL import Image
+from sqlalchemy import select
+
+from api import web_api
+from config.settings import get_settings
+from db.models import (
+    ApprovalAudit,
+    ConversationState,
+    SceneComparison,
+    SceneOrder,
+    SelectionEvent,
+    UsageCharge,
+    WebAsset,
+    WebProject,
+    Workspace,
+)
+from services.accounts import context, usage
+from services.generation import (
+    graph,
+    scene_budget as budget,
+    scene_compare,
+    scene_composition as comp,
+    scene_render as render,
+    scene_store as store,
+    scene_studio as studio,
+    subjects,
+)
+from tests.test_web_api import web_env  # noqa: F401
+
+pytestmark = pytest.mark.asyncio
+
+PID = "CUP5E"
+ROOT = f"/api/v1/web/projects/{PID}"
+ALL_PASS = {item["key"]: "pass" for item in scene_compare.CHECKLIST_ITEMS}
+
+
+def _make_video(path: Path, seconds: int, color: str) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s=720x1280:r=24:d={seconds}",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+        timeout=60,
+    )
+
+
+@pytest_asyncio.fixture
+async def cup_env(web_env, monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "scene_graph_workspaces", "default")
+    monkeypatch.setattr(cfg, "scene_studio_workspaces", "default")
+    monkeypatch.setattr(cfg, "scene_render_workspaces", "default")
+    monkeypatch.setenv("WEB_FAKE_PIPELINE", "1")
+    monkeypatch.setattr(cfg, "project_budget_cny", 200.0)
+    monkeypatch.setattr(subjects, "latest_versions", lambda _: {"cup-blue": "v1"})
+
+    out = web_env["output_dir"]
+    pdir = out / PID
+    pdir.mkdir(parents=True, exist_ok=True)
+    frame_path = pdir / "s1_frame.png"
+    Image.new("RGB", (720, 1280), "#2563eb").save(frame_path)
+    s1_a_path = pdir / "s1_1.mp4"
+    s1_b_path = pdir / "s1_2.mp4"
+    s2_path = pdir / "s2_end.mp4"
+    _make_video(s1_a_path, 4, "#1d4ed8")
+    _make_video(s1_b_path, 4, "#3b82f6")
+    _make_video(s2_path, 4, "#0f172a")
+
+    async with web_env["session_factory"]() as db:
+        ws = await db.get(Workspace, "default")
+        if ws:
+            ws.monthly_budget_cny = 500.0
+        db.add(WebProject(id=PID, conversation_id=PID, workspace_id="default", status="completed", title="蓝色手冲杯"))
+        db.add(WebProject(id="LEGACY", conversation_id="LEGACY", workspace_id="default", status="completed", title="旧成片"))
+        db.add(WebProject(id="OTHERWS", conversation_id="OTHERWS", workspace_id="other", status="completed", title="跨工作区"))
+        await db.flush()
+
+        for aid, rel, kind, mime in (
+            ("f-cup", f"{PID}/s1_frame.png", "image", "image/png"),
+            ("v-s1-1", f"{PID}/s1_1.mp4", "video", "video/mp4"),
+            ("v-s1-2", f"{PID}/s1_2.mp4", "video", "video/mp4"),
+            ("v-s2", f"{PID}/s2_end.mp4", "video", "video/mp4"),
+        ):
+            db.add(WebAsset(id=aid, project_id=PID, rel_path=rel, kind=kind, mime_type=mime, title=aid))
+
+        clips = [
+            {
+                "clip_no": 1,
+                "scene_id": "S1",
+                "location": "bar",
+                "scene_summary": "推近蓝色手冲杯，展示杯身釉面",
+                "narration_segment": "这只蓝色手冲杯",
+                "duration_sec": 4,
+                "character_key": "none",
+                "subject_refs": ["cup-blue"],
+                "current_version": 1,
+                "frame_options": [{"n": 1, "path": str(frame_path)}],
+                "versions": [
+                    {
+                        "n": 1,
+                        "path": str(s1_a_path),
+                        "first_frame_source": "picked",
+                        "visual": {"frame_pick": 1},
+                        "subject_versions": {"cup-blue": "v1"},
+                        "script": graph.script_version({"scene_summary": "推近蓝色手冲杯，展示杯身釉面"}),
+                        "model": "seed-mock",
+                    }
+                ],
+            },
+            {
+                "clip_no": 2,
+                "scene_id": "S1",
+                "location": "bar",
+                "scene_summary": "俯拍热水注入蓝色手冲杯",
+                "narration_segment": "细水流稳定萃取",
+                "duration_sec": 4,
+                "character_key": "none",
+                "subject_refs": ["cup-blue"],
+                "current_version": 1,
+                "frame_options": [],
+                "versions": [
+                    {
+                        "n": 1,
+                        "path": str(s1_b_path),
+                        "first_frame_source": "chain",
+                        "chained_from": 1,
+                        "subject_versions": {"cup-blue": "v1"},
+                        "script": graph.script_version({"scene_summary": "俯拍热水注入蓝色手冲杯"}),
+                        "model": "seed-mock",
+                    }
+                ],
+            },
+            {
+                "clip_no": 3,
+                "scene_id": "S2",
+                "location": "table",
+                "scene_summary": "蓝色手冲杯成品定格收尾",
+                "narration_segment": "每天一杯好咖啡",
+                "duration_sec": 4,
+                "character_key": "none",
+                "subject_refs": ["cup-blue"],
+                "current_version": 1,
+                "frame_options": [{"n": 1, "path": str(frame_path)}],
+                "versions": [
+                    {
+                        "n": 1,
+                        "path": str(s2_path),
+                        "first_frame_source": "picked",
+                        "visual": {"frame_pick": 1},
+                        "subject_versions": {"cup-blue": "v1"},
+                        "script": graph.script_version({"scene_summary": "蓝色手冲杯成品定格收尾"}),
+                        "model": "seed-mock",
+                    }
+                ],
+            },
+        ]
+        review = {
+            "enriched_clips": clips,
+            "subjects": [{"id": "cup-blue", "kind": "product", "title": "蓝色手冲杯", "appearance": "蓝色釉面", "version": "v1"}],
+            "voice_key": "zh-mock",
+        }
+        db.add(ConversationState(conversation_id=PID, payload={"completed_review": review}))
+        db.add(
+            ConversationState(
+                conversation_id="LEGACY",
+                payload={"completed_review": {"enriched_clips": [{"clip_no": 1, "scene_summary": "old", "versions": []}]}, "last_video_path": str(s2_path)},
+            )
+        )
+        await db.commit()
+    return web_env
+
+
+async def _post(client, url: str, status: int = 200, **body):
+    payload = body if url.endswith("/quote") else {"request_id": uuid4().hex, **body}
+    res = await client.post(url, json=payload)
+    assert res.status_code == status, f"{url} -> {res.status_code}: {res.text[:400]}"
+    return res.json()
+
+
+async def _run_order(client, bid: str, q: dict, compose: bool = False) -> dict:
+    path = f"{ROOT}/branches/{bid}" + ("/compose" if compose else "/renders")
+    row, ticket = await budget.reserve(
+        PID,
+        bid,
+        budget.Confirm(
+            revision=q["revision"],
+            scope=q["scope"],
+            transition=q["transition"],
+            scene_id=q["scene_id"],
+            mode=q["mode"],
+            request_id=uuid4().hex,
+            quote_id=q["quote_id"],
+            input_hash=q["input_hash"],
+            version=q["version"],
+            maximum_cny=q["total_cny"],
+        ),
+    )
+    await render.run(row, ticket)
+    return await budget.get(PID, row.id)
+
+
+async def _setup_blue_cup_ab(client, monkeypatch):
+    # Count real render calls for per-shot vs whole-scene
+    calls = {"per_shot_video": 0, "whole_scene_video": 0}
+    orig_submit = render.submit
+
+    def spy_submit(row, action, contract, frame):
+        if action["kind"] == "video":
+            if row.quote["mode"] == "whole_scene":
+                calls["whole_scene_video"] += 1
+            else:
+                calls["per_shot_video"] += 1
+        return orig_submit(row, action, contract, frame)
+
+    monkeypatch.setattr(render, "submit", spy_submit)
+
+    # 1. Baseline & merge shot 1+2 into S1; keep shot 3 as independent S2
+    base = await _post(client, f"{ROOT}/branches")
+    bid0 = base["branch_id"]
+    s1a, s1b, s2 = base["scenes"]
+    merged = await _post(
+        client, f"{ROOT}/branches/{bid0}/commands", revision=1, action="merge", scene_id=s1a["id"], source_id=s1b["id"]
+    )
+    sid1 = merged["scenes"][0]["id"]
+    sid2 = merged["scenes"][1]["id"]
+    assert merged["charged_cny"] == 0
+
+    # 2. Fork A (per_shot) and B (whole_scene) from same baseline rev 2
+    branch_a = await _post(client, f"{ROOT}/branches", parent_id=bid0, revision=2, name="方案A-逐镜")
+    branch_b = await _post(client, f"{ROOT}/branches", parent_id=bid0, revision=2, name="方案B-整场")
+    aid, bid = branch_a["branch_id"], branch_b["branch_id"]
+
+    # 3. Quote both paths on A; confirming ONLY A must NOT start B
+    qa = (await _post(client, f"{ROOT}/branches/{aid}/scenes/{sid1}/quote", revision=1, scope="new"))["per_shot"]
+    order_a = await _run_order(client, aid, qa)
+    assert order_a["status"] == "completed"
+    assert calls == {"per_shot_video": 2, "whole_scene_video": 0}
+    assert (await client.get(f"{ROOT}/branches/{bid}/renders")).json()["orders"] == []
+
+    await _post(client, f"{ROOT}/branches/{aid}/select", revision=1, order_id=order_a["order_id"])
+    # Compose A (reuses independent S2, no S2 video call!)
+    qca = (await _post(client, f"{ROOT}/branches/{aid}/compose/quote", revision=2, scope="refresh"))["compose"]
+    order_ca = await _run_order(client, aid, qca, compose=True)
+    assert order_ca["status"] == "completed"
+    await _post(client, f"{ROOT}/branches/{aid}/select", revision=2, order_id=order_ca["order_id"])
+
+    # 4. Quote & run B whole_scene (ONE 8s task!)
+    qb = (await _post(client, f"{ROOT}/branches/{bid}/scenes/{sid1}/quote", revision=1, scope="new"))["whole_scene"]
+    order_b = await _run_order(client, bid, qb)
+    assert order_b["status"] == "completed"
+    assert calls == {"per_shot_video": 2, "whole_scene_video": 1}
+
+    await _post(client, f"{ROOT}/branches/{bid}/select", revision=1, order_id=order_b["order_id"])
+    qcb = (await _post(client, f"{ROOT}/branches/{bid}/compose/quote", revision=2, scope="refresh"))["compose"]
+    order_cb = await _run_order(client, bid, qcb, compose=True)
+    assert order_cb["status"] == "completed"
+    await _post(client, f"{ROOT}/branches/{bid}/select", revision=2, order_id=order_cb["order_id"])
+
+    return dict(
+        base=bid0,
+        aid=aid,
+        bid=bid,
+        sid1=sid1,
+        sid2=sid2,
+        calls=calls,
+        order_a=order_a,
+        order_b=order_b,
+        order_ca=order_ca,
+        order_cb=order_cb,
+    )
+
+
+async def test_blue_cup_ab_compare_decision_isolation_and_free_switch(cup_env, monkeypatch):
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid1, sid2 = ctx["aid"], ctx["bid"], ctx["sid1"], ctx["sid2"]
+
+    # Scene-level A/B read (strictly read-only)
+    before_spend = (await usage.summary())["spent_cny"]
+    res_s = await client.get(
+        f"{ROOT}/comparisons",
+        params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid},
+    )
+    assert res_s.status_code == 200, res_s.text
+    s_data = res_s.json()
+    sc = s_data["comparison"]
+    assert sc["left"]["mode"] == "per_shot"
+    assert sc["right"]["mode"] == "whole_scene"
+    assert sc["left"]["measured_seconds"] == pytest.approx(8.0, abs=0.15)
+    assert sc["right"]["measured_seconds"] == pytest.approx(8.0, abs=0.15)
+    assert sc["left"]["boundaries_verified"] is True
+    assert sc["right"]["boundaries_verified"] is False
+    assert sc["right"]["estimated_boundaries"] is True
+    assert all(seg["estimated"] for seg in sc["right"]["segments"])
+    assert sc["left"]["costs"]["cost_basis"] == "simulated"
+    assert sc["left"]["costs"]["measured_coverage"] == 0.0
+    assert sc["left"]["costs"]["simulated_coverage"] == 1.0
+    assert sc["right"]["costs"]["paid_cny"] == ctx["order_b"]["settled_cny"]
+    assert sc["diff"]["cross_mode"] is True
+    assert sc["diff"]["excluded_from_4b"] is True
+    assert sc["diff"]["auto_approval_eligible"] is False
+    assert (await usage.summary())["spent_cny"] == before_spend
+
+    # Final-cut A/B read (12s vs 12s, S2 reused!)
+    res_f = await client.get(
+        f"{ROOT}/comparisons",
+        params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid},
+    )
+    assert res_f.status_code == 200
+    fc = res_f.json()["comparison"]
+    assert fc["left"]["measured_seconds"] == pytest.approx(12.0, abs=0.15)
+    assert fc["right"]["measured_seconds"] == pytest.approx(12.0, abs=0.15)
+    assert fc["right"]["estimated_boundaries"] is True
+    assert fc["left"]["estimated_boundaries"] is False
+
+    # Reading created NO comparison decisions, NO 4b events, NO 4d audit
+    async with cup_env["session_factory"]() as db:
+        assert (await db.execute(select(SceneComparison))).scalars().all() == []
+        assert (await db.execute(select(SelectionEvent))).scalars().all() == []
+        assert (await db.execute(select(ApprovalAudit))).scalars().all() == []
+
+    # Swap left/right produces a different presentation_id
+    swapped = (
+        await client.get(
+            f"{ROOT}/comparisons",
+            params={"scope": "final", "left_branch_id": bid, "right_branch_id": aid},
+        )
+    ).json()["comparison"]
+    assert swapped["presentation_id"] != fc["presentation_id"]
+    assert swapped["display_order"][0]["branch_id"] == bid
+
+    # Record decision validations: neither/issue requires note
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=422,
+        presentation_id=fc["presentation_id"],
+        comparison_hash=fc["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=3,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="neither",
+        checklist=ALL_PASS,
+        note="",
+    )
+    # Tampered hash rejected
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=409,
+        presentation_id=fc["presentation_id"],
+        comparison_hash="0" * 64,
+        scope="final",
+        left_branch_id=aid,
+        left_revision=3,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="right",
+        checklist=ALL_PASS,
+        note="ok",
+    )
+    # Forged asset IDs rejected
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=409,
+        presentation_id=fc["presentation_id"],
+        comparison_hash=fc["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=3,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="right",
+        checklist=ALL_PASS,
+        left_asset_ids=["forged-id"],
+    )
+    # Stale head rejected
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=409,
+        presentation_id=fc["presentation_id"],
+        comparison_hash=fc["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=3,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="right",
+        checklist=ALL_PASS,
+        expected_left_head=1,
+    )
+
+    # Save valid decision + replay idempotency
+    req_body = dict(
+        request_id="dec-final-1",
+        presentation_id=fc["presentation_id"],
+        comparison_hash=fc["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=3,
+        right_branch_id=bid,
+        right_revision=3,
+        choice="right",
+        checklist=ALL_PASS,
+        note="整场连贯性满足预期，人工采用 B",
+        expected_left_head=3,
+        expected_right_head=3,
+        left_asset_ids=fc["left"]["asset_ids"],
+        right_asset_ids=fc["right"]["asset_ids"],
+    )
+    dec1 = await _post(client, f"{ROOT}/comparisons/decisions", **req_body)
+    dec2 = await _post(client, f"{ROOT}/comparisons/decisions", **req_body)
+    assert dec1["id"] == dec2["id"] and dec2["replayed"] is True and dec1["charged_cny"] == 0
+    await _post(client, f"{ROOT}/comparisons/decisions", status=409, **{**req_body, "choice": "left"})
+
+    # 4b & 4d remain completely clean!
+    async with cup_env["session_factory"]() as db:
+        assert len((await db.execute(select(SceneComparison))).scalars().all()) == 1
+        assert (await db.execute(select(SelectionEvent))).scalars().all() == []
+        assert (await db.execute(select(ApprovalAudit))).scalars().all() == []
+
+    # Free switch to B then back to A (zero extra charge!)
+    idx_b = next(b for b in (await client.get(f"{ROOT}/studio")).json()["branches"] if b["id"] == bid)
+    await _post(client, f"{ROOT}/branches/{bid}/lifecycle", action="choose", revision=idx_b["head"], meta_version=idx_b["meta_version"])
+    idx_a = next(b for b in (await client.get(f"{ROOT}/studio")).json()["branches"] if b["id"] == aid)
+    await _post(client, f"{ROOT}/branches/{aid}/lifecycle", action="choose", revision=idx_a["head"], meta_version=idx_a["meta_version"])
+    assert (await usage.summary())["spent_cny"] == before_spend
+
+    # Edit B's pouring shot -> ONLY B's S1 & final stale; A and independent S2 untouched
+    b_graph = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    pour_id = b_graph["scenes"][0]["members"][1]
+    original_visual = b_graph["shots"][pour_id]["visual"]
+    edited = await _post(
+        client, f"{ROOT}/branches/{bid}/commands", revision=3, action="edit", shot_id=pour_id, visual="改写：快速倾倒热水"
+    )
+    assert set(edited["planned"]) == {"scene:" + sid1, "final"}
+    a_graph = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    assert a_graph["ready"] is True and not a_graph["planned"]
+
+    # Narration-only edit on A does NOT stale shot video
+    a_s2_shot = a_graph["scenes"][1]["members"][0]
+    nar_edit = await _post(
+        client, f"{ROOT}/branches/{aid}/commands", revision=3, action="edit", shot_id=a_s2_shot, narration="新旁白：风味更佳"
+    )
+    assert "shot:" + a_s2_shot not in nar_edit["planned"]
+    assert "final" in nar_edit["planned"]
+
+    # Revert B visual -> recovers ready with zero cost
+    reverted = await _post(
+        client, f"{ROOT}/branches/{bid}/commands", revision=4, action="edit", shot_id=pour_id, visual=original_visual
+    )
+    assert reverted["ready"] is True and not reverted["planned"]
+    assert (await usage.summary())["spent_cny"] == before_spend
+
+    # Variant: S2 chains S1's tail frame -> editing B's S1 puts S2 into planned dependencies!
+    link_req = "link-s1-s2-variant"
+    preview_res = await _post(
+        client,
+        f"{ROOT}/branches/{bid}/studio/preview",
+        request_id=link_req,
+        revision=5,
+        action="connect",
+        port="scene_tail",
+        source=sid1,
+        target=b_graph["scenes"][1]["members"][0],
+    )
+    await _post(
+        client,
+        f"{ROOT}/branches/{bid}/studio",
+        request_id=link_req,
+        revision=5,
+        action="connect",
+        port="scene_tail",
+        source=sid1,
+        target=b_graph["scenes"][1]["members"][0],
+        preview_hash=preview_res["preview_hash"],
+    )
+    chained_edit = await _post(
+        client, f"{ROOT}/branches/{bid}/commands", revision=6, action="edit", shot_id=pour_id, visual="再次修改注水"
+    )
+    assert "shot:" + b_graph["scenes"][1]["members"][0] in chained_edit["planned"]
+    assert "final" in chained_edit["planned"]
+
+
+async def test_unequal_duration_and_unverified_cost_never_zero(cup_env, monkeypatch):
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid2 = ctx["aid"], ctx["bid"], ctx["sid2"]
+
+    # Exclude S2 on B and re-compose -> 8s final vs A's 12s final
+    disc_req = "disc-s2-unequal"
+    prev = await _post(
+        client, f"{ROOT}/branches/{bid}/studio/preview", request_id=disc_req, revision=3, action="disconnect", port="output", source=sid2, target="final"
+    )
+    await _post(
+        client,
+        f"{ROOT}/branches/{bid}/studio",
+        request_id=disc_req,
+        revision=3,
+        action="disconnect",
+        port="output",
+        source=sid2,
+        target="final",
+        preview_hash=prev["preview_hash"],
+    )
+    qc8 = (await _post(client, f"{ROOT}/branches/{bid}/compose/quote", revision=4, scope="refresh"))["compose"]
+    o8 = await _run_order(client, bid, qc8, compose=True)
+    assert o8["status"] == "completed"
+    await _post(client, f"{ROOT}/branches/{bid}/select", revision=4, order_id=o8["order_id"])
+
+    comp_data = (
+        await client.get(
+            f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid}
+        )
+    ).json()["comparison"]
+    assert comp_data["left"]["measured_seconds"] == pytest.approx(12.0, abs=0.15)
+    assert comp_data["right"]["measured_seconds"] == pytest.approx(8.0, abs=0.15)
+    assert comp_data["diff"]["duration_diff_sec"] == pytest.approx(-4.0, abs=0.15)
+
+    # Inject an unverified order on B -> must NOT display unverified cost as 0!
+    async with cup_env["session_factory"]() as db:
+        db.add(
+            SceneOrder(
+                id="unverified-order-5e",
+                workspace_id="default",
+                project_id=PID,
+                branch_id=bid,
+                revision=5,
+                request_id="unv-req-5e",
+                request_hash="a" * 64,
+                status="unverified",
+                quote={"mode": "whole_scene", "scene_id": ctx["sid1"], "total_cny": 9.99, "offline": False},
+                actions=[{"key": "k0", "kind": "video", "step": 0, "state": "unknown", "limit_cny": 9.99}],
+                outcome={"billing_status": "unverified", "settled_cny": 0.0, "unverified_cny": 9.99, "released_cny": 0.0},
+            )
+        )
+        await db.commit()
+
+    unv = (
+        await client.get(
+            f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid}
+        )
+    ).json()["comparison"]
+    assert unv["right"]["costs"]["branch_unverified_cny"] == 9.99
+    assert any(item["order_id"] == "unverified-order-5e" for item in unv["right"]["costs"]["unverified_items"])
+
+
+async def test_five_negative_cases_and_switch_off_regression(cup_env, monkeypatch):
+    client = cup_env["client"]
+    base = await _post(client, f"{ROOT}/branches")
+    bid = base["branch_id"]
+    s1a, s1b, s2 = base["scenes"]
+
+    # Negative 1: single shot cannot use whole_scene
+    q1 = await _post(client, f"{ROOT}/branches/{bid}/scenes/{s2['id']}/quote", revision=1, scope="new")
+    assert "unavailable" in q1["whole_scene"] and q1["per_shot"]["quote_id"]
+
+    # Negative 2: exceeding native limit (>15s total / >512 chars) blocks whole_scene
+    long_branch = await _post(client, f"{ROOT}/branches", parent_id=bid, revision=1, name="超限分支")
+    lid = long_branch["branch_id"]
+    merged = await _post(
+        client, f"{ROOT}/branches/{lid}/commands", revision=1, action="merge", scene_id=s1a["id"], source_id=s1b["id"]
+    )
+    sid_big = merged["scenes"][0]["id"]
+    await _post(
+        client,
+        f"{ROOT}/branches/{lid}/commands",
+        revision=2,
+        action="edit",
+        shot_id=s1a["members"][0],
+        visual="杯身细节" * 140,  # > 512 chars
+    )
+    q2 = await _post(client, f"{ROOT}/branches/{lid}/scenes/{sid_big}/quote", revision=3, scope="new")
+    assert "unavailable" in q2["whole_scene"]
+
+    # Negative 3: product version changes mid-flight -> blocks confirm with 409
+    q_ok = (await _post(client, f"{ROOT}/branches/{bid}/scenes/{s2['id']}/quote", revision=1, scope="new"))["per_shot"]
+    monkeypatch.setattr(subjects, "latest_versions", lambda _: {"cup-blue": "v2"})
+    stale_view = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    assert "subject" in stale_view["planned"].get("shot:" + s2["members"][0], [])
+    with pytest.raises(store.Conflict):
+        await budget.reserve(
+            PID,
+            bid,
+            budget.Confirm(
+                revision=1,
+                scope="new",
+                transition="cut",
+                scene_id=s2["id"],
+                mode="per_shot",
+                request_id="midflight-subj",
+                quote_id=q_ok["quote_id"],
+                input_hash=q_ok["input_hash"],
+                version=q_ok["version"],
+                maximum_cny=q_ok["total_cny"],
+            ),
+        )
+    monkeypatch.setattr(subjects, "latest_versions", lambda _: {"cup-blue": "v1"})
+
+    # Negative 4: workspace policy temporarily closed -> 404 on compare/render, project still readable
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "scene_render_workspaces", "")
+    assert (await client.post(f"{ROOT}/branches/{bid}/scenes/{s2['id']}/quote", json={"revision": 1})).status_code == 404
+    monkeypatch.setattr(cfg, "scene_studio_workspaces", "")
+    assert (await client.get(f"{ROOT}/comparisons")).status_code == 404
+    monkeypatch.setattr(cfg, "scene_graph_workspaces", "")
+    detail = await client.get(ROOT)
+    assert detail.status_code == 200
+    assert detail.json()["scene_graph_enabled"] is False
+    assert detail.json()["scene_studio_enabled"] is False
+    assert detail.json()["scene_render_enabled"] is False
+    assert detail.json()["studio_selection"] is None
+
+    # Negative 5: legacy project without per-shot snapshot cannot create baseline
+    monkeypatch.setattr(cfg, "scene_graph_workspaces", "default")
+    monkeypatch.setattr(cfg, "scene_studio_workspaces", "default")
+    assert (await client.get("/api/v1/web/projects/LEGACY/branches")).json()["has_snapshot"] is False
+    assert (
+        await client.post("/api/v1/web/projects/LEGACY/branches", json={"request_id": "bad"})
+    ).status_code == 409
+
+    # Cross-project / cross-workspace isolation -> 404
+    assert (await client.get("/api/v1/web/projects/OTHERWS/comparisons")).status_code == 404
+    assert (
+        await client.get(
+            "/api/v1/web/projects/LEGACY/comparisons",
+            params={"left_branch_id": bid, "right_branch_id": lid},
+        )
+    ).status_code == 404

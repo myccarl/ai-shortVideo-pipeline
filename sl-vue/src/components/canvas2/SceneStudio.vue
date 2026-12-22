@@ -4,6 +4,7 @@ import client from "@/api/client";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import type { WebProjectDetail, WebProjectEvent } from "@/types/web";
 import SceneBoard from "./SceneBoard.vue";
+import SceneCompare from "./SceneCompare.vue";
 import SceneJobs from "./SceneJobs.vue";
 import {
   acceptEvent,
@@ -56,6 +57,7 @@ const locked = computed(
 );
 type Panel = "edit" | "add" | "branches" | "jobs" | "impact" | "fork" | "";
 const panel = ref<Panel>("branches");
+const comparing = ref(false);
 const initialMode = ref<Mode>();
 const name = ref(""),
   visual = ref(""),
@@ -373,6 +375,9 @@ function keydown(e: KeyboardEvent) {
           <span v-if="branch?.chosen" class="badge">当前方案</span>
           <span v-if="doc?.busy || running" role="status">生成中 · 编辑已锁定</span>
           <button v-if="doc" :disabled="locked || !doc.can_undo" @click="save({ action: 'undo' })">撤销</button>
+          <button v-if="doc && branches.length" class="outline" data-testid="studio-compare-btn" @click="comparing = true">
+            并排对比
+          </button>
           <button @click="refresh">刷新</button>
           <button v-if="doc && project.scene_render_enabled" class="primary" @click="showJobs()">
             报价与订单
@@ -670,6 +675,16 @@ function keydown(e: KeyboardEvent) {
         </aside>
       </main>
     </div>
+    <SceneCompare
+      v-if="comparing && doc && !demo"
+      :project-id="pid"
+      :branches="branches"
+      :scenes="doc.scenes"
+      :initial-branch-id="doc.branch_id"
+      :initial-scene-id="sid"
+      @close="comparing = false"
+      @adopted="(bid) => run(() => load(bid))"
+    />
   </dialog>
 </template>
 

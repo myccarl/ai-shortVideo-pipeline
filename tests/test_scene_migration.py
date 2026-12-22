@@ -210,6 +210,14 @@ async def test_migration_is_additive_and_reversible():
                             if active:
                                 assert db.scalar(text("select chosen from scene_branches"))
                                 assert not db.scalar(text("select archived from scene_branches"))
+                        compare = importlib.import_module("db.migrations.versions.028_scene_comparisons")
+                        for step in (compare.upgrade, compare.downgrade, compare.upgrade):
+                            step()
+                            active = step == compare.upgrade
+                            assert ("scene_comparisons" in inspect(db).get_table_names(schema=schema)) == active
+                            assert db.scalar(text("select name from scene_branches")) == "Old branch"
+                            if active:
+                                assert db.scalar(text("select count(*) from scene_comparisons")) == 0
 
                 await conn.run_sync(check)
                 await txn.rollback()
