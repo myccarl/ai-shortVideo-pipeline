@@ -358,4 +358,157 @@ describe("6a review", () => {
       w.unmount();
     }
   });
+
+  async function loseAckAfterEditing() {
+    const w = await createPreview();
+    const digest = "d".repeat(64);
+    const hook = w.get("[data-testid='exp-a-narration']");
+    const initial = (hook.element as HTMLTextAreaElement).value;
+    let lose!: (err: Error) => void;
+    post.mockImplementationOnce(() => new Promise((_, reject) => (lose = reject)));
+    await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+    const firstPayload = post.mock.calls[1][1];
+    await hook.setValue("另一版新钩子");
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: previewPayload("c".repeat(64), "另一版新钩子") });
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await flushPromises();
+    lose(new Error("Network Error"));
+    await flushPromises();
+    expect(w.get("[data-testid='exp-variant-A']").text()).toContain("另一版新钩子");
+    return { w, initial, firstPayload, digest };
+  }
+
+  it("does not claim failure when an earlier creation may already have committed", async () => {
+    const { w } = await loseAckAfterEditing();
+    try {
+      expect(w.text()).not.toContain("上次提交未成功");
+      expect(w.find("[data-testid='exp-error']").exists()).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("does not create a second request when returning to an unresolved confirmation", async () => {
+    const { w, initial, firstPayload, digest } = await loseAckAfterEditing();
+    try {
+      await w.get("[data-testid='exp-a-narration']").setValue(initial);
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      const confirm = w.find("[data-testid='exp-confirm-btn']");
+      if (confirm.exists() && confirm.attributes("disabled") === undefined) {
+        post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP1" } });
+        await confirm.trigger("click");
+        await flushPromises();
+      }
+      const attempts = post.mock.calls
+        .map(([, payload]) => payload)
+        .filter((x) => x?.request_id && x?.preview_hash === firstPayload.preview_hash);
+      expect(attempts.length).toBeGreaterThan(0);
+      for (const payload of attempts) expect(payload).toEqual(firstPayload);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("treats 500 as unresolved, keeps original request_id, and handles late success while viewing Y", async () => {
+    const w = await createPreview();
+    try {
+      const digest = "d".repeat(64);
+      const hook = w.get("[data-testid='exp-a-narration']");
+      const initial = (hook.element as HTMLTextAreaElement).value;
+      post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { detail: "gateway timeout" } } });
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      const firstPayload = post.mock.calls[1][1];
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(true);
+      expect(w.find("[data-testid='exp-unresolved-active']").exists()).toBe(true);
+      expect(w.find("[data-testid='exp-error']").exists()).toBe(false);
+
+      // Edit to Y and preview Y — unresolved notice persists without overwriting Y.
+      await hook.setValue("新钩子Y");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload("e".repeat(64), "新钩子Y") });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid='exp-variant-A']").text()).toContain("新钩子Y");
+
+      // Return to X and retry: exact same request_id is sent, and list 503 still keeps created experiment.
+      await hook.setValue(initial);
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP-R3" } });
+      get.mockRejectedValueOnce({ isAxiosError: true, response: { status: 503, data: { detail: "list down" } } });
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      const retryPayload = post.mock.calls.find((c, i) => i > 1 && c[1]?.request_id)?.[1];
+      expect(retryPayload).toEqual(firstPayload);
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(w.emitted("created")?.length).toBe(1);
+      expect(w.get("[data-testid='exp-list-error']").text()).toContain("list down");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("clears unresolved state on definite 409 and allows a fresh request_id afterwards", async () => {
+    const w = await createPreview();
+    try {
+      const digest = "d".repeat(64);
+      const hook = w.get("[data-testid='exp-a-narration']");
+      const initial = (hook.element as HTMLTextAreaElement).value;
+      let rejectOld!: (err: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (rejectOld = reject)));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      const firstId = post.mock.calls[1][1].request_id;
+      await hook.setValue("新钩子Z");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload("f".repeat(64), "新钩子Z") });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      rejectOld({ isAxiosError: true, response: { status: 409, data: { detail: "冲突已拒绝" } } });
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(w.get("[data-testid='exp-stale-error']").text()).toContain("上次提交未成功");
+
+      await hook.setValue(initial);
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP-NEW" } });
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      const secondId = post.mock.calls[post.mock.calls.length - 1][1].request_id;
+      expect(secondId).not.toBe(firstId);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("retains Y when an earlier X confirmation succeeds late", async () => {
+    const w = await createPreview();
+    try {
+      const digest = "d".repeat(64);
+      let finishOld!: (res: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((resolve) => (finishOld = resolve)));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await w.get("[data-testid='exp-a-narration']").setValue("保留的新钩子");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload("1".repeat(64), "保留的新钩子") });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      finishOld({ data: { ...previewPayload(digest), id: "EXP-LATE", name: "晚到实验" } });
+      await flushPromises();
+      expect(w.get("[data-testid='exp-variant-A']").text()).toContain("保留的新钩子");
+      expect(w.get("[data-testid='exp-notice']").text()).toContain("晚到实验");
+      expect(w.emitted("created")?.length).toBe(1);
+    } finally {
+      w.unmount();
+    }
+  });
 });

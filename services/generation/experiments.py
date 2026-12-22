@@ -31,6 +31,7 @@ from layers.L3_visual.scene_contract import Identifier, Shot, fingerprint
 from services.accounts import context
 from services.generation import (
     graph,
+    scene_budget as budget,
     scene_compare,
     scene_graph as sg,
     scene_store as store,
@@ -656,12 +657,14 @@ def _build_variant_plan(
     latest_subjects: dict[str, str],
     spec: VariantSpec,
     bgm_catalog: list[dict[str, Any]],
+    unavailable_assets: set[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Apply a single variant change to a copy of doc and compute its exact tree diff.
 
     Returns (public_variant_dict, modified_doc_snapshot).
     """
     draft = deepcopy(doc)
+    missing = set(unavailable_assets or ())
     included_scenes = sg.included(draft)
     included_shot_ids = {k for s in included_scenes for k in s["members"]}
     total_seconds = sum(draft["shots"][k]["seconds"] for k in included_shot_ids)
@@ -803,7 +806,8 @@ def _build_variant_plan(
                 "after_hash": fingerprint({"visual": new_visual}),
             }
         )
-        report_v = sg.analyze(draft, latest_subjects, set())
+        report_v = sg.analyze(draft, latest_subjects, missing)
+        report_v_ctx = {**report_v, "latest": latest_subjects, "unavailable_assets": sorted(missing)}
         direct_nodes = set(report_v["direct"].keys())
         planned_map = report_v["planned"]
         effective_draft = draft
@@ -813,6 +817,9 @@ def _build_variant_plan(
         handled_fallback_shots: set[str] = set()
 
         def _check_whole_scene(sc: dict[str, Any]) -> dict[str, Any]:
+            mat_err = budget.check_scene_material_availability(draft, sc, report_v_ctx)
+            if mat_err:
+                return {"available": False, "reason": mat_err}
             members = sc["members"]
             if not 2 <= len(members) <= 6:
                 return {"available": False, "reason": "整场只支持 2–6 镜"}
@@ -835,20 +842,28 @@ def _build_variant_plan(
                 return {"available": False, "reason": str(exc)}
             return {"available": True, "reason": None}
 
-        def _check_per_shot(members: list[str]) -> dict[str, Any]:
+        def _check_per_shot(sc: dict[str, Any], members: list[str], eff_doc: dict[str, Any], eff_rep: dict[str, Any]) -> dict[str, Any]:
+            eff_ctx = {**eff_rep, "latest": latest_subjects, "unavailable_assets": sorted(missing)}
+            mat_err = budget.check_scene_material_availability(eff_doc, sc, eff_ctx)
+            if mat_err:
+                return {"available": False, "reason": mat_err}
             for k in members:
-                item = draft["shots"][k]
+                item = eff_doc["shots"][k]
                 if not item["visual"].strip():
                     return {"available": False, "reason": f"镜 {item['clip_no']} 画面描述为空"}
                 if type(item["seconds"]) is not int or not 3 <= item["seconds"] <= 15:
                     return {"available": False, "reason": f"镜 {item['clip_no']} 逐镜时长须为 3–15 整秒"}
             return {"available": True, "reason": None}
 
-        # Whole-scene cannot be sliced per shot — validate whole_scene & per_shot paths explicitly!
+        # Whole-scene cannot be sliced per shot — validate whole_scene & per_shot paths using the same helper as quotes!
         if scene_obj["whole"]:
             whole_node = f"scene:{scene_obj['id']}"
             whole_check = _check_whole_scene(scene_obj)
-            per_shot_check = _check_per_shot(scene_obj["members"])
+            ps_draft = deepcopy(draft)
+            ps_scene = sg.find_scene(ps_draft, scene_obj["id"])
+            ps_scene["whole"] = None
+            ps_report = sg.analyze(ps_draft, latest_subjects, missing)
+            per_shot_check = _check_per_shot(ps_scene, ps_scene["members"], ps_draft, ps_report)
             render_paths = {"whole_scene": whole_check, "per_shot": per_shot_check}
             if not whole_check["available"] and not per_shot_check["available"]:
                 raise ValueError(
@@ -874,11 +889,10 @@ def _build_variant_plan(
                     }
                 )
             else:
-                # Mirror scene_budget._steps: release whole_scene on a copy and recompute per-shot DAG!
+                # Reuse ps_draft / ps_report matching scene_budget._steps identically!
                 fallback_active = True
-                effective_draft = deepcopy(draft)
-                sg.find_scene(effective_draft, scene_obj["id"])["whole"] = None
-                effective_report = sg.analyze(effective_draft, latest_subjects, set())
+                effective_draft = ps_draft
+                effective_report = ps_report
                 direct_nodes = set(effective_report["direct"].keys())
                 planned_map = effective_report["planned"]
                 cascade_redos.append(
@@ -894,7 +908,9 @@ def _build_variant_plan(
                 for k in scene_obj["members"]:
                     k_shot = effective_draft["shots"][k]
                     k_node = f"shot:{k}"
-                    redo_k = (k_node in planned_map) or (not sg._take(k_shot))
+                    take_k = sg._take(k_shot)
+                    take_ok = bool(take_k and take_k.get("media") and take_k["media"]["asset_id"] not in missing)
+                    redo_k = (k_node in planned_map) or (not take_ok)
                     handled_fallback_shots.add(k_node)
                     if redo_k:
                         fallback_redo_shots.add(k)
@@ -931,7 +947,7 @@ def _build_variant_plan(
                                 }
                             )
         else:
-            per_shot_check = _check_per_shot([sid])
+            per_shot_check = _check_per_shot(scene_obj, [sid], draft, report_v)
             render_paths = {"per_shot": per_shot_check}
             if not per_shot_check["available"]:
                 raise ValueError(f"变体 {spec.label} 逐镜路径不可用：{per_shot_check['reason']}")
@@ -1043,18 +1059,19 @@ def _build_variant_plan(
                 for k in s["members"]:
                     sh = effective_draft["shots"][k]
                     unit = f"shot:{k}"
-                    is_reused = (k not in fallback_redo_shots and bool(sg._take(sh))) if (fallback_active and s["id"] == scene_obj["id"]) else (unit not in redo_nodes)
+                    take = sg._take(sh)
+                    media = (take or {}).get("media")
+                    media_ok = bool(media and media.get("asset_id") not in missing)
+                    is_reused = (k not in fallback_redo_shots and media_ok) if (fallback_active and s["id"] == scene_obj["id"]) else (unit not in redo_nodes and media_ok)
                     if is_reused:
-                        take = sg._take(sh)
-                        media = (take or {}).get("media")
                         reused_items.append(
                             {
                                 "kind": "video",
                                 "node": unit,
                                 "shot_id": k,
                                 "clip_no": sh["clip_no"],
-                                "asset_id": media.get("asset_id") if media else None,
-                                "sha256": media.get("sha256") if media else None,
+                                "asset_id": media.get("asset_id"),
+                                "sha256": media.get("sha256"),
                             }
                         )
                     if sh["source"].get("frame"):
@@ -1206,7 +1223,9 @@ async def _compute_preview(db, owner, req: PreviewRequest):
     drafts: dict[str, dict[str, Any]] = {}
     seen_diffs: dict[str, str] = {}
     for spec in ordered_specs:
-        v, draft_doc = _build_variant_plan(rev.snapshot, baseline, latest_subjects, spec, bgm_catalog)
+        v, draft_doc = _build_variant_plan(
+            rev.snapshot, baseline, latest_subjects, spec, bgm_catalog, set(report["unavailable_assets"])
+        )
         if v["diff_hash"] in seen_diffs:
             raise ValueError(f"变体 {spec.label} 与变体 {seen_diffs[v['diff_hash']]} 方案完全相同，请调整差异因素")
         seen_diffs[v["diff_hash"]] = spec.label

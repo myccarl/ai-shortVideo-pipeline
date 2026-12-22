@@ -163,6 +163,7 @@ const previewing = ref(false);
 const confirming = ref(false);
 const error = ref("");
 const staleError = ref("");
+const unresolvedNotice = ref("");
 const notice = ref("");
 
 const platforms = ref<OptionItem[]>([]);
@@ -203,8 +204,30 @@ let previewSeq = 0;
 let confirmSeq = 0;
 let shotSeq = 0;
 let previewAbort: AbortController | null = null;
-let pendingConfirm: { request_id: string; preview_hash: string; payload: Record<string, unknown> } | null = null;
+interface PendingConfirm {
+  request_id: string;
+  preview_hash: string;
+  payload: Record<string, unknown>;
+  state: "submitting" | "unresolved";
+}
+const pendingConfirms = new Map<string, PendingConfirm>();
+const hasUnresolvedForActive = ref(false);
 let unmounted = false;
+
+function isIndeterminateError(e: unknown): boolean {
+  const status = (e as { response?: { status?: number } })?.response?.status;
+  return !status || status >= 500;
+}
+
+function syncUnresolvedIndicator() {
+  const activeHash = previewData.value?.preview_hash;
+  hasUnresolvedForActive.value = Boolean(
+    activeHash && pendingConfirms.get(activeHash)?.state === "unresolved",
+  );
+  if (![...pendingConfirms.values()].some((p) => p.state === "unresolved")) {
+    unresolvedNotice.value = "";
+  }
+}
 
 const controlArm = computed(() => {
   if (!previewData.value) return null;
@@ -263,12 +286,13 @@ function invalidatePreview() {
   confirmSeq++;
   previewing.value = false;
   confirming.value = false;
-  pendingConfirm = null;
+  // IMPORTANT: never clear pendingConfirms here so returning to an unresolved preview reuses its original request_id!
   if (previewData.value) {
     previewData.value = null;
     previewDirty.value = true;
   }
   notice.value = "";
+  syncUnresolvedIndicator();
 }
 
 watch(
@@ -384,6 +408,7 @@ async function runPreview() {
     });
     if (unmounted || seq !== previewSeq) return;
     previewData.value = data;
+    syncUnresolvedIndicator();
   } catch (e: unknown) {
     if (unmounted || seq !== previewSeq) return;
     const maybeErr = e as { name?: string; code?: string };
@@ -402,10 +427,11 @@ async function confirmCreate() {
   listError.value = "";
   notice.value = "";
   const activeHash = previewData.value.preview_hash;
-  // Retain the exact request_id and payload on uncertain/timeout retry for the same preview.
-  if (!pendingConfirm || pendingConfirm.preview_hash !== activeHash) {
+  // Retain exact request_id and payload per preview_hash across edits, timeouts, and lost acknowledgements.
+  let reqRecord = pendingConfirms.get(activeHash);
+  if (!reqRecord) {
     const requestId = crypto.randomUUID();
-    pendingConfirm = {
+    reqRecord = {
       request_id: requestId,
       preview_hash: activeHash,
       payload: {
@@ -413,14 +439,18 @@ async function confirmCreate() {
         request_id: requestId,
         preview_hash: activeHash,
       },
+      state: "submitting",
     };
+    pendingConfirms.set(activeHash, reqRecord);
+  } else {
+    reqRecord.state = "submitting";
   }
-  const reqRecord = pendingConfirm;
   const seq = ++confirmSeq;
   confirming.value = true;
   try {
     const { data } = await client.post(`${root}/experiments`, reqRecord.payload);
     if (unmounted) return;
+    pendingConfirms.delete(reqRecord.preview_hash);
     // Always record the committed experiment & emit created immediately (never duplicate on list failure).
     if (!experiments.value.some((e) => e.id === data.id)) {
       experiments.value = [data, ...experiments.value];
@@ -436,10 +466,10 @@ async function confirmCreate() {
       previewing.value = false;
       previewData.value = null;
       previewDirty.value = false;
-      pendingConfirm = null;
       selectedExp.value = data;
       tab.value = "list";
     }
+    syncUnresolvedIndicator();
     notice.value = isCurrentPreview
       ? `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
       : `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
@@ -451,17 +481,22 @@ async function confirmCreate() {
     }
   } catch (e: unknown) {
     if (unmounted) return;
-    const status = (e as { response?: { status?: number } })?.response?.status;
     const isCurrentConfirm = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
-    if (isCurrentConfirm) {
-      // Clear pending request_id only on deterministic client conflict/validation errors; keep on timeout/network/5xx.
-      if (status && status >= 400 && status < 500) {
-        pendingConfirm = null;
-      }
-      error.value = extractApiError(e);
+    if (isIndeterminateError(e)) {
+      // Network loss, timeout, or 5xx: server may have committed! Keep request_id and never claim failure.
+      reqRecord.state = "unresolved";
+      unresolvedNotice.value =
+        "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
+      syncUnresolvedIndicator();
     } else {
-      // Never leak an old confirmation failure into the active new preview's error banner.
-      staleError.value = `上次提交未成功：${extractApiError(e)}`;
+      pendingConfirms.delete(reqRecord.preview_hash);
+      syncUnresolvedIndicator();
+      if (isCurrentConfirm) {
+        error.value = extractApiError(e);
+      } else {
+        // Never leak an old confirmation failure into the active new preview's error banner.
+        staleError.value = `上次提交未成功：${extractApiError(e)}`;
+      }
     }
   } finally {
     if (seq === confirmSeq) confirming.value = false;
@@ -520,6 +555,10 @@ onBeforeUnmount(() => {
       <div class="exp-body">
         <p v-if="demo" class="warn">只读演示模式下不开放发布实验写入。</p>
         <p v-if="error" class="err" role="alert" data-testid="exp-error">{{ error }}</p>
+        <p v-if="unresolvedNotice" class="warn" role="status" data-testid="exp-unresolved-notice">
+          {{ unresolvedNotice }}
+          <button class="outline" @click="tab = 'list'; void loadList()">刷新列表核对</button>
+        </p>
         <p v-if="staleError" class="warn" role="status" data-testid="exp-stale-error">{{ staleError }}</p>
         <p v-if="notice" class="ok" role="status" data-testid="exp-notice">{{ notice }}</p>
         <p v-if="loading" class="muted">正在加载本地曲库与实验列表…</p>
@@ -719,13 +758,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="actions">
+              <span v-if="hasUnresolvedForActive" class="warn-inline" data-testid="exp-unresolved-active">
+                此预览有结果待确认的提交，再次点击将沿用原请求 ID 核对/重试。
+              </span>
               <button
                 class="confirm"
                 :disabled="confirming || previewing"
                 data-testid="exp-confirm-btn"
                 @click="confirmCreate"
               >
-                {{ confirming ? "创建中…" : "确认并创建三条独立草案（¥0.00）" }}
+                {{ confirming ? "创建中…" : hasUnresolvedForActive ? "用原请求 ID 核对/重试（¥0.00）" : "确认并创建三条独立草案（¥0.00）" }}
               </button>
               <button class="outline" @click="invalidatePreview">放弃当前预览</button>
             </div>

@@ -186,6 +186,24 @@ def _steps(doc, s, mode, scope, report):
     return steps
 
 
+def check_scene_material_availability(doc: dict, s: dict, report: dict) -> str | None:
+    """Single source of truth for scene material availability, shared by quote and experiment preview."""
+    if any(e.get("shot_id") in s["members"] and e["code"] != "missing_version" for e in report["errors"]):
+        return "引用已失效，请先核对素材和主体"
+    if any(e.get("scene_id") == s["id"] and e.get("asset_id") for e in report["errors"]):
+        return "场景视频不可用，不能自动补购"
+    for k in s["members"]:
+        item = doc["shots"][k]
+        if any(pid not in report["latest"] for pid in item["refs"]):
+            return "缺少主体版本"
+        take = sg._take(item)
+        if take and (not take["media"] or take["media"]["asset_id"] in report["unavailable_assets"]):
+            return "已选视频不可用，不能自动补购"
+        if not item["visual"].strip():
+            return "缺少镜头描述"
+    return None
+
+
 def plan(pid, bid, sid, rev, opts, mode, report, balances):
     doc = deepcopy(rev.snapshot)
     card = rates()
@@ -210,19 +228,9 @@ def plan(pid, bid, sid, rev, opts, mode, report, balances):
         add("post", card["post"])
     else:
         s = sg.find_scene(doc, sid)
-        if any(e.get("shot_id") in s["members"] and e["code"] != "missing_version" for e in report["errors"]):
-            raise ValueError("引用已失效，请先核对素材和主体")
-        if any(e.get("scene_id") == sid and e.get("asset_id") for e in report["errors"]):
-            raise ValueError("场景视频不可用，不能自动补购")
-        for k in s["members"]:
-            item = doc["shots"][k]
-            if any(pid not in report["latest"] for pid in item["refs"]):
-                raise ValueError("缺少主体版本")
-            take = sg._take(item)
-            if take and (not take["media"] or take["media"]["asset_id"] in report["unavailable_assets"]):
-                raise ValueError("已选视频不可用，不能自动补购")
-            if not item["visual"].strip():
-                raise ValueError("缺少镜头描述")
+        unavailable = check_scene_material_availability(doc, s, report)
+        if unavailable:
+            raise ValueError(unavailable)
         steps = _steps(doc, s, mode, opts.scope, report)
         for i, step in enumerate(steps):
             step["shots"] = [

@@ -150,6 +150,7 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
     from pathlib import Path
 
     from config.settings import get_settings
+    from services.generation.web_notifier import resolve_output_relative_path, resolve_safe_asset_path
 
     trusted_root = get_settings().output_dir.resolve()
     asset_rows = (
@@ -161,17 +162,26 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
     def _verify_asset_match(vpath: str, rel_path: str, expected_sha: str | None) -> tuple[bool, str]:
         if not vpath or not rel_path:
             return False, "unrelated_last_video_id"
-        raw_rel = Path(rel_path)
-        if raw_rel.is_absolute():
-            return False, "invalid_asset_rel_path"
-        asset_path = (trusted_root / raw_rel).resolve()
-        if not asset_path.is_relative_to(trusted_root):
+        try:
+            asset_path = resolve_safe_asset_path(rel_path)
+            canonical_asset_rel = resolve_output_relative_path(asset_path)
+        except ValueError:
             return False, "invalid_asset_rel_path"
         raw_vp = Path(vpath)
-        candidate = raw_vp.resolve() if raw_vp.is_absolute() else (trusted_root / raw_vp).resolve()
-        if not candidate.is_relative_to(trusted_root):
+        canonical_video_rel: str | None = None
+        try:
+            # Handles both absolute paths under output_dir and output_dir-prefixed relative paths (e.g. demo/scene_jobs/...).
+            canonical_video_rel = resolve_output_relative_path(raw_vp)
+        except ValueError:
+            if not raw_vp.is_absolute() and ".." not in raw_vp.parts:
+                try:
+                    # Also handles asset-relative paths stored without the output_dir prefix (e.g. scene_jobs/...).
+                    canonical_video_rel = resolve_output_relative_path(trusted_root / raw_vp)
+                except ValueError:
+                    canonical_video_rel = None
+        if canonical_video_rel is None:
             return False, "external_root_path"
-        if candidate != asset_path:
+        if canonical_video_rel != canonical_asset_rel:
             return False, "unrelated_last_video_id"
         if not asset_path.is_file() or asset_path.stat().st_size == 0:
             return False, "missing_file"
