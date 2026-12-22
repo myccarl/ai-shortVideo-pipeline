@@ -7,6 +7,14 @@ import { useAuthStore } from "@/stores/auth";
 import {
   buildExperimentConfirmKey,
   buildExperimentScopePrefix,
+  deletePendingIfMatches,
+  emitConfirmEvent,
+  getSettledRecord,
+  isRequestSettled,
+  markCreatedNotified,
+  markRequestSettled,
+  subscribeConfirmEvents,
+  type ExperimentConfirmResolution,
   type PendingExperimentConfirm,
 } from "./experimentPending";
 import type { Branch } from "./sceneStudio";
@@ -219,7 +227,9 @@ let listSeq = 0;
 let previewAbort: AbortController | null = null;
 const pendingConfirms = props.pendingConfirms ?? new Map<string, PendingExperimentConfirm>();
 const hasUnresolvedForActive = ref(false);
+const activeRetryRequestId = ref<string | null>(null);
 let unmounted = false;
+let unsubscribeConfirm: (() => void) | null = null;
 
 const UNRESOLVED_MSG =
   "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
@@ -256,9 +266,13 @@ function syncUnresolvedIndicator() {
   const activeEntry = activeHash
     ? pendingConfirms.get(buildExperimentConfirmKey(prefix, activeHash))
     : undefined;
-  hasUnresolvedForActive.value = Boolean(
-    activeEntry && (activeEntry.state === "unresolved" || activeEntry.state === "submitting"),
-  );
+  if (activeEntry && (activeEntry.state === "unresolved" || activeEntry.state === "submitting")) {
+    activeRetryRequestId.value = activeEntry.request_id;
+    hasUnresolvedForActive.value = true;
+  } else {
+    activeRetryRequestId.value = null;
+    hasUnresolvedForActive.value = false;
+  }
   const hasAnyPending = scopeEntries().some(
     (p) => p.state === "unresolved" || (p.state === "submitting" && !confirming.value),
   );
@@ -266,6 +280,134 @@ function syncUnresolvedIndicator() {
     if (!unresolvedNotice.value) unresolvedNotice.value = UNRESOLVED_MSG;
   } else {
     unresolvedNotice.value = "";
+  }
+}
+
+function upsertExperiment(data: ExperimentPreviewData) {
+  if (!data.id) return;
+  const idx = experiments.value.findIndex((e) => e.id === data.id);
+  if (idx >= 0) {
+    experiments.value = experiments.value.map((e, i) => (i === idx ? data : e));
+  } else {
+    experiments.value = [data, ...experiments.value];
+  }
+}
+
+function notifyCreatedOnce(scopePrefix: string, expId?: string) {
+  if (!expId) return;
+  if (!markCreatedNotified(pendingConfirms, scopePrefix, expId)) return;
+  if (unmounted) {
+    props.onBackgroundCreated?.(expId);
+  } else {
+    emit("created", expId);
+  }
+}
+
+function applySuccessToView(
+  data: ExperimentPreviewData,
+  meta: { scope_prefix: string; preview_hash: string; request_id: string; source: "post" | "list" },
+  isCurrentPostCall = false,
+) {
+  if (unmounted || meta.scope_prefix !== getScopePrefix()) return;
+  upsertExperiment(data);
+  const confirmKey = buildExperimentConfirmKey(meta.scope_prefix, meta.preview_hash);
+  const newerPending = pendingConfirms.get(confirmKey);
+  const belongsToNewerRequest = Boolean(newerPending && newerPending.request_id !== meta.request_id);
+  const isViewingThisPreview =
+    !belongsToNewerRequest &&
+    previewData.value?.preview_hash === meta.preview_hash &&
+    (!activeRetryRequestId.value || activeRetryRequestId.value === meta.request_id);
+
+  if (isViewingThisPreview) {
+    // Cancel any in-flight preview response so it cannot restore an already-consumed preview card.
+    if (previewAbort) {
+      previewAbort.abort();
+      previewAbort = null;
+    }
+    previewSeq++;
+    previewing.value = false;
+    previewData.value = null;
+    previewDirty.value = false;
+    activeRetryRequestId.value = null;
+    hasUnresolvedForActive.value = false;
+    confirming.value = false;
+    selectedExp.value = data;
+    tab.value = "list";
+  } else if (meta.source === "list" && !previewData.value) {
+    selectedExp.value = data;
+  } else if (meta.source === "list" && !belongsToNewerRequest && activeRetryRequestId.value === meta.request_id) {
+    activeRetryRequestId.value = null;
+    hasUnresolvedForActive.value = false;
+  }
+
+  syncUnresolvedIndicator();
+
+  if (isViewingThisPreview) {
+    notice.value =
+      meta.source === "list"
+        ? `已核对到实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
+        : `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+  } else if (isCurrentPostCall || meta.source === "post" || meta.source === "list") {
+    notice.value = `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
+  }
+}
+
+function finalizeConfirmedSuccess(
+  data: ExperimentPreviewData,
+  meta: { scope_prefix: string; preview_hash: string; request_id: string; source: "post" | "list" },
+  isCurrentPostCall = false,
+): boolean {
+  const firstSettlement = markRequestSettled(
+    pendingConfirms,
+    meta.scope_prefix,
+    meta.request_id,
+    "succeeded",
+    data as unknown as Record<string, unknown>,
+  );
+  const confirmKey = buildExperimentConfirmKey(meta.scope_prefix, meta.preview_hash);
+  deletePendingIfMatches(pendingConfirms, confirmKey, meta.request_id);
+  if (!firstSettlement) {
+    // Already settled (e.g. GET hit before late POST, or duplicate notification): ensure view stays consistent without re-notifying.
+    if (!unmounted && meta.scope_prefix === getScopePrefix()) syncUnresolvedIndicator();
+    return false;
+  }
+  if (!unmounted) {
+    applySuccessToView(data, meta, isCurrentPostCall);
+  }
+  notifyCreatedOnce(meta.scope_prefix, data.id);
+  emitConfirmEvent(pendingConfirms, {
+    scope_prefix: meta.scope_prefix,
+    preview_hash: meta.preview_hash,
+    request_id: meta.request_id,
+    source: meta.source,
+    outcome: "succeeded",
+    experiment: data as unknown as Record<string, unknown>,
+  });
+  return true;
+}
+
+function onConfirmEvent(event: ExperimentConfirmResolution) {
+  if (unmounted || event.scope_prefix !== getScopePrefix()) return;
+  if (event.outcome === "succeeded" && event.experiment) {
+    applySuccessToView(event.experiment as unknown as ExperimentPreviewData, {
+      scope_prefix: event.scope_prefix,
+      preview_hash: event.preview_hash,
+      request_id: event.request_id,
+      source: event.source,
+    });
+  } else if (event.outcome === "unresolved") {
+    unresolvedNotice.value = UNRESOLVED_MSG;
+    syncUnresolvedIndicator();
+  } else if (event.outcome === "rejected") {
+    syncUnresolvedIndicator();
+    const isViewing =
+      previewData.value?.preview_hash === event.preview_hash &&
+      (!activeRetryRequestId.value || activeRetryRequestId.value === event.request_id);
+    if (isViewing) {
+      error.value = extractApiError(event.error);
+    } else if (event.error) {
+      staleError.value = `上次提交未成功：${extractApiError(event.error)}`;
+    }
   }
 }
 
@@ -331,6 +473,8 @@ function invalidatePreview() {
     previewData.value = null;
     previewDirty.value = true;
   }
+  activeRetryRequestId.value = null;
+  hasUnresolvedForActive.value = false;
   notice.value = "";
   syncUnresolvedIndicator();
 }
@@ -411,16 +555,27 @@ async function refreshList(mode: "init" | "create" | "verify" | "retry"): Promis
     experiments.value = list;
     if (!selectedExp.value && list.length) selectedExp.value = list[0];
     listError.value = "";
-    // Clear pending records ONLY when their exact request_id is verified present in the fetched list.
-    const verifiedIds = new Set(list.map((item) => item.request_id).filter(Boolean));
-    if (verifiedIds.size) {
-      const prefix = getScopePrefix();
-      for (const [k, entry] of pendingConfirms.entries()) {
-        if (entry.scope_prefix === prefix && verifiedIds.has(entry.request_id)) {
-          pendingConfirms.delete(k);
-        }
+    // Reconcile pending records ONLY when their exact request_id is verified present in the fetched list.
+    const prefix = getScopePrefix();
+    const byRequestId = new Map<string, ExperimentPreviewData>();
+    for (const item of list) {
+      if (item.request_id) byRequestId.set(item.request_id, item);
+    }
+    if (byRequestId.size) {
+      const matched: Array<{ entry: PendingExperimentConfirm; exp: ExperimentPreviewData }> = [];
+      for (const entry of pendingConfirms.values()) {
+        if (entry.scope_prefix !== prefix) continue;
+        const hit = byRequestId.get(entry.request_id);
+        if (hit) matched.push({ entry, exp: hit });
       }
-      syncUnresolvedIndicator();
+      for (const { entry, exp } of matched) {
+        finalizeConfirmedSuccess(exp, {
+          scope_prefix: entry.scope_prefix,
+          preview_hash: entry.preview_hash,
+          request_id: entry.request_id,
+          source: "list",
+        });
+      }
     }
     return true;
   } catch (e) {
@@ -506,6 +661,30 @@ async function confirmCreate() {
   const confirmKey = buildExperimentConfirmKey(prefix, activeHash);
   // Retain exact request_id and payload scoped by (workspace, actor, project, preview_hash) across edits & dialog reopen.
   let reqRecord = pendingConfirms.get(confirmKey);
+
+  // If the user clicked a retry/verify button whose original record already settled or vanished, NEVER rotate to a new UUID!
+  if (activeRetryRequestId.value) {
+    const retryId = activeRetryRequestId.value;
+    const settled = getSettledRecord(pendingConfirms, prefix, retryId);
+    if (settled?.outcome === "succeeded" && settled.experiment) {
+      applySuccessToView(settled.experiment as unknown as ExperimentPreviewData, {
+        scope_prefix: prefix,
+        preview_hash: activeHash,
+        request_id: retryId,
+        source: "post",
+      });
+      return;
+    }
+    if (!reqRecord || reqRecord.request_id !== retryId || settled) {
+      activeRetryRequestId.value = null;
+      hasUnresolvedForActive.value = false;
+      syncUnresolvedIndicator();
+      notice.value = "原待确认请求已完成或已失效，请先刷新列表核对后再决定是否新建。";
+      await refreshList("verify");
+      return;
+    }
+  }
+
   if (!reqRecord) {
     const requestId = crypto.randomUUID();
     reqRecord = {
@@ -524,57 +703,67 @@ async function confirmCreate() {
     reqRecord.state = "submitting";
   }
   const seq = ++confirmSeq;
+  const submittedRecord = reqRecord;
   confirming.value = true;
   try {
-    const { data } = await client.post(`${root}/experiments`, reqRecord.payload);
-    pendingConfirms.delete(confirmKey);
-    if (unmounted) {
-      props.onBackgroundCreated?.(data.id);
+    const { data } = await client.post(`${root}/experiments`, submittedRecord.payload);
+    const meta = {
+      scope_prefix: submittedRecord.scope_prefix,
+      preview_hash: submittedRecord.preview_hash,
+      request_id: submittedRecord.request_id,
+      source: "post" as const,
+    };
+    const newlySettled = finalizeConfirmedSuccess(data, meta, true);
+    if (!unmounted && newlySettled) {
+      await refreshList("create");
+    }
+  } catch (e: unknown) {
+    // Late failure after verified success (e.g. GET hit first) MUST be ignored — never re-open pending state!
+    if (isRequestSettled(pendingConfirms, submittedRecord.scope_prefix, submittedRecord.request_id)) {
       return;
     }
-    // Always record the committed experiment & emit created immediately (never duplicate on list failure).
-    if (!experiments.value.some((e) => e.id === data.id)) {
-      experiments.value = [data, ...experiments.value];
-    }
-    const isCurrentPreview = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
-    if (isCurrentPreview) {
-      // Cancel any in-flight parallel preview so it cannot restore an already-confirmed preview card.
-      if (previewAbort) {
-        previewAbort.abort();
-        previewAbort = null;
-      }
-      previewSeq++;
-      previewing.value = false;
-      previewData.value = null;
-      previewDirty.value = false;
-      selectedExp.value = data;
-      tab.value = "list";
-    }
-    syncUnresolvedIndicator();
-    notice.value = isCurrentPreview
-      ? `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
-      : `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
-    emit("created", data.id);
-    await refreshList("create");
-  } catch (e: unknown) {
     if (isIndeterminateError(e)) {
-      // Network loss, timeout, or 5xx: server may have committed! Keep request_id in scoped registry across unmount.
-      reqRecord.state = "unresolved";
+      // Only mark unresolved if this exact request_id is still the active pending entry for this preview_hash.
+      const currentEntry = pendingConfirms.get(confirmKey);
+      if (currentEntry && currentEntry.request_id === submittedRecord.request_id) {
+        currentEntry.state = "unresolved";
+      }
       if (!unmounted) {
         unresolvedNotice.value = UNRESOLVED_MSG;
         syncUnresolvedIndicator();
       }
+      emitConfirmEvent(pendingConfirms, {
+        scope_prefix: submittedRecord.scope_prefix,
+        preview_hash: submittedRecord.preview_hash,
+        request_id: submittedRecord.request_id,
+        source: "post",
+        outcome: "unresolved",
+        error: e,
+      });
     } else {
-      pendingConfirms.delete(confirmKey);
-      if (unmounted) return;
-      const isCurrentConfirm = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
-      syncUnresolvedIndicator();
-      if (isCurrentConfirm) {
-        error.value = extractApiError(e);
-      } else {
-        // Never leak an old confirmation failure into the active new preview's error banner.
-        staleError.value = `上次提交未成功：${extractApiError(e)}`;
+      markRequestSettled(pendingConfirms, submittedRecord.scope_prefix, submittedRecord.request_id, "rejected");
+      deletePendingIfMatches(pendingConfirms, confirmKey, submittedRecord.request_id);
+      if (!unmounted) {
+        const isCurrentConfirm =
+          seq === confirmSeq &&
+          previewData.value?.preview_hash === submittedRecord.preview_hash &&
+          (!activeRetryRequestId.value || activeRetryRequestId.value === submittedRecord.request_id);
+        syncUnresolvedIndicator();
+        if (isCurrentConfirm) {
+          error.value = extractApiError(e);
+        } else {
+          // Never leak an old confirmation failure into the active new preview's error banner.
+          staleError.value = `上次提交未成功：${extractApiError(e)}`;
+        }
       }
+      emitConfirmEvent(pendingConfirms, {
+        scope_prefix: submittedRecord.scope_prefix,
+        preview_hash: submittedRecord.preview_hash,
+        request_id: submittedRecord.request_id,
+        source: "post",
+        outcome: "rejected",
+        error: e,
+      });
     }
   } finally {
     if (!unmounted && seq === confirmSeq) confirming.value = false;
@@ -601,12 +790,17 @@ function summarizeItem(it: DiffItem): string {
 }
 
 onMounted(() => {
+  unsubscribeConfirm = subscribeConfirmEvents(pendingConfirms, onConfirmEvent);
   dialog.value?.showModal?.();
   void init();
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
+  if (unsubscribeConfirm) {
+    unsubscribeConfirm();
+    unsubscribeConfirm = null;
+  }
   previewSeq++;
   shotSeq++;
   listSeq++;

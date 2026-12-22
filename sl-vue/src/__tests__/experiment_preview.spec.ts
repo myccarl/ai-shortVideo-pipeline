@@ -716,4 +716,292 @@ describe("6a review", () => {
       wB.unmount();
     }
   });
+
+  it("never rotates the retry ID when the prior dialog completes while its replacement is open", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    const index = { data: { branches, history: [] } };
+    const current = { data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } };
+    get.mockResolvedValueOnce(index).mockResolvedValueOnce(current);
+    const w = mount(SceneStudio, { props: { project, demo: false } });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "a".repeat(64);
+    const reopenAndPreview = async () => {
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+    };
+    try {
+      await flushPromises();
+      await reopenAndPreview();
+      let finish!: (response: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      await button("exp-confirm-btn").trigger("click");
+      const original = post.mock.calls[1][1];
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      await reopenAndPreview();
+      const saved = { ...previewPayload(digest), id: "EXPDONE", request_id: original.request_id };
+      get.mockImplementation(async (url: string) => {
+        if (url.endsWith("/experiments")) return { data: { experiments: [saved] } };
+        if (url.endsWith("/branches/B1/studio")) return current;
+        return index;
+      });
+      finish({ data: saved });
+      await flushPromises();
+      const retry = w.find("[data-testid='exp-confirm-btn']");
+      if (retry.exists() && retry.attributes("disabled") === undefined) {
+        post.mockResolvedValueOnce({ data: saved });
+        await retry.trigger("click");
+        await flushPromises();
+      }
+      const attempts = post.mock.calls.map(([, p]) => p).filter(p => p.request_id && p.preview_hash === digest);
+      expect(attempts.length).toBeGreaterThan(0);
+      for (const attempt of attempts) expect(attempt).toEqual(original);
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it.each([false, true])("consumes X on exact GET verification without rearming its create button (503 first: %s)", async (failFirst) => {
+    const w = await createPreview();
+    try {
+      const digest = "d".repeat(64);
+      post.mockRejectedValueOnce(new Error("lost acknowledgement after commit"));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      const original = post.mock.calls[1][1];
+      const mine = { ...previewPayload(digest), id: "EXPMINE", request_id: original.request_id };
+      const other = { ...mine, id: "EXPOPT", request_id: "unrelated" };
+      if (failFirst) {
+        get.mockRejectedValueOnce(new Error("503 down"));
+        await w.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+        await flushPromises();
+      }
+      get.mockResolvedValueOnce({ data: { experiments: [other, mine] } });
+      const sel = failFirst ? "exp-list-error" : "exp-unresolved-notice";
+      await w.get("[data-testid='" + sel + "'] button").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(post.mock.calls.filter(([, p]) => p.request_id)).toHaveLength(1);
+      await w.get("[data-testid='exp-tab-new']").trigger("click");
+      await flushPromises();
+      const oldConfirm = w.find("[data-testid='exp-confirm-btn']");
+      expect(oldConfirm.exists() && oldConfirm.attributes("disabled") === undefined).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("keeps the unrelated preview Y when verification finds X", async () => {
+    const { w, firstPayload, digest } = await loseAckAfterEditing();
+    try {
+      const mine = { ...previewPayload(digest), id: "EXPX", request_id: firstPayload.request_id };
+      get.mockResolvedValueOnce({ data: { experiments: [mine] } });
+      await w.get("[data-testid='exp-unresolved-notice'] button").trigger("click");
+      await flushPromises();
+      await w.get("[data-testid='exp-tab-new']").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid='exp-variant-A']").text()).toContain("另一版新钩子");
+      expect(w.get("[data-testid='exp-confirm-btn']").attributes("disabled")).toBeUndefined();
+      expect(post.mock.calls.filter(([, p]) => p.request_id)).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("ignores late POST failure or success after GET verification already consumed X", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    const index = { data: { branches, history: [] } };
+    const current = { data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } };
+    get.mockResolvedValueOnce(index).mockResolvedValueOnce(current);
+    const w = mount(SceneStudio, { props: { project, demo: false } });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "c".repeat(64);
+    try {
+      await flushPromises();
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+
+      let failLatePost!: (err: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (failLatePost = reject)));
+      await button("exp-confirm-btn").trigger("click");
+      const original = post.mock.calls[1][1];
+      const mine = { ...previewPayload(digest), id: "EXPGETFIRST", request_id: original.request_id };
+
+      // Close & reopen while POST is still in flight; GET hits X FIRST!
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      let studioLoads = 0;
+      get.mockImplementation(async (url: string) => {
+        if (url.endsWith("/experiments")) return { data: { experiments: [mine] } };
+        if (url.endsWith("/branches/B1/studio")) {
+          studioLoads++;
+          return current;
+        }
+        return index;
+      });
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      expect(studioLoads).toBe(1);
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+
+      // Now late POST fails with network error -> MUST NOT reopen unresolved notice or show errors!
+      failLatePost(new Error("late network error after GET verified"));
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+      expect(w.find("[data-testid='exp-error']").exists()).toBe(false);
+      expect(w.find("[data-testid='exp-stale-error']").exists()).toBe(false);
+      expect(studioLoads).toBe(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("refreshes SceneStudio branch exactly once when old dialog completes while reopened dialog views X", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    const index = { data: { branches, history: [] } };
+    const current = { data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } };
+    get.mockResolvedValueOnce(index).mockResolvedValueOnce(current);
+    const w = mount(SceneStudio, { props: { project, demo: false } });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "f".repeat(64);
+    try {
+      await flushPromises();
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+
+      let finish!: (res: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      await button("exp-confirm-btn").trigger("click");
+      const original = post.mock.calls[1][1];
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+
+      let studioLoads = 0;
+      const saved = { ...previewPayload(digest), id: "EXPONCE", request_id: original.request_id, name: "只刷新一次" };
+      get.mockImplementation(async (url: string) => {
+        if (url.endsWith("/experiments")) return { data: { experiments: [saved] } };
+        if (url.endsWith("/branches/B1/studio")) {
+          studioLoads++;
+          return current;
+        }
+        return index;
+      });
+      finish({ data: saved });
+      await flushPromises();
+      expect(studioLoads).toBe(1);
+      expect(w.find("[data-testid='exp-confirm-btn']").exists()).toBe(false);
+      expect(w.get("[data-testid='exp-tab-list']").classes()).toContain("active");
+      expect(w.text()).toContain("只刷新一次");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("allows a fresh identical experiment R2 after R1 completes and late R1 never deletes R2", async () => {
+    const project = { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail;
+    const index = { data: { branches, history: [] } };
+    const current = { data: { ...demoSnapshot(project), branch_id: "B1", revision: 2 } };
+    get.mockResolvedValueOnce(index).mockResolvedValueOnce(current);
+    const w = mount(SceneStudio, { props: { project, demo: false } });
+    const button = (id: string) => w.get("[data-testid='" + id + "']");
+    const digest = "d".repeat(64);
+    try {
+      await flushPromises();
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+
+      // Round 1: POST R1 hangs in-flight; close & reopen and GET hits R1 -> R1 is verified & consumed!
+      let rejectR1!: (err: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (rejectR1 = reject)));
+      await button("exp-confirm-btn").trigger("click");
+      const r1Payload = post.mock.calls[1][1];
+      const exp1 = { ...previewPayload(digest), id: "EXP-R1", request_id: r1Payload.request_id };
+      await button("exp-close-btn").trigger("click");
+      await flushPromises();
+      get.mockImplementation(async (url: string) => {
+        if (url.endsWith("/experiments")) return { data: { experiments: [exp1] } };
+        if (url.endsWith("/branches/B1/studio")) return current;
+        return index;
+      });
+      await button("studio-experiment-btn").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+
+      // Round 2: user intentionally previews & submits same content -> gets brand-new request_id R2.
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await button("exp-preview-btn").trigger("click");
+      await flushPromises();
+      let rejectR2!: (err: unknown) => void;
+      post.mockImplementationOnce(() => new Promise((_, reject) => (rejectR2 = reject)));
+      await button("exp-confirm-btn").trigger("click");
+      const r2Payload = post.mock.calls[post.mock.calls.length - 1][1];
+      expect(r2Payload.request_id).not.toBe(r1Payload.request_id);
+
+      // Late R1 rejection arrives while R2 is active -> MUST NOT delete or disturb R2!
+      rejectR1(new Error("late R1 failure"));
+      await flushPromises();
+      expect(w.find("[data-testid='exp-error']").exists()).toBe(false);
+      expect(w.find("[data-testid='exp-unresolved-notice']").exists()).toBe(false);
+
+      // R2 becomes unresolved cleanly and retries with R2's own ID (not R1's).
+      rejectR2(new Error("R2 ack lost"));
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-active']").exists()).toBe(true);
+      post.mockResolvedValueOnce({ data: { ...previewPayload(digest), id: "EXP-R2", request_id: r2Payload.request_id } });
+      await button("exp-confirm-btn").trigger("click");
+      await flushPromises();
+      const retryR2 = post.mock.calls[post.mock.calls.length - 1][1];
+      expect(retryR2).toEqual(r2Payload);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("never generates a new UUID when clicking retry after pending record vanished", async () => {
+    const sharedMap = new Map();
+    const w = mount(ExperimentPreview, {
+      props: { projectId: "P", workspaceId: "W1", actorId: "U1", branches, initialBranchId: "B1", pendingConfirms: sharedMap },
+    });
+    const digest = "e".repeat(64);
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: previewPayload(digest) });
+      await w.get("[data-testid='exp-preview-btn']").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("ack lost"));
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-unresolved-active']").exists()).toBe(true);
+
+      // Simulate record removed externally before Vue DOM update (click race).
+      sharedMap.clear();
+      get.mockResolvedValueOnce({ data: { experiments: [] } });
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+
+      // MUST NOT have sent a second POST with a new UUID!
+      const createCalls = post.mock.calls.filter(([, p]) => p?.request_id);
+      expect(createCalls).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
 });
