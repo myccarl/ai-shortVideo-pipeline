@@ -1,0 +1,255 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import ExperimentPreview from "@/components/canvas2/ExperimentPreview.vue";
+import SceneStudio from "@/components/canvas2/SceneStudio.vue";
+import { demoSnapshot, type Branch } from "@/components/canvas2/sceneStudio";
+import type { WebProjectDetail } from "@/types/web";
+
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("@/api/client", () => ({ default: { get, post } }));
+
+const branches: Branch[] = [
+  { id: "B1", name: "基准方案", head: 2, baseline: true, archived: false, chosen: true, meta_version: 1 },
+];
+
+const previewPayload = (hash: string, narration = "手冲总发苦？") => ({
+  name: "蓝色手冲杯三版发布实验",
+  parent_branch_id: "B1",
+  parent_revision: 2,
+  source_revision: 2,
+  platform: "douyin",
+  account: "demo-account",
+  traffic_type: "organic",
+  window_hours: 72,
+  primary_metric: "completion_rate",
+  rule_version: "exp-v1",
+  is_simulated: true,
+  preview_hash: hash,
+  charged_cny: 0,
+  baseline: {
+    branch_id: "B1",
+    branch_name: "基准方案",
+    selected_revision: 2,
+    source_revision: 2,
+    final: {
+      asset_id: "FINAL",
+      sha256: "abcdef1234567890",
+      transition: "fade",
+      voice: "zh-mock",
+      total_seconds: 12,
+      provenance: { traced: true, source: "compose_order", order_id: "ORD1" },
+    },
+    scenes: [],
+    shots: [],
+    unknowns: [{ scope: "shot:s1", field: "narration", reason: "无回执" }],
+    has_unknowns: true,
+    is_simulated: true,
+  },
+  control: {
+    label: "R",
+    is_control: true,
+    branch_id: "B1",
+    branch_revision: 2,
+    factor: "control",
+    factor_label: "原片对照",
+    title: "原片对照",
+    intentional_changes: [],
+    input_diffs: [],
+    cascade_redos: [],
+    reused_items: [{ kind: "final", label: "保留原片" }],
+    pending_outputs: [],
+    bgm_intent: null,
+    diff_hash: "ctrl",
+    status: "ready",
+  },
+  variants: [
+    {
+      label: "A",
+      is_control: false,
+      branch_id: null,
+      branch_revision: 1,
+      factor: "hook",
+      factor_label: "钩子旁白",
+      title: "钩子旁白",
+      intentional_changes: [{ field: "narration", clip_no: 1, after: narration }],
+      input_diffs: [],
+      cascade_redos: [],
+      reused_items: [{ kind: "video", clip_no: 1 }],
+      pending_outputs: [{ kind: "voice", label: "配音" }],
+      bgm_intent: null,
+      diff_hash: "a",
+      status: "draft",
+    },
+    {
+      label: "B",
+      is_control: false,
+      branch_id: null,
+      branch_revision: 1,
+      factor: "opening_shot",
+      factor_label: "开头画面",
+      title: "开头画面",
+      intentional_changes: [{ field: "visual", clip_no: 1, after: "俯拍" }],
+      input_diffs: [],
+      cascade_redos: [{ message: "整场单文件须重做整场", estimated_boundaries: true }],
+      reused_items: [],
+      pending_outputs: [{ kind: "whole_scene_video", label: "整场重做" }],
+      bgm_intent: null,
+      diff_hash: "b",
+      status: "draft",
+    },
+    {
+      label: "C",
+      is_control: false,
+      branch_id: null,
+      branch_revision: 1,
+      factor: "bgm",
+      factor_label: "背景音乐",
+      title: "背景音乐",
+      intentional_changes: [{ field: "bgm", after: { filename: "chill_warm_pad.mp3" } }],
+      input_diffs: [],
+      cascade_redos: [],
+      reused_items: [{ kind: "video", clip_no: 1 }],
+      pending_outputs: [{ kind: "bgm", label: "背景音乐" }],
+      bgm_intent: {
+        filename: "chill_warm_pad.mp3",
+        track_id: "chill_warm_pad",
+        sha256: "1234",
+        license: "generated",
+        in_sec: 0,
+        out_sec: 12,
+        volume_ratio: 0.3,
+        fade_in_sec: 0.5,
+        fade_out_sec: 0.5,
+      },
+      diff_hash: "c",
+      status: "draft",
+    },
+  ],
+});
+
+beforeEach(() => {
+  get.mockReset().mockImplementation(async (url: string) => {
+    if (url.endsWith("/experiments/options")) {
+      return {
+        data: {
+          platforms: [{ value: "douyin", label: "抖音" }],
+          traffic_types: [{ value: "organic", label: "自然流量" }],
+          primary_metrics: [{ value: "completion_rate", label: "完播率" }],
+          bgm_catalog: [
+            {
+              track_id: "chill_warm_pad",
+              filename: "chill_warm_pad.mp3",
+              sha256: "1234",
+              duration_sec: 30,
+              bpm: 90,
+              tags: ["chill"],
+              license: "generated",
+              authorized: true,
+              description: "温暖垫音",
+            },
+          ],
+        },
+      };
+    }
+    if (url.includes("/branches/B1/graph")) {
+      return {
+        data: {
+          scenes: [{ id: "sc1", name: "场景 1", members: ["s1"], included: true }],
+          shots: { s1: { clip_no: 1, seconds: 4, visual: "杯身", narration: "原旁白" } },
+        },
+      };
+    }
+    if (url.endsWith("/experiments")) return { data: { experiments: [] } };
+    if (url.endsWith("/studio")) return { data: { branches, history: [] } };
+    return {
+      data: {
+        ...demoSnapshot({ id: "P", shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail),
+        branch_id: "B1",
+        revision: 2,
+      },
+    };
+  });
+  post.mockReset();
+});
+
+describe("ExperimentPreview", () => {
+  it("hides write entry in SceneStudio when demo mode or switch disabled", async () => {
+    const demoStudio = mount(SceneStudio, {
+      props: {
+        project: { id: "P", experiments_enabled: true, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail,
+        demo: true,
+      },
+    });
+    await flushPromises();
+    expect(demoStudio.find("[data-testid='studio-experiment-btn']").exists()).toBe(false);
+    demoStudio.unmount();
+
+    const offStudio = mount(SceneStudio, {
+      props: {
+        project: { id: "P", experiments_enabled: false, shots: [{ clip_no: 1, scene_summary: "杯身", duration_sec: 4 }] } as WebProjectDetail,
+        demo: false,
+      },
+    });
+    await flushPromises();
+    expect(offStudio.find("[data-testid='studio-experiment-btn']").exists()).toBe(false);
+    offStudio.unmount();
+  });
+
+  it("previews without creating, invalidates on edit, and sends exact preview_hash on confirm", async () => {
+    const w = mount(ExperimentPreview, { props: { projectId: "P", branches, initialBranchId: "B1" } });
+    await flushPromises();
+
+    post.mockResolvedValueOnce({ data: previewPayload("a".repeat(64)) });
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await flushPromises();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toContain("/experiments/preview");
+    expect(w.get("[data-testid='exp-preview-result']").text()).toContain("估算边界");
+    expect(w.find("[data-testid='exp-unknowns']").exists()).toBe(true);
+
+    // Changing any input invalidates the current preview and demands re-preview!
+    await w.get("[data-testid='exp-a-narration']").setValue("改过的新钩子？");
+    await flushPromises();
+    expect(w.find("[data-testid='exp-preview-result']").exists()).toBe(false);
+    expect(w.find("[data-testid='exp-dirty-hint']").exists()).toBe(true);
+
+    post.mockResolvedValueOnce({ data: previewPayload("b".repeat(64), "改过的新钩子？") });
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await flushPromises();
+
+    post.mockResolvedValueOnce({ data: { ...previewPayload("b".repeat(64)), id: "EXP1" } });
+    await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[2][0]).toMatch(/\/experiments$/);
+    expect(post.mock.calls[2][1].preview_hash).toBe("b".repeat(64));
+    expect(post.mock.calls[2][1].request_id).toBeTruthy();
+    expect(w.emitted("created")?.[0]).toEqual(["EXP1"]);
+    w.unmount();
+  });
+
+  it("ignores late preview responses after a newer selection starts", async () => {
+    const w = mount(ExperimentPreview, { props: { projectId: "P", branches, initialBranchId: "B1" } });
+    await flushPromises();
+
+    let resolveFirst!: (val: unknown) => void;
+    let resolveSecond!: (val: unknown) => void;
+    post
+      .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
+      .mockImplementationOnce(() => new Promise((r) => (resolveSecond = r)));
+
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await w.get("[data-testid='exp-a-narration']").setValue("最新钩子！");
+    await flushPromises();
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+
+    resolveSecond({ data: previewPayload("2".repeat(64), "最新钩子！") });
+    await flushPromises();
+    expect(w.get("[data-testid='exp-variant-A']").text()).toContain("最新钩子！");
+
+    resolveFirst({ data: previewPayload("1".repeat(64), "过期旧钩子") });
+    await flushPromises();
+    expect(w.get("[data-testid='exp-variant-A']").text()).toContain("最新钩子！");
+    expect(w.text()).not.toContain("过期旧钩子");
+    w.unmount();
+  });
+});

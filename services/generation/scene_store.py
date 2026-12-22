@@ -229,7 +229,8 @@ async def read(pid: str, branch_id: str | None = None, number: int | None = None
                                                 or any(c.get("versions") for c in clips)))}
 
 
-async def _append(db, branch, request, doc, action, undo_to=None):
+async def _stage_revision(db, branch, request, doc, action, undo_to=None):
+    """Append and validate a revision in the caller's transaction without committing."""
     projection = sg.projection(doc)
     branch.head += 1
     principal = context.current()
@@ -251,6 +252,11 @@ async def _append(db, branch, request, doc, action, undo_to=None):
             media = result["results"][request.source_id]["tail"]
         if not media or media["asset_id"] in result["unavailable_assets"]:
             raise ValueError("引用的视频已删除或内容改变")
+    return rev, result
+
+
+async def _append(db, branch, request, doc, action, undo_to=None):
+    _, result = await _stage_revision(db, branch, request, doc, action, undo_to)
     await db.commit()
     return result
 

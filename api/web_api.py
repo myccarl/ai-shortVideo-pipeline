@@ -54,7 +54,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
+from services.generation import approval_policy, auto_approval, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -708,6 +708,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "scene_graph_enabled": scene_store.enabled(),
             "scene_render_enabled": scene_budget.enabled(),
             "scene_studio_enabled": scene_store.studio_enabled(),
+            "experiments_enabled": experiments.edit_enabled(),
             "studio_selection": await scene_studio.workbench_selection(proj),
             "preferences": {
                 "style_name": state.style_name,
@@ -1137,6 +1138,34 @@ async def get_scene_comparisons(
 @router.post("/projects/{project_id}/comparisons/decisions", dependencies=[Depends(require_web_auth)])
 async def create_scene_comparison_decision(project_id: str, body: scene_compare.Decision):
     return await _scene_response(scene_compare.record_decision(project_id, body))
+
+
+# ── Stage 6a: Publish experiments (definition, preview & draft creation) ──────
+
+
+@router.get("/projects/{project_id}/experiments/options", dependencies=[Depends(require_web_auth)])
+async def experiment_options(project_id: str):
+    return await _scene_response(experiments.options(project_id))
+
+
+@router.post("/projects/{project_id}/experiments/preview", dependencies=[Depends(require_web_auth)])
+async def preview_experiment(project_id: str, body: experiments.PreviewRequest):
+    return await _scene_response(experiments.preview(project_id, body))
+
+
+@router.post("/projects/{project_id}/experiments", dependencies=[Depends(require_web_auth)])
+async def create_experiment(project_id: str, body: experiments.CreateExperimentRequest):
+    return await _scene_response(experiments.create(project_id, body))
+
+
+@router.get("/projects/{project_id}/experiments", dependencies=[Depends(require_web_auth)])
+async def list_experiments(project_id: str):
+    return await _scene_response(experiments.list_experiments(project_id))
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}", dependencies=[Depends(require_web_auth)])
+async def get_experiment_detail(project_id: str, experiment_id: str):
+    return await _scene_response(experiments.get_experiment(project_id, experiment_id))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

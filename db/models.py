@@ -1057,3 +1057,64 @@ class SceneComparison(Base):
     right_snapshot: Mapped[dict] = mapped_column(JSONB)
     actor: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Experiment(Base):
+    """Stage 6a publish experiment with frozen baseline cut evidence and 3 sibling draft branches."""
+    __tablename__ = "experiments"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_experiment_request"),
+        Index("ix_experiments_scope", "workspace_id", "project_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    preview_hash: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(24), default="draft", server_default="draft")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    parent_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    parent_revision: Mapped[int] = mapped_column(Integer)
+    source_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    final_asset_id: Mapped[Optional[str]] = mapped_column(String(16))
+    final_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    platform: Mapped[str] = mapped_column(String(32))
+    account: Mapped[str] = mapped_column(String(80))
+    traffic_type: Mapped[str] = mapped_column(String(16))
+    window_hours: Mapped[int] = mapped_column(Integer)
+    primary_metric: Mapped[str] = mapped_column(String(32))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    baseline_snapshot: Mapped[dict] = mapped_column(JSONB)
+    summary: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentVariant(Base):
+    """One arm (R control or A/B/C draft) of a publish experiment."""
+    __tablename__ = "experiment_variants"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "label", name="uq_experiment_variant_label"),
+        Index("ix_experiment_variants_scope", "workspace_id", "project_id", "experiment_id"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    label: Mapped[str] = mapped_column(String(4))
+    is_control: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    branch_revision: Mapped[int] = mapped_column(Integer)
+    factor: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(120))
+    intentional_changes: Mapped[list] = mapped_column(JSONB)
+    input_diffs: Mapped[list] = mapped_column(JSONB)
+    cascade_redos: Mapped[list] = mapped_column(JSONB)
+    reused_items: Mapped[list] = mapped_column(JSONB)
+    pending_outputs: Mapped[list] = mapped_column(JSONB)
+    bgm_intent: Mapped[Optional[dict]] = mapped_column(JSONB)
+    diff_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24), default="draft", server_default="draft")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
