@@ -71,6 +71,7 @@ const reasons: Record<string, string> = {
   final: "视频变化",
   voice: "旁白变化",
   captions: "字幕变化",
+  bgm: "待混音（背景音乐未混入）",
   missing_frame: "首帧不可用",
   missing_video: "视频不可用",
   missing_version: "待生成",

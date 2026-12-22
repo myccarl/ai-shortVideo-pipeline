@@ -198,6 +198,8 @@ def plan(pid, bid, sid, rev, opts, mode, report, balances):
         totals[kind] = price(totals[kind] + amount)
 
     if mode == "compose":
+        if doc.get("bgm"):
+            raise ValueError("当前合成入口尚不支持背景音乐混音（待 6b 开放），请先清除 BGM 意向后再合成")
         if not sg.cut_ready(doc, report):
             raise ValueError("存在缺失或过期镜头，请先选用有效版本")
         steps = []

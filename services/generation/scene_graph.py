@@ -289,9 +289,12 @@ def cut_inputs(doc: dict) -> dict:
             if not s["whole"]:
                 clips.append(item["selected"])
             words.append([item["narration"], item["seconds"]])
-    return {"final": fingerprint({"order": order, "clips": clips}),
-            "voice": fingerprint({"text": [w[0] for w in words], "voice": doc["voice"]}),
-            "captions": fingerprint({"items": words})}
+    result = {"final": fingerprint({"order": order, "clips": clips}),
+              "voice": fingerprint({"text": [w[0] for w in words], "voice": doc["voice"]}),
+              "captions": fingerprint({"items": words})}
+    if doc.get("bgm"):
+        result["bgm"] = fingerprint(doc["bgm"])
+    return result
 
 
 def analyze(doc: dict, latest: dict, missing: set[str]) -> dict:
@@ -348,7 +351,7 @@ def analyze(doc: dict, latest: dict, missing: set[str]) -> dict:
 
     if doc["cut"]:
         for kind, value in cut_inputs(doc).items():
-            compare("final", "cut:" + kind, kind, value, doc["cut"][kind])
+            compare("final", "cut:" + kind, kind, value, doc["cut"].get(kind, ""))
         if not doc["final"] or doc["final"]["asset_id"] in missing:
             errors.append({"code": "missing_final"})
 

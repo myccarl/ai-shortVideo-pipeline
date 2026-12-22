@@ -26,7 +26,8 @@ from sqlalchemy.exc import IntegrityError
 from config.settings import get_settings
 from db import connection
 from db.models import Experiment, ExperimentVariant, SceneBranch, SceneOrder, SceneRevision, WebAsset
-from layers.L3_visual.scene_contract import Identifier, fingerprint
+from layers.L3_visual.providers.kling_scene import encode_shots
+from layers.L3_visual.scene_contract import Identifier, Shot, fingerprint
 from services.accounts import context
 from services.generation import (
     graph,
@@ -203,17 +204,32 @@ def _resolve_bgm(spec: BgmSpec, total_seconds: float, catalog: list[dict[str, An
         raise ValueError(f"背景音乐不在本地曲库清单中或文件不存在：{fname}")
     if not entry["authorized"]:
         raise ValueError(f"背景音乐未获使用授权：{fname}（许可：{entry['license']}）")
-    dur = float(entry["duration_sec"] or 0.0)
-    if dur <= 0:
+    raw_dur = float(entry["duration_sec"] or 0.0)
+    if raw_dur <= 0:
         raise ValueError(f"背景音乐时长无效：{fname}")
-    if spec.in_sec >= dur:
-        raise ValueError(f"背景音乐入点 ({spec.in_sec}s) 超出曲目时长 ({dur}s)")
-    out_sec = spec.out_sec if spec.out_sec is not None else min(dur, spec.in_sec + total_seconds)
-    if out_sec <= spec.in_sec:
-        raise ValueError("背景音乐出点必须大于入点")
-    if out_sec > dur:
-        raise ValueError(f"背景音乐出点 ({out_sec}s) 超出曲目时长 ({dur}s)")
-    if spec.fade_in_sec + spec.fade_out_sec > (out_sec - spec.in_sec):
+    if spec.in_sec >= raw_dur:
+        raise ValueError(f"背景音乐入点 ({spec.in_sec}s) 超出曲目时长 ({raw_dur}s)")
+    if spec.out_sec is not None and spec.out_sec > raw_dur:
+        raise ValueError(f"背景音乐出点 ({spec.out_sec}s) 超出曲目时长 ({raw_dur}s)")
+
+    # Normalize to persisted precision FIRST, then validate invariants on the final values.
+    in_sec = round(spec.in_sec, 3)
+    raw_out = spec.out_sec if spec.out_sec is not None else min(raw_dur, spec.in_sec + total_seconds)
+    out_sec = round(raw_out, 3)
+    volume_ratio = round(spec.volume_ratio, 3)
+    fade_in_sec = round(spec.fade_in_sec, 3)
+    fade_out_sec = round(spec.fade_out_sec, 3)
+    seg_len = round(out_sec - in_sec, 3)
+
+    if volume_ratio <= 0 or volume_ratio > 1.0:
+        raise ValueError("背景音乐音量舍入后必须大于 0 且不超过 1.0")
+    if in_sec < 0 or in_sec >= raw_dur:
+        raise ValueError(f"背景音乐入点 ({in_sec}s) 舍入后超出曲目有效范围 ({raw_dur}s)")
+    if out_sec <= in_sec or seg_len <= 0:
+        raise ValueError("背景音乐片段舍入后长度必须大于 0 秒")
+    if out_sec > raw_dur:
+        raise ValueError(f"背景音乐出点 ({out_sec}s) 舍入后超出曲目时长 ({raw_dur}s)")
+    if round(fade_in_sec + fade_out_sec, 3) > seg_len:
         raise ValueError("淡入与淡出时长之和不能超过使用片段时长")
     return {
         "track_id": entry["track_id"],
@@ -222,12 +238,12 @@ def _resolve_bgm(spec: BgmSpec, total_seconds: float, catalog: list[dict[str, An
         "license": entry["license"],
         "source_url": entry["source_url"],
         "authorized": True,
-        "duration_sec": dur,
-        "in_sec": round(spec.in_sec, 3),
-        "out_sec": round(out_sec, 3),
-        "volume_ratio": round(spec.volume_ratio, 3),
-        "fade_in_sec": round(spec.fade_in_sec, 3),
-        "fade_out_sec": round(spec.fade_out_sec, 3),
+        "duration_sec": raw_dur,
+        "in_sec": in_sec,
+        "out_sec": out_sec,
+        "volume_ratio": volume_ratio,
+        "fade_in_sec": fade_in_sec,
+        "fade_out_sec": fade_out_sec,
         "mix_version": "bgm-intent-v1",
     }
 
@@ -328,10 +344,31 @@ async def _freeze_baseline(
         raise store.Conflict("基准成片内容摘要已变化，无法冻结")
 
     if not sg.cut_ready(doc, report) or "final" in report["planned"]:
-        raise store.Conflict("基准成片存在过期项或未就绪镜头，请先刷新合成后再发起实验")
-    blocking_codes = {e.get("code") for e in report["errors"]}
+        raise store.Conflict("基准成片存在过期项、待混音项或未就绪镜头，请先刷新合成后再发起实验")
+    # Only block on errors affecting included content, its upstream dependencies, or final cut itself.
+    owners, deps, _ = sg.validate(doc)
+    needed = {owners[k] for s in sg.included(doc) for k in s["members"]}
+    stack = list(needed)
+    while stack:
+        for parent in deps[stack.pop()] - needed:
+            needed.add(parent)
+            stack.append(parent)
+    blocking_codes: set[str] = set()
+    for err in report["errors"]:
+        code = err.get("code")
+        if code == "missing_final":
+            blocking_codes.add(str(code))
+        elif err.get("shot_id") in owners and owners[err["shot_id"]] in needed:
+            blocking_codes.add(str(code))
+        elif err.get("scene_id"):
+            try:
+                sc_obj = sg.find_scene(doc, err["scene_id"])
+            except ValueError:
+                sc_obj = None
+            if sc_obj and any(owners[k] in needed for k in sc_obj["members"]):
+                blocking_codes.add(str(code))
     if blocking_codes:
-        raise store.Conflict("基准成片存在异常素材：" + "、".join(sorted(str(c) for c in blocking_codes)))
+        raise store.Conflict("基准成片存在异常素材：" + "、".join(sorted(blocking_codes)))
 
     rev_cache: dict[tuple[str, int], dict] = {(branch.id, rev.revision): doc}
 
@@ -347,23 +384,43 @@ async def _freeze_baseline(
 
     compose_hit = by_asset.get(final_aid)
     compose_order: SceneOrder | None = None
+    compose_origin_doc: dict[str, Any] | None = None
     source_revision: int | None = None
     transition: str | None = None
     compose_provenance: dict[str, Any]
     unknowns: list[dict[str, Any]] = []
     if compose_hit and (compose_hit[0].quote or {}).get("mode") == "compose":
-        compose_order = compose_hit[0]
-        source_revision = compose_order.revision
-        transition = (compose_order.quote or {}).get("transition")
-        compose_provenance = {
-            "source": "compose_order",
-            "traced": True,
-            "order_id": compose_order.id,
-            "branch_id": compose_order.branch_id,
-            "source_revision": source_revision,
-            "selected_revision": rev.revision,
-            "offline": bool((compose_order.quote or {}).get("offline")),
-        }
+        candidate_order = compose_hit[0]
+        if candidate_order.workspace_id == owner.workspace_id and candidate_order.project_id == owner.id:
+            compose_order = candidate_order
+            source_revision = compose_order.revision
+            transition = (compose_order.quote or {}).get("transition")
+            compose_origin_doc = await load_origin_doc(compose_order.branch_id, compose_order.revision)
+            compose_provenance = {
+                "source": "compose_order",
+                "traced": compose_origin_doc is not None,
+                "order_id": compose_order.id,
+                "branch_id": compose_order.branch_id,
+                "source_revision": source_revision,
+                "selected_revision": rev.revision,
+                "offline": bool((compose_order.quote or {}).get("offline")),
+            }
+            if compose_origin_doc is None:
+                msg = "compose 订单来源修订缺失，实际旁白与合成配置无法确认"
+                compose_provenance["reason"] = msg
+                unknowns.append({"scope": "final", "field": "compose_origin_doc", "reason": msg})
+        else:
+            compose_provenance = {
+                "source": "unknown",
+                "traced": False,
+                "order_id": None,
+                "branch_id": branch.id,
+                "source_revision": None,
+                "selected_revision": rev.revision,
+                "reason": "成片关联订单归属不匹配，拒绝引用",
+            }
+            unknowns.append({"scope": "final", "field": "source_revision", "reason": compose_provenance["reason"]})
+            unknowns.append({"scope": "final", "field": "transition", "reason": "无有效 compose 订单回执，转场方式未知"})
     else:
         compose_provenance = {
             "source": "unknown",
@@ -514,8 +571,32 @@ async def _freeze_baseline(
                         "reason": "旧素材无生成订单回执，原始旁白及未记录字段无法确认",
                     }
 
+            # Trace actual narration strictly from the compose order's immutable snapshot (never from older video takes or live drafts).
+            compose_shot = (compose_origin_doc or {}).get("shots", {}).get(k) if compose_order else None
+            if compose_shot is not None:
+                narration = compose_shot.get("narration")
+                narration_prov = {
+                    "source": "compose_order",
+                    "traced": True,
+                    "order_id": compose_order.id,
+                    "branch_id": compose_order.branch_id,
+                    "source_revision": compose_order.revision,
+                }
+                if "narration" in shot_unknowns:
+                    shot_unknowns.remove("narration")
+            else:
+                narration = None
+                narration_prov = {
+                    "source": "unknown",
+                    "traced": False,
+                    "reason": "无 compose 订单回执或快照缺该镜头，实际合成旁白未知",
+                }
+                if "narration" not in shot_unknowns:
+                    shot_unknowns.append("narration")
+
             for uf in shot_unknowns:
-                unknowns.append({"scope": f"shot:{k}", "field": uf, "reason": prov.get("reason", "缺少证据")})
+                reason = narration_prov.get("reason") if uf == "narration" else prov.get("reason", "缺少证据")
+                unknowns.append({"scope": f"shot:{k}", "field": uf, "reason": reason})
 
             frozen_shots.append(
                 {
@@ -527,6 +608,7 @@ async def _freeze_baseline(
                     "seconds": shot["seconds"],
                     "visual": visual,
                     "narration": narration,
+                    "narration_provenance": narration_prov,
                     "refs": refs,
                     "subject_versions": subj_map,
                     "selected_take": shot["selected"],
@@ -551,8 +633,8 @@ async def _freeze_baseline(
             "asset_id": final_aid,
             "sha256": actual_final_sha,
             "transition": transition,
-            "voice": doc.get("voice") or "",
-            "bgm": deepcopy(doc.get("bgm")),
+            "voice": (compose_origin_doc or {}).get("voice", doc.get("voice") or "") if compose_origin_doc else None,
+            "bgm": deepcopy((compose_origin_doc or {}).get("bgm")) if compose_origin_doc else None,
             "total_seconds": total_seconds,
             "provenance": compose_provenance,
         },
@@ -604,9 +686,13 @@ def _build_variant_plan(
                 f"变体 {spec.label} 旁白超出镜头 {shot['clip_no']} 时长上限"
                 f"（{len(new_text)} 字 > 约 {int(max_chars)} 字/{shot['seconds']}s）"
             )
-        old_text = shot["narration"]
         shot_meta = next((x for x in baseline["shots"] if x["shot_id"] == sid), None)
-        traced_narration = bool(shot_meta and shot_meta["provenance"].get("traced") and shot_meta["narration"] is not None)
+        traced_narration = bool(
+            shot_meta
+            and (shot_meta.get("narration_provenance") or {}).get("traced")
+            and shot_meta["narration"] is not None
+        )
+        old_text = shot_meta["narration"] if traced_narration else shot["narration"]
         if new_text == old_text.strip():
             raise ValueError(f"变体 {spec.label} 的旁白与基准 R 相同，未产生实际改动")
         scene_obj = next(s for s in included_scenes if sid in s["members"])
@@ -621,7 +707,7 @@ def _build_variant_plan(
                 "scene_id": scene_obj["id"],
                 "field": "narration",
                 "before": shot_meta["narration"] if traced_narration else None,
-                "before_provenance": "traced_order" if traced_narration else "unknown",
+                "before_provenance": "compose_order" if traced_narration else "unknown",
                 "after": new_text,
                 "after_hash": fingerprint({"narration": new_text}),
             }
@@ -631,26 +717,41 @@ def _build_variant_plan(
                 "node": f"shot:{sid}",
                 "field": "narration",
                 "kind": "voice_and_captions",
-                "before_hash": fingerprint({"narration": old_text}),
+                "before_hash": fingerprint({"narration": shot_meta["narration"]}) if traced_narration else None,
                 "after_hash": fingerprint({"narration": new_text}),
             }
         )
-        # All video shots, frames, subjects, and BGM are reused
+        # Reused video units: whole-scene single file is listed ONCE with members & estimated_boundaries.
         for s in included_scenes:
-            for k in s["members"]:
-                sh = draft["shots"][k]
-                take = sg._take(sh)
-                media = s["whole"]["assets"][0] if s["whole"] else (take or {}).get("media")
+            if s["whole"]:
+                media = s["whole"]["assets"][0]
                 reused_items.append(
                     {
-                        "kind": "video",
-                        "node": f"scene:{s['id']}" if s["whole"] else f"shot:{k}",
-                        "shot_id": k,
-                        "clip_no": sh["clip_no"],
+                        "kind": "whole_scene_video",
+                        "node": f"scene:{s['id']}",
+                        "scene_id": s["id"],
+                        "scene_name": s["name"],
+                        "members": list(s["members"]),
+                        "estimated_boundaries": True,
                         "asset_id": media.get("asset_id") if media else None,
                         "sha256": media.get("sha256") if media else None,
                     }
                 )
+            else:
+                for k in s["members"]:
+                    sh = draft["shots"][k]
+                    take = sg._take(sh)
+                    media = (take or {}).get("media")
+                    reused_items.append(
+                        {
+                            "kind": "video",
+                            "node": f"shot:{k}",
+                            "shot_id": k,
+                            "clip_no": sh["clip_no"],
+                            "asset_id": media.get("asset_id") if media else None,
+                            "sha256": media.get("sha256") if media else None,
+                        }
+                    )
         for pid, ver in sorted(draft.get("subjects", {}).items()):
             reused_items.append({"kind": "subject", "subject_id": pid, "version": ver})
         if draft.get("bgm"):
@@ -664,7 +765,8 @@ def _build_variant_plan(
             ]
         )
 
-    elif spec.factor == "opening_shot":
+    render_paths: dict[str, dict[str, Any]] | None = None
+    if spec.factor == "opening_shot":
         sid = spec.shot_id
         if sid not in included_shot_ids:
             raise ValueError(f"变体 {spec.label} 指定的镜头 {sid} 不在当前基准成片中")
@@ -705,28 +807,90 @@ def _build_variant_plan(
         direct_nodes = set(report_v["direct"].keys())
         planned_map = report_v["planned"]
 
-        # Whole-scene cannot be sliced per shot — must list full scene redo explicitly!
+        def _check_whole_scene(sc: dict[str, Any]) -> dict[str, Any]:
+            members = sc["members"]
+            if not 2 <= len(members) <= 6:
+                return {"available": False, "reason": "整场只支持 2–6 镜"}
+            total = sum(draft["shots"][k]["seconds"] for k in members)
+            if not 3 <= total <= 15:
+                return {"available": False, "reason": "整场时长须为 3–15 秒"}
+            if any(
+                draft["shots"][k]["source"] and draft["shots"][k]["source"].get("shot") != members[i - 1]
+                for i, k in enumerate(members)
+                if i
+            ):
+                return {"available": False, "reason": "中间镜头指定了独立首帧或其他上游"}
+            try:
+                parts = tuple(
+                    Shot(shot_id=k, seconds=draft["shots"][k]["seconds"], visual=draft["shots"][k]["visual"])
+                    for k in members
+                )
+                encode_shots(parts)
+            except Exception as exc:
+                return {"available": False, "reason": str(exc)}
+            return {"available": True, "reason": None}
+
+        def _check_per_shot(members: list[str]) -> dict[str, Any]:
+            for k in members:
+                item = draft["shots"][k]
+                if not item["visual"].strip():
+                    return {"available": False, "reason": f"镜 {item['clip_no']} 画面描述为空"}
+                if type(item["seconds"]) is not int or not 3 <= item["seconds"] <= 15:
+                    return {"available": False, "reason": f"镜 {item['clip_no']} 逐镜时长须为 3–15 整秒"}
+            return {"available": True, "reason": None}
+
+        # Whole-scene cannot be sliced per shot — validate whole_scene & per_shot paths explicitly!
         if scene_obj["whole"]:
             whole_node = f"scene:{scene_obj['id']}"
-            cascade_redos.append(
-                {
-                    "node": whole_node,
-                    "scene_id": scene_obj["id"],
-                    "affected_shots": list(scene_obj["members"]),
-                    "reason": "whole_scene_full_redo",
-                    "estimated_boundaries": True,
-                    "message": "整场单文件无法单独裁取首镜，须重做整场或改用逐镜分支",
-                }
-            )
-            pending_outputs.append(
-                {
-                    "node": whole_node,
-                    "kind": "whole_scene_video",
-                    "label": f"{scene_obj['name']} 整场视频重做（含 {len(scene_obj['members'])} 镜）",
-                    "estimated_boundaries": True,
-                }
-            )
+            whole_check = _check_whole_scene(scene_obj)
+            per_shot_check = _check_per_shot(scene_obj["members"])
+            render_paths = {"whole_scene": whole_check, "per_shot": per_shot_check}
+            if not whole_check["available"] and not per_shot_check["available"]:
+                raise ValueError(
+                    f"变体 {spec.label} 无可执行重做路径（整场：{whole_check['reason']}；逐镜：{per_shot_check['reason']}）"
+                )
+            if whole_check["available"]:
+                cascade_redos.append(
+                    {
+                        "node": whole_node,
+                        "scene_id": scene_obj["id"],
+                        "affected_shots": list(scene_obj["members"]),
+                        "reason": "whole_scene_full_redo",
+                        "estimated_boundaries": True,
+                        "message": "整场单文件无法单独裁取首镜，须重做整场或改用逐镜分支",
+                    }
+                )
+                pending_outputs.append(
+                    {
+                        "node": whole_node,
+                        "kind": "whole_scene_video",
+                        "label": f"{scene_obj['name']} 整场视频重做（含 {len(scene_obj['members'])} 镜）",
+                        "estimated_boundaries": True,
+                    }
+                )
+            else:
+                cascade_redos.append(
+                    {
+                        "node": whole_node,
+                        "scene_id": scene_obj["id"],
+                        "affected_shots": list(scene_obj["members"]),
+                        "reason": "whole_scene_unavailable_fallback_per_shot",
+                        "estimated_boundaries": True,
+                        "message": f"整场路径不可用（{whole_check['reason']}），须改走逐镜方案重做",
+                    }
+                )
+                pending_outputs.append(
+                    {
+                        "node": f"shot:{sid}",
+                        "kind": "shot_video",
+                        "label": f"镜 {shot['clip_no']} 改走逐镜重拍（整场不可用）",
+                    }
+                )
         else:
+            per_shot_check = _check_per_shot([sid])
+            render_paths = {"per_shot": per_shot_check}
+            if not per_shot_check["available"]:
+                raise ValueError(f"变体 {spec.label} 逐镜路径不可用：{per_shot_check['reason']}")
             pending_outputs.append(
                 {
                     "node": f"shot:{sid}",
@@ -785,38 +949,68 @@ def _build_variant_plan(
                     }
                 )
 
-        # Track what IS reused (independent shots, frames, subjects, narration/captions)
+        # Track what IS reused (whole-scene listed ONCE, independent shots, frames, subjects, narration/captions)
         redo_nodes = set(planned_map.keys())
         for s in included_scenes:
             snode = f"scene:{s['id']}"
-            for k in s["members"]:
-                sh = draft["shots"][k]
-                unit = snode if s["whole"] else f"shot:{k}"
-                if unit not in redo_nodes:
-                    take = sg._take(sh)
-                    media = s["whole"]["assets"][0] if s["whole"] else (take or {}).get("media")
+            if s["whole"]:
+                if snode not in redo_nodes:
+                    media = s["whole"]["assets"][0]
                     reused_items.append(
                         {
-                            "kind": "video",
-                            "node": unit,
-                            "shot_id": k,
-                            "clip_no": sh["clip_no"],
+                            "kind": "whole_scene_video",
+                            "node": snode,
+                            "scene_id": s["id"],
+                            "scene_name": s["name"],
+                            "members": list(s["members"]),
+                            "estimated_boundaries": True,
                             "asset_id": media.get("asset_id") if media else None,
                             "sha256": media.get("sha256") if media else None,
                         }
                     )
-                if sh["source"].get("frame"):
-                    fid = sh["source"]["frame"]
-                    fmedia = sh["frames"].get(fid)
-                    reused_items.append(
-                        {
-                            "kind": "frame",
-                            "shot_id": k,
-                            "clip_no": sh["clip_no"],
-                            "asset_id": fmedia.get("asset_id") if fmedia else fid,
-                            "sha256": fmedia.get("sha256") if fmedia else None,
-                        }
-                    )
+                for k in s["members"]:
+                    sh = draft["shots"][k]
+                    if sh["source"].get("frame"):
+                        fid = sh["source"]["frame"]
+                        fmedia = sh["frames"].get(fid)
+                        reused_items.append(
+                            {
+                                "kind": "frame",
+                                "shot_id": k,
+                                "clip_no": sh["clip_no"],
+                                "asset_id": fmedia.get("asset_id") if fmedia else fid,
+                                "sha256": fmedia.get("sha256") if fmedia else None,
+                            }
+                        )
+            else:
+                for k in s["members"]:
+                    sh = draft["shots"][k]
+                    unit = f"shot:{k}"
+                    if unit not in redo_nodes:
+                        take = sg._take(sh)
+                        media = (take or {}).get("media")
+                        reused_items.append(
+                            {
+                                "kind": "video",
+                                "node": unit,
+                                "shot_id": k,
+                                "clip_no": sh["clip_no"],
+                                "asset_id": media.get("asset_id") if media else None,
+                                "sha256": media.get("sha256") if media else None,
+                            }
+                        )
+                    if sh["source"].get("frame"):
+                        fid = sh["source"]["frame"]
+                        fmedia = sh["frames"].get(fid)
+                        reused_items.append(
+                            {
+                                "kind": "frame",
+                                "shot_id": k,
+                                "clip_no": sh["clip_no"],
+                                "asset_id": fmedia.get("asset_id") if fmedia else fid,
+                                "sha256": fmedia.get("sha256") if fmedia else None,
+                            }
+                        )
         for pid, ver in sorted(draft.get("subjects", {}).items()):
             reused_items.append({"kind": "subject", "subject_id": pid, "version": ver})
         reused_items.append({"kind": "voice_and_captions", "label": "原旁白音轨与未变字幕"})
@@ -851,20 +1045,35 @@ def _build_variant_plan(
             }
         )
         for s in included_scenes:
-            for k in s["members"]:
-                sh = draft["shots"][k]
-                take = sg._take(sh)
-                media = s["whole"]["assets"][0] if s["whole"] else (take or {}).get("media")
+            if s["whole"]:
+                media = s["whole"]["assets"][0]
                 reused_items.append(
                     {
-                        "kind": "video",
-                        "node": f"scene:{s['id']}" if s["whole"] else f"shot:{k}",
-                        "shot_id": k,
-                        "clip_no": sh["clip_no"],
+                        "kind": "whole_scene_video",
+                        "node": f"scene:{s['id']}",
+                        "scene_id": s["id"],
+                        "scene_name": s["name"],
+                        "members": list(s["members"]),
+                        "estimated_boundaries": True,
                         "asset_id": media.get("asset_id") if media else None,
                         "sha256": media.get("sha256") if media else None,
                     }
                 )
+            else:
+                for k in s["members"]:
+                    sh = draft["shots"][k]
+                    take = sg._take(sh)
+                    media = (take or {}).get("media")
+                    reused_items.append(
+                        {
+                            "kind": "video",
+                            "node": f"shot:{k}",
+                            "shot_id": k,
+                            "clip_no": sh["clip_no"],
+                            "asset_id": media.get("asset_id") if media else None,
+                            "sha256": media.get("sha256") if media else None,
+                        }
+                    )
         for pid, ver in sorted(draft.get("subjects", {}).items()):
             reused_items.append({"kind": "subject", "subject_id": pid, "version": ver})
         reused_items.append({"kind": "voice_and_captions", "label": "原旁白干声与字幕"})
@@ -897,6 +1106,7 @@ def _build_variant_plan(
         "reused_items": reused_items,
         "pending_outputs": pending_outputs,
         "bgm_intent": bgm_intent,
+        "render_paths": render_paths,
         "diff_hash": diff_hash,
         "status": "draft",
         "branch_id": None,
@@ -909,8 +1119,16 @@ async def _compute_preview(db, owner, req: PreviewRequest):
     branch = await store._branch(db, owner.id, req.parent_branch_id)
     if branch.archived:
         raise store.Conflict("基准分支已归档，请先恢复后再发起实验")
-    if await store.busy(db, branch):
-        raise store.Conflict("基准分支有排队、执行或待核实订单，暂不能发起实验")
+    blocking_order = (
+        await db.execute(
+            select(SceneOrder.id, SceneOrder.status)
+            .filter_by(workspace_id=owner.workspace_id, project_id=owner.id, branch_id=branch.id)
+            .where(SceneOrder.status.in_(("queued", "running", "pending", "unverified")))
+            .limit(1)
+        )
+    ).first()
+    if blocking_order:
+        raise store.Conflict(f"基准分支有未结或待核实订单（{blocking_order.status}），暂不能发起实验")
     rev = await store._revision(db, branch, req.parent_revision)
     assets = await store._assets(db, owner.id)
     report = await store._view(db, branch, rev)
@@ -980,7 +1198,10 @@ async def _compute_preview(db, owner, req: PreviewRequest):
         "primary_metric": req.primary_metric,
         "rule_version": RULE_VERSION,
         "name": req.name.strip(),
-        "variant_diff_hashes": [v["diff_hash"] for v in variants],
+        "variants_digest": [
+            {"label": v["label"], "factor": v["factor"], "title": v["title"], "diff_hash": v["diff_hash"]}
+            for v in variants
+        ],
         "is_simulated": is_simulated,
     }
     preview_hash = fingerprint(digest_payload)

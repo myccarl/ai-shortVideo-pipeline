@@ -469,6 +469,7 @@ def _extract_input_snapshot(
         ],
         "subjects": recorded_subjects,
         "voice": doc.get("voice") or "",
+        "bgm": doc.get("bgm"),
         "audio": "off",
         "resolution": "720p",
     }
@@ -480,6 +481,7 @@ def _extract_input_snapshot(
         "shots": shots,
         "subjects": recorded_subjects,
         "voice": doc.get("voice") or "",
+        "bgm": doc.get("bgm"),
         "audio": "off",
         "resolution": "720p",
         "raw_input_hash": raw_hash,
@@ -1100,7 +1102,7 @@ def _compare_input_snapshots(li: dict, ri: dict) -> list[dict]:
         diffs.append({"field": "shot_order", "left": li.get("shot_order"), "right": ri.get("shot_order")})
     if li.get("subjects") != ri.get("subjects"):
         diffs.append({"field": "subjects", "left": li.get("subjects"), "right": ri.get("subjects")})
-    for meta_field in ("voice", "audio", "resolution"):
+    for meta_field in ("voice", "bgm", "audio", "resolution"):
         if li.get(meta_field) != ri.get(meta_field):
             diffs.append({"field": meta_field, "left": li.get(meta_field), "right": ri.get(meta_field)})
 

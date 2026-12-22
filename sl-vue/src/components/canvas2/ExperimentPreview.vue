@@ -45,8 +45,15 @@ interface DiffItem {
   asset_id?: string | null;
   filename?: string;
   subject_id?: string;
+  scene_name?: string;
+  members?: string[];
   estimated_boundaries?: boolean;
   affected_shots?: string[];
+}
+
+interface RenderPathCheck {
+  available: boolean;
+  reason: string | null;
 }
 
 interface VariantView {
@@ -63,6 +70,7 @@ interface VariantView {
   cascade_redos: DiffItem[];
   reused_items: DiffItem[];
   pending_outputs: DiffItem[];
+  render_paths?: { whole_scene?: RenderPathCheck; per_shot?: RenderPathCheck } | null;
   bgm_intent: {
     filename: string;
     track_id: string;
@@ -189,9 +197,12 @@ const bgmFadeOut = ref(0.5);
 
 const previewData = ref<ExperimentPreviewData | null>(null);
 const previewDirty = ref(false);
+const listError = ref("");
 let previewSeq = 0;
+let confirmSeq = 0;
 let shotSeq = 0;
 let previewAbort: AbortController | null = null;
+let pendingConfirm: { request_id: string; preview_hash: string; payload: Record<string, unknown> } | null = null;
 let unmounted = false;
 
 const controlArm = computed(() => {
@@ -248,7 +259,10 @@ function invalidatePreview() {
     previewAbort = null;
   }
   previewSeq++;
+  confirmSeq++;
   previewing.value = false;
+  confirming.value = false;
+  pendingConfirm = null;
   if (previewData.value) {
     previewData.value = null;
     previewDirty.value = true;
@@ -382,32 +396,69 @@ async function runPreview() {
 async function confirmCreate() {
   if (props.demo || !previewData.value || confirming.value) return;
   error.value = "";
+  listError.value = "";
   notice.value = "";
+  const activeHash = previewData.value.preview_hash;
+  // Retain the exact request_id and payload on uncertain/timeout retry for the same preview.
+  if (!pendingConfirm || pendingConfirm.preview_hash !== activeHash) {
+    const requestId = crypto.randomUUID();
+    pendingConfirm = {
+      request_id: requestId,
+      preview_hash: activeHash,
+      payload: {
+        ...buildPayload(),
+        request_id: requestId,
+        preview_hash: activeHash,
+      },
+    };
+  }
+  const reqRecord = pendingConfirm;
+  const seq = ++confirmSeq;
   confirming.value = true;
-  const payload = {
-    ...buildPayload(),
-    request_id: crypto.randomUUID(),
-    preview_hash: previewData.value.preview_hash,
-  };
   try {
-    const { data } = await client.post(`${root}/experiments`, payload);
+    const { data } = await client.post(`${root}/experiments`, reqRecord.payload);
     if (unmounted) return;
-    selectedExp.value = data;
-    await loadList();
-    previewData.value = null;
-    notice.value = `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
-    tab.value = "list";
+    // Always record the committed experiment & emit created immediately (never duplicate on list failure).
+    if (!experiments.value.some((e) => e.id === data.id)) {
+      experiments.value = [data, ...experiments.value];
+    }
+    const isCurrentPreview = seq === confirmSeq && previewData.value?.preview_hash === reqRecord.preview_hash;
+    if (isCurrentPreview) {
+      previewData.value = null;
+      previewDirty.value = false;
+      pendingConfirm = null;
+      selectedExp.value = data;
+      tab.value = "list";
+    }
+    notice.value = isCurrentPreview
+      ? `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
+      : `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
     emit("created", data.id);
-  } catch (e) {
-    if (!unmounted) error.value = extractApiError(e);
+    try {
+      await loadList();
+    } catch (listErr) {
+      if (!unmounted) listError.value = `实验已创建，但刷新列表失败：${extractApiError(listErr)}`;
+    }
+  } catch (e: unknown) {
+    if (unmounted) return;
+    const status = (e as { response?: { status?: number } })?.response?.status;
+    // Clear pending request_id only on deterministic client conflict/validation errors; keep on timeout/network/5xx.
+    if (seq === confirmSeq && status && status >= 400 && status < 500) {
+      pendingConfirm = null;
+    }
+    error.value = extractApiError(e);
   } finally {
-    confirming.value = false;
+    if (seq === confirmSeq) confirming.value = false;
   }
 }
 
 function summarizeItem(it: DiffItem): string {
   if (it.message) return it.message;
   if (it.label) return it.label;
+  if (it.kind === "whole_scene_video") {
+    const count = it.members?.length ?? 0;
+    return `${it.scene_name ?? "整场"} 整场视频（含 ${count} 镜，估算边界）`;
+  }
   if (it.kind === "video") return `镜 ${it.clip_no ?? it.shot_id ?? ""} 视频`;
   if (it.kind === "frame") return `镜 ${it.clip_no ?? it.shot_id ?? ""} 首帧`;
   if (it.kind === "subject") return `商品 ${it.subject_id ?? ""}`;
@@ -634,6 +685,11 @@ onBeforeUnmount(() => {
                     </li>
                   </ul>
                 </div>
+                <div v-if="v.render_paths?.whole_scene && !v.render_paths.whole_scene.available" class="block warn-block">
+                  <b>整场路径不可用</b>
+                  <p class="small">{{ v.render_paths.whole_scene.reason }}</p>
+                  <p v-if="v.render_paths.per_shot?.available" class="small">可改走逐镜方案重做。</p>
+                </div>
                 <div class="block">
                   <b>预计复用（{{ v.reused_items.length }}）</b>
                   <p class="small">{{ v.reused_items.map(summarizeItem).join(" · ") }}</p>
@@ -661,6 +717,12 @@ onBeforeUnmount(() => {
 
         <template v-else-if="tab === 'list'">
           <section class="card" data-testid="exp-list-section">
+            <p v-if="listError" class="warn" data-testid="exp-list-error">
+              {{ listError }}
+              <button class="outline" @click="loadList().then(() => (listError = '')).catch((err) => (listError = extractApiError(err)))">
+                重试刷新
+              </button>
+            </p>
             <p v-if="!experiments.length" class="muted">尚无已创建的发布实验。</p>
             <div v-else class="list-layout">
               <div class="exp-list">

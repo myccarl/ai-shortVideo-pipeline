@@ -20,6 +20,7 @@ from db.models import (
     SceneBranchEvent,
     VideoMetric,
     VideoRecord,
+    WebAsset,
     WebProject,
 )
 
@@ -144,7 +145,22 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
                 }
             )
 
-    # Check studio_selection (5e adopted cuts) which may exist with NO VideoRecord!
+    # Check studio_selection (5e adopted cuts) against the ACTUAL adopted asset, not just presence of last_video_id.
+    from pathlib import Path
+
+    asset_rows = (
+        await session.execute(select(WebAsset.id, WebAsset.project_id, WebAsset.rel_path))
+    ).all()
+    asset_map = {(pid, aid): rel for aid, pid, rel in asset_rows}
+    video_path_map = {vid: (vpath or "") for vid, vpath in (await session.execute(select(VideoRecord.id, VideoRecord.video_path))).all()}
+
+    def _matches_asset(vpath: str, rel_path: str) -> bool:
+        if not vpath or not rel_path:
+            return False
+        vp = Path(vpath).as_posix().rstrip("/")
+        rp = rel_path.replace("\\", "/").lstrip("/")
+        return vp == rp or vp.endswith("/" + rp)
+
     choose_events = (
         await session.execute(
             select(
@@ -160,22 +176,74 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
     ).all()
     seen_proj: set[tuple[str, str]] = set()
     studio_without_video_record: list[dict[str, Any]] = []
+    studio_matched_video_records: list[dict[str, Any]] = []
+    studio_no_valid_final: list[dict[str, Any]] = []
     proj_video_map = {(ws, pid): vid for pid, ws, vid, _ in projects}
     for ws, pid, bid, rev, details in choose_events:
         key = (ws, pid)
         if key in seen_proj:
             continue
         seen_proj.add(key)
-        if not proj_video_map.get(key):
-            final_media = (details or {}).get("final") or {}
+        final_media = (details or {}).get("final") or {}
+        final_aid = final_media.get("asset_id")
+        if not final_aid:
+            studio_no_valid_final.append(
+                {
+                    "workspace_id": ws,
+                    "project_id": pid,
+                    "branch_id": bid,
+                    "revision": rev,
+                    "reason": "adopted_event_without_valid_final",
+                }
+            )
+            continue
+        last_vid = proj_video_map.get(key)
+        rel_path = asset_map.get((pid, final_aid), "")
+        if not last_vid:
             studio_without_video_record.append(
                 {
                     "workspace_id": ws,
                     "project_id": pid,
                     "branch_id": bid,
                     "revision": rev,
-                    "final_asset_id": final_media.get("asset_id"),
-                    "reason": "adopted_studio_cut_without_video_record",
+                    "final_asset_id": final_aid,
+                    "reason": "no_video_record",
+                }
+            )
+        elif last_vid not in video_ws_map:
+            studio_without_video_record.append(
+                {
+                    "workspace_id": ws,
+                    "project_id": pid,
+                    "branch_id": bid,
+                    "revision": rev,
+                    "final_asset_id": final_aid,
+                    "last_video_id": last_vid,
+                    "reason": "ambiguous_last_video_id",
+                }
+            )
+        elif _matches_asset(video_path_map.get(last_vid, ""), rel_path):
+            studio_matched_video_records.append(
+                {
+                    "workspace_id": ws,
+                    "project_id": pid,
+                    "branch_id": bid,
+                    "revision": rev,
+                    "final_asset_id": final_aid,
+                    "video_id": last_vid,
+                    "proof": "matched_asset_rel_path",
+                }
+            )
+        else:
+            studio_without_video_record.append(
+                {
+                    "workspace_id": ws,
+                    "project_id": pid,
+                    "branch_id": bid,
+                    "revision": rev,
+                    "final_asset_id": final_aid,
+                    "last_video_id": last_vid,
+                    "reason": "unrelated_last_video_id",
                 }
             )
 
@@ -186,12 +254,32 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
         if vid not in video_ws_map
     ]
 
-    publishes = (await session.execute(select(PublishRecord.id, PublishRecord.platform, PublishRecord.status))).all()
+    publishes = (
+        await session.execute(
+            select(PublishRecord.id, PublishRecord.plan_id, PublishRecord.platform, PublishRecord.status)
+        )
+    ).all()
+    publish_records_audit = {
+        "total": len(publishes),
+        "provable_workspace": 0,
+        "unassigned": len(publishes),
+        "reason": "publish_records 表当前无 workspace_id 列，且与 web_projects/experiment_variants 无可靠外键，需 6c 独立建表绑定",
+    }
+
     memories = (
         await session.execute(
             select(CreatorMemory.id, CreatorMemory.owner_id, CreatorMemory.scope, CreatorMemory.status)
         )
     ).all()
+    scoped_memories = sum(1 for _, owner_id, scope, _ in memories if owner_id and scope != "global")
+    global_or_unscoped_memories = len(memories) - scoped_memories
+    creator_memories_audit = {
+        "total": len(memories),
+        "owner_scoped": scoped_memories,
+        "global_or_unscoped": global_or_unscoped_memories,
+        "workspace_column_present": False,
+        "reason": "creator_memories 仅含 owner_id 与 scope，不含显式 workspace_id；6e 前禁止由实验自动写入",
+    }
 
     return {
         "read_only": True,
@@ -203,7 +291,9 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
             "video_records_provable": len(provable_videos),
             "video_records_ambiguous": len(ambiguous_videos),
             "video_records_unassigned": len(unassigned_videos),
+            "studio_matched_video_records": len(studio_matched_video_records),
             "studio_adopted_without_video_record": len(studio_without_video_record),
+            "studio_adopted_no_valid_final": len(studio_no_valid_final),
             "video_metrics_total": len(metrics),
             "video_metrics_unassigned": len(unassigned_metrics),
             "publish_records_total": len(publishes),
@@ -212,7 +302,11 @@ async def build_ownership_audit(session: AsyncSession) -> dict[str, Any]:
         "provable_videos": provable_videos,
         "ambiguous_videos": ambiguous_videos,
         "unassigned_videos": unassigned_videos,
+        "studio_matched_video_records": studio_matched_video_records,
         "studio_without_video_record": studio_without_video_record,
+        "studio_no_valid_final": studio_no_valid_final,
         "unassigned_metrics": unassigned_metrics,
+        "publish_records_audit": publish_records_audit,
+        "creator_memories_audit": creator_memories_audit,
         "legacy_scope_audit": list(LEGACY_SCOPE_AUDIT),
     }

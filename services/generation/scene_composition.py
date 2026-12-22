@@ -66,6 +66,8 @@ def probe(path: Path, expected: float, *, silent=False, final=False) -> float:
 
 
 def timeline(doc, assets, transition):
+    if doc.get("bgm"):
+        raise AlignmentError("当前合成入口尚不支持背景音乐混音（待 6b 开放），请先清除 BGM 意向后再合成")
     paths, clips, windows = [], [], []
     cursor = 0.0
     scenes = sg.included(doc)

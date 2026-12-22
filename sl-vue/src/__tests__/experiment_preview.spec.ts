@@ -253,3 +253,58 @@ describe("ExperimentPreview", () => {
     w.unmount();
   });
 });
+
+describe("6a review", () => {
+  const createPreview = async () => {
+    const w = mount(ExperimentPreview, { props: { projectId: "P", branches, initialBranchId: "B1" } });
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: previewPayload("d".repeat(64)) });
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await flushPromises();
+    return w;
+  };
+  it("retains the same confirmation id after a lost acknowledgement", async () => {
+    const w = await createPreview();
+    post
+      .mockRejectedValueOnce(new Error("timeout after commit"))
+      .mockResolvedValueOnce({ data: { ...previewPayload("d".repeat(64)), id: "EXP1" } });
+    for (let i = 0; i < 2; i++) {
+      await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+      await flushPromises();
+    }
+    const ids = post.mock.calls.slice(1).map((x) => x[1].request_id);
+    expect(ids.length).toBe(2);
+    expect(ids[1]).toBe(ids[0]);
+    w.unmount();
+  });
+  it("never offers creation again when the POST succeeded but list refresh failed", async () => {
+    const w = await createPreview();
+    get.mockRejectedValueOnce(new Error("list timed out"));
+    post.mockResolvedValueOnce({ data: { ...previewPayload("d".repeat(64)), id: "EXP1" } });
+    await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-testid='exp-confirm-btn']").exists()).toBe(false);
+    expect(w.emitted("created")?.length).toBe(1);
+    w.unmount();
+  });
+  it("previous create response cannot clear a newer preview", async () => {
+    const w = await createPreview();
+    let finish!: (v: unknown) => void;
+    post.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    await w.get("[data-testid='exp-confirm-btn']").trigger("click");
+    const text = w.get("[data-testid='exp-a-narration']");
+    if (text.attributes("disabled") !== undefined) return;
+    await text.setValue("新的预览");
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: previewPayload("c".repeat(64), "新的预览") });
+    await w.get("[data-testid='exp-preview-btn']").trigger("click");
+    await flushPromises();
+    expect(w.get("[data-testid='exp-variant-A']").text()).toContain("新的预览");
+    finish({ data: { ...previewPayload("d".repeat(64)), id: "EXP1" } });
+    await flushPromises();
+    await w.get("[data-testid='exp-tab-new']").trigger("click");
+    await flushPromises();
+    expect(w.get("[data-testid='exp-variant-A']").text()).toContain("新的预览");
+    w.unmount();
+  });
+});

@@ -252,7 +252,7 @@ async def exp_env(web_env, monkeypatch, tmp_path):
                 status="completed",
                 quote={"mode": "per_shot", "offline": True, "transition": "cut"},
                 actions=[{"kind": "video", "state": "done", "media": {"asset_id": "V1", "sha256": _sha(s1)}}],
-                outcome={"settled_cny": 2.67},
+                outcome={"settled_cny": 2.67, "unverified_cny": 0.0},
             )
         )
         db.add(
@@ -267,7 +267,7 @@ async def exp_env(web_env, monkeypatch, tmp_path):
                 status="completed",
                 quote={"mode": "per_shot", "offline": True, "transition": "cut"},
                 actions=[{"kind": "video", "state": "done", "media": {"asset_id": "V2", "sha256": _sha(s2)}}],
-                outcome={"settled_cny": 2.67},
+                outcome={"settled_cny": 2.67, "unverified_cny": 0.0},
             )
         )
         db.add(
@@ -282,7 +282,7 @@ async def exp_env(web_env, monkeypatch, tmp_path):
                 status="completed",
                 quote={"mode": "per_shot", "offline": True, "transition": "cut"},
                 actions=[{"kind": "video", "state": "done", "media": {"asset_id": "V3", "sha256": _sha(s3)}}],
-                outcome={"settled_cny": 2.67},
+                outcome={"settled_cny": 2.67, "unverified_cny": 0.0},
             )
         )
         db.add(
@@ -297,7 +297,7 @@ async def exp_env(web_env, monkeypatch, tmp_path):
                 status="completed",
                 quote={"mode": "compose", "offline": True, "transition": "fade"},
                 actions=[{"kind": "post", "state": "done", "media": {"asset_id": "FINAL", "sha256": _sha(cut)}}],
-                outcome={"settled_cny": 0.26},
+                outcome={"settled_cny": 0.26, "unverified_cny": 0.0},
             )
         )
         await db.commit()
