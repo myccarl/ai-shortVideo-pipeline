@@ -30,6 +30,23 @@ export SCENE_STUDIO_WORKSPACES=default
 | GET | `/comparisons` | 严格只读。支持 `scope`（`scene`/`final`）、`scene_id`、`left_branch_id`、`left_revision`、`right_branch_id`、`right_revision`。无副作用，不扣费、不写入 4b/4d |
 | POST | `/comparisons/decisions` | 追加保存人工决策。校验 `request_id` 幂等性、`presentation_id`、`comparison_hash`、可选 `expected_*_head` 与 `*_asset_ids`、7 项核对维度及可用性；拒绝跨工作区、跨项目和伪造版本 |
 
+## 可重复演示项目（隔离环境）
+
+在空白隔离 PostgreSQL 和独立输出目录中执行：
+
+```sh
+export DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55433/scene5e
+export OUTPUT_DIR=/tmp/out5e
+export WEB_FAKE_PIPELINE=1
+export SCENE_GRAPH_WORKSPACES=default
+export SCENE_STUDIO_WORKSPACES=default
+export SCENE_RENDER_WORKSPACES=default
+export PROJECT_BUDGET_CNY=200
+
+python -m alembic upgrade head
+python -m scripts.scene_compare_demo CUP5EDEMO
+```
+
 ## 停用与回退
 
 - 先清空 `SCENE_RENDER_WORKSPACES`，再按需清空 `SCENE_STUDIO_WORKSPACES` 与 `SCENE_GRAPH_WORKSPACES` 并重启。历史成片与对比记录仍保留在库中。

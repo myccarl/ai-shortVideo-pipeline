@@ -658,3 +658,277 @@ async def test_five_negative_cases_and_switch_off_regression(cup_env, monkeypatc
             params={"left_branch_id": bid, "right_branch_id": lid},
         )
     ).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for Codex independent review (issues 1, 2, 3, 4, 7, 8)
+# ---------------------------------------------------------------------------
+
+
+async def test_review_issue1_choose_guards_revision_and_final_asset(cup_env, monkeypatch):
+    """Issue 1: Historical revision cannot silently adopt head; stale expected final rejected."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    bid = ctx["bid"]
+
+    # Record initial choice on A rev 3
+    idx_a = next(b for b in (await client.get(f"{ROOT}/studio")).json()["branches"] if b["id"] == ctx["aid"])
+    await _post(
+        client,
+        f"{ROOT}/branches/{ctx['aid']}/lifecycle",
+        action="choose",
+        revision=idx_a["head"],
+        meta_version=idx_a["meta_version"],
+    )
+
+    # Edit B to rev 4 (invalidates B's final)
+    b_graph = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    pour_id = b_graph["scenes"][0]["members"][1]
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=3, action="edit", shot_id=pour_id, visual="修改注水")
+    idx_b = next(b for b in (await client.get(f"{ROOT}/studio")).json()["branches"] if b["id"] == bid)
+    assert idx_b["head"] == 4
+
+    # Attempting to adopt historical rev 3 must fail 409 (must not adopt head 4)
+    await _post(
+        client,
+        f"{ROOT}/branches/{bid}/lifecycle",
+        status=409,
+        action="choose",
+        revision=3,
+        meta_version=idx_b["meta_version"],
+    )
+
+    # Attempting to adopt B head 4 with require_valid_final=True or old expected_final_asset_id must fail 409
+    b3_final = b_graph["final"]["asset_id"]
+    await _post(
+        client,
+        f"{ROOT}/branches/{bid}/lifecycle",
+        status=409,
+        action="choose",
+        revision=4,
+        meta_version=idx_b["meta_version"],
+        require_valid_final=True,
+        expected_final_asset_id=b3_final,
+    )
+
+    # Workbench selection must remain A rev 3 untouched
+    studio_idx = (await client.get(f"{ROOT}/studio")).json()
+    chosen_branches = [b for b in studio_idx["branches"] if b["chosen"]]
+    assert len(chosen_branches) == 1 and chosen_branches[0]["id"] == ctx["aid"]
+
+
+async def test_review_issue2_and_3_old_cut_provenance_and_stale_select_blocked(cup_env, monkeypatch):
+    """Issue 2 & 3: Switching takes / editing text / bumping product does NOT drift old cut's provenance; stale video cannot be selected as current."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid = ctx["aid"], ctx["bid"]
+
+    fc0 = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    orig_a_final = fc0["left"]["asset_ids"][0]
+    orig_a_known_paid = fc0["left"]["costs"]["known_paid_cny"]
+    orig_a_orders = set(fc0["left"]["costs"]["order_ids"])
+    orig_b_pour_text = next(s["visual"] for s in fc0["right"]["input_snapshot"]["shots"] if s["clip_no"] == 2)
+
+    # Switch A's shot 2 and shot 1 back to v1 WITHOUT re-composing
+    a_g = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    shot1, shot2 = a_g["scenes"][0]["members"]
+    for idx_rev, target_shot in ((3, shot2), (4, shot1)):
+        pv = await _post(
+            client, f"{ROOT}/branches/{aid}/studio/preview", request_id=f"sw-{idx_rev}", revision=idx_rev, action="version", target=target_shot, version=1
+        )
+        await _post(
+            client,
+            f"{ROOT}/branches/{aid}/studio",
+            request_id=f"sw-{idx_rev}",
+            revision=idx_rev,
+            action="version",
+            target=target_shot,
+            version=1,
+            preview_hash=pv["preview_hash"],
+        )
+
+    # Edit B's pouring shot text (rev 4)
+    b_g = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    pour_id = b_g["scenes"][0]["members"][1]
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=3, action="edit", shot_id=pour_id, visual="改写后的注水画面")
+
+    # Bump product version v1 -> v2 live
+    monkeypatch.setattr(subjects, "latest_versions", lambda _: {"cup-blue": "v2"})
+
+    fc1 = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    # Provenance & orders of the OLD final MP4 must NOT drift!
+    assert fc1["left"]["asset_ids"][0] == orig_a_final
+    assert fc1["left"]["costs"]["known_paid_cny"] == orig_a_known_paid
+    assert set(fc1["left"]["costs"]["order_ids"]) == orig_a_orders
+    assert fc1["right"]["input_snapshot"]["subjects"]["cup-blue"] == "v1"
+    assert next(s["visual"] for s in fc1["right"]["input_snapshot"]["shots"] if s["clip_no"] == 2) == orig_b_pour_text
+
+    # Issue 3: B rev 4 is playable (old file exists) but NOT selectable for current input!
+    assert fc1["right"]["playable"] is True
+    assert fc1["right"]["ready"] is False
+    assert fc1["right"]["selectable_for_current"] is False
+    assert fc1["right"]["stale_for_current"] is True
+
+    # Selecting stale right side must be rejected with 409
+    await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        status=409,
+        presentation_id=fc1["presentation_id"],
+        comparison_hash=fc1["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=5,
+        right_branch_id=bid,
+        right_revision=4,
+        choice="right",
+        checklist=ALL_PASS,
+        note="尝试把旧片冒充新修订选中",
+    )
+
+    # Choosing "neither" with note IS allowed (historical commentary)
+    dec_neither = await _post(
+        client,
+        f"{ROOT}/comparisons/decisions",
+        presentation_id=fc1["presentation_id"],
+        comparison_hash=fc1["comparison_hash"],
+        scope="final",
+        left_branch_id=aid,
+        left_revision=5,
+        right_branch_id=bid,
+        right_revision=4,
+        choice="neither",
+        checklist={**ALL_PASS, "shot_coverage": "issue"},
+        note="旧片未包含新版注水描述，仅作历史点评",
+    )
+    assert dec_neither["choice"] == "neither" and dec_neither["historical_review"] is True
+
+    # Restore B text and product version -> B recovers selectable_for_current=True!
+    monkeypatch.setattr(subjects, "latest_versions", lambda _: {"cup-blue": "v1"})
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=4, action="edit", shot_id=pour_id, visual=orig_b_pour_text)
+    fc_rec = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert fc_rec["right"]["selectable_for_current"] is True
+
+    # Appending an excluded draft scene on B must NOT mark B's valid final cut stale
+    ap = await _post(
+        client, f"{ROOT}/branches/{bid}/studio/preview", request_id="draft-s3", revision=5, action="append", target=ctx["sid2"], visual="草稿收尾", seconds=4
+    )
+    await _post(
+        client,
+        f"{ROOT}/branches/{bid}/studio",
+        request_id="draft-s3",
+        revision=5,
+        action="append",
+        target=ctx["sid2"],
+        visual="草稿收尾",
+        seconds=4,
+        preview_hash=ap["preview_hash"],
+    )
+    fc_draft = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert fc_draft["right"]["selectable_for_current"] is True
+
+
+async def test_review_issue4_unreceipted_reused_s2_and_common_hashes(cup_env, monkeypatch):
+    """Issue 4: Legacy S2 without receipt MUST stay in unverified_items; final compares shared component hashes."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid = ctx["aid"], ctx["bid"]
+
+    fc = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    for side in (fc["left"], fc["right"]):
+        costs = side["costs"]
+        # S2 has no SceneOrder receipt, so total cost CANNOT be reported as verified!
+        assert costs["total_cost_verified"] is False
+        assert costs["cost_basis"] == "unverified"
+        assert costs["paid_cny"] is None
+        assert costs["known_paid_cny"] is not None and costs["known_paid_cny"] > 0
+        assert costs["has_unknown_legacy_cost"] is True
+        assert any(u["kind"] == "legacy" for u in costs["unverified_items"])
+        assert len(side["reused_items"]) >= 1
+    # S2 is genuinely reused across A and B -> must appear in common_asset_hashes!
+    assert len(fc["diff"]["common_asset_hashes"]) >= 1
+    assert fc["diff"]["cost_diff_cny"] is None
+
+
+async def test_review_issue7_single_side_split_and_both_missing(cup_env, monkeypatch):
+    """Issue 7: Single-side split must not crash with UnboundLocalError; both missing returns 422."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid1 = ctx["aid"], ctx["bid"], ctx["sid1"]
+
+    # Split S1 on A only -> creates a new scene ID absent in B
+    a_g = (await client.get(f"{ROOT}/branches/{aid}/graph")).json()
+    second_shot = a_g["scenes"][0]["members"][1]
+    split = await _post(
+        client, f"{ROOT}/branches/{aid}/commands", revision=3, action="split", scene_id=sid1, shot_id=second_shot
+    )
+    new_sid = split["scenes"][1]["id"]
+
+    res = await client.get(
+        f"{ROOT}/comparisons",
+        params={"scope": "scene", "scene_id": new_sid, "left_branch_id": aid, "right_branch_id": bid},
+    )
+    assert res.status_code == 200, res.text
+    cmp_data = res.json()["comparison"]
+    assert cmp_data["left"]["available"] is True
+    assert cmp_data["right"]["available"] is False
+    assert cmp_data["right"]["mode"] == "unavailable"
+    assert "不存在" in cmp_data["right"]["unavailable_reason"]
+
+    # Non-existent scene on BOTH sides -> 422
+    res_both = await client.get(
+        f"{ROOT}/comparisons",
+        params={"scope": "scene", "scene_id": "nonexistent-scene-id", "left_branch_id": aid, "right_branch_id": bid},
+    )
+    assert res_both.status_code == 422
+
+
+async def test_review_issue8_diff_summary_consistent_with_hash(cup_env, monkeypatch):
+    """Issue 8: raw_input_equal must strictly match len(raw_input_diffs) == 0 across modes, subjects, and order."""
+    client = cup_env["client"]
+    ctx = await _setup_blue_cup_ab(client, monkeypatch)
+    aid, bid, sid1 = ctx["aid"], ctx["bid"], ctx["sid1"]
+
+    # Same script, different render mode (per_shot vs whole_scene)
+    sc = (
+        await client.get(
+            f"{ROOT}/comparisons", params={"scope": "scene", "scene_id": sid1, "left_branch_id": aid, "right_branch_id": bid}
+        )
+    ).json()["comparison"]
+    assert sc["diff"]["raw_input_equal"] is True
+    assert sc["diff"]["raw_input_diffs"] == []
+    assert sc["diff"]["input_hash_equal"] is True
+    assert len(sc["diff"]["internal_version_diffs"]) >= 1
+
+    # Reordering scenes on B WITHOUT re-composing: old final MP4 still matches A's order, while draft differs and B is stale!
+    b_g = (await client.get(f"{ROOT}/branches/{bid}/graph")).json()
+    rev_order = [b_g["scenes"][1]["id"], b_g["scenes"][0]["id"]]
+    await _post(client, f"{ROOT}/branches/{bid}/commands", revision=3, action="reorder", order=rev_order)
+    fc_ord = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert fc_ord["diff"]["raw_input_equal"] is True
+    assert fc_ord["right"]["stale_for_current"] is True
+    assert any(d["field"] == "shot_order" for d in fc_ord["diff"]["draft_input_diffs"])
+
+    # After re-composing B at rev 4, the new final MP4 MUST report raw_input_equal=False and shot_order diff!
+    qcb4 = (await _post(client, f"{ROOT}/branches/{bid}/compose/quote", revision=4, scope="refresh"))["compose"]
+    ocb4 = await _run_order(client, bid, qcb4, compose=True)
+    await _post(client, f"{ROOT}/branches/{bid}/select", revision=4, order_id=ocb4["order_id"])
+    fc_re = (
+        await client.get(f"{ROOT}/comparisons", params={"scope": "final", "left_branch_id": aid, "right_branch_id": bid})
+    ).json()["comparison"]
+    assert fc_re["diff"]["raw_input_equal"] is False
+    assert len(fc_re["diff"]["raw_input_diffs"]) >= 1
+    assert any(d["field"] == "shot_order" for d in fc_re["diff"]["raw_input_diffs"])
+

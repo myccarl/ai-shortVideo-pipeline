@@ -7,6 +7,7 @@ import type { Branch } from "./sceneStudio";
 type Scope = "scene" | "final";
 type AudioSide = "none" | "left" | "right";
 type ChecklistState = "pass" | "issue" | "na";
+type ChecklistDraft = ChecklistState | "";
 type Choice = "left" | "right" | "neither";
 
 interface ChecklistItem {
@@ -33,6 +34,7 @@ interface Segment {
 
 interface UnverifiedItem {
   order_id: string | null;
+  asset_id?: string | null;
   kind: string | null;
   state: string;
   limit_cny: number | null;
@@ -42,7 +44,10 @@ interface UnverifiedItem {
 interface SideCosts {
   cost_basis: "simulated" | "estimated" | "measured" | "unverified";
   billing_status: string;
+  total_cost_verified?: boolean;
+  has_unknown_legacy_cost?: boolean;
   paid_cny: number | null;
+  known_paid_cny?: number | null;
   maximum_cny: number | null;
   settled_cny: number | null;
   released_cny: number | null;
@@ -74,6 +79,7 @@ interface SideData {
   render_id: string | null;
   asset_ids: string[];
   asset_hashes: string[];
+  component_asset_hashes?: string[];
   playable_url: string | null;
   segments: Segment[];
   planned_seconds: number;
@@ -83,8 +89,10 @@ interface SideData {
   estimated_boundaries: boolean;
   transition: string | null;
   reused_items: { kind: string; label: string }[];
+  provenance?: { source: string; traced: boolean; legacy_untraced?: boolean; revision?: number; order_id?: string };
   input_snapshot: {
     input_hash: string | null;
+    raw_input_hash?: string | null;
     missing_scene?: boolean;
     shots: {
       shot_id: string;
@@ -100,7 +108,10 @@ interface SideData {
   };
   costs: SideCosts;
   available: boolean;
+  playable?: boolean;
   ready: boolean;
+  selectable_for_current?: boolean;
+  stale_for_current?: boolean;
   planned: Record<string, string[]>;
   errors: { code: string }[];
   unavailable_reason: string;
@@ -123,10 +134,14 @@ interface ComparisonPayload {
   diff: {
     cross_mode: boolean;
     mode_pair: [string, string];
+    raw_input_equal?: boolean;
     input_hash_equal: boolean;
+    raw_input_diffs?: { shot_id?: string; clip_no?: number; field: string; left: unknown; right: unknown }[];
+    input_diffs: { shot_id?: string; clip_no?: number; field: string; left: unknown; right: unknown }[];
+    internal_version_diffs?: { shot_id?: string; field: string; left: unknown; right: unknown }[];
     duration_diff_sec: number | null;
     cost_diff_cny: number | null;
-    input_diffs: { shot_id: string; clip_no?: number; field: string; left: unknown; right: unknown }[];
+    known_cost_diff_cny?: number | null;
     common_asset_hashes: string[];
     excluded_from_4b: boolean;
     auto_approval_eligible: boolean;
@@ -147,8 +162,16 @@ interface SavedDecision {
   display_order: { side: string; branch_id: string; revision: number }[];
   checklist: Record<string, ChecklistState>;
   note: string;
+  historical_review?: boolean;
   actor: string;
   created_at: string;
+}
+
+interface DraftState {
+  checklist: Record<string, ChecklistDraft>;
+  choice: Choice | "";
+  note: string;
+  requestId: string;
 }
 
 const props = defineProps<{
@@ -215,10 +238,83 @@ const reviewPolicy = ref<{
   native_whole_scene_status: string;
 } | null>(null);
 
-const checklist = ref<Record<string, ChecklistState>>({});
+// Monotonic sequence guard against stale / overlapping GET responses (issue 6)
+let loadSeq = 0;
+const loadedKey = ref("");
+const selectionKey = computed(() =>
+  [
+    scope.value,
+    scope.value === "scene" ? sceneId.value : "",
+    leftBranchId.value,
+    leftRevision.value ?? "",
+    rightBranchId.value,
+    rightRevision.value ?? "",
+  ].join("|"),
+);
+const isDirty = computed(() => Boolean(comparison.value && loadedKey.value && selectionKey.value !== loadedKey.value));
+
+// Per-presentation isolated review drafts (issue 5)
+const drafts = new Map<string, DraftState>();
+const checklist = ref<Record<string, ChecklistDraft>>({});
 const choice = ref<Choice | "">("");
 const note = ref("");
 const pendingRequestId = ref("");
+
+function emptyChecklist(items: ChecklistItem[]): Record<string, ChecklistDraft> {
+  const next: Record<string, ChecklistDraft> = {};
+  for (const item of items) next[item.key] = "";
+  return next;
+}
+
+function saveDraft() {
+  const pid = comparison.value?.presentation_id;
+  if (!pid) return;
+  drafts.set(pid, {
+    checklist: { ...checklist.value },
+    choice: choice.value,
+    note: note.value,
+    requestId: pendingRequestId.value,
+  });
+}
+
+function loadDraft(pid: string | undefined, items: ChecklistItem[]) {
+  if (!pid) {
+    checklist.value = emptyChecklist(items);
+    choice.value = "";
+    note.value = "";
+    pendingRequestId.value = "";
+    return;
+  }
+  const existing = drafts.get(pid);
+  if (existing) {
+    checklist.value = { ...emptyChecklist(items), ...existing.checklist };
+    choice.value = existing.choice;
+    note.value = existing.note;
+    pendingRequestId.value = existing.requestId;
+  } else {
+    checklist.value = emptyChecklist(items);
+    choice.value = "";
+    note.value = "";
+    pendingRequestId.value = "";
+  }
+}
+
+function setChecklistItem(key: string, val: ChecklistState) {
+  checklist.value[key] = val;
+  pendingRequestId.value = "";
+  saveDraft();
+}
+
+function setChoice(val: Choice) {
+  choice.value = val;
+  pendingRequestId.value = "";
+  saveDraft();
+}
+
+function onNoteInput() {
+  pendingRequestId.value = "";
+  saveDraft();
+}
 
 // Synchronized playback state
 const playing = ref(false);
@@ -238,9 +334,8 @@ function mediaUrl(assetUrl: string | null) {
   return assetUrl ? buildAuthorizedAssetUrl(assetUrl) : "";
 }
 
-function money(val: number | null | undefined, allowZero = true) {
+function money(val: number | null | undefined) {
   if (val == null) return "待核实";
-  if (!allowZero && val === 0) return "¥0.00";
   return `¥${val.toFixed(2)}`;
 }
 
@@ -262,6 +357,19 @@ function branchName(id: string) {
   return props.branches.find((b) => b.id === id)?.name || id.slice(0, 8);
 }
 
+function isSelectable(side: SideData): boolean {
+  return side.selectable_for_current ?? Boolean(side.available && side.ready);
+}
+
+function canAdoptSide(side: SideData): boolean {
+  if (loading.value || submitting.value || isDirty.value) return false;
+  if (side.archived || side.revision !== side.branch_head) return false;
+  if (!side.available) return false;
+  if (side.scope === "final" && !side.ready) return false;
+  if (side.adoption.is_workbench_adopted && side.revision === side.branch_head) return false;
+  return true;
+}
+
 function sideTotalDuration(side: SideData | undefined): number {
   if (!side || !side.available) return 0;
   if (side.measured_seconds != null && side.measured_seconds > 0) return side.measured_seconds;
@@ -277,7 +385,7 @@ function activeSegmentFor(side: SideData | undefined, t: number): { seg: Segment
   if (!side || !side.available) return { seg: null, localTime: 0, ended: false };
   const total = sideTotalDuration(side);
   const ended = total > 0 && t >= total;
-  if (side.scope === "final") {
+  if (side.scope === "final" || side.mode === "whole_scene") {
     return {
       seg: side.segments[0] ?? null,
       localTime: total > 0 ? Math.min(t, Math.max(0, total - 0.04)) : 0,
@@ -285,14 +393,6 @@ function activeSegmentFor(side: SideData | undefined, t: number): { seg: Segment
     };
   }
   if (!side.segments.length) return { seg: null, localTime: 0, ended: false };
-  if (side.mode === "whole_scene") {
-    return {
-      seg: side.segments[0],
-      localTime: total > 0 ? Math.min(t, Math.max(0, total - 0.04)) : 0,
-      ended,
-    };
-  }
-  // Per-shot multi-segment
   const seg =
     side.segments.find((s) => t >= s.estimated_start && t < s.estimated_end) ||
     side.segments[side.segments.length - 1];
@@ -381,9 +481,7 @@ function tick(ts: number) {
 
 function togglePlay() {
   if (maxDuration.value <= 0) return;
-  if (!playing.value && currentTime.value >= maxDuration.value) {
-    currentTime.value = 0;
-  }
+  if (!playing.value && currentTime.value >= maxDuration.value) currentTime.value = 0;
   playing.value = !playing.value;
   if (playing.value) {
     lastFrameTs = 0;
@@ -417,16 +515,10 @@ watch([leftSrc, rightSrc], () => {
   syncPlayers();
 });
 
-function initChecklist(items: ChecklistItem[]) {
-  const next: Record<string, ChecklistState> = {};
-  for (const item of items) {
-    next[item.key] = "pass";
-  }
-  checklist.value = next;
-}
-
 async function load() {
-  if (loading.value) return;
+  saveDraft();
+  const seq = ++loadSeq;
+  const reqKey = selectionKey.value;
   loading.value = true;
   error.value = "";
   notice.value = "";
@@ -442,27 +534,28 @@ async function load() {
       if (scope.value === "scene" && sceneId.value) params.scene_id = sceneId.value;
     }
     const { data } = await client.get(`${root}/comparisons`, { params });
+    if (seq !== loadSeq) return; // Discard stale response (issue 6)
     checklistItems.value = data.checklist_items || [];
-    if (!Object.keys(checklist.value).length && checklistItems.value.length) {
-      initChecklist(checklistItems.value);
-    }
     decisions.value = data.decisions || [];
     currentAdoption.value = data.current_adoption || null;
     reviewPolicy.value = data.review_policy || null;
     comparison.value = data.comparison || null;
+    loadedKey.value = reqKey;
     currentTime.value = 0;
-    choice.value = "";
-    note.value = "";
-    pendingRequestId.value = "";
+    loadDraft(comparison.value?.presentation_id, checklistItems.value);
   } catch (e) {
+    if (seq !== loadSeq) return;
     comparison.value = null;
+    loadedKey.value = "";
+    loadDraft(undefined, checklistItems.value);
     error.value = extractApiError(e);
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
 function swapSides() {
+  saveDraft();
   [leftBranchId.value, rightBranchId.value] = [rightBranchId.value, leftBranchId.value];
   [leftRevision.value, rightRevision.value] = [rightRevision.value, leftRevision.value];
   void load();
@@ -475,14 +568,24 @@ function onBranchChange(side: "left" | "right") {
   else rightRevision.value = b?.head;
 }
 
+const checklistComplete = computed(
+  () =>
+    checklistItems.value.length > 0 &&
+    checklistItems.value.every((item) => {
+      const st = checklist.value[item.key];
+      return st === "pass" || st === "issue" || st === "na";
+    }),
+);
+
 const requiresNote = computed(
   () => choice.value === "neither" || Object.values(checklist.value).includes("issue"),
 );
 
 const canSubmit = computed(() => {
-  if (!comparison.value || !choice.value || submitting.value) return false;
-  if (choice.value === "left" && !comparison.value.left.available) return false;
-  if (choice.value === "right" && !comparison.value.right.available) return false;
+  if (!comparison.value || loading.value || submitting.value || isDirty.value) return false;
+  if (!choice.value || !checklistComplete.value) return false;
+  if (choice.value === "left" && !isSelectable(comparison.value.left)) return false;
+  if (choice.value === "right" && !isSelectable(comparison.value.right)) return false;
   if (requiresNote.value && !note.value.trim()) return false;
   return true;
 });
@@ -495,6 +598,7 @@ async function submitDecision() {
   try {
     const c = comparison.value;
     if (!pendingRequestId.value) pendingRequestId.value = crypto.randomUUID();
+    saveDraft();
     const { data } = await client.post(`${root}/comparisons/decisions`, {
       request_id: pendingRequestId.value,
       presentation_id: c.presentation_id,
@@ -513,6 +617,7 @@ async function submitDecision() {
       left_asset_ids: c.left.asset_ids,
       right_asset_ids: c.right.asset_ids,
     });
+    drafts.delete(c.presentation_id);
     pendingRequestId.value = "";
     notice.value = data.replayed
       ? "已幂等返回先前保存的决策记录（未重复写入，费用 ¥0.00）。"
@@ -526,7 +631,7 @@ async function submitDecision() {
 }
 
 async function adoptBranch(side: SideData) {
-  if (submitting.value) return;
+  if (!canAdoptSide(side)) return;
   submitting.value = true;
   error.value = "";
   notice.value = "";
@@ -534,10 +639,13 @@ async function adoptBranch(side: SideData) {
     await client.post(`${root}/branches/${side.branch_id}/lifecycle`, {
       action: "choose",
       request_id: crypto.randomUUID(),
-      revision: side.branch_head,
+      revision: side.revision,
       meta_version: side.meta_version,
+      ...(side.scope === "final"
+        ? { require_valid_final: true, expected_final_asset_id: side.asset_ids[0] }
+        : {}),
     });
-    notice.value = `已免费切换工作台当前方案为「${side.branch_name}」（修订 ${side.branch_head} · ¥0.00，未重新购买）。`;
+    notice.value = `已免费切换工作台当前方案为「${side.branch_name}」（修订 ${side.revision} · ¥0.00，未重新购买）。`;
     emit("adopted", side.branch_id);
     await load();
   } catch (e) {
@@ -545,6 +653,15 @@ async function adoptBranch(side: SideData) {
   } finally {
     submitting.value = false;
   }
+}
+
+function diffSummaryText(diff: ComparisonPayload["diff"]): string {
+  const rawEqual = diff.raw_input_equal ?? diff.input_hash_equal;
+  const rawCount = (diff.raw_input_diffs ?? diff.input_diffs ?? []).length;
+  const internalCount = (diff.internal_version_diffs ?? []).length;
+  if (!rawEqual) return `原始输入存在 ${rawCount} 处差异`;
+  if (internalCount > 0) return `原始输入一致 · ${internalCount} 项路径/内部版本差异`;
+  return "原始输入与产出版本一致";
 }
 
 function onKey(e: KeyboardEvent) {
@@ -636,11 +753,14 @@ onBeforeUnmount(() => {
         右修订
         <input v-model.number="rightRevision" type="number" min="1" data-testid="cmp-right-rev" />
       </label>
-      <button type="button" class="primary" :disabled="loading" data-testid="cmp-load" @click="load">
+      <button type="button" class="primary" data-testid="cmp-load" @click="load">
         {{ loading ? "读取中…" : "载入对比" }}
       </button>
     </div>
 
+    <div v-if="isDirty" role="status" class="cmp-dirty">
+      筛选条件已变更，请点击「载入对比」刷新后再提交决策或采用方案。
+    </div>
     <div v-if="error" role="alert" class="cmp-alert">{{ error }}</div>
     <div v-if="notice" role="status" class="cmp-notice">{{ notice }}</div>
 
@@ -690,6 +810,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="badges">
               <span class="pill">{{ modeLabels[side.mode] || side.mode }}</span>
+              <span v-if="side.stale_for_current" class="pill warn">旧片 · 未包含当前修订变更</span>
               <span v-if="side.adoption.is_workbench_adopted" class="pill ok">工作台已采用</span>
               <span v-else-if="side.adoption.is_in_final" class="pill">已入当前成片</span>
               <span v-else class="pill muted-pill">仅预览</span>
@@ -765,7 +886,15 @@ onBeforeUnmount(() => {
                 <span v-if="side.duration_delta_sec" class="muted">（偏差 {{ side.duration_delta_sec > 0 ? "+" : "" }}{{ side.duration_delta_sec }}s）</span>
               </dd>
             </div>
-            <div><dt>已付成本</dt><dd :class="{ 'warn-text': side.costs.paid_cny == null }">{{ money(side.costs.paid_cny) }}</dd></div>
+            <div>
+              <dt>已付总成本</dt>
+              <dd :class="{ 'warn-text': side.costs.paid_cny == null }">
+                {{ money(side.costs.paid_cny) }}
+                <span v-if="side.costs.has_unknown_legacy_cost && side.costs.known_paid_cny != null" class="muted">
+                  （已知小计 {{ money(side.costs.known_paid_cny) }} + 未知历史费用）
+                </span>
+              </dd>
+            </div>
             <div>
               <dt>增量报价</dt>
               <dd>
@@ -812,18 +941,25 @@ onBeforeUnmount(() => {
           </div>
 
           <details class="sub-box">
-            <summary>输入快照 · {{ side.input_snapshot.input_hash?.slice(0, 12) || "无" }}</summary>
+            <summary>
+              成片/素材实际输入快照 · {{ (side.input_snapshot.raw_input_hash || side.input_snapshot.input_hash)?.slice(0, 12) || "无" }}
+              <span v-if="side.provenance?.traced && side.provenance.revision != null" class="muted">（溯源修订 r{{ side.provenance.revision }}）</span>
+            </summary>
             <p v-for="s in side.input_snapshot.shots" :key="s.shot_id" class="snap-line">
               镜{{ s.clip_no }}（{{ s.seconds }}s · v{{ s.selected }}）：{{ s.visual }}
               <span v-if="s.narration" class="muted">｜旁白：{{ s.narration }}</span>
             </p>
           </details>
 
+          <p v-if="!side.archived && side.revision !== side.branch_head" class="hist-warn">
+            正在查看历史修订 r{{ side.revision }}（分支最新 r{{ side.branch_head }}），禁止静默采用最新版本；请切到最新修订核对或从该修订派生分支。
+          </p>
           <button
-            v-if="!side.archived && (!side.adoption.is_workbench_adopted || side.revision !== side.branch_head)"
+            v-else-if="!side.archived && (!side.adoption.is_workbench_adopted || side.revision !== side.branch_head)"
             type="button"
             class="outline"
-            :disabled="submitting || !side.available"
+            :disabled="!canAdoptSide(side)"
+            :data-testid="idx === 0 ? 'cmp-adopt-left' : 'cmp-adopt-right'"
             @click="adoptBranch(side)"
           >
             免费设为工作台当前方案（{{ side.branch_name }} · ¥0.00）
@@ -834,14 +970,19 @@ onBeforeUnmount(() => {
       <section class="diff-strip">
         <strong>差异摘要</strong>
         <span>{{ comparison.diff.cross_mode ? "跨渲染方式对比" : "同渲染方式对比" }}</span>
-        <span>{{ comparison.diff.input_hash_equal ? "输入快照一致" : `输入存在 ${comparison.diff.input_diffs.length} 处差异` }}</span>
+        <span data-testid="cmp-diff-summary">{{ diffSummaryText(comparison.diff) }}</span>
         <span>时长差：{{ comparison.diff.duration_diff_sec != null ? `${comparison.diff.duration_diff_sec > 0 ? "+" : ""}${comparison.diff.duration_diff_sec}s` : "无法比较" }}</span>
-        <span>成本差：{{ comparison.diff.cost_diff_cny != null ? `${comparison.diff.cost_diff_cny > 0 ? "+" : ""}${money(comparison.diff.cost_diff_cny)}` : "无法比较（含待核实项）" }}</span>
+        <span>
+          成本差：{{ comparison.diff.cost_diff_cny != null ? `${comparison.diff.cost_diff_cny > 0 ? "+" : ""}${money(comparison.diff.cost_diff_cny)}` : "无法比较（含待核实项）" }}
+          <span v-if="comparison.diff.cost_diff_cny == null && comparison.diff.known_cost_diff_cny != null" class="muted">
+            （已知小计差 {{ comparison.diff.known_cost_diff_cny > 0 ? "+" : "" }}{{ money(comparison.diff.known_cost_diff_cny) }}，不含未知历史费用）
+          </span>
+        </span>
         <span>共同复用素材：{{ comparison.diff.common_asset_hashes.length }} 项</span>
       </section>
 
       <section class="decision-box">
-        <h3>人工逐项核对与决策（追加记录）</h3>
+        <h3>人工逐项核对与决策（追加记录 · 初始待核对）</h3>
         <div class="checklist-grid">
           <div v-for="item in checklistItems" :key="item.key" class="chk-row">
             <div>
@@ -855,7 +996,7 @@ onBeforeUnmount(() => {
                 type="button"
                 :class="{ active: checklist[item.key] === st, issue: st === 'issue' && checklist[item.key] === st }"
                 :data-testid="`chk-${item.key}-${st}`"
-                @click="checklist[item.key] = st"
+                @click="setChecklistItem(item.key, st)"
               >
                 {{ stateLabels[st] }}
               </button>
@@ -867,26 +1008,27 @@ onBeforeUnmount(() => {
           <button
             type="button"
             :class="{ selected: choice === 'left' }"
-            :disabled="!comparison.left.available"
+            :disabled="!isSelectable(comparison.left) || loading || isDirty"
             data-testid="cmp-choose-left"
-            @click="choice = 'left'"
+            @click="setChoice('left')"
           >
             采用左侧（{{ comparison.left.branch_name }}）
           </button>
           <button
             type="button"
             :class="{ selected: choice === 'right' }"
-            :disabled="!comparison.right.available"
+            :disabled="!isSelectable(comparison.right) || loading || isDirty"
             data-testid="cmp-choose-right"
-            @click="choice = 'right'"
+            @click="setChoice('right')"
           >
             采用右侧（{{ comparison.right.branch_name }}）
           </button>
           <button
             type="button"
             :class="{ selected: choice === 'neither' }"
+            :disabled="loading || isDirty"
             data-testid="cmp-choose-neither"
-            @click="choice = 'neither'"
+            @click="setChoice('neither')"
           >
             均不采用
           </button>
@@ -894,14 +1036,23 @@ onBeforeUnmount(() => {
 
         <label>
           异常说明 / 人工备注{{ requiresNote ? "（必填）" : "（可选）" }}
-          <textarea v-model="note" maxlength="2000" placeholder="记录商品误差、动作错序、边界问题或选择理由" data-testid="cmp-note" />
+          <textarea
+            v-model="note"
+            maxlength="2000"
+            placeholder="记录商品误差、动作错序、边界问题或选择理由"
+            data-testid="cmp-note"
+            @input="onNoteInput"
+          />
         </label>
 
         <div class="submit-row">
           <button type="button" class="primary" :disabled="!canSubmit" data-testid="cmp-submit" @click="submitDecision">
             {{ submitting ? "保存中…" : "保存人工对比决策（¥0.00）" }}
           </button>
-          <span class="muted">决策追加保存，区分于预览与工作台采用；如需重合成须另行报价确认。</span>
+          <span class="muted">
+            {{ checklistComplete ? "核对项已全部选择。" : "请先逐项完成全部 7 项人工核对。" }}
+            决策追加保存，区分于预览与工作台采用；如需重合成须另行报价确认。
+          </span>
         </div>
       </section>
     </div>
@@ -910,6 +1061,7 @@ onBeforeUnmount(() => {
       <summary>历史对比决策记录（{{ decisions.length }} 条 · 只读追加 · 未计入 4b/4d）</summary>
       <article v-for="d in decisions" :key="d.id" class="hist-row">
         <strong>#{{ d.id }} · {{ d.scope === "scene" ? "场景" : "成片" }} · {{ choiceLabels[d.choice] }}</strong>
+        <span v-if="d.historical_review" class="pill warn">历史点评</span>
         <span>
           左 {{ branchName(d.left_branch_id) }} r{{ d.left_revision }} / 右 {{ branchName(d.right_branch_id) }} r{{ d.right_revision }}
         </span>
@@ -946,6 +1098,7 @@ onBeforeUnmount(() => {
 .cmp-controls label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #475569; }
 .cmp-controls select, .cmp-controls input { border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 8px; background: white; font-size: 13px; }
 .rev-input input { width: 70px; }
+.cmp-dirty { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 8px 12px; border-radius: 8px; }
 .cmp-alert { background: #fff7ed; color: #9a3412; border: 1px solid #fdba74; padding: 8px 12px; border-radius: 8px; }
 .cmp-notice { background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; padding: 8px 12px; border-radius: 8px; }
 .cmp-adoption { font-size: 12px; background: white; border: 1px solid #e2e8f0; padding: 6px 10px; border-radius: 8px; }
@@ -980,6 +1133,7 @@ onBeforeUnmount(() => {
 .meta-grid dt { color: #64748b; }
 .meta-grid dd { margin: 0; color: #0f172a; font-weight: 500; overflow-wrap: anywhere; }
 .warn-text { color: #b45309; font-weight: 600; }
+.hist-warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; padding: 6px 10px; border-radius: 8px; font-size: 12px; margin: 0; }
 .sub-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
 .sub-box ul { margin: 4px 0 0; padding-left: 16px; }
 .warn-box { background: #fffbeb; border-color: #fcd34d; color: #78350f; }

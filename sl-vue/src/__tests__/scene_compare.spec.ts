@@ -235,6 +235,11 @@ describe("SceneCompare", () => {
       props: { projectId: "P", branches, scenes, initialBranchId: "a" },
     });
     await flushPromises();
+    // All 7 items must be explicitly reviewed before submit is enabled!
+    expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
+    for (const item of checklistItems) {
+      await w.find(`[data-testid='chk-${item.key}-pass']`).trigger("click");
+    }
     await w.find("[data-testid='cmp-choose-neither']").trigger("click");
     expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
 
@@ -257,6 +262,82 @@ describe("SceneCompare", () => {
         note: "注水顺序偏移，均不采用",
       }),
     );
+  });
+
+  it("blocks adopting historical revision and stale video; resets checklist on swap (issues 1, 3, 5)", async () => {
+    const base = mockResponse();
+    base.data.comparison.right = {
+      ...base.data.comparison.right,
+      revision: 2,
+      branch_head: 3,
+      playable: true,
+      ready: false,
+      selectable_for_current: false,
+      stale_for_current: true,
+    } as never;
+    vi.mocked(client.get).mockResolvedValueOnce(base);
+    const w = mount(SceneCompare, {
+      props: { projectId: "P", branches, scenes, initialBranchId: "a" },
+    });
+    await flushPromises();
+
+    // Historical revision must NOT allow adopting head
+    const adoptBtn = w.find("[data-testid='cmp-adopt-right']");
+    expect(adoptBtn.exists()).toBe(false);
+    expect(w.text()).toContain("历史修订");
+
+    // Stale side cannot be chosen as current input result
+    expect((w.find("[data-testid='cmp-choose-right']").element as HTMLButtonElement).disabled).toBe(true);
+    expect(w.text()).toContain("未包含当前修订变更");
+
+    // Marking an item issue then swapping must isolate draft state (no leak into swapped presentation)
+    await w.find("[data-testid='chk-product_accuracy-issue']").trigger("click");
+    await w.find("[data-testid='cmp-note']").setValue("旧草稿异常");
+    const swappedResp = mockResponse({ presentation_id: "q".repeat(64) });
+    vi.mocked(client.get).mockResolvedValueOnce(swappedResp);
+    await w.find("[data-testid='cmp-swap']").trigger("click");
+    await flushPromises();
+    expect(w.find("[data-testid='chk-product_accuracy-issue']").classes()).not.toContain("active");
+    expect((w.find("[data-testid='cmp-note']").element as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("handles rapid swap without stale response overwrite and locks submit while dirty (issue 6)", async () => {
+    let resolveFirst!: (val: unknown) => void;
+    let resolveSecond!: (val: unknown) => void;
+    vi.mocked(client.get)
+      .mockResolvedValueOnce(mockResponse())
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    const w = mount(SceneCompare, {
+      props: { projectId: "P", branches, scenes, initialBranchId: "a" },
+    });
+    await flushPromises();
+
+    // Trigger rapid swap twice: A|B -> B|A (slow) -> A|B (fast)
+    await w.find("[data-testid='cmp-swap']").trigger("click");
+    await w.find("[data-testid='cmp-swap']").trigger("click");
+    expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
+
+    // Second (latest) resolves with A on left
+    resolveSecond(mockResponse({ presentation_id: "2".repeat(64) }));
+    await flushPromises();
+    // Stale first resolves later with B on left — MUST be ignored!
+    resolveFirst(
+      mockResponse({
+        presentation_id: "1".repeat(64),
+        left: mockResponse().data.comparison.right,
+        right: mockResponse().data.comparison.left,
+      }),
+    );
+    await flushPromises();
+    expect(w.find("[data-testid='cmp-side-left']").text()).toContain("方案A-逐镜");
+
+    // Manual edit to revision selector marks dirty and locks submit until reloaded
+    await w.find("[data-testid='cmp-left-rev']").setValue("2");
+    await flushPromises();
+    expect(w.text()).toContain("请点击「载入对比」");
+    expect((w.find("[data-testid='cmp-submit']").element as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("swaps left/right sides and requests fresh comparison", async () => {

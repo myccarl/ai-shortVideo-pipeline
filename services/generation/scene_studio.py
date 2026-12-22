@@ -27,6 +27,8 @@ class Lifecycle(Request):
     action: Literal["switch", "rename", "archive", "restore", "choose"]
     meta_version: int = Field(ge=0)
     name: str | None = Field(None, max_length=80)
+    expected_final_asset_id: str | None = Field(None, max_length=64)
+    require_valid_final: bool = False
 
 
 class Change(Request):
@@ -202,6 +204,10 @@ async def lifecycle(pid, bid, req: Lifecycle):
                 and rev.snapshot["final"]["asset_id"] not in snapshot["unavailable_assets"]
             ):
                 details["final"] = rev.snapshot["final"]
+            if req.require_valid_final and "final" not in details:
+                raise store.Conflict("当前分支最新修订没有有效成片，无法从对比页采用")
+            if req.expected_final_asset_id is not None and (details.get("final") or {}).get("asset_id") != req.expected_final_asset_id:
+                raise store.Conflict("分支成片已变化，请刷新对比后重新核对")
             for other in await branches(db, owner):
                 if other.chosen and other.id != b.id:
                     details["previous"] = other.id

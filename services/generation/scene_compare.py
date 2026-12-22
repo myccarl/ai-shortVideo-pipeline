@@ -2,6 +2,7 @@
 
 Strictly isolated from 4b blind selection_events denominators and 4d auto-approval.
 Reading never writes to the database, triggers generation, or charges quota.
+Every side traces actual video provenance separately from live draft edits and quotes.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from db import connection
-from db.models import SceneComparison, SceneOrder
+from db.models import SceneBranch, SceneComparison, SceneOrder
 from layers.L3_visual.scene_contract import fingerprint
 from services.accounts import context
 from services.generation import (
@@ -149,21 +150,22 @@ def _index_orders(rows: list[SceneOrder]) -> tuple[dict[str, tuple[SceneOrder, d
 def _cost_summary(
     matched_orders: list[SceneOrder],
     branch_orders: list[SceneOrder],
-    has_legacy_asset: bool,
+    unreceipted_assets: list[dict],
     reused_origin_orders: list[SceneOrder],
 ) -> dict:
     """Summarize cost strictly distinguishing simulated, estimated, measured, and unverified.
 
-    Never collapses unverified cost into 0.
+    Never collapses unverified cost or unreceipted reused assets into 0 / verified.
     """
     unverified_items: list[dict] = []
     settled_total = Decimal("0")
     released_total = Decimal("0")
-    unverified_total = Decimal("0")
+    unverified_order_total = Decimal("0")
     max_total = Decimal("0")
     has_any_order = bool(matched_orders)
     any_offline = False
     any_real_measured = False
+    matched_unverified_order = False
 
     seen_ids: set[str] = set()
     for row in matched_orders:
@@ -177,15 +179,17 @@ def _cost_summary(
         outcome = row.outcome or {}
         settled_total += Decimal(str(outcome.get("settled_cny", 0) or 0))
         released_total += Decimal(str(outcome.get("released_cny", 0) or 0))
-        unverified_total += Decimal(str(outcome.get("unverified_cny", 0) or 0))
+        unverified_order_total += Decimal(str(outcome.get("unverified_cny", 0) or 0))
         if not q.get("offline") and outcome.get("billing_status") == "settled":
             any_real_measured = True
         if row.status == "unverified" or outcome.get("billing_status") == "unverified":
+            matched_unverified_order = True
             for act in row.actions or []:
                 if act.get("state") in ("unknown", "submitting", "submitted") or act.get("overrun"):
                     unverified_items.append(
                         {
                             "order_id": row.id,
+                            "asset_id": None,
                             "kind": act.get("kind"),
                             "state": act.get("state"),
                             "limit_cny": _money(act.get("limit_cny")),
@@ -196,6 +200,7 @@ def _cost_summary(
                 unverified_items.append(
                     {
                         "order_id": row.id,
+                        "asset_id": None,
                         "kind": q.get("mode"),
                         "state": row.status,
                         "limit_cny": _money(q.get("total_cny")),
@@ -203,18 +208,20 @@ def _cost_summary(
                     }
                 )
 
-    if has_legacy_asset and not has_any_order:
+    has_unknown_legacy = bool(unreceipted_assets)
+    for item in unreceipted_assets:
         unverified_items.append(
             {
                 "order_id": None,
+                "asset_id": item.get("asset_id"),
                 "kind": "legacy",
                 "state": "unknown",
                 "limit_cny": None,
-                "reason": "旧项目或导入素材无订单回执，无法核实历史成本",
+                "reason": item.get("reason") or "复用或历史素材无订单回执，历史费用未知",
             }
         )
 
-    # Also track branch-wide unverified / settled totals separately
+    # Branch-wide totals kept separate from this side's asset provenance
     branch_settled = Decimal("0")
     branch_unverified = Decimal("0")
     branch_reserved = Decimal("0")
@@ -233,6 +240,7 @@ def _cost_summary(
                 if act.get("state") in ("unknown", "submitting", "submitted") or act.get("overrun"):
                     entry = {
                         "order_id": row.id,
+                        "asset_id": None,
                         "kind": act.get("kind"),
                         "state": act.get("state"),
                         "limit_cny": _money(act.get("limit_cny")),
@@ -242,57 +250,58 @@ def _cost_summary(
                         unverified_items.append(entry)
 
     reused_origin_cny = Decimal("0")
+    reused_seen: set[str] = set()
     for row in reused_origin_orders:
-        if row.id in seen_ids:
+        if row.id in seen_ids or row.id in reused_seen:
             continue
-        seen_ids.add(row.id)
+        reused_seen.add(row.id)
         reused_origin_cny += Decimal(str((row.outcome or {}).get("settled_cny", 0) or 0))
 
-    # Determine cost basis & measured coverage ratio
-    # Offline fake pipeline orders are "simulated", NEVER real "measured"!
-    if unverified_items and not has_any_order:
+    total_cost_verified = not has_unknown_legacy and not matched_unverified_order and unverified_order_total == 0
+    known_paid = _money(settled_total) if has_any_order else None
+
+    if not total_cost_verified:
         cost_basis = "unverified"
-        measured_coverage = None
-        simulated_coverage = None
         billing_status = "unverified"
         paid_cny = None
+        measured_coverage = None
+        simulated_coverage = None
+        settled_display = known_paid
+        unverified_display = None if has_unknown_legacy else _money(unverified_order_total)
     elif has_any_order:
-        total_tracked = settled_total + unverified_total
-        if unverified_total > 0 or any(u["order_id"] in {r.id for r in matched_orders} for u in unverified_items):
-            cost_basis = "unverified"
-            billing_status = "unverified"
-            measured_coverage = 0.0 if any_offline and not any_real_measured else (
-                round(float(settled_total / total_tracked), 4) if any_real_measured and total_tracked > 0 else None
-            )
-            simulated_coverage = round(float(settled_total / total_tracked), 4) if any_offline and total_tracked > 0 else None
-            paid_cny = _money(settled_total) if settled_total > 0 else None
-        elif any_offline:
+        if any_offline:
             cost_basis = "simulated"
             billing_status = "simulated"
             measured_coverage = 0.0
             simulated_coverage = 1.0
-            paid_cny = _money(settled_total)
         else:
             cost_basis = "measured"
             billing_status = "settled"
             measured_coverage = 1.0
             simulated_coverage = 0.0
-            paid_cny = _money(settled_total)
+        paid_cny = known_paid
+        settled_display = known_paid
+        unverified_display = 0.0
     else:
         cost_basis = "estimated"
         billing_status = "none"
+        paid_cny = None
         measured_coverage = None
         simulated_coverage = None
-        paid_cny = None
+        settled_display = None
+        unverified_display = 0.0
 
     return {
         "cost_basis": cost_basis,
         "billing_status": billing_status,
+        "total_cost_verified": total_cost_verified,
+        "has_unknown_legacy_cost": has_unknown_legacy,
         "paid_cny": paid_cny,
+        "known_paid_cny": known_paid,
         "maximum_cny": _money(max_total) if has_any_order else None,
-        "settled_cny": _money(settled_total) if has_any_order and not (unverified_total > 0 and settled_total == 0) else (0.0 if has_any_order and not unverified_total else None),
+        "settled_cny": settled_display,
         "released_cny": _money(released_total) if has_any_order else None,
-        "unverified_cny": _money(unverified_total) if unverified_total > 0 else (None if (has_legacy_asset and not has_any_order) else 0.0),
+        "unverified_cny": unverified_display,
         "measured_coverage": measured_coverage,
         "simulated_coverage": simulated_coverage,
         "unverified_items": unverified_items,
@@ -304,45 +313,126 @@ def _cost_summary(
     }
 
 
-def _extract_input_snapshot(doc: dict, scope: Scope, scene_id: str | None, latest: dict) -> dict:
+def _source_kind(source: dict | None) -> str:
+    if not source:
+        return "none"
+    if "frame" in source:
+        return "frame"
+    if "shot" in source:
+        return "chain"
+    return "other"
+
+
+def _extract_input_snapshot(
+    doc: dict,
+    scope: Scope,
+    scene_id: str | None,
+    *,
+    use_recorded_render_inputs: bool = False,
+) -> dict:
+    """Build an immutable snapshot strictly from the supplied revision document.
+
+    When use_recorded_render_inputs=True, prefer the actual rendered inputs stored inside
+    whole_scene["inputs"] / take["subjects"] rather than mutable draft fields.
+    """
     if scope == "scene":
         try:
             s = sg.find_scene(doc, scene_id)
         except ValueError:
-            return {"missing_scene": True, "shots": [], "subjects": dict(doc["subjects"]), "input_hash": None}
+            return {
+                "missing_scene": True,
+                "shot_order": [],
+                "shots": [],
+                "subjects": dict(doc.get("subjects") or {}),
+                "voice": doc.get("voice") or "",
+                "audio": "off",
+                "resolution": "720p",
+                "input_hash": None,
+                "raw_input_hash": None,
+            }
         target_scenes = [s]
     else:
         target_scenes = sg.included(doc)
+
     shots = []
+    shot_order = []
+    recorded_subjects = dict(doc.get("subjects") or {})
     for s in target_scenes:
-        for k in s["members"]:
+        whole = s.get("whole")
+        for idx, k in enumerate(s["members"]):
             item = doc["shots"][k]
+            shot_order.append(k)
+            visual = item["visual"]
+            subject_map = {p: recorded_subjects.get(p) for p in item.get("refs") or []}
+            if use_recorded_render_inputs and whole and k in (whole.get("inputs") or {}):
+                win_in = whole["inputs"][k]
+                visual = win_in.get("visual", visual)
+                if win_in.get("subjects"):
+                    subject_map = dict(win_in["subjects"])
+                    recorded_subjects.update(win_in["subjects"])
+            elif use_recorded_render_inputs:
+                take = sg._take(item)
+                if take and take.get("subjects"):
+                    subject_map = dict(take["subjects"])
+                    recorded_subjects.update(take["subjects"])
+
+            src_dict = item.get("source") or {}
             shots.append(
                 {
                     "scene_id": s["id"],
                     "scene_name": s["name"],
                     "shot_id": k,
                     "clip_no": item["clip_no"],
-                    "visual": item["visual"],
+                    "visual": visual,
                     "narration": item["narration"],
                     "seconds": item["seconds"],
-                    "refs": list(item["refs"]),
-                    "source": item["source"],
+                    "refs": list(item.get("refs") or []),
+                    "source_kind": _source_kind(src_dict),
+                    "source": src_dict,
                     "selected": item["selected"],
-                    "binding": sg.binding(doc, k) if not (s["whole"] and k != s["members"][0]) else {"whole_internal": True},
+                    "subject_versions": subject_map,
+                    "binding": (
+                        sg.binding(doc, k)
+                        if not (whole and idx > 0)
+                        else {"whole_internal": True}
+                    ),
                 }
             )
-    payload = {
+
+    raw_payload = {
         "scope": scope,
         "scene_id": scene_id,
-        "shots": shots,
-        "subjects": {p: latest.get(p, doc["subjects"].get(p)) for p in doc["subjects"]},
+        "shot_order": shot_order,
+        "shots": [
+            {
+                "shot_id": sh["shot_id"],
+                "clip_no": sh["clip_no"],
+                "visual": sh["visual"],
+                "narration": sh["narration"],
+                "seconds": sh["seconds"],
+                "refs": sh["refs"],
+                "source_kind": sh["source_kind"],
+            }
+            for sh in shots
+        ],
+        "subjects": recorded_subjects,
         "voice": doc.get("voice") or "",
         "audio": "off",
         "resolution": "720p",
     }
-    payload["input_hash"] = fingerprint(payload)
-    return payload
+    raw_hash = fingerprint(raw_payload)
+    return {
+        "scope": scope,
+        "scene_id": scene_id,
+        "shot_order": shot_order,
+        "shots": shots,
+        "subjects": recorded_subjects,
+        "voice": doc.get("voice") or "",
+        "audio": "off",
+        "resolution": "720p",
+        "raw_input_hash": raw_hash,
+        "input_hash": raw_hash,
+    }
 
 
 def _fallback_per_shot_quote(owner_id, bid, scene_id, rev, report, balances, shared):
@@ -363,6 +453,40 @@ def _fallback_per_shot_quote(owner_id, bid, scene_id, rev, report, balances, sha
         }
     except ValueError as exc:
         return {"unavailable": str(exc)}
+
+
+def _collect_asset_order(
+    aid: str | None,
+    sha: str | None,
+    label: str,
+    branch_id: str,
+    by_asset: dict[str, tuple[SceneOrder, dict]],
+    matched_orders: list[SceneOrder],
+    reused_origin_orders: list[SceneOrder],
+    reused_items: list[dict],
+    unreceipted_assets: list[dict],
+    component_asset_hashes: list[str],
+    *,
+    kind: str,
+    extra: dict | None = None,
+):
+    if not aid:
+        return
+    if sha and sha not in component_asset_hashes:
+        component_asset_hashes.append(sha)
+    hit = by_asset.get(aid)
+    if hit:
+        o = hit[0]
+        if o.branch_id == branch_id:
+            if o not in matched_orders:
+                matched_orders.append(o)
+        else:
+            if o not in reused_origin_orders:
+                reused_origin_orders.append(o)
+            reused_items.append({"kind": kind, "label": f"复用{label}（来自其他分支）", "asset_id": aid, "origin_branch_id": o.branch_id, **(extra or {})})
+    else:
+        unreceipted_assets.append({"asset_id": aid, "label": label, "reason": f"{label}无订单回执，历史费用未知"})
+        reused_items.append({"kind": "legacy_" + kind, "label": f"复用{label}（既有素材，无回执）", "asset_id": aid, **(extra or {})})
 
 
 async def _build_side(
@@ -386,15 +510,17 @@ async def _build_side(
     branch_orders = [o for o in all_orders if o.branch_id == branch.id]
     unavailable_set = set(report["unavailable_assets"])
 
-    input_snapshot = _extract_input_snapshot(doc, scope, scene_id, latest)
+    planned_reasons: dict = {}
+    errors: list = []
     models: list[str] = []
     reused_items: list[dict] = []
+    unreceipted_assets: list[dict] = []
     segments: list[dict] = []
     matched_orders: list[SceneOrder] = []
     reused_origin_orders: list[SceneOrder] = []
     asset_ids: list[str] = []
     asset_hashes: list[str] = []
-    has_legacy_asset = False
+    component_asset_hashes: list[str] = []
     render_id: str | None = None
     mode: str = "unavailable"
     planned_seconds: float = 0.0
@@ -408,6 +534,9 @@ async def _build_side(
     incremental_quote_basis: str = "estimated"
     incremental_quote_note: str = ""
     fallback_quote: dict | None = None
+    provenance: dict = {"source": "none", "traced": False, "legacy_untraced": False, "branch_id": branch.id, "revision": revision}
+    input_snapshot = _extract_input_snapshot(doc, scope, scene_id, use_recorded_render_inputs=True)
+    draft_snapshot = _extract_input_snapshot(doc, scope, scene_id, use_recorded_render_inputs=False)
 
     if scope == "scene":
         try:
@@ -422,38 +551,49 @@ async def _build_side(
             render_id = res["id"]
             scene_node = "scene:" + s["id"]
             node_keys = [scene_node, *("shot:" + k for k in s["members"])]
-            scene_errors = [
+            errors = [
                 e for e in report["errors"] if e.get("scene_id") == scene_id or e.get("shot_id") in s["members"]
             ]
-            scene_planned = {k: report["planned"][k] for k in node_keys if k in report["planned"]}
+            planned_reasons = {k: report["planned"][k] for k in node_keys if k in report["planned"]}
 
             if s["whole"]:
                 mode = "whole_scene"
                 media = s["whole"]["assets"][0]
                 models = [s["whole"].get("model") or "offline-kling3"]
                 aid = media.get("asset_id")
+                sha = media.get("sha256")
                 if aid and aid not in unavailable_set:
                     asset_ids.append(aid)
-                    asset_hashes.append(media["sha256"])
+                    asset_hashes.append(sha)
                 dur = await asyncio.to_thread(_asset_measured, media, by_asset, assets)
                 measured_seconds = dur
                 boundaries_verified = False
+                provenance = {
+                    "source": "whole_scene",
+                    "traced": True,
+                    "legacy_untraced": False,
+                    "branch_id": branch.id,
+                    "revision": s["whole"].get("source_revision", revision),
+                }
+                _collect_asset_order(
+                    aid,
+                    sha,
+                    "整场素材",
+                    branch.id,
+                    by_asset,
+                    matched_orders,
+                    reused_origin_orders,
+                    reused_items,
+                    unreceipted_assets,
+                    component_asset_hashes,
+                    kind="whole_scene",
+                )
                 order_hit = by_asset.get(aid) if aid else None
                 if order_hit:
-                    o = order_hit[0]
-                    if o.branch_id == branch.id:
-                        matched_orders.append(o)
-                    else:
-                        reused_origin_orders.append(o)
-                        reused_items.append(
-                            {
-                                "kind": "whole_scene",
-                                "label": f"复用整场素材（来自其他分支）",
-                                "asset_id": aid,
-                                "origin_branch_id": o.branch_id,
-                            }
-                        )
-                    for step in (o.quote or {}).get("steps") or []:
+                    provenance["order_id"] = order_hit[0].id
+                    provenance["branch_id"] = order_hit[0].branch_id
+                    provenance["revision"] = order_hit[0].revision
+                    for step in (order_hit[0].quote or {}).get("steps") or []:
                         if step.get("source") in ("shared", "picked"):
                             reused_items.append(
                                 {
@@ -462,8 +602,6 @@ async def _build_side(
                                     "shot_id": step["shots"][0]["id"] if step.get("shots") else None,
                                 }
                             )
-                elif aid:
-                    has_legacy_asset = True
                 for win in s["whole"]["timeline"]:
                     ratio_start = win["start"] / planned_seconds if planned_seconds else 0.0
                     ratio_end = win["end"] / planned_seconds if planned_seconds else 0.0
@@ -471,7 +609,7 @@ async def _build_side(
                         {
                             "shot_id": win["shot_id"],
                             "clip_no": doc["shots"][win["shot_id"]]["clip_no"],
-                            "visual": doc["shots"][win["shot_id"]]["visual"],
+                            "visual": (s["whole"].get("inputs", {}).get(win["shot_id"], {}).get("visual") or doc["shots"][win["shot_id"]]["visual"]),
                             "planned_start": win["start"],
                             "planned_end": win["end"],
                             "estimated_start": round(dur * ratio_start, 3) if dur else win["start"],
@@ -490,12 +628,14 @@ async def _build_side(
                 boundaries_verified = True
                 cursor = 0.0
                 all_ok = True
+                provenance = {"source": "per_shot", "traced": True, "legacy_untraced": False, "branch_id": branch.id, "revision": revision}
                 for row in res["timeline"]:
                     k = row["shot_id"]
                     shot = doc["shots"][k]
                     take = sg._take(shot)
                     media = take.get("media") if take else None
                     aid = media.get("asset_id") if media else None
+                    sha = media.get("sha256") if media else None
                     if take and take.get("model") and take["model"] not in models:
                         models.append(take["model"])
                     if take and take.get("frozen_from"):
@@ -518,28 +658,22 @@ async def _build_side(
                         )
                     if aid and aid not in unavailable_set:
                         asset_ids.append(aid)
-                        asset_hashes.append(media["sha256"])
+                        asset_hashes.append(sha)
                         dur = await asyncio.to_thread(_asset_measured, media, by_asset, assets)
-                        order_hit = by_asset.get(aid)
-                        if order_hit:
-                            o = order_hit[0]
-                            if o.branch_id == branch.id:
-                                if o not in matched_orders:
-                                    matched_orders.append(o)
-                            else:
-                                if o not in reused_origin_orders:
-                                    reused_origin_orders.append(o)
-                                reused_items.append(
-                                    {
-                                        "kind": "shot",
-                                        "label": f"复用镜 {shot['clip_no']} 素材（来自其他分支）",
-                                        "shot_id": k,
-                                        "asset_id": aid,
-                                        "origin_branch_id": o.branch_id,
-                                    }
-                                )
-                        else:
-                            has_legacy_asset = True
+                        _collect_asset_order(
+                            aid,
+                            sha,
+                            f"镜 {shot['clip_no']} 素材",
+                            branch.id,
+                            by_asset,
+                            matched_orders,
+                            reused_origin_orders,
+                            reused_items,
+                            unreceipted_assets,
+                            component_asset_hashes,
+                            kind="shot",
+                            extra={"shot_id": k},
+                        )
                     else:
                         dur = None
                         all_ok = False
@@ -575,7 +709,7 @@ async def _build_side(
                 and sg.cut_ready(doc, report)
                 and "final" not in report["planned"]
             )
-            if not scene_planned and not scene_errors:
+            if not planned_reasons and not errors:
                 incremental_quote_cny = 0.0
                 incremental_quote_basis = "estimated"
                 incremental_quote_note = "当前修订无过期项，复用无需新增费用"
@@ -604,45 +738,20 @@ async def _build_side(
                 incremental_quote_basis = "unverified"
                 incremental_quote_note = "模拟报价入口未开启或分支已归档，无法核实增量费用"
 
-            if not available or (mode == "whole_scene" and (scene_planned or scene_errors)):
+            if not available or (mode == "whole_scene" and (planned_reasons or errors)):
                 fallback_quote = _fallback_per_shot_quote(
                     owner.id, branch.id, scene_id, rev, {**report, "latest": latest}, balances, shared
                 )
-            planned_reasons = scene_planned
-            errors = scene_errors
     else:
-        # Final cut comparison
-        inc = sg.included(doc)
-        planned_seconds = float(sum(doc["shots"][k]["seconds"] for s in inc for k in s["members"]))
-        whole_flags = [bool(s["whole"]) for s in inc]
-        if whole_flags and all(whole_flags):
-            mode = "whole_scene"
-        elif any(whole_flags):
-            mode = "mixed"
-        elif inc:
-            mode = "per_shot"
-        for s in inc:
-            if s["whole"]:
-                m = s["whole"].get("model") or "offline-kling3"
-                if m not in models:
-                    models.append(m)
-            else:
-                for k in s["members"]:
-                    take = sg._take(doc["shots"][k])
-                    if take and take.get("model") and take["model"] not in models:
-                        models.append(take["model"])
-                    if take and take.get("frozen_from"):
-                        reused_items.append(
-                            {
-                                "kind": "frozen_take",
-                                "label": f"镜 {doc['shots'][k]['clip_no']} 冻结自修订 {take['frozen_from']['revision']}",
-                                "shot_id": k,
-                                "asset_id": (take.get("media") or {}).get("asset_id"),
-                            }
-                        )
+        # Final cut comparison: trace actual compose order & its immutable origin snapshot!
+        errors = list(report["errors"])
+        planned_reasons = dict(report["planned"])
         final_media = doc.get("final")
         aid = final_media.get("asset_id") if final_media else None
         render_id = aid
+        origin_doc = doc
+        traced_compose = False
+
         if aid and aid not in unavailable_set:
             asset_ids.append(aid)
             asset_hashes.append(final_media["sha256"])
@@ -652,6 +761,7 @@ async def _build_side(
             if compose_hit:
                 co, cact = compose_hit
                 transition = (co.quote or {}).get("transition")
+                traced_compose = True
                 if co.branch_id == branch.id:
                     matched_orders.append(co)
                 else:
@@ -659,13 +769,28 @@ async def _build_side(
                     reused_items.append(
                         {"kind": "final", "label": "复用其他分支合成成片", "asset_id": aid, "origin_branch_id": co.branch_id}
                     )
+                # Load the EXACT immutable snapshot that produced this final cut!
+                origin_branch = branch if co.branch_id == branch.id else await db.get(SceneBranch, co.branch_id)
+                if origin_branch:
+                    origin_rev = await store._revision(db, origin_branch, co.revision)
+                    origin_doc = origin_rev.snapshot
+                provenance = {
+                    "source": "compose_order",
+                    "order_id": co.id,
+                    "branch_id": co.branch_id,
+                    "revision": co.revision,
+                    "traced": True,
+                    "legacy_untraced": False,
+                }
+                input_snapshot = _extract_input_snapshot(origin_doc, "final", None, use_recorded_render_inputs=True)
                 timeline = cact.get("timeline") or {}
                 for w in timeline.get("windows") or []:
+                    sh = origin_doc["shots"].get(w["shot_id"])
                     segments.append(
                         {
                             "shot_id": w["shot_id"],
-                            "clip_no": doc["shots"][w["shot_id"]]["clip_no"] if w["shot_id"] in doc["shots"] else None,
-                            "visual": doc["shots"][w["shot_id"]]["visual"] if w["shot_id"] in doc["shots"] else "",
+                            "clip_no": sh["clip_no"] if sh else None,
+                            "visual": sh["visual"] if sh else "",
                             "estimated_start": w["start"],
                             "estimated_end": w["end"],
                             "asset_id": aid,
@@ -676,36 +801,74 @@ async def _build_side(
                     )
                 boundaries_verified = bool(segments) and not any(seg["estimated"] for seg in segments)
             else:
-                has_legacy_asset = True
-            # Also collect orders for the underlying scene assets in the final cut
-            for s in inc:
-                res = report["results"][s["id"]]
-                for m in res["assets"]:
-                    if m and m.get("asset_id") in by_asset:
-                        so = by_asset[m["asset_id"]][0]
-                        if so.branch_id == branch.id:
-                            if so not in matched_orders:
-                                matched_orders.append(so)
-                        else:
-                            if so not in reused_origin_orders:
-                                reused_origin_orders.append(so)
-                            reused_items.append(
-                                {
-                                    "kind": "scene_asset",
-                                    "label": f"{s['name']} 复用其他分支素材",
-                                    "scene_id": s["id"],
-                                    "asset_id": m["asset_id"],
-                                    "origin_branch_id": so.branch_id,
-                                }
-                            )
-                    elif m:
-                        has_legacy_asset = True
+                unreceipted_assets.append(
+                    {"asset_id": aid, "label": "成片", "reason": "成片无合成订单回执，无法追溯历史合成成本"}
+                )
+                provenance = {
+                    "source": "legacy_untraced",
+                    "traced": False,
+                    "legacy_untraced": True,
+                    "branch_id": branch.id,
+                    "revision": revision,
+                    "reason": "无合成订单回执，无法追溯实际入片版本与成本",
+                }
         else:
             available = False
             unavailable_reason = "该分支修订尚未合成有效成片，或成片文件缺失/校验失败"
 
-        is_in_final = available and sg.cut_ready(doc, report) and "final" not in report["planned"]
-        if available and is_in_final:
+        # Trace mode, models, component asset hashes, and underlying orders strictly from origin_doc!
+        inc = sg.included(origin_doc)
+        planned_seconds = float(sum(origin_doc["shots"][k]["seconds"] for s in inc for k in s["members"]))
+        whole_flags = [bool(s["whole"]) for s in inc]
+        if whole_flags and all(whole_flags):
+            mode = "whole_scene"
+        elif any(whole_flags):
+            mode = "mixed"
+        elif inc:
+            mode = "per_shot"
+        for s in inc:
+            res_origin = sg.render_version(origin_doc, s)
+            if s["whole"]:
+                m = s["whole"].get("model") or "offline-kling3"
+                if m not in models:
+                    models.append(m)
+            else:
+                for k in s["members"]:
+                    take = sg._take(origin_doc["shots"][k])
+                    if take and take.get("model") and take["model"] not in models:
+                        models.append(take["model"])
+                    if take and take.get("frozen_from"):
+                        reused_items.append(
+                            {
+                                "kind": "frozen_take",
+                                "label": f"镜 {origin_doc['shots'][k]['clip_no']} 冻结自修订 {take['frozen_from']['revision']}",
+                                "shot_id": k,
+                                "asset_id": (take.get("media") or {}).get("asset_id"),
+                            }
+                        )
+            if available and (traced_compose or not by_asset.get(aid)):
+                for m_asset in res_origin["assets"]:
+                    if not m_asset:
+                        continue
+                    _collect_asset_order(
+                        m_asset.get("asset_id"),
+                        m_asset.get("sha256"),
+                        f"{s['name']} 素材",
+                        branch.id,
+                        by_asset,
+                        matched_orders,
+                        reused_origin_orders,
+                        reused_items,
+                        unreceipted_assets,
+                        component_asset_hashes,
+                        kind="scene_asset",
+                        extra={"scene_id": s["id"]},
+                    )
+
+        # For final scope, an excluded draft scene only affects readiness if an included clip depends on it
+        final_stale = not sg.cut_ready(doc, report) or "final" in report["planned"]
+        is_in_final = bool(available and not final_stale)
+        if is_in_final:
             incremental_quote_cny = 0.0
             incremental_quote_basis = "estimated"
             incremental_quote_note = "成片与当前输入一致，无需重合成"
@@ -732,15 +895,19 @@ async def _build_side(
             incremental_quote_cny = None
             incremental_quote_basis = "unverified"
             incremental_quote_note = "模拟报价入口未开启或分支已归档，无法核实增量费用"
-        planned_reasons = report["planned"]
-        errors = report["errors"]
 
-    costs = _cost_summary(matched_orders, branch_orders, has_legacy_asset, reused_origin_orders)
+    costs = _cost_summary(matched_orders, branch_orders, unreceipted_assets, reused_origin_orders)
     costs.update(
         incremental_quote_cny=incremental_quote_cny,
         incremental_quote_basis=incremental_quote_basis,
         incremental_quote_note=incremental_quote_note,
     )
+
+    # Check if live draft differs from the video's provenance snapshot
+    if scope == "final":
+        scope_ready = bool(available and sg.cut_ready(doc, report) and "final" not in report["planned"])
+    else:
+        scope_ready = bool(available and not planned_reasons and not errors)
 
     is_workbench_adopted = bool(
         last_choice and last_choice.branch_id == branch.id and last_choice.revision == revision
@@ -760,6 +927,7 @@ async def _build_side(
         "render_id": render_id,
         "asset_ids": asset_ids,
         "asset_hashes": asset_hashes,
+        "component_asset_hashes": component_asset_hashes,
         "playable_url": f"/api/v1/web/assets/{asset_ids[0]}" if scope == "final" and available and asset_ids else None,
         "segments": segments,
         "planned_seconds": planned_seconds,
@@ -771,10 +939,15 @@ async def _build_side(
         "estimated_boundaries": any(seg.get("estimated") for seg in segments),
         "transition": transition,
         "reused_items": reused_items,
+        "provenance": provenance,
         "input_snapshot": input_snapshot,
+        "draft_snapshot": draft_snapshot,
         "costs": costs,
         "available": available,
-        "ready": bool(available and not planned_reasons and not errors),
+        "playable": available,
+        "ready": scope_ready,
+        "selectable_for_current": bool(available and scope_ready),
+        "stale_for_current": bool(available and not scope_ready),
         "planned": planned_reasons,
         "errors": errors,
         "unavailable_reason": unavailable_reason,
@@ -801,29 +974,73 @@ def _diff(left: dict, right: dict) -> dict:
         if left_paid is not None and right_paid is not None
         else None
     )
-    left_shots = {s["shot_id"]: s for s in left["input_snapshot"].get("shots") or []}
-    right_shots = {s["shot_id"]: s for s in right["input_snapshot"].get("shots") or []}
-    input_diffs = []
+    left_known = left["costs"]["known_paid_cny"]
+    right_known = right["costs"]["known_paid_cny"]
+    known_cost_diff = (
+        _money(Decimal(str(right_known)) - Decimal(str(left_known)))
+        if left_known is not None and right_known is not None
+        else None
+    )
+
+    li = left["input_snapshot"]
+    ri = right["input_snapshot"]
+    raw_input_diffs: list[dict] = []
+    if li.get("shot_order") != ri.get("shot_order"):
+        raw_input_diffs.append({"field": "shot_order", "left": li.get("shot_order"), "right": ri.get("shot_order")})
+    if li.get("subjects") != ri.get("subjects"):
+        raw_input_diffs.append({"field": "subjects", "left": li.get("subjects"), "right": ri.get("subjects")})
+    for meta_field in ("voice", "audio", "resolution"):
+        if li.get(meta_field) != ri.get(meta_field):
+            raw_input_diffs.append({"field": meta_field, "left": li.get(meta_field), "right": ri.get(meta_field)})
+
+    left_shots = {s["shot_id"]: s for s in li.get("shots") or []}
+    right_shots = {s["shot_id"]: s for s in ri.get("shots") or []}
     for key in sorted(set(left_shots) | set(right_shots)):
         ls, rs = left_shots.get(key), right_shots.get(key)
         if not ls or not rs:
-            input_diffs.append({"shot_id": key, "field": "membership", "left": bool(ls), "right": bool(rs)})
+            raw_input_diffs.append({"shot_id": key, "field": "membership", "left": bool(ls), "right": bool(rs)})
             continue
-        for field in ("visual", "narration", "seconds", "refs", "source"):
+        for field in ("visual", "narration", "seconds", "refs", "source_kind"):
             if ls[field] != rs[field]:
-                input_diffs.append(
+                raw_input_diffs.append(
                     {"shot_id": key, "clip_no": ls["clip_no"], "field": field, "left": ls[field], "right": rs[field]}
                 )
-    common_hashes = sorted(set(left["asset_hashes"]) & set(right["asset_hashes"]))
+
+    internal_version_diffs: list[dict] = []
+    if left["mode"] != right["mode"]:
+        internal_version_diffs.append({"field": "mode", "left": left["mode"], "right": right["mode"]})
+    if left["models"] != right["models"]:
+        internal_version_diffs.append({"field": "models", "left": left["models"], "right": right["models"]})
+    if left["render_id"] != right["render_id"]:
+        internal_version_diffs.append({"field": "render_id", "left": left["render_id"], "right": right["render_id"]})
+    for key in sorted(set(left_shots) & set(right_shots)):
+        ls, rs = left_shots[key], right_shots[key]
+        if ls.get("selected") != rs.get("selected"):
+            internal_version_diffs.append({"shot_id": key, "field": "selected", "left": ls.get("selected"), "right": rs.get("selected")})
+        if ls.get("binding") != rs.get("binding"):
+            internal_version_diffs.append({"shot_id": key, "field": "binding", "left": ls.get("binding"), "right": rs.get("binding")})
+
+    raw_input_equal = len(raw_input_diffs) == 0
+    draft_input_diffs = []
+    ld = left["draft_snapshot"]
+    rd = right["draft_snapshot"]
+    if ld.get("shot_order") != rd.get("shot_order"):
+        draft_input_diffs.append({"field": "shot_order", "left": ld.get("shot_order"), "right": rd.get("shot_order")})
+    if ld.get("subjects") != rd.get("subjects"):
+        draft_input_diffs.append({"field": "subjects", "left": ld.get("subjects"), "right": rd.get("subjects")})
+    common_hashes = sorted(set(left.get("component_asset_hashes") or []) & set(right.get("component_asset_hashes") or []))
     return {
         "cross_mode": cross_mode,
         "mode_pair": [left["mode"], right["mode"]],
-        "input_hash_equal": (
-            left["input_snapshot"].get("input_hash") == right["input_snapshot"].get("input_hash")
-        ),
+        "raw_input_equal": raw_input_equal,
+        "input_hash_equal": raw_input_equal,
+        "raw_input_diffs": raw_input_diffs,
+        "input_diffs": raw_input_diffs,
+        "draft_input_diffs": draft_input_diffs,
+        "internal_version_diffs": internal_version_diffs,
         "duration_diff_sec": duration_diff,
         "cost_diff_cny": cost_diff,
-        "input_diffs": input_diffs,
+        "known_cost_diff_cny": known_cost_diff,
         "common_asset_hashes": common_hashes,
         "excluded_from_4b": True,
         "auto_approval_eligible": False,
@@ -838,15 +1055,23 @@ def _side_core(side: dict) -> dict:
         "render_id": side["render_id"],
         "asset_ids": side["asset_ids"],
         "asset_hashes": side["asset_hashes"],
-        "input_hash": side["input_snapshot"].get("input_hash"),
+        "component_asset_hashes": side.get("component_asset_hashes") or [],
+        "input_hash": side["input_snapshot"].get("raw_input_hash"),
+        "provenance": side.get("provenance"),
         "planned_seconds": side["planned_seconds"],
         "measured_seconds": side["measured_seconds"],
         "costs": side["costs"],
         "available": side["available"],
+        "selectable_for_current": side["selectable_for_current"],
+        "stale_for_current": side["stale_for_current"],
     }
 
 
 def _public_decision(row: SceneComparison) -> dict:
+    historical_review = bool(
+        (row.left_snapshot or {}).get("stale_for_current")
+        or (row.right_snapshot or {}).get("stale_for_current")
+    )
     return {
         "id": row.id,
         "scope": row.scope,
@@ -866,6 +1091,7 @@ def _public_decision(row: SceneComparison) -> dict:
         "diff": row.diff,
         "left_snapshot": row.left_snapshot,
         "right_snapshot": row.right_snapshot,
+        "historical_review": historical_review,
         "actor": row.actor,
         "created_at": row.created_at,
         "excluded_from_4b": True,
@@ -1057,10 +1283,20 @@ async def record_decision(pid: str, req: Decision) -> dict:
             raise store.Conflict("右侧素材版本与当前核实结果不一致")
         if req.comparison_hash != comp["comparison_hash"] or req.presentation_id != comp["presentation_id"]:
             raise store.Conflict("对比快照或展示顺序已变化，请刷新后重新核对")
-        if req.choice == "left" and not left["available"]:
-            raise store.Conflict("左侧方案当前不可用，无法选定；可选择均不采用或查看逐镜报价")
-        if req.choice == "right" and not right["available"]:
-            raise store.Conflict("右侧方案当前不可用，无法选定；可选择均不采用或查看逐镜报价")
+        if req.choice == "left" and not left["selectable_for_current"]:
+            reason = (
+                "左侧视频已过期，未包含当前修订输入变更，不能冒充当前结果采用；可选「均不采用」记录异常"
+                if left["stale_for_current"]
+                else "左侧方案当前不可用，无法选定；可选择均不采用或查看逐镜报价"
+            )
+            raise store.Conflict(reason)
+        if req.choice == "right" and not right["selectable_for_current"]:
+            reason = (
+                "右侧视频已过期，未包含当前修订输入变更，不能冒充当前结果采用；可选「均不采用」记录异常"
+                if right["stale_for_current"]
+                else "右侧方案当前不可用，无法选定；可选择均不采用或查看逐镜报价"
+            )
+            raise store.Conflict(reason)
 
         chosen_bid = left["branch_id"] if req.choice == "left" else right["branch_id"] if req.choice == "right" else None
         chosen_rev = left["revision"] if req.choice == "left" else right["revision"] if req.choice == "right" else None
