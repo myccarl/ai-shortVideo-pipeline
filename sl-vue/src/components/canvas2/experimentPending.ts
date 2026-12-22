@@ -74,11 +74,28 @@ export function subscribeConfirmEvents(
 export function emitConfirmEvent(
   map: Map<string, PendingExperimentConfirm>,
   event: ExperimentConfirmResolution,
+  excludeListener?: ExperimentConfirmListener,
 ): void {
   const hub = getHub(map);
   for (const listener of [...hub.listeners]) {
+    if (listener === excludeListener) continue;
     listener(event);
   }
+}
+
+export function getSucceededExperiments(
+  map: Map<string, PendingExperimentConfirm>,
+  scopePrefix: string,
+): Record<string, unknown>[] {
+  const hub = getHub(map);
+  const marker = `${scopePrefix}::req::`;
+  const out: Record<string, unknown>[] = [];
+  for (const [key, rec] of hub.settledByRequest.entries()) {
+    if (key.startsWith(marker) && rec.outcome === "succeeded" && rec.experiment) {
+      out.push(rec.experiment);
+    }
+  }
+  return out;
 }
 
 export function isRequestSettled(

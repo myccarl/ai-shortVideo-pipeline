@@ -10,6 +10,7 @@ import {
   deletePendingIfMatches,
   emitConfirmEvent,
   getSettledRecord,
+  getSucceededExperiments,
   isRequestSettled,
   markCreatedNotified,
   markRequestSettled,
@@ -224,6 +225,7 @@ let previewSeq = 0;
 let confirmSeq = 0;
 let shotSeq = 0;
 let listSeq = 0;
+let listEpoch = 0;
 let previewAbort: AbortController | null = null;
 const pendingConfirms = props.pendingConfirms ?? new Map<string, PendingExperimentConfirm>();
 const hasUnresolvedForActive = ref(false);
@@ -306,9 +308,10 @@ function notifyCreatedOnce(scopePrefix: string, expId?: string) {
 function applySuccessToView(
   data: ExperimentPreviewData,
   meta: { scope_prefix: string; preview_hash: string; request_id: string; source: "post" | "list" },
-  isCurrentPostCall = false,
+  opts: { isCurrentPostCall?: boolean; preserveSelection?: boolean; silentNotice?: boolean } = {},
 ) {
   if (unmounted || meta.scope_prefix !== getScopePrefix()) return;
+  listEpoch++;
   upsertExperiment(data);
   const confirmKey = buildExperimentConfirmKey(meta.scope_prefix, meta.preview_hash);
   const newerPending = pendingConfirms.get(confirmKey);
@@ -319,21 +322,18 @@ function applySuccessToView(
     (!activeRetryRequestId.value || activeRetryRequestId.value === meta.request_id);
 
   if (isViewingThisPreview) {
-    // Cancel any in-flight preview response so it cannot restore an already-consumed preview card.
-    if (previewAbort) {
-      previewAbort.abort();
-      previewAbort = null;
-    }
-    previewSeq++;
+    // Only clear current preview; late X preview responses are guarded by pendingAtStart snapshot in runPreview().
     previewing.value = false;
     previewData.value = null;
     previewDirty.value = false;
     activeRetryRequestId.value = null;
     hasUnresolvedForActive.value = false;
     confirming.value = false;
-    selectedExp.value = data;
-    tab.value = "list";
-  } else if (meta.source === "list" && !previewData.value) {
+    if (!opts.preserveSelection) {
+      selectedExp.value = data;
+      tab.value = "list";
+    }
+  } else if (meta.source === "list" && !previewData.value && !opts.preserveSelection) {
     selectedExp.value = data;
   } else if (meta.source === "list" && !belongsToNewerRequest && activeRetryRequestId.value === meta.request_id) {
     activeRetryRequestId.value = null;
@@ -342,12 +342,13 @@ function applySuccessToView(
 
   syncUnresolvedIndicator();
 
+  if (opts.silentNotice) return;
   if (isViewingThisPreview) {
     notice.value =
       meta.source === "list"
         ? `已核对到实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
         : `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
-  } else if (isCurrentPostCall || meta.source === "post" || meta.source === "list") {
+  } else if (opts.isCurrentPostCall || meta.source === "post" || meta.source === "list") {
     notice.value = `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
   }
 }
@@ -355,7 +356,7 @@ function applySuccessToView(
 function finalizeConfirmedSuccess(
   data: ExperimentPreviewData,
   meta: { scope_prefix: string; preview_hash: string; request_id: string; source: "post" | "list" },
-  isCurrentPostCall = false,
+  opts: { isCurrentPostCall?: boolean; skipLocalView?: boolean } = {},
 ): boolean {
   const firstSettlement = markRequestSettled(
     pendingConfirms,
@@ -371,18 +372,23 @@ function finalizeConfirmedSuccess(
     if (!unmounted && meta.scope_prefix === getScopePrefix()) syncUnresolvedIndicator();
     return false;
   }
-  if (!unmounted) {
-    applySuccessToView(data, meta, isCurrentPostCall);
+  if (!unmounted && !opts.skipLocalView) {
+    applySuccessToView(data, meta, { isCurrentPostCall: opts.isCurrentPostCall });
   }
   notifyCreatedOnce(meta.scope_prefix, data.id);
-  emitConfirmEvent(pendingConfirms, {
-    scope_prefix: meta.scope_prefix,
-    preview_hash: meta.preview_hash,
-    request_id: meta.request_id,
-    source: meta.source,
-    outcome: "succeeded",
-    experiment: data as unknown as Record<string, unknown>,
-  });
+  // Exclude self listener so the originating component never handles its own success event twice!
+  emitConfirmEvent(
+    pendingConfirms,
+    {
+      scope_prefix: meta.scope_prefix,
+      preview_hash: meta.preview_hash,
+      request_id: meta.request_id,
+      source: meta.source,
+      outcome: "succeeded",
+      experiment: data as unknown as Record<string, unknown>,
+    },
+    onConfirmEvent,
+  );
   return true;
 }
 
@@ -545,37 +551,108 @@ function onBranchChange() {
   void loadShotsForBranch(parentBranchId.value, parentRevision.value);
 }
 
-async function refreshList(mode: "init" | "create" | "verify" | "retry"): Promise<boolean> {
+async function refreshList(
+  mode: "init" | "create" | "verify" | "retry",
+  retryOnStale = true,
+): Promise<boolean> {
   if (props.demo) return true;
   const seq = ++listSeq;
+  const epochAtStart = listEpoch;
   try {
     const { data } = await client.get(`${root}/experiments`);
     if (unmounted || seq !== listSeq) return false;
-    const list: ExperimentPreviewData[] = data.experiments || [];
-    experiments.value = list;
-    if (!selectedExp.value && list.length) selectedExp.value = list[0];
-    listError.value = "";
-    // Reconcile pending records ONLY when their exact request_id is verified present in the fetched list.
     const prefix = getScopePrefix();
+    const incoming: ExperimentPreviewData[] = data.experiments || [];
+    // Merge any confirmed experiments recorded during/before this GET so a stale snapshot never drops a background success.
+    const merged = [...incoming];
+    const seenIds = new Set(merged.map((x) => x.id).filter(Boolean));
+    for (const raw of getSucceededExperiments(pendingConfirms, prefix)) {
+      const exp = raw as unknown as ExperimentPreviewData;
+      if (exp.id && !seenIds.has(exp.id)) {
+        merged.unshift(exp);
+        seenIds.add(exp.id);
+      }
+    }
+    const staleSnapshot = epochAtStart !== listEpoch;
+    experiments.value = merged;
+    listError.value = "";
+
+    // Snapshot user's current target BEFORE batch-reconciling matched pending records.
+    const intendedRequestId = activeRetryRequestId.value;
+    const intendedPreviewHash = previewData.value?.preview_hash || null;
+
     const byRequestId = new Map<string, ExperimentPreviewData>();
-    for (const item of list) {
+    for (const item of merged) {
       if (item.request_id) byRequestId.set(item.request_id, item);
     }
+    const matched: Array<{ entry: PendingExperimentConfirm; exp: ExperimentPreviewData }> = [];
     if (byRequestId.size) {
-      const matched: Array<{ entry: PendingExperimentConfirm; exp: ExperimentPreviewData }> = [];
       for (const entry of pendingConfirms.values()) {
         if (entry.scope_prefix !== prefix) continue;
         const hit = byRequestId.get(entry.request_id);
         if (hit) matched.push({ entry, exp: hit });
       }
-      for (const { entry, exp } of matched) {
-        finalizeConfirmedSuccess(exp, {
+    }
+
+    // Pass 1: settle state, notify parent once, broadcast to OTHER dialogs (skip local view updates until pass 2).
+    for (const { entry, exp } of matched) {
+      finalizeConfirmedSuccess(
+        exp,
+        {
           scope_prefix: entry.scope_prefix,
           preview_hash: entry.preview_hash,
           request_id: entry.request_id,
           source: "list",
-        });
+        },
+        { skipLocalView: true },
+      );
+    }
+
+    // Pass 2: select detail and update active preview ONCE according to user's original intent before the batch!
+    if (matched.length) {
+      listEpoch++;
+      for (const { exp } of matched) upsertExperiment(exp);
+      const target =
+        (intendedRequestId ? matched.find((m) => m.entry.request_id === intendedRequestId) : undefined) ||
+        (intendedPreviewHash ? matched.find((m) => m.entry.preview_hash === intendedPreviewHash) : undefined) ||
+        (!previewData.value ? matched[0] : undefined);
+      if (target) {
+        const confirmKey = buildExperimentConfirmKey(prefix, target.entry.preview_hash);
+        const newerPending = pendingConfirms.get(confirmKey);
+        const belongsToNewer = Boolean(newerPending && newerPending.request_id !== target.entry.request_id);
+        const isViewingTarget =
+          !belongsToNewer &&
+          intendedPreviewHash === target.entry.preview_hash &&
+          (!intendedRequestId || intendedRequestId === target.entry.request_id);
+        if (isViewingTarget) {
+          previewing.value = false;
+          previewData.value = null;
+          previewDirty.value = false;
+          activeRetryRequestId.value = null;
+          hasUnresolvedForActive.value = false;
+          confirming.value = false;
+          selectedExp.value = target.exp;
+          tab.value = "list";
+          notice.value =
+            matched.length > 1
+              ? `已核对到实验「${target.exp.name}」（同时核对完成 ${matched.length} 条记录）。`
+              : `已核对到实验「${target.exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+        } else if (!previewData.value) {
+          selectedExp.value = target.exp;
+          notice.value = `已核对到实验「${target.exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+        } else {
+          notice.value = `先前提交的实验「${target.exp.name}」已创建成功（当前新预览已保留）。`;
+        }
+      } else if (previewData.value) {
+        notice.value = `先前提交的实验「${matched[0].exp.name}」已创建成功（当前新预览已保留）。`;
       }
+      syncUnresolvedIndicator();
+    } else if (!selectedExp.value && merged.length) {
+      selectedExp.value = merged[0];
+    }
+
+    if (staleSnapshot && retryOnStale) {
+      void refreshList(mode, false);
     }
     return true;
   } catch (e) {
@@ -631,12 +708,42 @@ async function runPreview() {
   const controller = new AbortController();
   previewAbort = controller;
   const seq = ++previewSeq;
+  const startPrefix = getScopePrefix();
+  // Snapshot pending requests active when THIS preview started so a late X response cannot re-arm a settled X.
+  const pendingAtStart = new Map<string, string>();
+  for (const entry of pendingConfirms.values()) {
+    if (entry.scope_prefix === startPrefix) {
+      pendingAtStart.set(entry.preview_hash, entry.request_id);
+    }
+  }
   previewing.value = true;
   try {
     const { data } = await client.post(`${root}/experiments/preview`, buildPayload(), {
       signal: controller.signal,
     });
     if (unmounted || seq !== previewSeq) return;
+    const origReqId = pendingAtStart.get(data.preview_hash);
+    if (origReqId) {
+      const settled = getSettledRecord(pendingConfirms, startPrefix, origReqId);
+      const confirmKey = buildExperimentConfirmKey(startPrefix, data.preview_hash);
+      const activeEntry = pendingConfirms.get(confirmKey);
+      const belongsToNewer = Boolean(activeEntry && activeEntry.request_id !== origReqId);
+      if (settled?.outcome === "succeeded" && !belongsToNewer) {
+        // This exact pending submission already succeeded while the preview request was in flight — do NOT re-arm!
+        previewData.value = null;
+        activeRetryRequestId.value = null;
+        hasUnresolvedForActive.value = false;
+        previewDirty.value = false;
+        if (settled.experiment) {
+          const exp = settled.experiment as unknown as ExperimentPreviewData;
+          upsertExperiment(exp);
+          selectedExp.value = exp;
+          notice.value = `已核对到实验「${exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+        }
+        syncUnresolvedIndicator();
+        return;
+      }
+    }
     previewData.value = data;
     syncUnresolvedIndicator();
   } catch (e: unknown) {
@@ -713,7 +820,7 @@ async function confirmCreate() {
       request_id: submittedRecord.request_id,
       source: "post" as const,
     };
-    const newlySettled = finalizeConfirmedSuccess(data, meta, true);
+    const newlySettled = finalizeConfirmedSuccess(data, meta, { isCurrentPostCall: true });
     if (!unmounted && newlySettled) {
       await refreshList("create");
     }
@@ -732,14 +839,18 @@ async function confirmCreate() {
         unresolvedNotice.value = UNRESOLVED_MSG;
         syncUnresolvedIndicator();
       }
-      emitConfirmEvent(pendingConfirms, {
-        scope_prefix: submittedRecord.scope_prefix,
-        preview_hash: submittedRecord.preview_hash,
-        request_id: submittedRecord.request_id,
-        source: "post",
-        outcome: "unresolved",
-        error: e,
-      });
+      emitConfirmEvent(
+        pendingConfirms,
+        {
+          scope_prefix: submittedRecord.scope_prefix,
+          preview_hash: submittedRecord.preview_hash,
+          request_id: submittedRecord.request_id,
+          source: "post",
+          outcome: "unresolved",
+          error: e,
+        },
+        onConfirmEvent,
+      );
     } else {
       markRequestSettled(pendingConfirms, submittedRecord.scope_prefix, submittedRecord.request_id, "rejected");
       deletePendingIfMatches(pendingConfirms, confirmKey, submittedRecord.request_id);
@@ -756,14 +867,18 @@ async function confirmCreate() {
           staleError.value = `上次提交未成功：${extractApiError(e)}`;
         }
       }
-      emitConfirmEvent(pendingConfirms, {
-        scope_prefix: submittedRecord.scope_prefix,
-        preview_hash: submittedRecord.preview_hash,
-        request_id: submittedRecord.request_id,
-        source: "post",
-        outcome: "rejected",
-        error: e,
-      });
+      emitConfirmEvent(
+        pendingConfirms,
+        {
+          scope_prefix: submittedRecord.scope_prefix,
+          preview_hash: submittedRecord.preview_hash,
+          request_id: submittedRecord.request_id,
+          source: "post",
+          outcome: "rejected",
+          error: e,
+        },
+        onConfirmEvent,
+      );
     }
   } finally {
     if (!unmounted && seq === confirmSeq) confirming.value = false;

@@ -1004,4 +1004,220 @@ describe("6a review", () => {
       w.unmount();
     }
   });
+
+  // Stage 6a, review 6. Hold a response until AFTER the other request has settled.
+  const r6hash = "d".repeat(64);
+  const defer6 = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise<unknown>((done) => (resolve = done));
+    return { promise, resolve };
+  };
+  const open6 = async (shared: Map<string, import("@/components/canvas2/experimentPending").PendingExperimentConfirm>) => {
+    const w = mount(ExperimentPreview, {
+      props: { projectId: "P", branches, initialBranchId: "B1", pendingConfirms: shared },
+    });
+    await flushPromises();
+    return w;
+  };
+  const el6 = (w: Awaited<ReturnType<typeof open6>>, id: string) => w.get("[data-testid='exp-" + id + "']");
+  const start6 = async () => {
+    const shared = new Map<string, import("@/components/canvas2/experimentPending").PendingExperimentConfirm>();
+    const old = await open6(shared);
+    post.mockResolvedValueOnce({ data: previewPayload(r6hash) });
+    await el6(old, "preview-btn").trigger("click");
+    await flushPromises();
+    const prev = defer6();
+    post.mockReturnValueOnce(prev.promise);
+    await el6(old, "confirm-btn").trigger("click");
+    const saved = { ...previewPayload(r6hash), id: "SAVED-X", request_id: post.mock.calls[1][1].request_id };
+    old.unmount();
+    const w = await open6(shared);
+    return { w, prev, saved };
+  };
+
+  it.each(["X", "Y"])("handles late preview %s started before the prior dialog's POST succeeded", async (arm) => {
+    const { w, prev, saved } = await start6();
+    try {
+      if (arm === "Y") await el6(w, "a-narration").setValue("另一版新钩子");
+      const late = defer6();
+      post.mockReturnValueOnce(late.promise);
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[2][0]).toMatch(/experiments\/preview$/);
+      get.mockResolvedValue({ data: { experiments: [saved] } });
+      prev.resolve({ data: saved });
+      await flushPromises();
+      late.resolve({ data: arm === "X" ? previewPayload(r6hash) : previewPayload("e".repeat(64), "另一版新钩子") });
+      await flushPromises();
+      await el6(w, "tab-new").trigger("click");
+      const btn = w.find("[data-testid='exp-confirm-btn']");
+      expect(btn.exists() && btn.attributes("disabled") === undefined).toBe(arm === "Y");
+      if (arm === "Y") expect(el6(w, "variant-A").text()).toContain("另一版新钩子");
+      expect(post.mock.calls.filter(([, body]) => body.request_id)).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it.each(["X", "Y"])("reconciles late preview %s after GET already found the exact saved request", async (arm) => {
+    const w = await createPreview();
+    try {
+      post.mockRejectedValueOnce(new Error("ack lost"));
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      const saved = { ...previewPayload(r6hash), id: "SAVED-X", request_id: post.mock.calls[1][1].request_id };
+      await el6(w, "a-narration").setValue("另一版新钩子");
+      if (arm === "X") await el6(w, "a-narration").setValue("手冲总发苦？");
+      const late = defer6();
+      post.mockReturnValueOnce(late.promise);
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[2][0]).toMatch(/experiments\/preview$/);
+      get.mockResolvedValue({ data: { experiments: [saved] } });
+      await el6(w, "unresolved-notice").get("button").trigger("click");
+      await flushPromises();
+      expect(w.get(".exp-detail code").text()).toBe(saved.id);
+      late.resolve({ data: arm === "X" ? previewPayload(r6hash) : previewPayload("e".repeat(64), "另一版新钩子") });
+      await flushPromises();
+      await el6(w, "tab-new").trigger("click");
+      const btn = w.find("[data-testid='exp-confirm-btn']");
+      expect(btn.exists() && btn.attributes("disabled") === undefined).toBe(arm === "Y");
+      if (arm === "Y") expect(el6(w, "variant-A").text()).toContain("另一版新钩子");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("keeps the current X selected when the same GET also reconciles pending Y", async () => {
+    const w = await createPreview();
+    try {
+      post.mockRejectedValueOnce(new Error("ack X lost"));
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      const x = { ...previewPayload(r6hash), id: "X-SAVED", request_id: post.mock.calls[1][1].request_id };
+      await el6(w, "a-narration").setValue("另一版新钩子");
+      post.mockResolvedValueOnce({ data: previewPayload("e".repeat(64), "另一版新钩子") });
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("ack Y lost"));
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      const y = { ...previewPayload("e".repeat(64), "另一版新钩子"), id: "Y-SAVED", request_id: post.mock.calls[3][1].request_id };
+      await el6(w, "a-narration").setValue("手冲总发苦？");
+      post.mockResolvedValueOnce({ data: previewPayload(r6hash) });
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      expect(el6(w, "confirm-btn").text()).toContain("原请求 ID");
+      get.mockResolvedValue({ data: { experiments: [y, x] } });
+      await el6(w, "unresolved-notice").get("button").trigger("click");
+      await flushPromises();
+      expect(w.findAll(".exp-item")).toHaveLength(2);
+      expect(w.get(".exp-detail code").text()).toBe(x.id);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("keeps the background success in the list if a pre-commit GET arrives later", async () => {
+    const { w, prev, saved } = await start6();
+    try {
+      post.mockResolvedValueOnce({ data: previewPayload(r6hash) });
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      const slow = defer6();
+      get.mockReturnValueOnce(slow.promise).mockResolvedValue({ data: { experiments: [saved] } });
+      await el6(w, "unresolved-notice").get("button").trigger("click");
+      await flushPromises();
+      prev.resolve({ data: saved });
+      await flushPromises();
+      expect(w.get(".exp-detail code").text()).toBe(saved.id);
+      slow.resolve({ data: { experiments: [] } });
+      await flushPromises();
+      expect(w.findAll(".exp-item")).toHaveLength(1);
+      expect(w.get(".exp-detail code").text()).toBe(saved.id);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("does not claim a new preview was retained after a single normal confirmation", async () => {
+    const w = await createPreview();
+    try {
+      post.mockResolvedValueOnce({ data: { ...previewPayload(r6hash), id: "X-SAVED" } });
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid='exp-preview-result']").exists()).toBe(false);
+      expect(el6(w, "notice").text()).not.toContain("新预览已保留");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it.each([["X", "Y"], ["Y", "X"]])("selects intended Y when batch GET returns [%s, %s]", async (first, second) => {
+    const w = await createPreview();
+    try {
+      post.mockRejectedValueOnce(new Error("ack X lost"));
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      const x = { ...previewPayload(r6hash), id: "X-BATCH", name: "实验X", request_id: post.mock.calls[1][1].request_id };
+
+      await el6(w, "a-narration").setValue("另一版新钩子");
+      post.mockResolvedValueOnce({ data: previewPayload("e".repeat(64), "另一版新钩子") });
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("ack Y lost"));
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      const y = { ...previewPayload("e".repeat(64), "另一版新钩子"), id: "Y-BATCH", name: "实验Y", request_id: post.mock.calls[3][1].request_id };
+      expect(el6(w, "confirm-btn").text()).toContain("原请求 ID");
+
+      const ordered = first === "X" ? [x, y] : [y, x];
+      expect(ordered[0].id).toBe(first + "-BATCH");
+      expect(ordered[1].id).toBe(second + "-BATCH");
+      get.mockResolvedValue({ data: { experiments: ordered } });
+      await el6(w, "unresolved-notice").get("button").trigger("click");
+      await flushPromises();
+      expect(w.findAll(".exp-item")).toHaveLength(2);
+      expect(w.get(".exp-item.active").text()).toContain("实验Y");
+      expect(w.get(".exp-detail code").text()).toBe(y.id);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("keeps merged background success visible even if stale-snapshot follow-up GET returns 503", async () => {
+    const { w, prev, saved } = await start6();
+    try {
+      post.mockResolvedValueOnce({ data: previewPayload(r6hash) });
+      await el6(w, "preview-btn").trigger("click");
+      await flushPromises();
+      const slow = defer6();
+      get.mockReturnValueOnce(slow.promise).mockRejectedValueOnce(new Error("re-fetch 503"));
+      await el6(w, "unresolved-notice").get("button").trigger("click");
+      await flushPromises();
+      prev.resolve({ data: saved });
+      await flushPromises();
+      slow.resolve({ data: { experiments: [] } });
+      await flushPromises();
+      expect(w.findAll(".exp-item")).toHaveLength(1);
+      expect(w.get(".exp-detail code").text()).toBe(saved.id);
+      expect(w.get("[data-testid='exp-list-error']").text()).toContain("re-fetch 503");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("emits created exactly once on normal single confirmation with accurate notice copy", async () => {
+    const w = await createPreview();
+    try {
+      post.mockResolvedValueOnce({ data: { ...previewPayload(r6hash), id: "ONE-SHOT", name: "单次实验" } });
+      await el6(w, "confirm-btn").trigger("click");
+      await flushPromises();
+      expect(w.emitted("created")).toHaveLength(1);
+      expect(el6(w, "notice").text()).toContain("已创建实验「单次实验」");
+      expect(el6(w, "notice").text()).not.toContain("新预览已保留");
+    } finally {
+      w.unmount();
+    }
+  });
 });
