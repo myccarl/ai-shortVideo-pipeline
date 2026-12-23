@@ -27,7 +27,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from services.generation import experiment_delivery
-from services.feedback import experiment_import
+from services.feedback import experiment_import, experiment_report
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
@@ -848,6 +848,7 @@ async def get_options() -> dict[str, Any]:
         "modes": _SCRIPT_MODES,
         "video_providers": providers,
         "default_video_provider": video_registry.default_provider_name(),
+        **({"experiment_insights_enabled": True} if experiments.insight_enabled() else {}),
         "narration_chars_per_sec": float(_get_settings().narration_chars_per_sec),
         "budget_cny": float(_get_settings().project_budget_cny or 0),
         "shot_params": shot_params_mod.options(),
@@ -1148,6 +1149,31 @@ async def create_scene_comparison_decision(project_id: str, body: scene_compare.
 
 
 _experiment_root = "/projects/{project_id}/experiments/{experiment_id}"
+
+
+@router.get(_experiment_root + "/report", dependencies=[Depends(require_web_auth)])
+async def experiment_results(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_report.read(project_id, experiment_id))
+
+
+@router.post(_experiment_root + "/reports/freeze", dependencies=[Depends(require_web_auth)])
+async def freeze_experiment(project_id: str, experiment_id: str, body: experiment_report.Freeze):
+    return await _scene_response(experiment_report.freeze(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/insights/{report_id}/{operation}", dependencies=[Depends(require_web_auth)])
+async def review_insight(project_id: str, experiment_id: str, report_id: str,
+                         operation: Literal["approve", "revoke"], body: experiment_report.Review):
+    return await _scene_response(experiment_report.review(project_id, experiment_id, report_id, operation, body))
+
+
+@router.get("/experiment-preferences", dependencies=[Depends(require_web_auth)])
+async def experiment_preferences(category: str, style: str, platform: experiments.Platform,
+                                 account: str, simulated: bool = False):
+    from layers.L2_creative.structure_library import experiment_preferences as read_preferences
+    async with db_connection.get_session_factory()() as db:
+        return await read_preferences(db, category=category, style=style, platform=platform,
+                                      account=account, simulated=simulated)
 
 
 @router.post(_experiment_root + "/imports/preview", dependencies=[Depends(require_web_auth)])

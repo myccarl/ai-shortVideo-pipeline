@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import ProductPicker from "@/components/ProductPicker.vue";
+import ExperimentPreferences from "@/components/ExperimentPreferences.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import type { ModeOption } from "@/types/web";
 
@@ -9,6 +10,9 @@ const router = useRouter();
 const store = useWebProjectStore();
 
 const theme = ref("");
+const preferences = ref<InstanceType<typeof ExperimentPreferences>>();
+const preferredTopic = ref("");
+const checking = ref(false);
 const productIds = ref<string[]>([]);
 const mode = ref<ModeOption["value"]>("vertical");
 const styleName = ref("");
@@ -56,9 +60,13 @@ onMounted(async () => {
 
 async function handleSubmit(): Promise<void> {
   const cleaned = theme.value.trim();
-  if (!cleaned) return;
+  if (!cleaned || checking.value || store.submitting) return;
+  checking.value = true;
+  const topic = preferences.value ? await preferences.value.apply(cleaned) : cleaned;
+  checking.value = false;
+  if (!topic || theme.value.trim() !== cleaned) return;
   const created = await store.createNewProject({
-    theme: cleaned,
+    theme: topic,
     ...(productIds.value.length ? { product_ids: productIds.value } : {}),
     mode: mode.value,
     style_name: styleName.value || null,
@@ -115,7 +123,7 @@ async function handleSubmit(): Promise<void> {
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <span class="text-neutral-400">示例：</span>
           <button
-            v-for="sample in EXAMPLE_THEMES"
+            v-for="sample in preferredTopic && store.options?.experiment_insights_enabled ? [preferredTopic, ...EXAMPLE_THEMES] : EXAMPLE_THEMES"
             :key="sample"
             type="button"
             class="px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 border border-neutral-200 transition-colors"
@@ -126,6 +134,8 @@ async function handleSubmit(): Promise<void> {
         </div>
       </div>
 
+      <ExperimentPreferences v-if="store.options?.experiment_insights_enabled" ref="preferences"
+        :style-name="styleName" @prioritize="preferredTopic = $event" />
       <ProductPicker v-model="productIds" />
 
       <!-- Mode -->
@@ -280,7 +290,7 @@ async function handleSubmit(): Promise<void> {
         </button>
         <button
           type="submit"
-          :disabled="store.submitting || !theme.trim()"
+          :disabled="checking || store.submitting || !theme.trim()"
           class="px-6 py-2.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-neutral-200 disabled:text-neutral-400 text-white text-sm font-medium transition-colors shadow-lg shadow-blue-100"
         >
           {{ store.submitting ? "正在提交..." : "开始写稿" }}

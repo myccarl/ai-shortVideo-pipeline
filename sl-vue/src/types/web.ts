@@ -71,6 +71,7 @@ export interface VideoProviderOption {
 }
 
 export interface WebOptionsResponse {
+  experiment_insights_enabled?: boolean;
   styles: StyleOption[];
   characters: CharacterOption[];
   skills: SkillOption[];

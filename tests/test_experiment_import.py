@@ -31,7 +31,7 @@ async def prepare(env, monkeypatch, **overrides):
 def upload(lines=SAMPLE, header=HEADER, **opts):
     data = "\n".join([header,*lines]).encode()
     return imp.Upload(**{**dict(content=base64.b64encode(data).decode(), filename="sample.csv",
-                                request_id=uuid4().hex, account="offline", platform="douyin",
+                                request_id=uuid4().hex, account="demo-6b", platform="douyin",
                                 observed_at="2026-10-04T10:00:00+08:00"), **opts})
 
 

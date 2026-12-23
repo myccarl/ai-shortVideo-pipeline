@@ -4,6 +4,7 @@ import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
 import SceneCompare from "./SceneCompare.vue";
 import ExperimentImport from "./ExperimentImport.vue";
+import ExperimentReport from "./ExperimentReport.vue";
 
 interface Manifest {
   label: string; code: string; variant_id: string; branch_id: string; revision: number;
@@ -30,6 +31,7 @@ const slots = ref<Record<string, {manifest?: Manifest; error?: string}>>({});
 const selected = ref<Manifest>();
 const pair = ref(["R","B"]);
 const comparing = ref(false);
+const reportVersion = ref(0);
 const branches = computed(() => pair.value.flatMap(l => {
   const m = slots.value[l]?.manifest;
   return m ? [{id:m.branch_id, name:l, head:m.revision, baseline:l==="R", chosen:false, archived:false, meta_version:0}] : [];
@@ -58,6 +60,7 @@ async function load() {
     selected.value = undefined;
     slots.value = nextSlots;
     book.value = nextBook;
+    reportVersion.value++;
   } catch (e) { error.value = extractApiError(e); }
   finally { busy.value = false; }
 }
@@ -175,7 +178,8 @@ async function download(m: Manifest, video: boolean) {
       <details><summary>登记历史</summary>
         <p v-for="h in book.history" :key="h.result.id+h.result.version">{{ h.at }} · {{ h.actor }} · {{ h.result.manifest.label }} · {{ h.result.item_id }} · {{ h.result.status }} · {{ h.reason }}</p>
       </details>
-      <ExperimentImport v-if="book.import_enabled" :root="root" :publications="book.publications" />
+      <ExperimentImport v-if="book.import_enabled" :root="root" :publications="book.publications" @changed="reportVersion++" />
+      <ExperimentReport :key="reportVersion" :root="root" :insights="book.insight_enabled === true" />
     </div>
   </section>
 </template>

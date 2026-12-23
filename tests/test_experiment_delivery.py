@@ -22,7 +22,7 @@ async def deliver(env):
 def registration(manifest, **changes):
     label = manifest["label"]
     fields = dict(label=label, request_id="register-" + label, delivery_code=manifest["code"],
-                  platform="douyin", account="offline", item_id="ITEM" + str("RABC".index(label)),
+                  platform="douyin", account="demo-6b", item_id="ITEM" + str("RABC".index(label)),
                   published_at="2026-10-01T10:00:00+08:00", traffic_type="organic", channel="推荐",
                   title="同名蓝杯", cover="第一帧", rights_confirmed=True, platform_declared=True)
     return delivery.Registration(**{**fields, **changes})

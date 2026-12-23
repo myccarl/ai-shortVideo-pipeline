@@ -12,12 +12,12 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from db import connection
 from db.models import (
-    ExperimentAudit, ExperimentBatch, ExperimentBatchAction, ExperimentPublication,
+    ExperimentAudit, ExperimentBatch, ExperimentBatchAction, ExperimentMetric, ExperimentPublication, ExperimentReport,
     SceneRevision, WebAsset,
 )
 from services.accounts import context
@@ -56,8 +56,14 @@ async def replay(db, exp, operation, req):
 
 async def finish(db, exp, operation, req, key, result, **evidence):
     db.add(ExperimentAudit(experiment_id=exp.id, operation=operation, request_id=req.request_id,
+                           created_at=datetime.now(timezone.utc),
                            request_hash=key, actor=actor(), details={"result": result, **evidence}))
     try:
+        if operation in ("publication", "undo") or (operation == "import" and result["inserted"]):
+            await db.execute(update(ExperimentReport).where(
+                ExperimentReport.experiment_id == exp.id, ExperimentReport.workspace_id == exp.workspace_id,
+                ExperimentReport.invalidated.is_(False),
+            ).values(invalidated=True))
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -186,6 +192,13 @@ class Registration(Command):
             return v
         raise ValueError("发布时间须含时区")
 
+    @field_validator("item_id")
+    @classmethod
+    def require_text_id(cls, v):
+        if v and re.fullmatch(r"[+-]?\d+(?:\.\d*)?[eE][+-]?\d+", v):
+            raise ValueError("请使用文本格式的完整作品编号，不接受科学记数法")
+        return v
+
     @field_validator("link")
     @classmethod
     def public_link(cls, v):
@@ -260,6 +273,15 @@ async def register(pid, eid, req: Registration | Withdrawal):
                 manifest, _ = await _manifest(db, exp, variants[req.label])
             if manifest["code"] != req.delivery_code:
                 raise Conflict("交付版本不匹配，请重新下载核对")
+            # Never promote a better-performing repost after seeing this arm's numbers.
+            if req.primary and (not row or not row.details["primary"] or
+                                (row.platform, row.account) != (req.platform, req.account)):
+                observed = (await db.execute(select(ExperimentMetric.id).join(ExperimentPublication).where(
+                    ExperimentMetric.experiment_id == eid, ExperimentPublication.label == req.label,
+                    ExperimentPublication.platform == req.platform, ExperimentPublication.account == req.account,
+                ).limit(1))).scalar_one_or_none()
+                if observed:
+                    raise Conflict("该版本已有观测记录，不得事后改选主发布")
             if req.primary and any(r is not row and r.status in ("bound", "pending") and r.label == req.label
                                    and r.account == req.account and r.platform == req.platform
                                    and r.details["primary"] for r in rows.values()):

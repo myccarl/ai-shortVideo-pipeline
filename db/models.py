@@ -1247,3 +1247,23 @@ class ExperimentMetric(Base):
     metrics: Mapped[dict] = mapped_column(JSONB)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentReport(Base):
+    """The report is immutable. Approval is a revocable view of that same evidence."""
+    __tablename__ = "experiment_reports"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "evidence_hash", name="uq_experiment_report_evidence"),
+        Index("ix_report_owner", "workspace_id", "actor", "approval"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    evidence_hash: Mapped[str] = mapped_column(String(64))
+    report: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    invalidated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    approval: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    scope: Mapped[Optional[dict]] = mapped_column(JSONB)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
