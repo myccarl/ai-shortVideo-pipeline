@@ -21,6 +21,7 @@ from layers.L3_visual.providers.base import (
     ImageResult,
     ProviderPendingError,
     ProviderSpecError,
+    ProviderTaskFailedError,
     VideoProvider,
     VideoResult,
 )
@@ -286,7 +287,7 @@ async def _poll_video(
                 msg = err.get("message") or err.get("code") or status
             else:
                 msg = err or data.get("message") or status
-            raise RuntimeError(f"OpenRouter video generation {status}: {msg}")
+            raise ProviderTaskFailedError(f"OpenRouter video generation {status} (task_id={task_id}): {msg}")
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"OpenRouter video generation timed out for task {task_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -552,6 +553,11 @@ async def image_to_video(
             await _download(
                 client, download_url, output_path, max_bytes=_MAX_VIDEO_DOWNLOAD_BYTES, expect_mp4=True
             )
+        except ProviderTaskFailedError as exc:
+            # Nothing left to resume: a rerun has to submit a new task.
+            receipt.update(status="failed", last_error=str(exc))
+            _write_receipt(receipt_path, receipt)
+            raise
         except Exception as exc:
             receipt["last_error"] = str(exc)
             _write_receipt(receipt_path, receipt)

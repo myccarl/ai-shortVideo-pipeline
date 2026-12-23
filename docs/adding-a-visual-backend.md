@@ -65,6 +65,9 @@ Inline results (`b64_json`) need no download: decode with `base64.b64decode(...,
   (`strict_spec=True`).
 * Save the task id before polling; on a poll or download failure raise
   `ProviderPendingError`, so a rerun resumes the same task instead of paying again.
+* When the provider itself reports the task as failed, mark the saved task as failed and
+  raise `ProviderTaskFailedError`, so a rerun submits a new one and the fallback chain can
+  move on.
 * When the provider does not report the actual cost, leave `cost_is_estimate=True`;
   the registry then fills in your per-second estimate. Never report 0.
 

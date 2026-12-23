@@ -79,6 +79,11 @@ class ProviderPendingError(RuntimeError):
     所以注册表不会对它做模型降级（否则会重复扣费）。"""
 
 
+class ProviderTaskFailedError(RuntimeError):
+    """服务端明确回报任务失败 / 取消 / 过期。任务已经结束，没有可以续接的：
+    重新运行会提交新任务，注册表可以按顺序回退到下一个模型。"""
+
+
 class ImageProvider(ABC):
     @abstractmethod
     async def text_to_image(

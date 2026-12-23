@@ -38,6 +38,7 @@ from layers.L3_visual.providers.base import (
     ImageResult,
     ProviderPendingError,
     ProviderSpecError,
+    ProviderTaskFailedError,
     VideoProvider,
     VideoResult,
 )
@@ -173,7 +174,7 @@ async def _poll(
             detail = data.get("error") or data.get("message") or "no detail given"
             if isinstance(detail, dict):
                 detail = detail.get("message") or detail.get("code") or detail
-            raise RuntimeError(f"ImagineArt generation failed: {str(detail)[:200]}")
+            raise ProviderTaskFailedError(f"ImagineArt generation failed (id {gen_id}): {str(detail)[:200]}")
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"ImagineArt generation timed out for id {gen_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -537,6 +538,11 @@ async def image_to_video(
             data = await _poll(client, task_id, timeout_sec=poll_timeout, poll_interval_sec=poll_interval)
             download_url = _output_url(data, "videos")
             await _download(client, download_url, output_path, kind="video")
+        except ProviderTaskFailedError as exc:
+            # Nothing left to resume: a rerun has to submit a new task.
+            receipt.update(status="failed", last_error=str(exc))
+            _write_receipt(receipt_path, receipt)
+            raise
         except Exception as exc:
             receipt["last_error"] = str(exc)
             _write_receipt(receipt_path, receipt)
