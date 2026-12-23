@@ -771,12 +771,13 @@ async def test_ownership_audit_and_legacy_duplicate_title_boundary(exp_env):
     rep_b = await import_metrics_export(csv_b, "douyin.csv", platform="douyin", dry_run=False, session_factory=sf)
     assert rep_b.imported == 1
 
-    # Now preview WITHOUT our_video_id (only platform_item_id + same title) -> legacy matcher matches ALL 3 to CUPB!
+    # 6d: the legacy title-only fallback must not assign three separate works to CUPB.
     csv_no_id = "作品ID,作品名称,播放量,完播率\nITEM1,蓝色手冲杯同款测评,1100,31%\nITEM2,蓝色手冲杯同款测评,2600,39%\nITEM3,蓝色手冲杯同款测评,3100,41%\n".encode()
     preview_bug = await import_metrics_export(csv_no_id, "douyin.csv", platform="douyin", dry_run=True, session_factory=sf)
     assert preview_bug.dry_run is True
-    assert preview_bug.plan.matched_by.get("known") == 3
-    assert {s.video_id for s in preview_bug.plan.to_insert} == {"CUPB"}
+    assert not preview_bug.plan.to_insert
+    assert len(preview_bug.plan.ambiguous) == 3
+    assert all(set(candidates) == {"CUPA","CUPB","CUPC"} for _, candidates in preview_bug.plan.ambiguous)
     # Confirm nothing written from risky preview (still exactly 4 snapshots)
     async with sf() as db:
         assert (await db.execute(select(func.count()).select_from(VideoMetric))).scalar_one() == 4

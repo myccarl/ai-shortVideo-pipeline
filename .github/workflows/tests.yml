@@ -66,7 +66,7 @@ jobs:
           python -m alembic upgrade head
           python -m alembic downgrade 031
           python -m alembic upgrade head
-          python -m pytest tests/test_review6b_round13.py tests/test_review6b_closeout.py -m pg -v -p no:cacheprovider -rs --durations=10
+          python -m pytest tests/test_review6b_round13.py tests/test_review6b_closeout.py tests/test_experiment_import.py -m pg -v -p no:cacheprovider -rs --durations=10
 
       - name: pytest
         run: python -m pytest -v -p no:cacheprovider -rs --durations=30

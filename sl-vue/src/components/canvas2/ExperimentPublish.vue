@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
 import SceneCompare from "./SceneCompare.vue";
+import ExperimentImport from "./ExperimentImport.vue";
 
 interface Manifest {
   label: string; code: string; variant_id: string; branch_id: string; revision: number;
@@ -174,6 +175,7 @@ async function download(m: Manifest, video: boolean) {
       <details><summary>登记历史</summary>
         <p v-for="h in book.history" :key="h.result.id+h.result.version">{{ h.at }} · {{ h.actor }} · {{ h.result.manifest.label }} · {{ h.result.item_id }} · {{ h.result.status }} · {{ h.reason }}</p>
       </details>
+      <ExperimentImport v-if="book.import_enabled" :root="root" :publications="book.publications" />
     </div>
   </section>
 </template>

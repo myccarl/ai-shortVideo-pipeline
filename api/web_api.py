@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from services.generation import experiment_delivery
+from services.feedback import experiment_import
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
@@ -402,6 +403,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         video_rec: VideoRecord | None = None
         if proj.last_video_id:
             video_rec = await db_sess.get(VideoRecord, proj.last_video_id)
+            if video_rec and video_rec.workspace_id not in (None, proj.workspace_id):
+                video_rec = None
         gs_row: GenerationSession | None = None
         gs_id = payload.get("generation_session_id")
         if gs_id:
@@ -1145,6 +1148,26 @@ async def create_scene_comparison_decision(project_id: str, body: scene_compare.
 
 
 _experiment_root = "/projects/{project_id}/experiments/{experiment_id}"
+
+
+@router.post(_experiment_root + "/imports/preview", dependencies=[Depends(require_web_auth)])
+async def preview_observations(project_id: str, experiment_id: str, body: experiment_import.Upload):
+    return await _scene_response(experiment_import.upload(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/imports/confirm", dependencies=[Depends(require_web_auth)])
+async def confirm_observations(project_id: str, experiment_id: str, body: experiment_import.Upload):
+    return await _scene_response(experiment_import.upload(project_id, experiment_id, body, confirm=True))
+
+
+@router.post(_experiment_root + "/imports/undo", dependencies=[Depends(require_web_auth)])
+async def undo_observations(project_id: str, experiment_id: str, body: experiment_import.Undo):
+    return await _scene_response(experiment_import.undo(project_id, experiment_id, body))
+
+
+@router.get(_experiment_root + "/imports", dependencies=[Depends(require_web_auth)])
+async def observation_history(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_import.history(project_id, experiment_id))
 
 
 @router.get(_experiment_root + "/variants/{variant_id}/delivery", dependencies=[Depends(require_web_auth)])

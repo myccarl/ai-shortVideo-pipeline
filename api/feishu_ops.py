@@ -161,6 +161,8 @@ def parse_metrics_payload(payload: str) -> tuple[str, dict]:
 async def handle_metrics_input(cid: str, notifier: Notifier, payload: str) -> None:
     from db.connection import get_session_factory
     from db.models import VideoMetric, VideoRecord
+    from services.feedback.queries import scoped_videos
+    from sqlalchemy import select
 
     try:
         video_id, metrics = parse_metrics_payload(payload)
@@ -169,7 +171,9 @@ async def handle_metrics_input(cid: str, notifier: Notifier, payload: str) -> No
         return
 
     async with get_session_factory()() as session:
-        video = await session.get(VideoRecord, video_id)
+        video = (await session.execute(select(VideoRecord).where(
+            VideoRecord.id == video_id, VideoRecord.id.in_(scoped_videos())
+        ).with_for_update())).scalar_one_or_none()
         if not video:
             await notifier.send_text(cid, f"视频ID不存在：{video_id}")
             return
@@ -228,6 +232,8 @@ async def handle_metrics_file(cid: str, notifier: Notifier, msg_id: str, file_ke
 
 
 async def handle_viral_trigger(cid: str, notifier: Notifier, video_id: str) -> None:
+    from services.feedback.queries import scoped_videos
+    from sqlalchemy import select
     from core.scheduler import enqueue_job
     from db.connection import get_session_factory
     from db.models import VideoRecord
@@ -235,7 +241,9 @@ async def handle_viral_trigger(cid: str, notifier: Notifier, video_id: str) -> N
     from layers.L2_creative.variant_generator import format_variants, generate_variants
 
     async with get_session_factory()() as session:
-        video = await session.get(VideoRecord, video_id)
+        video = (await session.execute(select(VideoRecord).where(
+            VideoRecord.id == video_id, VideoRecord.id.in_(scoped_videos())
+        ))).scalar_one_or_none()
         if not video:
             await notifier.send_text(cid, f"视频ID不存在：{video_id}")
             return

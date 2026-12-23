@@ -32,6 +32,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from services.accounts.context import current_workspace
+
 
 class Base(DeclarativeBase):
     pass
@@ -153,6 +155,9 @@ class VideoRecord(Base):
     """Generated video registry for feedback loop / batching / viral expansion."""
 
     __tablename__ = "video_records"
+
+    # New writes only. Never infer a tenant for pre-034 rows during migration.
+    workspace_id: Mapped[Optional[str]] = mapped_column(String(16), default=current_workspace, index=True)
 
     id: Mapped[str] = mapped_column(String(12), primary_key=True, default=lambda: uuid.uuid4().hex[:10].upper())
     plan_id: Mapped[Optional[str]] = mapped_column(String(8), ForeignKey("plans.id", ondelete="SET NULL"))
@@ -1220,4 +1225,25 @@ class ExperimentAudit(Base):
     operation: Mapped[str] = mapped_column(String(32))
     actor: Mapped[str] = mapped_column(String(64))
     details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentMetric(Base):
+    """Cumulative observations live outside legacy VideoMetric and all viral/approval denominators."""
+    __tablename__ = "experiment_metrics"
+    __table_args__ = (
+        UniqueConstraint("publication_id", "binding_version", "observed_at", "revision", name="uq_experiment_metric_rev"),
+        Index("ix_experiment_metric_import", "experiment_id", "import_id"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    publication_id: Mapped[str] = mapped_column(ForeignKey("experiment_publications.id", ondelete="CASCADE"))
+    binding_version: Mapped[int] = mapped_column(Integer)
+    import_id: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    observed_source: Mapped[str] = mapped_column(String(48))
+    line_no: Mapped[int] = mapped_column(Integer)
+    metrics: Mapped[dict] = mapped_column(JSONB)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
