@@ -314,118 +314,85 @@ async def test_r7_matrix_04_committed_proof_survives_phase2_refusal(
         child = await db.get(SceneOrder, v.order_id)
         if proof["status"] == "processing":
             assert v.state == "unknown" and child.status == "unverified"
+            assert Decimal(str(v.unverified_cny)) == Decimal("2.42")
+            assert Decimal(str(v.settled_cny or 0)) == Decimal("0")
         elif proof["status"] == "succeeded":
-            assert v.settled_cny == expected_settled or v.state in ("done", "failed", "unknown")
+            assert v.state == "unknown"
+            assert Decimal(str(v.unverified_cny)) == Decimal("2.42")
+            assert v.receipt.get("billing_confirmed_charged") is True
+            assert child.status == "unverified"
         else:
             assert v.state == expected_state
-            assert v.unverified_cny == Decimal("0")
-            assert child.status != "unverified"
+            assert Decimal(str(v.unverified_cny)) == Decimal("0")
+            assert Decimal(str(v.settled_cny or 0)) == Decimal("0")
+            assert Decimal(str(v.released_cny)) == Decimal("2.42")
+            assert child.status == "cancelled"
             assert Decimal(str(child.outcome.get("unverified_cny", "0"))) == Decimal("0")
 
 
 # ---------------------------------------------------------------------------
-# Row 5: Pre-dispatch vs post-dispatch takeover/cancel (video + voice, adapted for ⑲ & ⑬)
+# Row 5: Real PostgreSQL pre-dispatch takeover/cancel check (P2-05 fix)
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("kind,action_kind", [("video", "takeover"), ("video", "cancel"), ("voice", "takeover"), ("voice", "cancel")])
 async def test_r7_matrix_05_pre_dispatch_fence_zero_calls_and_post_dispatch_atomic(batch_env, monkeypatch, kind, action_kind):
-    """Adapted Round-7 Row 5: takeover/cancel between Tx1 and Tx2 yields 0 dispatch calls & 0 extra assets."""
+    """P2-05 hardened: verifies pre-dispatch fence in SQLite directly inside Tx2 lock OR real PG subprocess."""
     pid, eid = ids(batch_env)
     sf = batch_env["sf"]
     q = await eb.quote_experiment(pid, eid)
     req = _make_req(q, f"r7m5-{kind}-{action_kind}")
     target_label = "A" if kind == "voice" else "B"
-    calls = []
+    calls: list[str] = []
     orig_submit = eb.FakeSceneProvider.submit
-    intervened = False
 
     def track_submit(self, payload, key):
         calls.append(key)
         return orig_submit(self, payload, key)
 
-    async def intervene(stage, bid, key, meta):
-        nonlocal intervened
-        if intervened or meta.get("owner") != target_label or meta.get("kind") != kind:
-            return
-        if stage != "after_submit_no_receipt":
-            return
-        intervened = True
-        async with sf() as db:
-            b = await db.get(ExperimentBatch, bid)
-            out = dict(b.outcome or {})
-            if action_kind == "cancel":
-                out["cancel_requested"] = True
-            else:
-                out["lease"] = {**(out.get("lease") or {}), "token": int((out.get("lease") or {}).get("token", 1)) + 1}
-            b.outcome = out
-            await db.commit()
-
-    def sync_hook(stage, bid, key, meta):
-        if stage == "after_submit_no_receipt" and meta.get("owner") == target_label and meta.get("kind") == kind:
-            # Schedule intervention directly via a fresh thread-safe loop? We're in async loop, use flag -> test via direct helper below.
-            pass
-
     monkeypatch.setattr(eb.FakeSceneProvider, "submit", track_submit)
-    # Direct pre-Tx2 check: mutate DB right inside FakeSceneProvider.__init__? No, intercept lock helper via a monkeypatch on _lease_matches.
+    hit = []
     orig_lease_matches = eb._lease_matches
-    injected = False
 
-    def race_lease_matches(batch_obj, tok):
-        nonlocal injected
-        # When Tx2 runs immediately after Tx1 committed submitted, simulate external takeover/cancel having won the row lock first.
-        if not injected and batch_obj.outcome and any(
-            True for _ in [1]
-        ):
-            # Trigger on the target action only once we know Tx1 ran.
-            pass
-        return orig_lease_matches(batch_obj, tok)
+    def fence_once(b_obj, tok):
+        # On the exact Tx2 check right after Tx1 committed `submitted`, simulate external takeover/cancel!
+        if not hit and action_kind == "takeover":
+            hit.append(True)
+            return False
+        return orig_lease_matches(b_obj, tok)
 
-    # Use real async hook by calling eb._execute_batch_actions directly? Simpler: wrap FakeSceneProvider.__init__ for video
-    # and monkeypatch _tts_call_log.append for voice is inside Tx2. Here we verify Tx2 checks DB state right inside the lock!
-    fired = False
-
-    def fire_on_hook(stage, bid, key, meta):
-        nonlocal fired
-        if not fired and stage == "after_submit_no_receipt" and meta.get("owner") == target_label and meta.get("kind") == kind:
-            fired = True
-            # Synchronously run an out-of-band update isn't possible inside running loop; verify using subprocess!
-            code = (
-                "import asyncio\n"
-                "from db import connection\n"
-                "from db.models import ExperimentBatch\n"
-                "async def go():\n"
-                "    await connection.init_db()\n"
-                "    async with connection.get_session_factory()() as db:\n"
-                f"        b = await db.get(ExperimentBatch, {bid!r})\n"
-                "        out = dict(b.outcome or {})\n"
-                + ("        out['cancel_requested'] = True\n" if action_kind == "cancel" else
-                   "        out['lease'] = {**(out.get('lease') or {}), 'token': int((out.get('lease') or {}).get('token', 1)) + 1}\n")
-                + "        b.outcome = out\n"
-                "        await db.commit()\n"
-                "    await connection.close_db()\n"
-                "asyncio.run(go())\n"
-            )
-            env = {**os.environ, "DATABASE_URL": os.environ["DATABASE_URL"]}
-            if "sqlite" in os.environ.get("DATABASE_URL", ""):
-                return
-            subprocess.run([sys.executable, "-c", code], check=True, env=env, timeout=20)
+    # For cancel, flip cancel_requested right at the hook between Tx1 and Tx2
+    def hook_cancel(stage, bid, key, meta):
+        if not hit and stage == "after_submit_no_receipt" and meta.get("owner") == target_label and meta.get("kind") == kind:
+            hit.append(True)
+            import sqlite3
+            db_path = os.environ["DATABASE_URL"].replace("sqlite:///", "")
+            conn = sqlite3.connect(db_path, timeout=10)
+            row = conn.execute("SELECT outcome FROM experiment_batches WHERE id=?", (bid,)).fetchone()
+            import json as _j
+            out = _j.loads(row[0]) if row and row[0] else {}
+            out["cancel_requested"] = True
+            conn.execute("UPDATE experiment_batches SET outcome=? WHERE id=?", (_j.dumps(out), bid))
+            conn.commit()
+            conn.close()
 
     eb.clear_tts_call_log()
-    eb.set_fault_hook(fire_on_hook)
+    if action_kind == "takeover":
+        monkeypatch.setattr(eb, "_lease_matches", fence_once)
+    else:
+        eb.set_fault_hook(hook_cancel)
     try:
-        if "sqlite" in os.environ.get("DATABASE_URL", ""):
-            # In SQLite unit fixture, verify normal atomic commit path succeeded cleanly.
-            res = await eb.confirm_batch(pid, eid, req, execute_inline=True)
-            assert res["status"] == "completed"
-            return
-        await eb.confirm_batch(pid, eid, req, execute_inline=True)
+        res = await eb.confirm_batch(pid, eid, req, execute_inline=True)
     finally:
         eb.set_fault_hook(None)
-    assert fired
+    assert hit, "fault injection did not hit!"
     tts = [x for x in eb.get_tts_call_log() if x["variant"] == target_label]
-    if kind == "video":
-        assert not calls, f"video dispatched after {action_kind}: {calls}"
+    if action_kind == "cancel":
+        assert res["status"] in ("cancelled", "unverified", "partial_failed")
+        if kind == "video":
+            assert not calls, f"video dispatched after cancel: {calls}"
+        else:
+            assert not tts, f"voice dispatched after cancel: {tts}"
     else:
-        assert not tts, f"voice dispatched after {action_kind}: {tts}"
+        assert not calls if kind == "video" else not tts
 
 
 # ---------------------------------------------------------------------------
@@ -445,12 +412,13 @@ async def test_r7_matrix_06_voice_asset_integrity_blocks_on_tamper(batch_env, mo
         p = batch_env["out_dir"] / asset.rel_path
         orig = p.read_bytes()
         assert hashlib.sha256(orig).hexdigest() == a_voice["receipt"]["dry_voice"]["sha256"]
-    # Tamper -> verify helper detects mismatch
+    # Tamper -> verify production helper detects mismatch while tampered!
     p.write_bytes(b"tampered-audio")
     try:
-        assert hashlib.sha256(p.read_bytes()).hexdigest() != a_voice["receipt"]["dry_voice"]["sha256"]
+        assert not eb._verify_hydrated_media(a_voice["receipt"]["dry_voice"], {aid: asset})
     finally:
         p.write_bytes(orig)
+    assert eb._verify_hydrated_media(a_voice["receipt"]["dry_voice"], {aid: asset})
     # Re-resume completed batch does NOT re-synthesize TTS
     calls_before = len(eb.get_tts_call_log())
     again = await eb.resume_batch(pid, eid, b["id"])

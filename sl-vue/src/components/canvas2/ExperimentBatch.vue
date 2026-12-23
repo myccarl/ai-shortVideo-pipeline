@@ -271,11 +271,13 @@ function clearPending(scope: string): void {
 }
 
 function clearPendingIfMatches(scope: string, quoteId: string, requestId: string): boolean {
-  // Always retire the resolved request ID so recovered stale storage can never resurrect it.
-  retireRequest(scope, requestId);
+  // R8 P2-04: Read current pending BEFORE retiring so an exact 409/resolved match actually clears
+  // memory + storage + UI retry prompt! Always tombstone `requestId` afterwards so stale storage
+  // can never resurrect it.
   const cur = readPending(scope);
-  if (!cur) return false;
-  if (cur.scopeKey !== scope || cur.quote_id !== quoteId || cur.request_id !== requestId) return false;
+  const matched = Boolean(cur && cur.scopeKey === scope && cur.quote_id === quoteId && cur.request_id === requestId);
+  retireRequest(scope, requestId);
+  if (!matched) return false;
   clearPending(scope);
   return true;
 }
@@ -381,16 +383,28 @@ function schedulePollIfActive() {
   }
 }
 
-// R7 P2-03: Monotonic batch merge so a late queued/running confirm POST or stale cross-instance event
-// can NEVER regress an already-observed terminal/newer batch snapshot (e.g. completed -> queued)!
+// R7 P2-03 & R8 P2-02/P2-03: Generation-aware monotonic batch merge.
+// - Higher execution generation (`outcome.lease.token`) ALWAYS wins (allows legitimate remote resume
+//   to replace an older `partial_failed` / `failed` / `cancelled` snapshot!).
+// - Within the same generation, a late `queued`/`running` response NEVER regresses an observed terminal state,
+//   and a lower `outcome.sequence` never overwrites a higher one.
 const TERMINAL_BATCH_STATUSES = new Set(["completed", "partial_failed", "failed", "cancelled", "unverified", "expired"]);
 function batchSeq(b: BatchData): number {
   return Number((b.outcome as { sequence?: number } | undefined)?.sequence ?? 0);
 }
+function batchLeaseToken(b: BatchData): number {
+  return Number((b.outcome as { lease?: { token?: number } } | undefined)?.lease?.token ?? 0);
+}
 function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData, explicitNewAction = false): BatchData {
   if (!existing || existing.id !== incoming.id || explicitNewAction) return incoming;
+  const exTok = batchLeaseToken(existing);
+  const inTok = batchLeaseToken(incoming);
   const exTerm = TERMINAL_BATCH_STATUSES.has(existing.status);
   const inTerm = TERMINAL_BATCH_STATUSES.has(incoming.status);
+  // A higher execution generation replaces an older terminal snapshot (e.g. remote resume token 2 -> 3),
+  // while guarding terminal snapshots lacking a lease token against a stale token-1 running replay!
+  if (inTok > exTok && (exTok > 0 || !exTerm || inTok >= 2)) return incoming;
+  if (inTok < exTok && (inTok > 0 || !inTerm)) return existing;
   const exSeq = batchSeq(existing);
   const inSeq = batchSeq(incoming);
   if (exTerm && !inTerm) return existing;
@@ -564,8 +578,14 @@ async function cancelActiveBatch() {
     const { data } = await client.post(`${base.value}/cancel`, { batch_id: activeBatch.value.id });
     if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
     confirmedSeqFloor = ++loadSeq;
-    batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
-    notice.value = `批次 ${data.id} 已请求取消，未开始动作已释放额度。`;
+    const prev = batches.value.find((b) => b.id === data.id);
+    const merged = mergeBatchSnapshot(prev, data as BatchData);
+    batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
+    if (merged === prev && TERMINAL_BATCH_STATUSES.has(merged.status)) {
+      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到取消回包。`;
+    } else {
+      notice.value = `批次 ${merged.id} 已请求取消，未开始动作已释放额度。`;
+    }
     schedulePollIfActive();
   } catch (e) {
     if (isCurrent(scope, epoch) && seq === batchActionSeq) error.value = extractApiError(e);
@@ -585,8 +605,14 @@ async function resumeActiveBatch() {
     const { data } = await client.post(`${base.value}/resume`, { batch_id: activeBatch.value.id });
     if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
     confirmedSeqFloor = ++loadSeq;
-    batches.value = batches.value.map((b) => (b.id === data.id ? data : b));
-    notice.value = `批次 ${data.id} 已续办（仅重试未完成动作，不重买成功项）。`;
+    const prev = batches.value.find((b) => b.id === data.id);
+    const merged = mergeBatchSnapshot(prev, data as BatchData);
+    batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
+    if (merged === prev && TERMINAL_BATCH_STATUSES.has(merged.status)) {
+      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到续办回包。`;
+    } else {
+      notice.value = `批次 ${merged.id} 已续办（仅重试未完成动作，不重买成功项）。`;
+    }
     schedulePollIfActive();
   } catch (e) {
     if (isCurrent(scope, epoch) && seq === batchActionSeq) error.value = extractApiError(e);

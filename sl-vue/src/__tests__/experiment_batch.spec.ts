@@ -858,3 +858,115 @@ describe("seventh independent review of batch confirmations", () => {
     }
   });
 });
+
+describe("Round 8 independent batch-state checks", () => {
+  it("a new running lease loaded from a second client replaces partial_failed", async () => {
+    const state = (status: string, token: number) =>
+      sampleBatch({ status, outcome: { sequence: 2, lease: { token }, variants: {} } });
+    get.mockResolvedValueOnce({ data: { batches: [state("partial_failed", 2)] } });
+    const w = mount(ExperimentBatch, { props: { projectId: "P8", experimentId: "external" } });
+    try {
+      await flushPromises();
+      expect(w.find("[data-testid=batch-resume-btn]").exists()).toBe(true);
+      get.mockResolvedValueOnce({ data: { batches: [state("running", 3)] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(true);
+      expect(w.find("[data-testid=batch-resume-btn]").exists()).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it.each(["resume", "cancel"])("late %s POST does not replace already observed terminal state", async (op) => {
+    const partial = sampleBatch({ status: op === "resume" ? "partial_failed" : "running",
+      outcome: { sequence: 2, lease: { token: 2 }, variants: {} } });
+    get.mockResolvedValueOnce({ data: { batches: [partial] } });
+    const w = mount(ExperimentBatch, { props: { projectId: "P8", experimentId: op } });
+    try {
+      await flushPromises();
+      let reply!: (v: unknown) => void;
+      post.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+      await w.get("[data-testid=batch-" + op + "-btn]").trigger("click");
+      await flushPromises();
+      const finished = sampleBatch({ status: op === "resume" ? "completed" : "cancelled",
+        outcome: { sequence: 3, lease: { token: 4 }, variants: {} } });
+      get.mockResolvedValueOnce({ data: { batches: [finished] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+      reply({ data: sampleBatch({ status: "running", outcome: { sequence: 2, lease: { token: 3 }, variants: {} } }) });
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it("a definitive 409 retires the local retry UI as well as its persisted request", async () => {
+    const w = mount(ExperimentBatch, { props: { projectId: "P8", experimentId: "denied" } });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "expired quote" } } });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      expect(w.text()).not.toContain("用原请求 ID 核对/重试");
+    } finally { w.unmount(); }
+  });
+
+  // §4 Row 11 & 12: definitive 409 clears R1 while 503 preserves R2 across storage switch and late R1
+  it("matrix row 12: definitive 409 clears only matching R1 while 503 keeps R2 intact", async () => {
+    const store = new Map<string, string>();
+    let blocked = false;
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => { if (blocked) throw new DOMException("blocked", "SecurityError"); return store.get(k) ?? null; },
+      setItem: (k: string, v: string) => { if (blocked) throw new DOMException("blocked", "SecurityError"); store.set(k, v); },
+      removeItem: (k: string) => { if (blocked) throw new DOMException("blocked", "SecurityError"); store.delete(k); },
+    });
+    const props = { workspaceId: "r8m", userId: "alice", projectId: "PR8M", experimentId: "ER8M" };
+    let w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      // R1 hits 503 -> MUST retain retry UI and exact request_id
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QR8-1" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce({ response: { status: 503, data: { detail: "down" } } });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r1 = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(w.text()).toContain("用原请求 ID 核对/重试");
+      // R1 retry hits definitive 409 -> MUST clear retry UI and prompt re-quote
+      post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "conflict" } } });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      expect(w.text()).not.toContain("用原请求 ID 核对/重试");
+      // R2 starts under blocked storage and hits network drop -> MUST keep R2 intact
+      blocked = true;
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QR8-2" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("drop"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r2 = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(r2.request_id).not.toBe(r1.request_id);
+      expect(w.text()).toContain("用原请求 ID 核对/重试");
+      // Remount with storage restored -> R2 exact payload preserved!
+      blocked = false;
+      w.unmount();
+      w = mount(ExperimentBatch, { props });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QR8-2" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ id: "B-R8M-R2", request_id: r2.request_id }) });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r2Retry = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(r2Retry).toEqual(r2);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});

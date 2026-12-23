@@ -243,13 +243,17 @@ async def seed(project_id: str) -> dict:
                     "experiment_id": exp0.id,
                 }
 
-            # Preflight: refuse to overwrite ANY pre-existing files in target project directory!
+            # R8 P1-06: On clean initial run publish into proj_dir (preserving existing layout compatibility).
+            # If proj_dir already contains unreferenced files from a prior aborted run (WebProject absent),
+            # NEVER overwrite or unlink those shared paths — publish cleanly into a fresh immutable bundle subdir!
+            publish_dir = proj_dir
+            using_bundle_subdir = False
             if proj_dir.exists():
                 conflicts = [name for name in expected_names if (proj_dir / name).exists()]
                 if conflicts:
-                    raise SystemExit(
-                        f"Target directory {proj_dir} already contains conflicting files: {', '.join(conflicts)}; refusing to overwrite."
-                    )
+                    proj_dir.mkdir(parents=True, exist_ok=True)
+                    publish_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=str(proj_dir)))
+                    using_bundle_subdir = True
 
             ws_row = await db.get(Workspace, ws)
             if not ws_row:
@@ -259,13 +263,11 @@ async def seed(project_id: str) -> dict:
             proj_dir_existed_before = proj_dir.exists()
             proj_dir.mkdir(parents=True, exist_ok=True)
             created_dir = not proj_dir_existed_before
-            # Track published files (dest, (st_dev, st_ino), private_src) and exclusive staging dirs.
-            # R6 P1-10: NEVER unlink shared destination paths during pre-commit publish-conflict rollback!
-            # On POSIX, path-based lstat()/st_nlink checks cannot defeat concurrent os.replace() or extra hard links.
-            # Only exclusive private staging dirs are removed unconditionally; published files in shared directories
-            # are preserved & reported on pre-commit conflict.
-            created_files: list[tuple[Path, tuple[int, int] | None, Path | None]] = []
+            # Track published files (dest, (st_dev, st_ino), expected_sha256) and exclusive staging dirs.
+            created_files: list[tuple[Path, tuple[int, int] | None, str | None]] = []
             owned_stage_dirs: list[Path] = []
+            if using_bundle_subdir:
+                owned_stage_dirs.append(publish_dir)
             preserved_conflicts: list[Path] = []
 
             def _safe_rmdir_if_empty(target: Path) -> None:
@@ -284,49 +286,51 @@ async def seed(project_id: str) -> dict:
                 referenced_rel_paths: set[str] | None = None,
             ) -> None:
                 # R7 P1-08: NEVER unlink any already-published shared destination path in proj_dir!
-                # On POSIX, path-based lstat()/st_nlink checks cannot defeat concurrent os.replace()
-                # between the final check and unlink(). Only exclusive private staging dirs are removed.
+                # Only exclusive private staging dirs (or an unreferenced immutable bundle subdir) are removed.
                 refs = referenced_rel_paths or set()
-                for fp, orig_ident, _ in reversed(created_files):
-                    try:
-                        if fp.exists() or fp.is_symlink():
-                            rel = fp.resolve().relative_to(out_root).as_posix()
-                            if rel not in refs:
-                                try:
-                                    st = fp.lstat()
-                                    if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
-                                        preserved_conflicts.append(fp)
-                                        continue
-                                except OSError:
-                                    pass
-                                preserved_conflicts.append(fp)
-                    except OSError:
-                        preserved_conflicts.append(fp)
-                if preserved_conflicts:
-                    import logging
-                    logging.getLogger(__name__).warning(
-                        "demo seed rollback preserved unverified shared path(s): %s",
-                        [str(p) for p in preserved_conflicts],
-                    )
+                if using_bundle_subdir:
+                    bundle_rel_prefix = publish_dir.resolve().relative_to(out_root).as_posix() + "/"
+                    if any(r.startswith(bundle_rel_prefix) for r in refs):
+                        # Committed bundle referenced by DB: keep publish_dir intact!
+                        owned_stage_dirs[:] = [sd for sd in owned_stage_dirs if sd != publish_dir]
+                else:
+                    for fp, orig_ident, _ in reversed(created_files):
+                        try:
+                            if fp.exists() or fp.is_symlink():
+                                rel = fp.resolve().relative_to(out_root).as_posix()
+                                if rel not in refs:
+                                    try:
+                                        # Read-only identity diagnostic for conflict logging (never unlinks!).
+                                        st = fp.lstat()
+                                        if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
+                                            preserved_conflicts.append(fp)
+                                            continue
+                                    except OSError:
+                                        pass
+                                    preserved_conflicts.append(fp)
+                        except OSError:
+                            preserved_conflicts.append(fp)
+                    if preserved_conflicts:
+                        import logging
+                        logging.getLogger(__name__).warning(
+                            "demo seed rollback preserved unverified shared path(s): %s",
+                            [str(p) for p in preserved_conflicts],
+                        )
                 _cleanup_stage_dirs()
                 _safe_rmdir_if_empty(proj_dir)
 
             def _commit_staged(src: Path, dest_name: str) -> Path:
-                dest = proj_dir / dest_name
+                dest = publish_dir / dest_name
+                src_sha = _sha_file(src)
                 try:
                     # R4 P1-08: Capture identity from the PRIVATE staging source BEFORE linking.
-                    # A hard link shares (st_dev, st_ino) with `src`, so a concurrent os.replace(foreign, dest)
-                    # after os.link() can NEVER poison created_files with a foreign file's inode!
                     src_st = src.lstat()
                     os.link(src, dest)
-                    created_files.append((dest, (src_st.st_dev, src_st.st_ino), src))
+                    created_files.append((dest, (src_st.st_dev, src_st.st_ino), src_sha))
                     return dest
                 except FileExistsError:
                     raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
                 except OSError:
-                    # R4 P1-08 & P2-01: Exclusive create ('xb'), immediately capture fd identity and register
-                    # BEFORE copying bytes so ENOSPC / write / close / registration errors clean up partials
-                    # while never deleting a concurrent replacement.
                     try:
                         out_f = open(dest, "xb")
                     except FileExistsError:
@@ -335,7 +339,7 @@ async def seed(project_id: str) -> dict:
                     try:
                         fd_st = os.fstat(out_f.fileno())
                         ident = (fd_st.st_dev, fd_st.st_ino)
-                        created_files.append((dest, ident, None))
+                        created_files.append((dest, ident, src_sha))
                         with out_f, open(src, "rb") as in_f:
                             shutil.copyfileobj(in_f, out_f)
                         return dest
@@ -344,12 +348,49 @@ async def seed(project_id: str) -> dict:
                             out_f.close()
                         except OSError:
                             pass
-                        # R7 P1-08: Do NOT unlink shared destination path after open/write failure —
-                        # a concurrent os.replace() could swap in a foreign file before unlink().
-                        # Preserve & report the conflict path instead.
                         if ident is not None:
                             preserved_conflicts.append(dest)
                         raise
+
+            def _verify_published_integrity() -> str | None:
+                """Verify BOTH (st_dev, st_ino) AND full SHA-256 of every published file (R8 P1-05)."""
+                for fp, orig_ident, expected_sha in created_files:
+                    try:
+                        st_now = fp.lstat()
+                        if orig_ident is not None and (st_now.st_dev, st_now.st_ino) != orig_ident:
+                            return f"Published path {fp} was concurrently replaced (inode mismatch)"
+                        if expected_sha is not None and _sha_file(fp) != expected_sha:
+                            return f"Published path {fp} content was modified in-place (SHA-256 mismatch)"
+                    except OSError as exc:
+                        return f"Published path {fp} became unavailable ({exc})"
+                return None
+
+            async def _compensate_db_records(charge_ref_id: str | None = None) -> None:
+                """Remove uncommitted/invalidated baseline DB rows without touching shared foreign files (R8 P1-05)."""
+                try:
+                    async with sf() as comp_db:
+                        await comp_db.execute(
+                            exp_mod.Experiment.__table__.delete().where(exp_mod.Experiment.project_id == project_id)
+                        )
+                        if charge_ref_id:
+                            await comp_db.execute(
+                                UsageCharge.__table__.delete().where(
+                                    UsageCharge.workspace_id == ws, UsageCharge.ref_id == charge_ref_id
+                                )
+                            )
+                        else:
+                            await comp_db.execute(
+                                UsageCharge.__table__.delete().where(
+                                    UsageCharge.workspace_id == ws, UsageCharge.ref_id == _det_id(project_id, "ORDR")
+                                )
+                            )
+                        proj_row = await comp_db.get(WebProject, project_id)
+                        if proj_row is not None:
+                            await comp_db.delete(proj_row)
+                        await comp_db.commit()
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception("demo seed compensation failed for %s", project_id)
 
             commit_attempted = False
             try:
@@ -420,7 +461,7 @@ async def seed(project_id: str) -> dict:
                 stage_assets_map: dict[str, SimpleNamespace] = {}
                 for key, path, kind, mime in asset_specs:
                     aid = _det_id(project_id, key)
-                    final_rel = (proj_dir / path.name).resolve().relative_to(out_root).as_posix()
+                    final_rel = (publish_dir / path.name).resolve().relative_to(out_root).as_posix()
                     stage_rel = path.resolve().relative_to(out_root).as_posix()
                     obj = WebAsset(
                         id=aid,
@@ -558,18 +599,10 @@ async def seed(project_id: str) -> dict:
                     _commit_staged(comp_stage / "captions.srt", "captions.srt")
                 _commit_staged(staged_speech, "speech.wav")
                 r_final = _commit_staged(staged_r, "R_final.mp4")
-                # Verify every published destination still matches the exact inode of its staged source!
-                for fp, orig_ident, _ in created_files:
-                    try:
-                        st_now = fp.lstat()
-                        if orig_ident is not None and (st_now.st_dev, st_now.st_ino) != orig_ident:
-                            raise SystemExit(
-                                f"Published path {fp} was concurrently replaced before DB commit; aborting without overwriting or deleting foreign file."
-                            )
-                    except OSError as exc:
-                        raise SystemExit(
-                            f"Published path {fp} became unavailable before DB commit ({exc}); aborting cleanly."
-                        ) from exc
+                # R8 P1-05: Verify BOTH inode AND SHA-256 right before commit (catches in-place writes too!).
+                pre_err = _verify_published_integrity()
+                if pre_err:
+                    raise SystemExit(f"{pre_err}; aborting before DB commit without deleting foreign file.")
                 r_sha = staged_r_sha
                 r_asset = WebAsset(
                     id=_det_id(project_id, "RFINAL"),
@@ -671,6 +704,14 @@ async def seed(project_id: str) -> dict:
                 ))
                 commit_attempted = True
                 await db.commit()
+                # R8 P1-05: Post-commit check catches concurrent os.replace() occurring inside commit()!
+                post_err = _verify_published_integrity()
+                if post_err:
+                    await _compensate_db_records(ord_id)
+                    owned_stage_dirs[:] = [sd for sd in owned_stage_dirs if sd != publish_dir]
+                    _cleanup_stage_dirs()
+                    raise SystemExit(f"{post_err}; compensated DB state cleanly without deleting foreign file.")
+                owned_stage_dirs[:] = [sd for sd in owned_stage_dirs if sd != publish_dir]
                 _cleanup_stage_dirs()
             except BaseException:
                 # P1-07: Roll back the failed session first so uncommitted flushed rows cannot masquerade
@@ -699,32 +740,38 @@ async def seed(project_id: str) -> dict:
                 raise
 
         # Create the frozen Stage 6a Experiment deriving A / B / C cleanly via existing API service!
-        p_req = exp_mod.PreviewRequest(
-            name="蓝杯 12s 主案例实验（6b）",
-            parent_branch_id=br_r.id,
-            parent_revision=1,
-            platform="douyin",
-            account="demo-6b",
-            traffic_type="organic",
-            window_hours=72,
-            primary_metric="completion_rate",
-            variants=[
-                exp_mod.VariantSpec(label="A", factor="hook", shot_id=k1, narration=A_HOOK_NARRATION),
-                exp_mod.VariantSpec(label="B", factor="opening_shot", shot_id=k1, visual=B_OPENING_VISUAL),
-                exp_mod.VariantSpec(
-                    label="C",
-                    factor="bgm",
-                    bgm=exp_mod.BgmSpec(filename=C_BGM_FILENAME, in_sec=0.0, volume_ratio=0.3, fade_in_sec=0.5, fade_out_sec=0.5),
-                ),
-            ],
-        )
-        prev = await exp_mod.preview(project_id, p_req)
-        c_req = exp_mod.CreateExperimentRequest(
-            **p_req.model_dump(),
-            request_id=f"seed6b-{project_id}-exp",
-            preview_hash=prev["preview_hash"],
-        )
-        exp_out = await exp_mod.create(project_id, c_req)
+        # R8 P1-05: If experiment creation fails (e.g. R_final tampered/replaced), compensate DB rows so
+        # we NEVER leave a half-baked project + ¥0.27 charge + 0 experiments!
+        try:
+            p_req = exp_mod.PreviewRequest(
+                name="蓝杯 12s 主案例实验（6b）",
+                parent_branch_id=br_r.id,
+                parent_revision=1,
+                platform="douyin",
+                account="demo-6b",
+                traffic_type="organic",
+                window_hours=72,
+                primary_metric="completion_rate",
+                variants=[
+                    exp_mod.VariantSpec(label="A", factor="hook", shot_id=k1, narration=A_HOOK_NARRATION),
+                    exp_mod.VariantSpec(label="B", factor="opening_shot", shot_id=k1, visual=B_OPENING_VISUAL),
+                    exp_mod.VariantSpec(
+                        label="C",
+                        factor="bgm",
+                        bgm=exp_mod.BgmSpec(filename=C_BGM_FILENAME, in_sec=0.0, volume_ratio=0.3, fade_in_sec=0.5, fade_out_sec=0.5),
+                    ),
+                ],
+            )
+            prev = await exp_mod.preview(project_id, p_req)
+            c_req = exp_mod.CreateExperimentRequest(
+                **p_req.model_dump(),
+                request_id=f"seed6b-{project_id}-exp",
+                preview_hash=prev["preview_hash"],
+            )
+            exp_out = await exp_mod.create(project_id, c_req)
+        except BaseException:
+            await _compensate_db_records(ord_id)
+            raise
         return {
             "ok": True,
             "reused": False,
