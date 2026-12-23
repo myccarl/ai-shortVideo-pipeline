@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import shutil
+import socket
 import subprocess
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Callable
@@ -103,6 +105,87 @@ def cents_yuan(cents: int) -> float:
 
 def _text_sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+LEASE_TTL_SEC = 60
+LEASE_HEARTBEAT_SEC = 10
+
+
+def _new_lease(prev: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Mint a new cross-process execution lease with a strictly increasing fencing token (P1-01)."""
+    now = datetime.now(timezone.utc)
+    prev_tok = int((prev or {}).get("token") or 0)
+    host = socket.gethostname()
+    pid = os.getpid()
+    return {
+        "owner": f"{host}:{pid}:{uuid4().hex[:12]}",
+        "host": host,
+        "pid": pid,
+        "token": prev_tok + 1,
+        "heartbeat_at": now.isoformat(),
+        "expires_at": (now + timedelta(seconds=LEASE_TTL_SEC)).isoformat(),
+    }
+
+
+def _renew_lease(lease: dict[str, Any]) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    return {
+        **lease,
+        "heartbeat_at": now.isoformat(),
+        "expires_at": (now + timedelta(seconds=LEASE_TTL_SEC)).isoformat(),
+    }
+
+
+def _revoke_lease(prev: dict[str, Any] | None) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    prev_tok = int((prev or {}).get("token") or 0)
+    return {
+        "owner": None,
+        "host": None,
+        "pid": None,
+        "token": prev_tok + 1,
+        "heartbeat_at": now.isoformat(),
+        "expires_at": None,
+    }
+
+
+def _lease_matches(batch: ExperimentBatch, lease_token: int | None) -> bool:
+    if lease_token is None:
+        return True
+    cur = (batch.outcome or {}).get("lease") or {}
+    return int(cur.get("token") or 0) == int(lease_token)
+
+
+def _is_lease_alive(batch_id: str, outcome: dict[str, Any] | None) -> bool:
+    """Cross-process liveness check: never release an active batch held by another live worker (P1-01)."""
+    if batch_id in _batch_workers and not _batch_workers[batch_id].done():
+        return True
+    lease = (outcome or {}).get("lease") or {}
+    if not lease or not lease.get("owner") or not lease.get("expires_at"):
+        return False
+    try:
+        exp = datetime.fromisoformat(str(lease["expires_at"]))
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    if exp <= datetime.now(timezone.utc):
+        return False
+    host = lease.get("host")
+    pid = lease.get("pid")
+    if host == socket.gethostname() and isinstance(pid, int) and pid > 0:
+        if pid == os.getpid():
+            # Same process and task is NOT in _batch_workers -> definitely finished/dead.
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            # Exact PID on this host already exited (e.g. os._exit crash) -> safe to recover immediately!
+            return False
+        except PermissionError:
+            return True
+    return True
 
 
 def render_enabled() -> bool:
@@ -1108,15 +1191,16 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
             return "settled"
         return "released"
 
-    # P1-01: Never treat prior-month OPEN `reserved` holds as finalized prior spend!
-    # Keep prior `settled` charges intact (never shift created_at or inflate).
-    # Release/cap prior `reserved` (and excess prior `unverified` if proven released) down to what is actually due.
+    # P1-01 & P1-02: Never treat prior-month OPEN `reserved` holds or `not_submitted` actions as credit
+    # for NEW current-month purchases (`frozen_c`)! Only already-settled (`done`) or still-unverified
+    # (`unknown`/`submitting`/`submitted`) actions may stay charged against a prior period's hold.
     prior_settled_c = sum(to_cents(c.amount_cny) for c in prior_charges if c.status == "settled")
     prior_other_c = sum(to_cents(c.amount_cny) for c in prior_charges if c.status not in ("settled", "reserved", "unverified"))
     prior_unv = [c for c in prior_charges if c.status == "unverified"]
     prior_open = [c for c in prior_charges if c.status == "reserved"]
 
-    rem_after_settled = max(0, total_effective_c - prior_settled_c - prior_other_c)
+    prior_claimable_c = min(lim_c, settled_c + unverified_c)
+    rem_after_settled = max(0, prior_claimable_c - prior_settled_c - prior_other_c)
     prior_unv_kept_c = 0
     for pu in prior_unv:
         pu_amt = to_cents(pu.amount_cny)
@@ -1298,6 +1382,8 @@ async def confirm_batch(
             if q["project_remaining_cny"] is not None and total_cents > to_cents(q["project_remaining_cny"]):
                 raise usage.QuotaExceeded("项目可用预算不足")
 
+            initial_lease = _new_lease()
+            lease_token = initial_lease["token"]
             batch = ExperimentBatch(
                 id=batch_id,
                 workspace_id=owner.workspace_id,
@@ -1318,7 +1404,7 @@ async def confirm_batch(
                 released_cny=Decimal("0"),
                 usage_charge_id=uc.id,
                 quote_snapshot=q,
-                outcome={"sequence": 0, "variants": {lbl: {"status": "queued"} for lbl in ("A", "B", "C")}},
+                outcome={"sequence": 0, "lease": initial_lease, "variants": {lbl: {"status": "queued"} for lbl in ("A", "B", "C")}},
                 actor=context.current().user_id or "system",
             )
             db.add(batch)
@@ -1390,13 +1476,13 @@ async def confirm_batch(
             raise
 
     if execute_inline:
-        await _run_batch(batch_id, owner_ws, ticket)
+        await _run_batch(batch_id, owner_ws, ticket, lease_token)
         async with connection.get_session_factory()() as db:
             b = await db.get(ExperimentBatch, batch_id)
             acts = (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all()
             return _serialize_batch(b, list(acts))
 
-    task = asyncio.create_task(_run_batch(batch_id, owner_ws, ticket))
+    task = asyncio.create_task(_run_batch(batch_id, owner_ws, ticket, lease_token))
     _batch_workers[batch_id] = task
     return result
 
@@ -1442,16 +1528,43 @@ async def _register_asset(db, project_id: str, path: Path, kind: str, mime: str)
     return asset
 
 
-async def _run_batch(batch_id: str, workspace_id: str, ticket) -> None:
+async def _heartbeat_lease(batch_id: str, lease_token: int) -> None:
+    sf = connection.get_session_factory()
+    while True:
+        await asyncio.sleep(LEASE_HEARTBEAT_SEC)
+        try:
+            async with sf() as db:
+                batch = (
+                    await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())
+                ).scalar_one_or_none()
+                if not batch or batch.status not in ACTIVE_STATUSES or not _lease_matches(batch, lease_token):
+                    return
+                cur_lease = (batch.outcome or {}).get("lease") or {}
+                batch.outcome = {**(batch.outcome or {}), "lease": _renew_lease(cur_lease)}
+                await db.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.debug("batch %s heartbeat failed", batch_id, exc_info=True)
+
+
+async def _run_batch(batch_id: str, workspace_id: str, ticket, lease_token: int | None = None) -> None:
     _batch_workers[batch_id] = asyncio.current_task()
     principal = context.Principal(workspace_id=workspace_id, user_id="system", username="system", is_admin=True)
     tok = context.set_current(principal)
+    hb_task = asyncio.create_task(_heartbeat_lease(batch_id, lease_token)) if lease_token is not None else None
     try:
         async with get_generation_queue().run(ticket):
-            await _execute_batch_actions(batch_id)
+            await _execute_batch_actions(batch_id, lease_token=lease_token)
     except Exception:
         log.exception("experiment batch %s stopped unexpectedly", batch_id)
     finally:
+        if hb_task is not None:
+            hb_task.cancel()
+            try:
+                await hb_task
+            except (asyncio.CancelledError, Exception):
+                pass
         context.reset_current(tok)
         _batch_workers.pop(batch_id, None)
 
@@ -1568,20 +1681,28 @@ def _verify_hydrated_media(media: dict[str, Any], assets: dict[str, WebAsset]) -
         return False
 
 
-async def _execute_batch_actions(batch_id: str) -> None:
+async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = None) -> None:
     sf = connection.get_session_factory()
     async with sf() as db:
         batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one_or_none()
         if not batch or batch.status not in ACTIVE_STATUSES:
             return
+        if not _lease_matches(batch, lease_token):
+            log.warning("batch %s worker fenced out at start (token=%s)", batch_id, lease_token)
+            return
         if (batch.outcome or {}).get("cancel_requested"):
             acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())
             await _reconcile_batch_financials(db, batch, acts, terminal=True)
             batch.status = "cancelled"
+            batch.outcome = {**(batch.outcome or {}), "lease": _revoke_lease((batch.outcome or {}).get("lease"))}
             await db.commit()
             return
+        cur_lease = (batch.outcome or {}).get("lease")
+        new_outcome = {**(batch.outcome or {}), "sequence": (batch.outcome or {}).get("sequence", 0) + 1}
+        if cur_lease and lease_token is not None:
+            new_outcome["lease"] = _renew_lease(cur_lease)
         batch.status = "running"
-        batch.outcome = {**(batch.outcome or {}), "sequence": (batch.outcome or {}).get("sequence", 0) + 1}
+        batch.outcome = new_outcome
         await db.commit()
 
     # Load experiment, variants, assets, and dry-voice cache once (refreshed as actions complete).
@@ -1629,10 +1750,18 @@ async def _execute_batch_actions(batch_id: str) -> None:
         )
         action_ids = [a.id for a in action_rows]
 
+    fenced_out = False
     for aid in action_ids:
-        # Check cancellation & load fresh action state before starting each action!
+        # Check cancellation, fencing token, & load fresh action state before starting each action!
         async with sf() as db:
             batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+            if batch.status not in ACTIVE_STATUSES or not _lease_matches(batch, lease_token):
+                log.warning("batch %s worker fenced out before action %s (status=%s, token=%s)", batch_id, aid, batch.status, lease_token)
+                fenced_out = True
+                break
+            cur_lease = (batch.outcome or {}).get("lease")
+            if cur_lease and lease_token is not None:
+                batch.outcome = {**(batch.outcome or {}), "lease": _renew_lease(cur_lease)}
             arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
             if arow.state == "done":
                 rec = arow.receipt or {}
@@ -1708,25 +1837,121 @@ async def _execute_batch_actions(batch_id: str) -> None:
 
         submitted_committed = False
         try:
-            if _fault_hook:
-                _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
-
-            # Mark submitted with local idempotency key BEFORE side effect so crashes can reconcile the original task!
-            async with sf() as db:
-                arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
-                arow.task_id = a_task_id
-                arow.state = "submitted"
-                arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
-                await _sync_child_order(db, arow, status="running")
-                await db.commit()
-            submitted_committed = True
-
-            if _fault_hook:
-                _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
-
             vdir = _variant_folder(batch, a_owner)
             receipt_extra: dict[str, Any] = {}
             new_asset: WebAsset | None = None
+
+            if a_kind == "video":
+                # P1-06: Perform local encoding/probing/tail extraction BEFORE marking submitted!
+                # Failures here have zero external side effects and stay cleanly retryable.
+                secs = int(a_payload["seconds"])
+                path = vdir / f"vid-{a_key[-8:]}.mp4"
+                seed_hex = hashlib.sha256(f"{a_owner}:{a_key}".encode()).hexdigest()[:6]
+                await asyncio.to_thread(_make_offline_video, path, secs, seed_hex)
+                measured = await asyncio.to_thread(comp.probe, path, secs, silent=True)
+                tail_path = vdir / f"tail-{a_key[-8:]}.jpg"
+                tail_sha = await asyncio.to_thread(_extract_tail, path, tail_path)
+                sha = store._hash(path)
+
+                if _fault_hook:
+                    _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
+
+                # Mark submitted with local idempotency key RIGHT BEFORE external provider.submit().
+                async with sf() as db:
+                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        fenced_out = True
+                        break
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.task_id = a_task_id
+                    arow.state = "submitted"
+                    arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
+                    await _sync_child_order(db, arow, status="running")
+                    await db.commit()
+                submitted_committed = True
+
+                if _fault_hook:
+                    _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
+
+                provider = FakeSceneProvider(b_folder / "provider")
+                sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
+                # P1-03: Strictly verify provider acceptance envelope & valid task ID before registering/settling!
+                sub_code = sub_resp.get("code") if isinstance(sub_resp, dict) else None
+                sub_data = sub_resp.get("data") if isinstance(sub_resp, dict) else None
+                provider_task_id = sub_data.get("id") if isinstance(sub_data, dict) else None
+                valid_tid = isinstance(provider_task_id, str) and bool(provider_task_id.strip())
+                if not isinstance(sub_resp, dict) or sub_code != 0 or not valid_tid:
+                    async with sf() as db:
+                        arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                        arow.receipt = {
+                            **(arow.receipt or {}),
+                            "local_task_id": a_task_id,
+                            "submit_response": sub_resp if isinstance(sub_resp, dict) else {"raw": str(sub_resp)},
+                        }
+                        await _sync_child_order(db, arow, status="unverified")
+                        await db.commit()
+                    raise UnverifiedError(
+                        f"供应商提交未返回有效受理任务号（code={sub_code!r}），已保留待核实，未按成功结算"
+                    )
+                provider_task_id = provider_task_id.strip()
+                # Persist provider_task_id immediately BEFORE asset registration so poll() can query original submission!
+                async with sf() as db:
+                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    if not _lease_matches(bcheck, lease_token):
+                        fenced_out = True
+                        break
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.task_id = provider_task_id
+                    arow.receipt = {
+                        **(arow.receipt or {}),
+                        "local_task_id": a_task_id,
+                        "provider_task_id": provider_task_id,
+                    }
+                    await _sync_child_order(db, arow, status="running")
+                    await db.commit()
+                a_task_id = provider_task_id
+                receipt_extra["provider_task_id"] = provider_task_id
+                async with sf() as db:
+                    new_asset = await _register_asset(db, batch.project_id, path, "scene_video", "video/mp4")
+                    await db.commit()
+                    assets[new_asset.id] = new_asset
+                media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
+                produced_by_key[a_key] = media
+                receipt_extra["media"] = media
+                # Persist media receipt immediately so crash recovery after asset registration knows it succeeded.
+                async with sf() as db:
+                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    if not _lease_matches(bcheck, lease_token):
+                        fenced_out = True
+                        break
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.receipt = {**(arow.receipt or {}), "media": media}
+                    await _sync_child_order(db, arow, status="running", receipt_extra={"media": media})
+                    await db.commit()
+                # Apply new video take to every consuming variant's in-memory doc snapshot using shared helper!
+                _apply_video_media_to_docs(
+                    docs, variants, latest_subjects, a_consumers, a_payload, media, a_key, a_task_id,
+                )
+            else:
+                if _fault_hook:
+                    _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
+
+                # Mark submitted with local idempotency key BEFORE side effect so crashes can reconcile the original task!
+                async with sf() as db:
+                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        fenced_out = True
+                        break
+                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    arow.task_id = a_task_id
+                    arow.state = "submitted"
+                    arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
+                    await _sync_child_order(db, arow, status="running")
+                    await db.commit()
+                submitted_committed = True
+
+                if _fault_hook:
+                    _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
 
             if a_kind == "image":
                 path = vdir / f"img-{a_key[-8:]}.png"
@@ -1745,48 +1970,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
                 receipt_extra["review"] = "offline_only"
 
             elif a_kind == "video":
-                secs = int(a_payload["seconds"])
-                path = vdir / f"vid-{a_key[-8:]}.mp4"
-                seed_hex = hashlib.sha256(f"{a_owner}:{a_key}".encode()).hexdigest()[:6]
-                await asyncio.to_thread(_make_offline_video, path, secs, seed_hex)
-                measured = await asyncio.to_thread(comp.probe, path, secs, silent=True)
-                tail_path = vdir / f"tail-{a_key[-8:]}.jpg"
-                tail_sha = await asyncio.to_thread(_extract_tail, path, tail_path)
-                sha = store._hash(path)
-                provider = FakeSceneProvider(b_folder / "provider")
-                sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
-                provider_task_id = ((sub_resp or {}).get("data") or {}).get("id") or ""
-                if provider_task_id:
-                    # Persist provider_task_id immediately BEFORE asset registration so poll() can query original submission!
-                    async with sf() as db:
-                        arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
-                        arow.task_id = provider_task_id
-                        arow.receipt = {
-                            **(arow.receipt or {}),
-                            "local_task_id": a_task_id,
-                            "provider_task_id": provider_task_id,
-                        }
-                        await _sync_child_order(db, arow, status="running")
-                        await db.commit()
-                    a_task_id = provider_task_id
-                    receipt_extra["provider_task_id"] = provider_task_id
-                async with sf() as db:
-                    new_asset = await _register_asset(db, batch.project_id, path, "scene_video", "video/mp4")
-                    await db.commit()
-                    assets[new_asset.id] = new_asset
-                media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
-                produced_by_key[a_key] = media
-                receipt_extra["media"] = media
-                # Persist media receipt immediately so crash recovery after asset registration knows it succeeded.
-                async with sf() as db:
-                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
-                    arow.receipt = {**(arow.receipt or {}), "media": media}
-                    await _sync_child_order(db, arow, status="running", receipt_extra={"media": media})
-                    await db.commit()
-                # Apply new video take to every consuming variant's in-memory doc snapshot using shared helper!
-                _apply_video_media_to_docs(
-                    docs, variants, latest_subjects, a_consumers, a_payload, media, a_key, a_task_id,
-                )
+                pass  # Already executed above with separated local prep & strict acceptance verification.
 
             elif a_kind == "voice":
                 text = str(a_payload["text"]).strip()
@@ -1814,8 +1998,12 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     "duration": secs,
                     "voice_version": comp.DRY_VOICE_VERSION,
                 }
-                produced_dry_voices[f"{sid}|{dv['text_hash']}|{voice_id}"] = dv
-                dry_cache[f"{sid}|{dv['text_hash']}|{voice_id}"] = dv
+                k_full = f"{sid}|{dv['text_hash']}|{voice_id}"
+                dur_key = f"{k_full}|{round(float(secs), 2):.2f}"
+                produced_dry_voices[dur_key] = dv
+                produced_dry_voices[k_full] = dv
+                dry_cache[dur_key] = dv
+                dry_cache[k_full] = dv
                 receipt_extra["dry_voice"] = dv
 
             elif a_kind == "captions":
@@ -1844,11 +2032,37 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     _tts_call_log.append({"batch_id": batch_id, "variant": lbl, "shot_id": shot_id, "text": text, "unexpected_in_post": "1"})
                     raise comp.AlignmentError(f"合成阶段检测到未报价的隐式配音：{shot_id}")
 
+                # P1-07: Pin exact dry voice assets selected by quote (matching window, asset_id, SHA-256)
+                # plus dry voices freshly synthesized in this batch — never silently pick a newer mismatched duration!
+                variant_dry_map: dict[str, dict[str, Any]] = dict(dry_cache)
+                q_reused = ((batch.quote_snapshot or {}).get("variants", {}).get(lbl) or {}).get("reused_items") or []
+                for item in q_reused:
+                    if item.get("kind") == "dry_voice" and item.get("shot_id") and item.get("asset_id") and item.get("sha256"):
+                        pinned_aid = item["asset_id"]
+                        # Find full verified record from dry_cache matching the exact quote-pinned asset_id & sha256.
+                        matched_dv = next(
+                            (
+                                dv for dv in dry_cache.values()
+                                if isinstance(dv, dict)
+                                and dv.get("asset_id") == pinned_aid
+                                and dv.get("sha256") == item["sha256"]
+                            ),
+                            None,
+                        )
+                        if matched_dv is not None:
+                            pk = f"{matched_dv['shot_id']}|{matched_dv.get('text_hash','')}|{matched_dv.get('voice','')}"
+                            dk = f"{pk}|{round(float(matched_dv.get('duration', 0)), 2):.2f}"
+                            variant_dry_map[dk] = matched_dv
+                            variant_dry_map[pk] = matched_dv
+                            variant_dry_map[matched_dv["shot_id"]] = matched_dv
+                for pk, dv in produced_dry_voices.items():
+                    variant_dry_map[pk] = dv
+
                 speech_wav, voice_ev = await asyncio.to_thread(
                     comp.build_batch_audio,
                     vdir,
                     plan,
-                    reused_dry_voices=dry_cache,
+                    reused_dry_voices=variant_dry_map,
                     assets=assets,
                     on_tts_call=_unexpected_tts,
                 )
@@ -1955,6 +2169,10 @@ async def _execute_batch_actions(batch_id: str) -> None:
             # Mark action done & settle exact limit amount (lock order: ExperimentBatch -> ExperimentBatchAction)
             async with sf() as db:
                 batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                if not _lease_matches(batch, lease_token):
+                    log.warning("batch %s worker fenced out before settling action %s", batch_id, aid)
+                    fenced_out = True
+                    break
                 arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
                 arow.state = "done"
                 arow.settled_cny = cents_decimal(a_limit_c)
@@ -2045,6 +2263,10 @@ async def _execute_batch_actions(batch_id: str) -> None:
                     await _sync_child_order(db, arow, status="failed", error=str(exc))
                     await db.commit()
 
+    if fenced_out:
+        log.warning("batch %s worker exiting cleanly after losing execution lease", batch_id)
+        return
+
     # Final reconciliation keeping exact integer-cent conservation!
     # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
     async with sf() as db:
@@ -2053,6 +2275,9 @@ async def _execute_batch_actions(batch_id: str) -> None:
             await _lock_workspace(db, meta.workspace_id)
             await db.execute(select(WebProject).filter_by(id=meta.project_id, workspace_id=meta.workspace_id).with_for_update())
         batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+        if not _lease_matches(batch, lease_token):
+            log.warning("batch %s worker fenced out at final reconciliation", batch_id)
+            return
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id).order_by(ExperimentBatchAction.seq).with_for_update())).scalars().all())
         await _reconcile_batch_financials(db, batch, acts, terminal=True)
         for a in acts:
@@ -2086,6 +2311,7 @@ async def _execute_batch_actions(batch_id: str) -> None:
             batch.status = "completed"
         batch.outcome = {
             **(batch.outcome or {}),
+            "lease": _revoke_lease((batch.outcome or {}).get("lease")),
             "variants": v_out,
             "sequence": (batch.outcome or {}).get("sequence", 0) + 1,
         }
@@ -2189,13 +2415,23 @@ async def _try_recover_post_from_revision(
     return True
 
 
+def _has_blocking_poll_evidence(rec: dict[str, Any]) -> bool:
+    """True when prior reconciliation recorded a non-terminal, failed, or contradictory status (P1-04)."""
+    if rec.get("billing_conflict") is True or rec.get("provider_media_invalid") is True:
+        return True
+    poll_st = rec.get("provider_poll_status")
+    if poll_st is not None and str(poll_st).strip().lower() not in ("succeeded", "completed"):
+        return True
+    return False
+
+
 def _reconcile_provider_poll_response(
     polled: Any,
     prov_tid: str,
     rec: dict[str, Any],
     assets: dict[str, WebAsset],
 ) -> tuple[str | None, dict[str, Any]]:
-    """Strictly verify poll envelope, exact task ID, terminal state, and local media integrity (P1-04)."""
+    """Strictly verify poll envelope, exact task ID, terminal state, billing proof, & media integrity (P1-04, P1-05)."""
     new_rec = dict(rec)
     if not isinstance(polled, dict) or polled.get("code") != 0:
         new_rec["provider_poll_status"] = "invalid_envelope"
@@ -2214,14 +2450,47 @@ def _reconcile_provider_poll_response(
     new_rec["provider_poll_status"] = st_l or "unknown"
     new_rec.pop("provider_poll_error", None)
     if st_l == "not_submitted":
+        new_rec.pop("billing_conflict", None)
         return "not_submitted", new_rec
     if st_l in ("failed", "cancelled"):
         new_rec["provider_confirmed_failed"] = True
-        return "not_submitted", new_rec
+        billing_st = str(item.get("billing_status") or "").strip().lower()
+        charged = item.get("charged")
+        refunded = item.get("refunded")
+        proven_unbilled = (
+            charged is False
+            or refunded is True
+            or billing_st in ("not_billed", "unbilled", "refunded")
+        )
+        proven_charged = charged is True or billing_st == "charged"
+        has_media = bool(new_rec.get("media"))
+        # P1-05: Without explicit unbilled proof, NEVER blindly re-submit a task that returned failed/cancelled
+        # (especially when local media is already registered or billing state is indeterminate)!
+        if proven_charged:
+            new_rec["billing_confirmed_charged"] = True
+            new_rec["billing_conflict"] = True
+            new_rec["error"] = f"供应商回执（{st_l}）显示已计费，已暂停重发并保留待核实"
+            return None, new_rec
+        if proven_unbilled and not has_media:
+            new_rec.pop("billing_conflict", None)
+            return "not_submitted", new_rec
+        if proven_unbilled and has_media:
+            # Explicit unbilled proof overrides conflict for retry only if media isn't trusted? Keep cautious hold.
+            new_rec["billing_conflict"] = True
+            new_rec["error"] = f"供应商回执（{st_l}）与已登记视频产物冲突，请人工核对后再决定是否重发"
+            return None, new_rec
+        new_rec["billing_conflict"] = True
+        new_rec["error"] = (
+            f"供应商回执（{st_l}）与已登记视频产物冲突且缺少计费依据，已暂停重发并保留待核实"
+            if has_media
+            else f"供应商回执（{st_l}）缺少计费依据，已暂停重发并保留待核实"
+        )
+        return None, new_rec
     if st_l in ("succeeded", "completed"):
         media = new_rec.get("media")
         if media and _verify_hydrated_media(media, assets):
             new_rec.pop("provider_media_invalid", None)
+            new_rec.pop("billing_conflict", None)
             new_rec.pop("error", None)
             return "verified_done", new_rec
         # Provider succeeded but local file is missing/corrupt/unregistered: keep unverified (NEVER mark done or re-buy)!
@@ -2274,6 +2543,9 @@ async def recover() -> dict[str, int]:
             ).scalar_one_or_none()
             if not batch or batch.status not in (ACTIVE_STATUSES + ("unverified",)):
                 continue
+            # P1-01: Cross-process lease check! Never steal or release an active batch held by another live process!
+            if not was_unverified and _is_lease_alive(bid, batch.outcome):
+                continue
             acts = list(
                 (
                     await db.execute(
@@ -2320,9 +2592,9 @@ async def recover() -> dict[str, int]:
                     recovered_any = True
                     continue
                 if a.state in ("submitting", "submitted", "unknown"):
-                    # 1) Persisted media/dry_voice receipt matching disk -> finalize as done idempotently!
+                    # 1) P1-04: Never override a non-terminal, failed, or contradictory poll status with local media!
                     persisted_media = rec.get("media") or rec.get("dry_voice")
-                    if persisted_media and _verify_hydrated_media(persisted_media, assets):
+                    if persisted_media and not _has_blocking_poll_evidence(rec) and _verify_hydrated_media(persisted_media, assets):
                         al = to_cents(a.limit_cny)
                         a.state = "done"
                         a.settled_cny = cents_decimal(al)
@@ -2372,6 +2644,7 @@ async def recover() -> dict[str, int]:
                     v_out[lbl] = {"status": "cancelled" if batch.status == "cancelled" else "failed"}
             batch.outcome = {
                 **(batch.outcome or {}),
+                "lease": _revoke_lease((batch.outcome or {}).get("lease")),
                 "variants": v_out,
                 "recovered_at": datetime.now(timezone.utc).isoformat(),
                 "sequence": (batch.outcome or {}).get("sequence", 0) + 1,
@@ -2397,7 +2670,7 @@ async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all())
         if batch.status in ACTIVE_STATUSES:
             batch.outcome = {**(batch.outcome or {}), "cancel_requested": True}
-            worker_alive = batch.id in _batch_workers and not _batch_workers[batch.id].done()
+            worker_alive = _is_lease_alive(batch.id, batch.outcome)
             if batch.status == "queued" or not worker_alive:
                 for a in acts:
                     if a.state in ("submitting", "submitted"):
@@ -2412,6 +2685,7 @@ async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
                     if a.state == "released":
                         await _sync_child_order(db, a, status="cancelled")
                 batch.status = "unverified" if has_unknown else "cancelled"
+                batch.outcome = {**(batch.outcome or {}), "lease": _revoke_lease((batch.outcome or {}).get("lease"))}
             await db.commit()
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
         return _serialize_batch(batch, acts)
@@ -2436,6 +2710,8 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         ).scalar_one_or_none()
         if not batch:
             raise LookupError("批次不存在")
+        if _is_lease_alive(batch.id, batch.outcome):
+            raise store.Conflict("批次仍有活跃执行者正在运行，请稍后再续办")
         if batch.status == "completed":
             acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
             return _serialize_batch(batch, acts)
@@ -2565,18 +2841,51 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         if not fmedia or not _verify_hydrated_media(fmedia, assets):
                             raise store.Conflict(f"镜 {sh.get('clip_no', sid)} 首帧素材已缺失或损坏，无法续办")
 
-        # Net delta to re-hold (ONLY actions transitioning back to ready; already-settled & unverified stay counted!)
-        delta_cents = sum(to_cents(a.limit_cny) for a in pending_actions if a.state != "ready")
+        # P1-02: Compute EXACT current-month incremental workspace quota required AFTER releasing any
+        # prior-month `not_submitted` unverified/reserved holds — never let prior holds subsidize new purchases!
+        def _as_utc(dt: datetime | None) -> datetime | None:
+            if dt is None:
+                return None
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+        m_start = usage.month_start()
+        charges = list(
+            (
+                await db.execute(
+                    select(UsageCharge)
+                    .filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
+                    .order_by(UsageCharge.created_at.asc(), UsageCharge.id.asc())
+                )
+            ).scalars().all()
+        )
+        if not charges and batch.usage_charge_id is not None:
+            uc0 = await db.get(UsageCharge, batch.usage_charge_id)
+            if uc0 is not None:
+                charges = [uc0]
+        prior_charges = [c for c in charges if c.created_at is not None and _as_utc(c.created_at) < m_start]
+        current_charges = [c for c in charges if c not in prior_charges]
+        existing_current_held_c = sum(to_cents(c.amount_cny) for c in current_charges)
+        pending_ids = {a.id for a in pending_actions}
+        done_c = sum(to_cents(a.settled_cny if a.settled_cny is not None else a.limit_cny) for a in acts if a.state == "done")
+        still_unv_c = sum(to_cents(a.limit_cny) for a in acts if a.id not in pending_ids and a.state == "unknown")
+        pending_new_c = sum(to_cents(a.limit_cny) for a in pending_actions)
+        total_after_c = done_c + still_unv_c + pending_new_c
+        # Prior charges may only cover `done_c + still_unv_c` (NOT newly re-queued current-month retries!).
+        prior_claimable_c = min(sum(to_cents(c.amount_cny) for c in prior_charges), done_c + still_unv_c)
+        new_current_needed_c = max(0, total_after_c - prior_claimable_c)
+        ws_delta_cents = max(0, new_current_needed_c - existing_current_held_c)
+        proj_delta_cents = sum(to_cents(a.limit_cny) for a in pending_actions if a.state != "ready")
+
         balances = await budget.funds(db, owner, exclude_batch=None)
         if balances["disabled"]:
             raise usage.QuotaExceeded("当前工作区已停用")
-        if balances["workspace_remaining_cny"] is not None and delta_cents > to_cents(balances["workspace_remaining_cny"]):
+        if balances["workspace_remaining_cny"] is not None and ws_delta_cents > to_cents(balances["workspace_remaining_cny"]):
             raise usage.QuotaExceeded(
-                f"工作区月额度不足：本次续办需补冻结 ¥{cents_yuan(delta_cents):.2f}，当前仅剩 ¥{balances['workspace_remaining_cny']:.2f}"
+                f"工作区月额度不足：本次续办需补冻结 ¥{cents_yuan(ws_delta_cents):.2f}，当前仅剩 ¥{balances['workspace_remaining_cny']:.2f}"
             )
-        if balances["project_remaining_cny"] is not None and delta_cents > to_cents(balances["project_remaining_cny"]):
+        if balances["project_remaining_cny"] is not None and proj_delta_cents > to_cents(balances["project_remaining_cny"]):
             raise usage.QuotaExceeded(
-                f"项目可用预算不足：本次续办需补冻结 ¥{cents_yuan(delta_cents):.2f}，当前仅剩 ¥{balances['project_remaining_cny']:.2f}"
+                f"项目可用预算不足：本次续办需补冻结 ¥{cents_yuan(proj_delta_cents):.2f}，当前仅剩 ¥{balances['project_remaining_cny']:.2f}"
             )
 
         queue = get_generation_queue()
@@ -2586,12 +2895,14 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             raise store.Conflict("项目正在执行任务") from None
 
         try:
+            new_lease = _new_lease((batch.outcome or {}).get("lease"))
+            lease_token = new_lease["token"]
             for a in pending_actions:
                 a.state = "ready"
                 a.released_cny = Decimal("0")
                 a.settled_cny = None
                 await _sync_child_order(db, a, status="queued")
-            batch.outcome = {**(batch.outcome or {}), "cancel_requested": False}
+            batch.outcome = {**(batch.outcome or {}), "cancel_requested": False, "lease": new_lease}
             batch.status = "queued"
             await _reconcile_batch_financials(db, batch, acts, terminal=False)
             await db.commit()
@@ -2601,9 +2912,9 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             raise
 
     if execute_inline:
-        await _run_batch(batch_id, ws, ticket)
+        await _run_batch(batch_id, ws, ticket, lease_token)
     else:
-        _batch_workers[batch_id] = asyncio.create_task(_run_batch(batch_id, ws, ticket))
+        _batch_workers[batch_id] = asyncio.create_task(_run_batch(batch_id, ws, ticket, lease_token))
     async with connection.get_session_factory()() as db:
         b = await db.get(ExperimentBatch, batch_id)
         acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id))).scalars().all())

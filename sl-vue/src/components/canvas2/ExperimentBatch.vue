@@ -141,24 +141,34 @@ function storageKey(scope: string): string {
   return `exp6b_pending:${scope}`;
 }
 
-// Fallback store used ONLY when sessionStorage is unavailable (e.g. restricted sandbox).
-// When sessionStorage IS available, it is the single authoritative cross-instance source of truth (P1-08)
-// so an unmounted dialog instance can NEVER wipe a newer pending request using stale in-memory state.
+// Authoritative cross-instance rule (P1-08 + P1-09):
+// - If sessionStorage has a valid record for `scope`, it ALWAYS wins (an unmounted R1 instance can never
+//   overwrite or delete a newer R2 written by another instance).
+// - If sessionStorage is readable but the last write to `scope` threw QuotaExceededError, or if
+//   sessionStorage is disabled/inaccessible, consult the per-scope fallback so request_id is retained!
 const pendingFallback = new Map<string, PendingConfirmRecord>();
+const storageWriteFailed = new Set<string>();
 
 function readPending(scope: string): PendingConfirmRecord | null {
   try {
     if (typeof sessionStorage !== "undefined") {
       const raw = sessionStorage.getItem(storageKey(scope));
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as PendingConfirmRecord;
-      if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
-        return parsed;
+      if (raw) {
+        const parsed = JSON.parse(raw) as PendingConfirmRecord;
+        if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
+          storageWriteFailed.delete(scope);
+          pendingFallback.delete(scope);
+          return parsed;
+        }
+        return null;
+      }
+      if (storageWriteFailed.has(scope)) {
+        return pendingFallback.get(scope) || null;
       }
       return null;
     }
   } catch {
-    // Fall back to in-memory map only if sessionStorage throws/is inaccessible.
+    // Fall back to in-memory map if sessionStorage throws/is inaccessible.
   }
   return pendingFallback.get(scope) || null;
 }
@@ -167,17 +177,23 @@ function writePending(rec: PendingConfirmRecord): void {
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.setItem(storageKey(rec.scopeKey), JSON.stringify(rec));
+      storageWriteFailed.delete(rec.scopeKey);
       pendingFallback.delete(rec.scopeKey);
       return;
     }
   } catch {
-    // Ignore storage quota errors; keep fallback for this session.
+    // QuotaExceededError or disabled storage: keep fallback and mark write failure for this scope!
+    storageWriteFailed.add(rec.scopeKey);
+    pendingFallback.set(rec.scopeKey, rec);
+    return;
   }
+  storageWriteFailed.add(rec.scopeKey);
   pendingFallback.set(rec.scopeKey, rec);
 }
 
 function clearPending(scope: string): void {
   pendingFallback.delete(scope);
+  storageWriteFailed.delete(scope);
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.removeItem(storageKey(scope));

@@ -370,3 +370,36 @@ describe("6b round 3 acknowledgement and action isolation", () => {
     } finally { w.unmount(); }
   });
 });
+
+describe("6b request recovery with a full browser session store", () => {
+  it("retries the original payload if sessionStorage is readable but writes hit quota", async () => {
+    post.mockReset();
+    const props = { projectId: "P4", experimentId: "R4FULL" };
+    const store = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      removeItem: (key: string) => store.delete(key),
+      setItem: () => { throw new DOMException("storage full", "QuotaExceededError"); },
+    });
+    const w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("Network Error"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const original = post.mock.calls[1][1];
+      const warned = w.find("[data-testid=batch-unresolved]").exists();
+      post.mockRejectedValueOnce(new Error("Network Error"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[2][1]).toEqual(original);
+      expect(warned).toBe(true);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});

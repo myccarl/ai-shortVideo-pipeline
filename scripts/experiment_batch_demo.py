@@ -283,23 +283,44 @@ async def seed(project_id: str) -> dict:
             def _commit_staged(src: Path, dest_name: str) -> Path:
                 dest = proj_dir / dest_name
                 try:
-                    # Atomic exclusive link prevents TOCTOU overwrite of any concurrent writer's file.
+                    # P1-08: Capture identity from the PRIVATE staging source BEFORE linking.
+                    # A hard link shares (st_dev, st_ino) with `src`, so a concurrent os.replace(foreign, dest)
+                    # after os.link() can NEVER poison created_files with a foreign file's inode!
+                    src_st = src.lstat()
                     os.link(src, dest)
-                    st = dest.lstat()
-                    created_files.append((dest, (st.st_dev, st.st_ino)))
+                    created_files.append((dest, (src_st.st_dev, src_st.st_ino)))
                     return dest
                 except FileExistsError:
                     raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
                 except OSError:
-                    # Cross-device fallback: atomic exclusive create ('xb').
+                    # P1-08 & P2-01: Exclusive create ('xb'), immediately capture fd identity and register
+                    # BEFORE copying bytes so ENOSPC / write / close / registration errors clean up partials
+                    # while never deleting a concurrent replacement.
                     try:
-                        with open(dest, "xb") as out_f, open(src, "rb") as in_f:
-                            shutil.copyfileobj(in_f, out_f)
-                        st = dest.lstat()
-                        created_files.append((dest, (st.st_dev, st.st_ino)))
-                        return dest
+                        out_f = open(dest, "xb")
                     except FileExistsError:
                         raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
+                    ident: tuple[int, int] | None = None
+                    try:
+                        fd_st = os.fstat(out_f.fileno())
+                        ident = (fd_st.st_dev, fd_st.st_ino)
+                        created_files.append((dest, ident))
+                        with out_f, open(src, "rb") as in_f:
+                            shutil.copyfileobj(in_f, out_f)
+                        return dest
+                    except BaseException:
+                        try:
+                            out_f.close()
+                        except OSError:
+                            pass
+                        if ident is not None:
+                            try:
+                                cur_st = dest.lstat()
+                                if (cur_st.st_dev, cur_st.st_ino) == ident:
+                                    dest.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        raise
 
             commit_attempted = False
             try:

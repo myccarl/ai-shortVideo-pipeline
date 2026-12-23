@@ -296,21 +296,40 @@ def build_batch_audio(
             )
         else:
             composite_key = f"{shot_id}|{text_hash}|{plan.get('voice') or ''}"
-            cached = reused_dry_voices.get(composite_key) or reused_dry_voices.get(shot_id)
+            dur_key = f"{composite_key}|{round(float(duration), 2):.2f}"
+            # P1-07: Prefer exact duration-matched (and quote-pinned) dry voice candidate over newest-only key!
+            candidates: list[dict] = []
+            for key in (dur_key, composite_key, shot_id):
+                val = reused_dry_voices.get(key)
+                if isinstance(val, dict):
+                    candidates.append(val)
+            prefix = f"{composite_key}|"
+            for key, val in reused_dry_voices.items():
+                if key.startswith(prefix) and isinstance(val, dict):
+                    candidates.append(val)
+            cached = None
             reused_path = None
-            if (
-                cached
-                and cached.get("is_dry") is True
-                and cached.get("text_hash") == text_hash
-                and cached.get("voice") == plan.get("voice")
-                and abs(float(cached.get("duration", 0)) - duration) <= 0.15
-                and cached.get("voice_version", DRY_VOICE_VERSION) == DRY_VOICE_VERSION
-                and cached.get("asset_id") in assets
-            ):
-                try:
-                    reused_path = source({"asset_id": cached["asset_id"], "sha256": cached["sha256"]}, assets)
-                except AlignmentError:
-                    reused_path = None
+            seen_aids: set[str] = set()
+            for cand in candidates:
+                aid = cand.get("asset_id") or ""
+                if aid in seen_aids:
+                    continue
+                seen_aids.add(aid)
+                if (
+                    cand.get("is_dry") is True
+                    and cand.get("shot_id", shot_id) == shot_id
+                    and cand.get("text_hash") == text_hash
+                    and cand.get("voice") == plan.get("voice")
+                    and abs(float(cand.get("duration", 0)) - duration) <= 0.15
+                    and cand.get("voice_version", DRY_VOICE_VERSION) == DRY_VOICE_VERSION
+                    and aid in assets
+                ):
+                    try:
+                        reused_path = source({"asset_id": aid, "sha256": cand["sha256"]}, assets)
+                        cached = cand
+                        break
+                    except AlignmentError:
+                        reused_path = None
             if reused_path is not None:
                 inputs += ["-i", str(reused_path)]
                 evidence.append(
