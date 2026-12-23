@@ -71,6 +71,7 @@ export interface VideoProviderOption {
 }
 
 export interface WebOptionsResponse {
+  experiment_insights_enabled?: boolean;
   styles: StyleOption[];
   characters: CharacterOption[];
   skills: SkillOption[];
@@ -399,6 +400,7 @@ export interface WebProjectDetail extends WebProjectSummary {
   scene_graph_enabled?: boolean;
   scene_render_enabled?: boolean;
   scene_studio_enabled?: boolean;
+  experiments_enabled?: boolean;
   studio_selection?: {branch_id:string;revision:number;name:string;asset_id:string|null;whole:boolean} | null;
   subjects?: ProductSubject[];
   preferences: {

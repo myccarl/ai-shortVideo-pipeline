@@ -19,6 +19,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     false,
+    true,
     Index,
     Integer,
     JSON,
@@ -30,6 +31,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from services.accounts.context import current_workspace
 
 
 class Base(DeclarativeBase):
@@ -152,6 +155,9 @@ class VideoRecord(Base):
     """Generated video registry for feedback loop / batching / viral expansion."""
 
     __tablename__ = "video_records"
+
+    # New writes only. Never infer a tenant for pre-034 rows during migration.
+    workspace_id: Mapped[Optional[str]] = mapped_column(String(16), default=current_workspace, index=True)
 
     id: Mapped[str] = mapped_column(String(12), primary_key=True, default=lambda: uuid.uuid4().hex[:10].upper())
     plan_id: Mapped[Optional[str]] = mapped_column(String(8), ForeignKey("plans.id", ondelete="SET NULL"))
@@ -689,6 +695,7 @@ class Workspace(Base):
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     # None = no monthly limit
     monthly_budget_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    budget_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -1056,4 +1063,207 @@ class SceneComparison(Base):
     left_snapshot: Mapped[dict] = mapped_column(JSONB)
     right_snapshot: Mapped[dict] = mapped_column(JSONB)
     actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Experiment(Base):
+    """Stage 6a publish experiment with frozen baseline cut evidence and 3 sibling draft branches."""
+    __tablename__ = "experiments"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_experiment_request"),
+        Index("ix_experiments_scope", "workspace_id", "project_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    preview_hash: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(24), default="draft", server_default="draft")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    parent_branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    parent_revision: Mapped[int] = mapped_column(Integer)
+    source_revision: Mapped[Optional[int]] = mapped_column(Integer)
+    final_asset_id: Mapped[Optional[str]] = mapped_column(String(16))
+    final_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    platform: Mapped[str] = mapped_column(String(32))
+    account: Mapped[str] = mapped_column(String(80))
+    traffic_type: Mapped[str] = mapped_column(String(16))
+    window_hours: Mapped[int] = mapped_column(Integer)
+    primary_metric: Mapped[str] = mapped_column(String(32))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    baseline_snapshot: Mapped[dict] = mapped_column(JSONB)
+    summary: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentVariant(Base):
+    """One arm (R control or A/B/C draft) of a publish experiment."""
+    __tablename__ = "experiment_variants"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "label", name="uq_experiment_variant_label"),
+        Index("ix_experiment_variants_scope", "workspace_id", "project_id", "experiment_id"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    label: Mapped[str] = mapped_column(String(4))
+    is_control: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    branch_id: Mapped[str] = mapped_column(ForeignKey("scene_branches.id", ondelete="CASCADE"))
+    branch_revision: Mapped[int] = mapped_column(Integer)
+    factor: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(120))
+    intentional_changes: Mapped[list] = mapped_column(JSONB)
+    input_diffs: Mapped[list] = mapped_column(JSONB)
+    cascade_redos: Mapped[list] = mapped_column(JSONB)
+    reused_items: Mapped[list] = mapped_column(JSONB)
+    pending_outputs: Mapped[list] = mapped_column(JSONB)
+    bgm_intent: Mapped[Optional[dict]] = mapped_column(JSONB)
+    diff_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24), default="draft", server_default="draft")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentBatch(Base):
+    """Stage 6b batch quote confirmation, atomic parent reservation, and sequential A/B/C execution."""
+    __tablename__ = "experiment_batches"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "request_id", name="uq_experiment_batch_request"),
+        Index("ix_experiment_batches_scope", "workspace_id", "project_id", "experiment_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    quote_id: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[str] = mapped_column(String(32))
+    rate_version: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24), default="queued", server_default="queued")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    total_limit_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    confirmed_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    settled_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    unverified_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    released_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    usage_charge_id: Mapped[Optional[int]] = mapped_column(ForeignKey("usage_charges.id", ondelete="SET NULL"))
+    quote_snapshot: Mapped[dict] = mapped_column(JSONB)
+    outcome: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ExperimentBatchAction(Base):
+    """Deduplicated action-level ledger entry owned by a single billing arm within an ExperimentBatch."""
+    __tablename__ = "experiment_batch_actions"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "action_key", name="uq_experiment_batch_action_key"),
+        Index("ix_experiment_batch_actions_scope", "workspace_id", "project_id", "batch_id", "seq"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("experiment_batches.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id", ondelete="CASCADE"))
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    action_key: Mapped[str] = mapped_column(String(120))
+    seq: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(24))
+    owner_label: Mapped[str] = mapped_column(String(4))
+    consumers: Mapped[list] = mapped_column(JSONB)
+    target_node: Mapped[str] = mapped_column(String(120))
+    order_id: Mapped[Optional[str]] = mapped_column(ForeignKey("scene_orders.id", ondelete="SET NULL"))
+    task_id: Mapped[Optional[str]] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(24), default="ready", server_default="ready")
+    limit_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4))
+    settled_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4))
+    unverified_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    released_cny: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"), server_default="0")
+    receipt: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ExperimentPublication(Base):
+    """Manual registration, bound to immutable delivery bytes, never to the branch head."""
+    __tablename__ = "experiment_publications"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "platform", "account", "item_id", name="uq_publication_item"),
+        Index("ix_publications_experiment", "experiment_id", "label"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    label: Mapped[str] = mapped_column(String(4))
+    platform: Mapped[str] = mapped_column(String(32))
+    account: Mapped[str] = mapped_column(String(80))
+    item_id: Mapped[Optional[str]] = mapped_column(String(160))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column(Integer)
+    binding_version: Mapped[int] = mapped_column(Integer)
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class ExperimentAudit(Base):
+    """Replayable command receipt and immutable record of publication and evidence changes."""
+    __tablename__ = "experiment_audit"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "request_id", name="uq_experiment_audit_request"),
+        Index("ix_experiment_audit_scope", "experiment_id", "operation", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    operation: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentMetric(Base):
+    """Cumulative observations live outside legacy VideoMetric and all viral/approval denominators."""
+    __tablename__ = "experiment_metrics"
+    __table_args__ = (
+        UniqueConstraint("publication_id", "binding_version", "observed_at", "revision", name="uq_experiment_metric_rev"),
+        Index("ix_experiment_metric_import", "experiment_id", "import_id"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    publication_id: Mapped[str] = mapped_column(ForeignKey("experiment_publications.id", ondelete="CASCADE"))
+    binding_version: Mapped[int] = mapped_column(Integer)
+    import_id: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    observed_source: Mapped[str] = mapped_column(String(48))
+    line_no: Mapped[int] = mapped_column(Integer)
+    metrics: Mapped[dict] = mapped_column(JSONB)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExperimentReport(Base):
+    """The report is immutable. Approval is a revocable view of that same evidence."""
+    __tablename__ = "experiment_reports"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "evidence_hash", name="uq_experiment_report_evidence"),
+        Index("ix_report_owner", "workspace_id", "actor", "approval"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    evidence_hash: Mapped[str] = mapped_column(String(64))
+    report: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    invalidated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    approval: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    scope: Mapped[Optional[dict]] = mapped_column(JSONB)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

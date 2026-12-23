@@ -17,6 +17,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from api.amounts import exact_json_amount
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
 from services.generation import approval_policy as approval, cost_ledger, selection_report
@@ -45,6 +46,7 @@ class WorkspaceBody(BaseModel):
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     monthly_budget_cny: float | None = None
+    budget_version: int | None = Field(default=None, strict=True, ge=0, lt=2**31 - 1)
     disabled: bool | None = None
 
 
@@ -149,7 +151,10 @@ async def list_workspaces() -> dict[str, Any]:
     return {"workspaces": items, "month": usage.month_start().astimezone(usage.CHINA_TZ).strftime("%Y-%m")}
 
 
-@router.post("/admin/workspaces", status_code=201, dependencies=[Depends(require_admin)])
+_monthly_limit = Depends(exact_json_amount("monthly_budget_cny", store.clean_budget, nullable=True))
+
+
+@router.post("/admin/workspaces", status_code=201, dependencies=[Depends(require_admin), _monthly_limit])
 async def create_workspace(body: WorkspaceBody) -> dict[str, Any]:
     try:
         return await store.create_workspace(body.name, body.monthly_budget_cny)
@@ -157,11 +162,15 @@ async def create_workspace(body: WorkspaceBody) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.patch("/admin/workspaces/{workspace_id}", dependencies=[Depends(require_admin)])
+@router.patch("/admin/workspaces/{workspace_id}", dependencies=[Depends(require_admin), _monthly_limit])
 async def update_workspace(workspace_id: str, body: WorkspacePatch) -> dict[str, Any]:
     fields = body.model_dump(exclude_unset=True)
+    if "monthly_budget_cny" in fields and body.budget_version is None:
+        raise HTTPException(status_code=428, detail="修改月额度需要预算版本，请刷新后再试")
     try:
         return await store.update_workspace(workspace_id, fields)
+    except store.BudgetConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except store.AccountError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except store.AccountNotFound:

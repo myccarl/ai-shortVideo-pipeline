@@ -48,6 +48,8 @@ interface SideCosts {
   has_unknown_legacy_cost?: boolean;
   paid_cny: number | null;
   known_paid_cny?: number | null;
+  additional_risk_cny?: number;
+  branch_additional_risk_cny?: number;
   maximum_cny: number | null;
   settled_cny: number | null;
   released_cny: number | null;
@@ -917,6 +919,9 @@ onBeforeUnmount(() => {
                 <span :class="{ 'warn-text': side.costs.unverified_cny == null || (side.costs.unverified_cny ?? 0) > 0 }">
                   {{ money(side.costs.unverified_cny) }}
                 </span>
+                <span v-if="side.costs.additional_risk_cny" class="warn-text">
+                  · 历史额外风险 {{ money(side.costs.additional_risk_cny) }} 待核实
+                </span>
               </dd>
             </div>
             <div class="span-2"><dt>用量实测覆盖率</dt><dd>{{ coverageText(side.costs) }}</dd></div>
@@ -925,6 +930,9 @@ onBeforeUnmount(() => {
               <dd>
                 已结算 {{ money(side.costs.branch_settled_cny) }} · 预留 {{ money(side.costs.branch_reserved_cny) }} · 待核实
                 {{ money(side.costs.branch_unverified_cny) }}
+                <span v-if="side.costs.branch_additional_risk_cny" class="warn-text">
+                  · 历史额外风险 {{ money(side.costs.branch_additional_risk_cny) }}
+                </span>
                 <span v-if="side.costs.reused_origin_cost_cny"> · 跨分支复用来源成本 {{ money(side.costs.reused_origin_cost_cny) }}</span>
               </dd>
             </div>

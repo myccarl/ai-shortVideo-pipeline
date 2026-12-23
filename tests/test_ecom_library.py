@@ -5,6 +5,7 @@ import pytest
 
 from services.ecom import branding, library, web_jobs
 from tests.test_ecom_web import HAS_FFMPEG, _b64, _png, _wait, client, env  # noqa: F401 - fixtures
+from tests.test_web_api import quota_db  # noqa: F401 - required by client in this module too
 
 BASE = "/api/v1/web/ecom"
 LOGO = _b64(_png((230, 60, 40)))

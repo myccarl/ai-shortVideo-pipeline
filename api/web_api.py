@@ -24,9 +24,14 @@ from fastapi import (
     Request,
 )
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+from services.generation import experiment_delivery
+from services.feedback import experiment_import, experiment_report
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
+from api.amounts import exact_json_amount
 import db.connection as db_connection
 from db.models import (
     Clip,
@@ -54,7 +59,7 @@ from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
-from services.generation import approval_policy, auto_approval, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
+from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -398,6 +403,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         video_rec: VideoRecord | None = None
         if proj.last_video_id:
             video_rec = await db_sess.get(VideoRecord, proj.last_video_id)
+            if video_rec and video_rec.workspace_id not in (None, proj.workspace_id):
+                video_rec = None
         gs_row: GenerationSession | None = None
         gs_id = payload.get("generation_session_id")
         if gs_id:
@@ -708,6 +715,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "scene_graph_enabled": scene_store.enabled(),
             "scene_render_enabled": scene_budget.enabled(),
             "scene_studio_enabled": scene_store.studio_enabled(),
+            "experiments_enabled": experiments.edit_enabled(),
             "studio_selection": await scene_studio.workbench_selection(proj),
             "preferences": {
                 "style_name": state.style_name,
@@ -840,6 +848,7 @@ async def get_options() -> dict[str, Any]:
         "modes": _SCRIPT_MODES,
         "video_providers": providers,
         "default_video_provider": video_registry.default_provider_name(),
+        **({"experiment_insights_enabled": True} if experiments.insight_enabled() else {}),
         "narration_chars_per_sec": float(_get_settings().narration_chars_per_sec),
         "budget_cny": float(_get_settings().project_budget_cny or 0),
         "shot_params": shot_params_mod.options(),
@@ -1137,6 +1146,162 @@ async def get_scene_comparisons(
 @router.post("/projects/{project_id}/comparisons/decisions", dependencies=[Depends(require_web_auth)])
 async def create_scene_comparison_decision(project_id: str, body: scene_compare.Decision):
     return await _scene_response(scene_compare.record_decision(project_id, body))
+
+
+_experiment_root = "/projects/{project_id}/experiments/{experiment_id}"
+
+
+@router.get(_experiment_root + "/report", dependencies=[Depends(require_web_auth)])
+async def experiment_results(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_report.read(project_id, experiment_id))
+
+
+@router.post(_experiment_root + "/reports/freeze", dependencies=[Depends(require_web_auth)])
+async def freeze_experiment(project_id: str, experiment_id: str, body: experiment_report.Freeze):
+    return await _scene_response(experiment_report.freeze(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/insights/{report_id}/{operation}", dependencies=[Depends(require_web_auth)])
+async def review_insight(project_id: str, experiment_id: str, report_id: str,
+                         operation: Literal["approve", "revoke"], body: experiment_report.Review):
+    return await _scene_response(experiment_report.review(project_id, experiment_id, report_id, operation, body))
+
+
+@router.get("/experiment-preferences", dependencies=[Depends(require_web_auth)])
+async def experiment_preferences(category: str, style: str, platform: experiments.Platform,
+                                 account: str, simulated: bool = False):
+    from layers.L2_creative.structure_library import experiment_preferences as read_preferences
+    async with db_connection.get_session_factory()() as db:
+        return await read_preferences(db, category=category, style=style, platform=platform,
+                                      account=account, simulated=simulated)
+
+
+@router.post(_experiment_root + "/imports/preview", dependencies=[Depends(require_web_auth)])
+async def preview_observations(project_id: str, experiment_id: str, body: experiment_import.Upload):
+    return await _scene_response(experiment_import.upload(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/imports/confirm", dependencies=[Depends(require_web_auth)])
+async def confirm_observations(project_id: str, experiment_id: str, body: experiment_import.Upload):
+    return await _scene_response(experiment_import.upload(project_id, experiment_id, body, confirm=True))
+
+
+@router.post(_experiment_root + "/imports/undo", dependencies=[Depends(require_web_auth)])
+async def undo_observations(project_id: str, experiment_id: str, body: experiment_import.Undo):
+    return await _scene_response(experiment_import.undo(project_id, experiment_id, body))
+
+
+@router.get(_experiment_root + "/imports", dependencies=[Depends(require_web_auth)])
+async def observation_history(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_import.history(project_id, experiment_id))
+
+
+@router.get(_experiment_root + "/variants/{variant_id}/delivery", dependencies=[Depends(require_web_auth)])
+async def experiment_delivery_manifest(project_id: str, experiment_id: str, variant_id: str, download: bool = False):
+    manifest, stream = await _scene_response(experiment_delivery.delivery(
+        project_id, experiment_id, variant_id, download=download
+    ))
+    if not download:
+        return manifest
+    return StreamingResponse(iter(lambda: stream.read(256 * 1024), b""), media_type="video/mp4",
+                             headers={"Content-Disposition": f'attachment; filename="{manifest["code"]}.mp4"',
+                                      "Cache-Control": "private, no-store"},
+                             background=BackgroundTask(stream.close))
+
+
+@router.get(_experiment_root + "/publications", dependencies=[Depends(require_web_auth)])
+async def experiment_publications(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_delivery.list_publications(project_id, experiment_id))
+
+
+@router.post(_experiment_root + "/publications", dependencies=[Depends(require_web_auth)])
+async def register_publication(project_id: str, experiment_id: str, body: experiment_delivery.Registration):
+    return await _scene_response(experiment_delivery.register(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/publications/withdraw", dependencies=[Depends(require_web_auth)])
+async def withdraw_publication(project_id: str, experiment_id: str, body: experiment_delivery.Withdrawal):
+    return await _scene_response(experiment_delivery.register(project_id, experiment_id, body))
+
+
+# ── Stage 6a: Publish experiments (definition, preview & draft creation) ──────
+
+
+@router.get("/projects/{project_id}/experiments/options", dependencies=[Depends(require_web_auth)])
+async def experiment_options(project_id: str):
+    return await _scene_response(experiments.options(project_id))
+
+
+@router.post("/projects/{project_id}/experiments/preview", dependencies=[Depends(require_web_auth)])
+async def preview_experiment(project_id: str, body: experiments.PreviewRequest):
+    return await _scene_response(experiments.preview(project_id, body))
+
+
+@router.post("/projects/{project_id}/experiments", dependencies=[Depends(require_web_auth)])
+async def create_experiment(project_id: str, body: experiments.CreateExperimentRequest):
+    return await _scene_response(experiments.create(project_id, body))
+
+
+@router.get("/projects/{project_id}/experiments", dependencies=[Depends(require_web_auth)])
+async def list_experiments(project_id: str):
+    return await _scene_response(experiments.list_experiments(project_id))
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}", dependencies=[Depends(require_web_auth)])
+async def get_experiment_detail(project_id: str, experiment_id: str):
+    return await _scene_response(experiments.get_experiment(project_id, experiment_id))
+
+
+# ── Stage 6b: Batch quote, atomic reservation, incremental render & recovery ──
+
+
+class _BatchRefBody(BaseModel):
+    batch_id: str
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/batches", dependencies=[Depends(require_web_auth)])
+async def list_experiment_batches(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_batch.list_batches(project_id, experiment_id))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/quote", dependencies=[Depends(require_web_auth)])
+async def quote_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: experiment_batch.BatchQuoteRequest | None = None,
+):
+    return await _scene_response(experiment_batch.quote_experiment(project_id, experiment_id, body))
+
+
+@router.post(
+    "/projects/{project_id}/experiments/{experiment_id}/confirm",
+    dependencies=[Depends(require_web_auth),
+                  Depends(exact_json_amount("maximum_cny", experiment_batch.BatchConfirmRequest.checked_maximum))],
+)
+async def confirm_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: experiment_batch.BatchConfirmRequest,
+):
+    return await _scene_response(experiment_batch.confirm_batch(project_id, experiment_id, body))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/cancel", dependencies=[Depends(require_web_auth)])
+async def cancel_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: _BatchRefBody,
+):
+    return await _scene_response(experiment_batch.cancel_batch(project_id, experiment_id, body.batch_id))
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/resume", dependencies=[Depends(require_web_auth)])
+async def resume_experiment_batch(
+    project_id: str,
+    experiment_id: str,
+    body: _BatchRefBody,
+):
+    return await _scene_response(experiment_batch.resume_batch(project_id, experiment_id, body.batch_id, execute_inline=False))
 
 
 @router.get("/projects/{project_id}/graph-check", dependencies=[Depends(require_admin)])

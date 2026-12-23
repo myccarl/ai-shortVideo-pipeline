@@ -13,10 +13,11 @@ from sqlalchemy import select
 
 from config.settings import get_settings
 from db import connection
-from db.models import SceneOrder, TakeBatch, Workspace
+from db.models import ExperimentBatch, SceneOrder, TakeBatch, Workspace
 from layers.L3_visual.scene_contract import fingerprint, Shot
 from layers.L3_visual.providers.kling_scene import encode_shots
 from services.accounts import context, usage
+from services.accounts.usage import spendable_cents
 from services.generation import scene_graph as sg, scene_store as store, subjects, take_budget
 from services.generation.fakes import is_fake_pipeline_enabled
 from services.generation.scene_composition import source
@@ -77,7 +78,7 @@ async def get(pid, oid):
         return public(row)
 
 
-async def funds(db, owner, exclude=None):
+async def funds(db, owner, exclude=None, exclude_batch=None):
     review = await store._review(db, owner)
     spent = Decimal(str(review.get("spent_cny") or 0))
     reserved = Decimal("0")
@@ -89,11 +90,13 @@ async def funds(db, owner, exclude=None):
         if batch.status in take_budget.ACTIVE:
             reserved += Decimal(str(batch.quote["total_cny"]))
         else:
-            known = review.get("accounted_takes", {}).get(batch.id, 0)
-            spent += Decimal(str(max(0, batch.outcome.get("settled_cny", 0) - known)))
+            known = Decimal(str(review.get("accounted_takes", {}).get(batch.id, 0)))
+            paid = Decimal(str(batch.outcome.get("settled_cny", 0)))
+            spent += max(Decimal(0), paid - known)
     scene_spent, scene_reserved = await take_budget.scene_totals(db, owner.id, exclude)
-    spent += scene_spent
-    reserved += scene_reserved
+    batch_spent, batch_reserved = await take_budget.experiment_batch_totals(db, owner.id, exclude_batch)
+    spent += scene_spent + batch_spent
+    reserved += scene_reserved + batch_reserved
     limit = Decimal(str(get_settings().project_budget_cny))
     ws = await db.get(Workspace, owner.workspace_id)
     left = None
@@ -102,8 +105,8 @@ async def funds(db, owner, exclude=None):
     return dict(
         history_cny=price(spent),
         reserved_cny=price(reserved),
-        project_remaining_cny=price(max(0, limit - spent - reserved)) if limit else None,
-        workspace_remaining_cny=price(left) if left is not None else None,
+        project_remaining_cny=spendable_cents(max(0, limit - spent - reserved)) / 100 if limit else None,
+        workspace_remaining_cny=spendable_cents(left) / 100 if left is not None else None,
         disabled=bool(ws and ws.disabled),
     )
 
@@ -186,6 +189,24 @@ def _steps(doc, s, mode, scope, report):
     return steps
 
 
+def check_scene_material_availability(doc: dict, s: dict, report: dict) -> str | None:
+    """Single source of truth for scene material availability, shared by quote and experiment preview."""
+    if any(e.get("shot_id") in s["members"] and e["code"] != "missing_version" for e in report["errors"]):
+        return "引用已失效，请先核对素材和主体"
+    if any(e.get("scene_id") == s["id"] and e.get("asset_id") for e in report["errors"]):
+        return "场景视频不可用，不能自动补购"
+    for k in s["members"]:
+        item = doc["shots"][k]
+        if any(pid not in report["latest"] for pid in item["refs"]):
+            return "缺少主体版本"
+        take = sg._take(item)
+        if take and (not take["media"] or take["media"]["asset_id"] in report["unavailable_assets"]):
+            return "已选视频不可用，不能自动补购"
+        if not item["visual"].strip():
+            return "缺少镜头描述"
+    return None
+
+
 def plan(pid, bid, sid, rev, opts, mode, report, balances):
     doc = deepcopy(rev.snapshot)
     card = rates()
@@ -198,6 +219,8 @@ def plan(pid, bid, sid, rev, opts, mode, report, balances):
         totals[kind] = price(totals[kind] + amount)
 
     if mode == "compose":
+        if doc.get("bgm"):
+            raise ValueError("当前合成入口尚不支持背景音乐混音（待 6b 开放），请先清除 BGM 意向后再合成")
         if not sg.cut_ready(doc, report):
             raise ValueError("存在缺失或过期镜头，请先选用有效版本")
         steps = []
@@ -208,19 +231,9 @@ def plan(pid, bid, sid, rev, opts, mode, report, balances):
         add("post", card["post"])
     else:
         s = sg.find_scene(doc, sid)
-        if any(e.get("shot_id") in s["members"] and e["code"] != "missing_version" for e in report["errors"]):
-            raise ValueError("引用已失效，请先核对素材和主体")
-        if any(e.get("scene_id") == sid and e.get("asset_id") for e in report["errors"]):
-            raise ValueError("场景视频不可用，不能自动补购")
-        for k in s["members"]:
-            item = doc["shots"][k]
-            if any(pid not in report["latest"] for pid in item["refs"]):
-                raise ValueError("缺少主体版本")
-            take = sg._take(item)
-            if take and (not take["media"] or take["media"]["asset_id"] in report["unavailable_assets"]):
-                raise ValueError("已选视频不可用，不能自动补购")
-            if not item["visual"].strip():
-                raise ValueError("缺少镜头描述")
+        unavailable = check_scene_material_availability(doc, s, report)
+        if unavailable:
+            raise ValueError(unavailable)
         steps = _steps(doc, s, mode, opts.scope, report)
         for i, step in enumerate(steps):
             step["shots"] = [
@@ -354,6 +367,10 @@ async def reserve(pid, bid, request: Confirm):
         raise LookupError("场景模拟未启用")
     digest = fingerprint({"branch": bid, "body": request.model_dump()})
     async with usage.reservation_lock, connection.get_session_factory()() as db:
+        # Global lock order (P1-02): Workspace -> WebProject -> SceneOrder.
+        from db.models import Workspace
+        ws_id = context.current_workspace()
+        await db.execute(select(Workspace).where(Workspace.id == ws_id).with_for_update())
         owner = await store._project(db, pid, lock=True)
         existing = (
             await db.execute(orders(pid).filter_by(request_id=request.request_id))

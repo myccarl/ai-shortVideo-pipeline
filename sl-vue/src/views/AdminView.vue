@@ -25,6 +25,8 @@ const notice = ref("");
 const busy = ref(false);
 
 const budgets = reactive<Record<string, string>>({});
+const savingBudgetId = ref("");
+let pendingBudget: number | null | undefined;
 const openCharges = ref("");
 const charges = ref<UsageCharge[]>([]);
 
@@ -43,7 +45,11 @@ async function load(): Promise<void> {
     const data = await listWorkspaces();
     workspaces.value = data.workspaces;
     month.value = data.month;
-    for (const w of data.workspaces) budgets[w.id] = w.monthly_budget_cny === null ? "" : String(w.monthly_budget_cny);
+    for (const w of data.workspaces) {
+      if (w.id !== savingBudgetId.value) {
+        budgets[w.id] = w.monthly_budget_cny === null ? "" : String(w.monthly_budget_cny);
+      }
+    }
     accounts.value = await listAccounts();
     if (!newUser.workspace_id) newUser.workspace_id = data.workspaces.find((w) => !w.is_default)?.id ?? "default";
   } catch (err) {
@@ -68,8 +74,14 @@ async function run(fn: () => Promise<unknown>, done: string): Promise<void> {
   }
 }
 
-function budgetValue(raw: string): number | null {
-  return raw.trim() === "" ? null : Number(raw);
+function budgetValue(raw: string | undefined): number | null {
+  if (raw === "") return null;
+  // NaN and Infinity become JSON null, which explicitly removes a workspace cap.
+  const value = raw?.trim();
+  if (!value || !/^\d+(?:\.\d{1,2})?$/.test(value) || Number(value) > 1_000_000) {
+    throw new Error("每月额度请输入 0 到 1000000 之间的数字，最多两位小数。清空输入框表示不限额。");
+  }
+  return Number(value);
 }
 
 function addWorkspace(): Promise<void> {
@@ -81,8 +93,45 @@ function addWorkspace(): Promise<void> {
   }, "已新建客户，下一步给它开账号");
 }
 
-function saveBudget(w: Workspace): Promise<void> {
-  return run(() => updateWorkspace(w.id, { monthly_budget_cny: budgetValue(budgets[w.id] ?? "") }), `已保存「${w.name}」的每月额度`);
+async function saveBudget(w: Workspace): Promise<void> {
+  if (busy.value && savingBudgetId.value !== w.id) return;
+  // Enter can fire while PATCH is pending. Keep
+  // only the latest validated intent; null is an explicit clear, not idle.
+  try {
+    pendingBudget = budgetValue(budgets[w.id]);
+  } catch (err) {
+    notice.value = "";
+    error.value = extractApiError(err, "操作失败");
+    return;
+  }
+  if (savingBudgetId.value) return;
+  savingBudgetId.value = w.id;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    while (pendingBudget !== undefined) {
+      const amount: number | null = pendingBudget;
+      pendingBudget = undefined;
+      // Only our own successful PATCH can advance queued edits. A list refresh
+      // could silently rebase an old clear onto a different admin's new cap.
+      const saved = await updateWorkspace(w.id, { monthly_budget_cny: amount, budget_version: w.budget_version });
+      w.monthly_budget_cny = saved.monthly_budget_cny;
+      w.budget_version = saved.budget_version;
+      if (pendingBudget === amount) break;
+    }
+    if (!error.value) flash(`已保存「${w.name}」的每月额度`);
+  } catch (err) {
+    if ((err as { response?: { status?: number } })?.response?.status === 409) {
+      savingBudgetId.value = "";
+      await load();
+    }
+    error.value = extractApiError(err, "保存失败，请刷新后核对额度");
+  } finally {
+    pendingBudget = undefined;
+    savingBudgetId.value = "";
+    busy.value = false;
+  }
 }
 
 function toggleWorkspace(w: Workspace): Promise<void> {
@@ -129,7 +178,7 @@ function toggleUser(a: Account): Promise<void> {
     <div>
       <h1 class="text-2xl font-semibold">客户管理</h1>
       <p class="text-sm text-neutral-500 mt-1">
-        每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），留空表示不限额。
+        每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），最多两位小数，留空表示不限额。
       </p>
     </div>
     <p v-if="!auth.me?.is_admin" class="text-sm text-red-600">只有管理员能打开这个页面。</p>
@@ -167,6 +216,7 @@ function toggleUser(a: Account): Promise<void> {
                   <input
                     v-model="budgets[w.id]"
                     :data-testid="`budget-${w.id}`"
+                    :disabled="busy && savingBudgetId !== w.id"
                     inputmode="decimal"
                     placeholder="不限额"
                     class="w-24 rounded border border-neutral-200 px-2 py-1 text-sm"

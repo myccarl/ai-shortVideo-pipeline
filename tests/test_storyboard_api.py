@@ -10,6 +10,7 @@ from api.storyboard_api import _STORYBOARD_STORE, register_storyboard, router
 from layers.L2_creative.schemas import Storyboard
 from layers.L2_creative.storyboard_engine import ThumbnailBatchResult, ThumbnailResult
 from layers.L3_visual.providers.base import ImageResult
+from tests.test_web_api import quota_db  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +108,16 @@ def test_get_storyboard_returns_registered_after_db_miss(monkeypatch):
     assert body["clips"][0]["r_metadata"]["scene_no"] == 1
 
 
-def test_preview_storyboard_returns_thumbnails():
+def test_preview_timeout_denies_paid_generation(monkeypatch):
+    register_storyboard(_storyboard())
+    monkeypatch.setattr("services.accounts.usage._with_db", AsyncMock(side_effect=TimeoutError()))
+    with patch("api.storyboard_api.generate_storyboard_thumbnails", new_callable=AsyncMock) as generate:
+        resp = _client().post("/api/v1/storyboards/P_API/preview")
+    assert resp.status_code == 402
+    generate.assert_not_awaited()
+
+
+def test_preview_storyboard_returns_thumbnails(quota_db):
     register_storyboard(_storyboard())
     batch = ThumbnailBatchResult(
         plan_id="P_API",
@@ -130,7 +140,7 @@ def test_preview_storyboard_returns_thumbnails():
     assert body["thumbnails"][0]["image_url"] == "http://img/1.png"
 
 
-def test_preview_storyboard_partial_failure():
+def test_preview_storyboard_partial_failure(quota_db):
     register_storyboard(_storyboard())
     batch = ThumbnailBatchResult(
         plan_id="P_API",

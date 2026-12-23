@@ -140,10 +140,16 @@ def _index_orders(rows: list[SceneOrder]) -> tuple[dict[str, tuple[SceneOrder, d
     for row in rows:
         by_id[row.id] = row
         for action in row.actions or []:
-            media = action.get("media") or {}
+            media = action.get("media") or ((action.get("receipt") or {}).get("media")) or {}
             aid = media.get("asset_id")
             if aid and aid not in by_asset:
                 by_asset[aid] = (row, action)
+        outcome = row.outcome or {}
+        for key in ("final", "media"):
+            media = outcome.get(key) or {}
+            aid = media.get("asset_id")
+            if aid and aid not in by_asset:
+                by_asset[aid] = (row, {"kind": (row.quote or {}).get("mode", key), "media": media})
     return by_asset, by_id
 
 
@@ -161,6 +167,7 @@ def _cost_summary(
     settled_total = Decimal("0")
     released_total = Decimal("0")
     unverified_order_total = Decimal("0")
+    additional_risk = Decimal("0")
     max_total = Decimal("0")
     has_any_order = bool(matched_orders)
     any_offline = False
@@ -180,6 +187,13 @@ def _cost_summary(
         settled_total += Decimal(str(outcome.get("settled_cny", 0) or 0))
         released_total += Decimal(str(outcome.get("released_cny", 0) or 0))
         unverified_order_total += Decimal(str(outcome.get("unverified_cny", 0) or 0))
+        risk = Decimal(str(outcome.get("additional_risk_cny") or 0))
+        additional_risk += risk
+        if risk:
+            matched_unverified_order = True
+            unverified_items.append({"order_id": row.id, "asset_id": None, "kind": q.get("mode"),
+                                     "state": "unverified", "limit_cny": _money(risk),
+                                     "reason": "历史尝试存在额外计费风险，待核实"})
         if not q.get("offline") and outcome.get("billing_status") == "settled":
             any_real_measured = True
         if row.status == "unverified" or outcome.get("billing_status") == "unverified":
@@ -224,11 +238,13 @@ def _cost_summary(
     # Branch-wide totals kept separate from this side's asset provenance
     branch_settled = Decimal("0")
     branch_unverified = Decimal("0")
+    branch_risk = Decimal("0")
     branch_reserved = Decimal("0")
     branch_any_unverified = False
     for row in branch_orders:
         q = row.quote or {}
         outcome = row.outcome or {}
+        branch_risk += Decimal(str(outcome.get("additional_risk_cny") or 0))
         if row.status in budget.ACTIVE:
             branch_reserved += Decimal(str(q.get("total_cny", 0)))
         else:
@@ -302,6 +318,8 @@ def _cost_summary(
         "settled_cny": settled_display,
         "released_cny": _money(released_total) if has_any_order else None,
         "unverified_cny": unverified_display,
+        "additional_risk_cny": _money(additional_risk),
+        "branch_additional_risk_cny": _money(branch_risk),
         "measured_coverage": measured_coverage,
         "simulated_coverage": simulated_coverage,
         "unverified_items": unverified_items,
@@ -469,6 +487,7 @@ def _extract_input_snapshot(
         ],
         "subjects": recorded_subjects,
         "voice": doc.get("voice") or "",
+        "bgm": doc.get("bgm"),
         "audio": "off",
         "resolution": "720p",
     }
@@ -480,6 +499,7 @@ def _extract_input_snapshot(
         "shots": shots,
         "subjects": recorded_subjects,
         "voice": doc.get("voice") or "",
+        "bgm": doc.get("bgm"),
         "audio": "off",
         "resolution": "720p",
         "raw_input_hash": raw_hash,
@@ -1100,7 +1120,7 @@ def _compare_input_snapshots(li: dict, ri: dict) -> list[dict]:
         diffs.append({"field": "shot_order", "left": li.get("shot_order"), "right": ri.get("shot_order")})
     if li.get("subjects") != ri.get("subjects"):
         diffs.append({"field": "subjects", "left": li.get("subjects"), "right": ri.get("subjects")})
-    for meta_field in ("voice", "audio", "resolution"):
+    for meta_field in ("voice", "bgm", "audio", "resolution"):
         if li.get(meta_field) != ri.get(meta_field):
             diffs.append({"field": meta_field, "left": li.get(meta_field), "right": ri.get(meta_field)})
 

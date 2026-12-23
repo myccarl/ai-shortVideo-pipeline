@@ -55,6 +55,8 @@ async def lifespan(app: FastAPI):
     await take_budget.recover()
     from services.generation import scene_render
     await scene_render.recover()
+    from services.generation import experiment_batch
+    await experiment_batch.recover()
     await mark_interrupted_projects()
 
     # Initialize Redis (non-fatal for local Web fake-pipeline dev)

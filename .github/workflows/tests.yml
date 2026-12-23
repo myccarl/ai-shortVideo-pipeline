@@ -17,7 +17,18 @@ jobs:
   backend:
     name: backend (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pr51_review
+          POSTGRES_PASSWORD: ci_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pr51_review"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     strategy:
       fail-fast: false
       matrix:
@@ -46,8 +57,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # Only these tests use the disposable database; keep the main suite's
+      # own database fixtures and offline provider configuration unchanged.
+      - name: PostgreSQL migration and purchase concurrency
+        env:
+          REVIEW_ISOLATED: "1"
+          WEB_FAKE_PIPELINE: "1"
+          DATABASE_URL: postgresql+asyncpg://postgres:ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pr51_review
+        run: |
+          python -m alembic upgrade head
+          python -m alembic downgrade 031
+          python -m alembic upgrade head
+          python -m pytest -m pg -v -p no:cacheprovider -rs --durations=10
+
       - name: pytest
-        run: python -m pytest -q -p no:cacheprovider -rs
+        run: python -m pytest -v -p no:cacheprovider -rs --durations=30
 
   frontend:
     name: frontend (sl-vue)
@@ -66,3 +90,7 @@ jobs:
       - run: npm ci
       - run: npm run type-check
       - run: npm test
+      - run: npm run build
+      - run: npm run build -- --outDir dist/demo
+        env:
+          VITE_DEMO: "1"

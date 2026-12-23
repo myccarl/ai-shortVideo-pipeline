@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from config.settings import get_settings
 from db import connection
-from db.models import SceneOrder, TakeBatch, UsageCharge, WebProject
+from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch, UsageCharge, WebProject, Workspace
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
@@ -69,11 +69,45 @@ async def scene_totals(db, project, exclude=None):
     for row in (await db.execute(query)).scalars():
         if row.id == exclude:
             continue
+        # Child audit orders created under an ExperimentBatch share the parent batch's UsageCharge hold.
+        if (row.quote or {}).get("parent_hold"):
+            continue
         if row.status in ("queued", "running", "pending"):
             reserved += Decimal(str(row.quote["total_cny"]))
         else:
-            spent += Decimal(str(row.outcome["settled_cny"]))
-            reserved += Decimal(str(row.outcome["unverified_cny"]))
+            outcome = row.outcome or {}
+            raw_settled = outcome.get("settled_cny")
+            raw_unverified = outcome.get("unverified_cny")
+            if raw_settled is None:
+                # Missing settlement receipt stays conservatively reserved at quote limit (or explicit unverified).
+                fallback_amt = Decimal(str(raw_unverified)) if raw_unverified is not None else Decimal(str((row.quote or {}).get("total_cny") or 0))
+                if raw_unverified in (None, 0, 0.0):
+                    fallback_amt = Decimal(str((row.quote or {}).get("total_cny") or 0))
+                reserved += fallback_amt
+            else:
+                spent += Decimal(str(raw_settled))
+                reserved += Decimal(str(raw_unverified or 0))
+    return spent, reserved
+
+
+async def experiment_batch_totals(db, project, exclude_batch=None):
+    """Single source of truth for Stage 6b ExperimentBatch project spending & holds.
+
+    Child audit SceneOrders carry parent_hold=True and are skipped by scene_totals().
+    """
+    spent = reserved = Decimal(0)
+    query = select(ExperimentBatch).filter_by(workspace_id=current_workspace(), project_id=project)
+    for eb in (await db.execute(query)).scalars():
+        if eb.id == exclude_batch:
+            continue
+        # A historical disputed purchase can coexist with another paid attempt.
+        # Only the portion outside the action limit is additional exposure.
+        reserved += Decimal(str((eb.outcome or {}).get("additional_risk_cny") or 0))
+        if eb.status in ("queued", "running"):
+            reserved += Decimal(str(eb.total_limit_cny or 0))
+        else:
+            spent += Decimal(str(eb.settled_cny or 0))
+            reserved += Decimal(str(eb.unverified_cny or 0))
     return spent, reserved
 
 
@@ -117,8 +151,9 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     # Reconcile returns persisted just before an interruption, prior to saving the conversation.
     async with connection.get_session_factory()() as db:
         scene_spent, scene_reserved = await scene_totals(db, project)
-        spent += float(scene_spent)
-        reserved += float(scene_reserved)
+        batch_spent, batch_reserved = await experiment_batch_totals(db, project)
+        spent += float(scene_spent + batch_spent)
+        reserved += float(scene_reserved + batch_reserved)
         rows = (await db.execute(_scope(project))).scalars()
         accounted = review.get("accounted_takes", {})
         for row in rows:
@@ -165,12 +200,35 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
                       status="queued", quote={**plan, "confirmed_cny": maximum, "restore": proj.status},
                       receipts=[], outcome={}, created_at=datetime.now(timezone.utc))
     async with usage.reservation_lock, connection.get_session_factory()() as db:
+        # Global lock order (P1-02): Workspace -> WebProject -> TakeBatch/SceneOrder/ExperimentBatch.
+        await db.execute(select(Workspace).where(Workspace.id == ws).with_for_update())
         owner = (await db.execute(select(WebProject).filter_by(id=proj.id, workspace_id=ws)
                                   .with_for_update())).scalar_one()
         expected_status = "generating" if plan.get("parent") else proj.status
         if owner.status != expected_status or (await db.execute(_scope(proj.id).where(
                 TakeBatch.status.in_(ACTIVE)))).scalars().first():
             raise Changed("已有未结算批次，请刷新")
+        budget_limit = Decimal(str(get_settings().project_budget_cny or 0))
+        if budget_limit > 0:
+            # Re-read COMPLETE project spend & reservations inside the locked transaction (never trust stale snapshot).
+            from services.generation import graph_store
+            conv_row = await db.get(ConversationState, owner.conversation_id)
+            live_review = graph_store.review_of(conv_row.payload if conv_row else {})
+            live_spent = Decimal(str(live_review.get("spent_cny") or 0))
+            completed = bool(live_review.get("final_version") or live_review.get("composed_from"))
+            live_reserved = Decimal(str(pending_cost(live_review, live_review.get("video_provider"), completed)))
+            accounted = live_review.get("accounted_takes", {}) or {}
+            for tb in (await db.execute(_scope(proj.id))).scalars():
+                if tb.status in ACTIVE:
+                    live_reserved += Decimal(str((tb.quote or {}).get("total_cny") or 0))
+                else:
+                    live_spent += Decimal(str(max(0, (tb.outcome or {}).get("settled_cny", 0) - accounted.get(tb.id, 0))))
+            scene_spent, scene_reserved = await scene_totals(db, proj.id)
+            batch_spent, batch_reserved = await experiment_batch_totals(db, proj.id)
+            live_spent += scene_spent + batch_spent
+            live_reserved += scene_reserved + batch_reserved
+            if live_spent + live_reserved + Decimal(str(amount)) > budget_limit:
+                raise usage.QuotaExceeded("项目可用预算不足（确认前已按完整历史支出、批次及订单重算）")
         await usage.place_hold(db, ws, kind, batch.id, Decimal(str(amount)), proj.title or proj.theme, current())
         db.add(batch)
         await db.commit()

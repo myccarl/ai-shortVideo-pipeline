@@ -5,6 +5,8 @@ import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import type { WebProjectDetail, WebProjectEvent } from "@/types/web";
 import SceneBoard from "./SceneBoard.vue";
 import SceneCompare from "./SceneCompare.vue";
+import ExperimentPreview from "./ExperimentPreview.vue";
+import type { PendingExperimentConfirm } from "./experimentPending";
 import SceneJobs from "./SceneJobs.vue";
 import {
   acceptEvent,
@@ -58,6 +60,8 @@ const locked = computed(
 type Panel = "edit" | "add" | "branches" | "jobs" | "impact" | "fork" | "";
 const panel = ref<Panel>("branches");
 const comparing = ref(false);
+const experimenting = ref(false);
+const pendingExperimentConfirms = new Map<string, PendingExperimentConfirm>();
 const initialMode = ref<Mode>();
 const name = ref(""),
   visual = ref(""),
@@ -378,6 +382,14 @@ function keydown(e: KeyboardEvent) {
           <button v-if="doc && branches.length" class="outline" data-testid="studio-compare-btn" @click="comparing = true">
             并排对比
           </button>
+          <button
+            v-if="doc && branches.length && project.experiments_enabled && !demo"
+            class="outline"
+            data-testid="studio-experiment-btn"
+            @click="experimenting = true"
+          >
+            发布实验
+          </button>
           <button @click="refresh">刷新</button>
           <button v-if="doc && project.scene_render_enabled" class="primary" @click="showJobs()">
             报价与订单
@@ -684,6 +696,17 @@ function keydown(e: KeyboardEvent) {
       :initial-scene-id="sid"
       @close="comparing = false"
       @adopted="(bid) => run(() => load(bid))"
+    />
+    <ExperimentPreview
+      v-if="experimenting && doc && project.experiments_enabled && !demo"
+      :project-id="pid"
+      :branches="branches"
+      :initial-branch-id="doc.branch_id"
+      :demo="demo"
+      :pending-confirms="pendingExperimentConfirms"
+      :on-background-created="() => { if (!stopped) void run(() => load(doc?.branch_id)); }"
+      @close="experimenting = false"
+      @created="() => run(() => load(doc?.branch_id))"
     />
   </dialog>
 </template>

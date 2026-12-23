@@ -147,7 +147,7 @@ async def import_metrics_export(
     from sqlalchemy import select, update
 
     from db.models import VideoMetric, VideoRecord
-    from services.feedback.queries import latest_metric_ids
+    from services.feedback.queries import latest_metric_ids, scoped_videos
 
     parsed = parse_export(data, filename, platform=platform)
     if session_factory is None:
@@ -159,6 +159,7 @@ async def import_metrics_export(
         records = (
             await session.execute(
                 select(VideoRecord.id, VideoRecord.title, VideoRecord.theme, VideoRecord.created_at, VideoRecord.is_viral)
+                .where(VideoRecord.id.in_(scoped_videos()))
             )
         ).all()
         candidates = [Candidate(r.id, r.title or "", r.theme or "", r.created_at) for r in records]
@@ -168,11 +169,17 @@ async def import_metrics_export(
         links = (
             await session.execute(
                 select(VideoMetric.platform_title, VideoMetric.video_id)
-                .where(VideoMetric.platform == parsed.platform, VideoMetric.platform_title != "")
+                .where(VideoMetric.platform == parsed.platform, VideoMetric.platform_title != "",
+                       VideoMetric.video_id.in_(scoped_videos()))
                 .order_by(VideoMetric.created_at)
             )
         ).all()
-        known_links = {normalize_title(t): vid for t, vid in links}  # newest wins
+        # An old title is not an item identifier. Never prefer the latest
+        # imported variant when more than one video has carried this title.
+        title_ids: dict[str, set[str]] = {}
+        for t, vid in links:
+            title_ids.setdefault(normalize_title(t), set()).add(vid)
+        known_links = {title: next(iter(vids)) for title, vids in title_ids.items() if title and len(vids) == 1}
 
         latest_rows = (
             await session.execute(
@@ -214,7 +221,8 @@ async def import_metrics_export(
                 )
             if plan.newly_viral:
                 await session.execute(
-                    update(VideoRecord).where(VideoRecord.id.in_(plan.newly_viral)).values(is_viral=True)
+                    update(VideoRecord).where(VideoRecord.id.in_(plan.newly_viral),
+                                              VideoRecord.id.in_(scoped_videos())).values(is_viral=True)
                 )
             await session.commit()
 

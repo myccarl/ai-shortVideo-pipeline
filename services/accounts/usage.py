@@ -5,13 +5,13 @@ Before a paid run starts, its estimate is *reserved* (a ``usage_charges`` row wi
 the workspace's monthly limit. Runs that know their real cost afterwards (e-commerce jobs)
 *settle* the charge to that amount. Months follow China time (UTC+8).
 
-The ``default`` workspace (the system as it was before workspaces) is never blocked when
-the database is unreachable; any other workspace is, because its limit cannot be checked.
+A positive reservation must commit before paid work starts, even in the default workspace.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 import db.connection as db_connection
 from db.models import UsageCharge, Workspace
 from services.accounts.context import DEFAULT_WORKSPACE, current
+from services.accounts.purchase_risk import unprojected_batches
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ CHINA_TZ = timezone(timedelta(hours=8))
 KIND_LABELS = {
     "project": "视频项目",
     "scene_mock": "场景模拟订单",
+    "experiment_batch": "实验批量渲染",
     "clip_regen": "重新生成镜头",
     "clip_reshoot": "已通过镜头重拍",
     "turnaround": "角色多视角",
@@ -36,7 +38,30 @@ KIND_LABELS = {
     "storyboard_preview": "分镜预览图",
     "frame_options": "首帧挑选图",
 }
-reservation_lock = asyncio.Lock()
+class _PerLoopLock:
+    """Async lock keyed per running event loop so concurrent tests across loops share no stale waiters."""
+
+    def __init__(self) -> None:
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+    def _get(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
+
+    async def __aenter__(self) -> asyncio.Lock:
+        lock = self._get()
+        await lock.acquire()
+        return lock
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        self._get().release()
+
+
+reservation_lock = _PerLoopLock()
 
 
 class QuotaExceeded(Exception):
@@ -52,8 +77,20 @@ def _money(value: Any) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
 
 
+def spendable_cents(amount: Decimal | float) -> int:
+    """An integral-cent purchase must fit the *unrounded* available amount."""
+    # 4c histories and other workspace charges may carry fractions of a cent.
+    # Only project the final balance to whole spendable cents, never its debits.
+    return int(Decimal(str(amount)) * 100)
+
+
 def _yuan(value: Decimal | float | None) -> float:
     return round(float(value or 0), 2)
+
+
+def _quota_amount(value: Decimal) -> str:
+    """Show the actual ledger precision when rounding would hide a shortage."""
+    return format(value, ".2f" if value == round(value, 2) else ".4f")
 
 
 async def _with_db(fn):
@@ -90,7 +127,7 @@ async def summary(workspace_id: str | None = None) -> dict[str, Any]:
         "month": month_start().astimezone(CHINA_TZ).strftime("%Y-%m"),
         "spent_cny": _yuan(spent),
         "budget_cny": _yuan(budget) if budget is not None else None,
-        "remaining_cny": _yuan(max(Decimal(0), budget - spent)) if budget is not None else None,
+        "remaining_cny": spendable_cents(max(Decimal(0), budget - spent)) / 100 if budget is not None else None,
     }
 
 
@@ -108,19 +145,38 @@ async def summaries() -> dict[str, dict[str, Any]]:
     return await _with_db(fn)
 
 
+async def require_projected_risk(sess, ws):
+    """Caller holds the workspace row; recovery may have skipped busy batches."""
+    try:
+        pending = await unprojected_batches(sess, ws)
+        if pending:
+            # Only load the generation service for a legacy ledger. Keep its
+            # repairs and the new hold in the caller's transaction.
+            from services.generation.experiment_batch import project_legacy_risk
+
+            await project_legacy_risk(sess, ws, pending)
+    except QuotaExceeded:
+        raise
+    except Exception as exc:
+        # Even default-workspace reservations must not fail open on this lock.
+        raise QuotaExceeded("无法核实历史计费争议，请稍后再试") from exc
+
+
 async def place_hold(sess, ws, kind, ref_id, amount_d, title, principal):
     """Caller commits the hold and its associated operation atomically."""
     w = (await sess.execute(select(Workspace).where(Workspace.id == ws).with_for_update())).scalar_one_or_none()
     if w is not None and w.disabled:
         raise QuotaExceeded("这个工作区已停用")
+    if amount_d > 0:
+        await require_projected_risk(sess, ws)
     budget = w.monthly_budget_cny if w is not None else None
     if budget is not None:
         spent = await _spent(sess, ws)
         if spent + amount_d > budget:
             left = max(Decimal(0), budget - spent)
             raise QuotaExceeded(
-                f"本月额度不够：上限 ¥{_yuan(budget):.2f}，已用 ¥{_yuan(spent):.2f}，"
-                f"剩 ¥{_yuan(left):.2f}，这次预计要 ¥{_yuan(amount_d):.2f}。请联系管理员提高额度"
+                f"本月额度不够，上限 ¥{_quota_amount(budget)}，已用 ¥{_quota_amount(spent)}，"
+                f"剩 ¥{_quota_amount(left)}，这次预计要 ¥{_quota_amount(amount_d)}。请联系管理员提高额度"
             )
     row = (await sess.execute(
         select(UsageCharge).where(
@@ -158,8 +214,8 @@ async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", wor
         except QuotaExceeded:
             raise
         except Exception as exc:
-            if ws == DEFAULT_WORKSPACE:
-                log.warning("[额度] 记账失败（默认工作区照常放行）：%s", exc)
+            if ws == DEFAULT_WORKSPACE and amount_d == 0:
+                log.warning("[额度] 默认工作区零成本操作未记账：%s", exc)
                 return
             log.error("[额度] 无法核对额度，拒绝本次生成：%s", exc)
             raise QuotaExceeded("暂时无法核对本月额度，请稍后再试") from exc

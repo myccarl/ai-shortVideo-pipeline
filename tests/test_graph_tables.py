@@ -228,7 +228,14 @@ async def test_backfill_default_is_read_only(web_env, monkeypatch, capsys):
 
 def test_single_migration_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["028"]
+    assert script.get_heads() == ["035"]
+    assert script.get_revision("035").down_revision == "034"
+    assert script.get_revision("034").down_revision == "033"
+    assert script.get_revision("033").down_revision == "032"
+    assert script.get_revision("032").down_revision == "031"
+    assert script.get_revision("031").down_revision == "030"
+    assert script.get_revision("030").down_revision == "029"
+    assert script.get_revision("029").down_revision == "028"
     assert script.get_revision("028").down_revision == "027"
     assert script.get_revision("027").down_revision == "026"
     assert script.get_revision("026").down_revision == "025"

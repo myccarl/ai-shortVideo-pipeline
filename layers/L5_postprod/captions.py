@@ -888,7 +888,7 @@ async def burn_captions_from_word_timestamps(
         cmd = [
             "ffmpeg", "-y",
             "-i", str(video_path),
-            "-vf", f"ass={ass_path_ffmpeg}",
+            "-vf", f"ass='{ass_path_ffmpeg}'",
             *INTERMEDIATE_VIDEO_ARGS,
             "-c:a", "copy",
             str(output_path),

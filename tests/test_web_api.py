@@ -113,6 +113,17 @@ def _build_sqlite_session_factory():
     return _Factory(), engine
 
 
+@pytest.fixture
+def quota_db(monkeypatch):
+    """Run real quota checks for API tests without the full project app."""
+    sf, engine = _build_sqlite_session_factory()
+    monkeypatch.setattr(db_connection, "get_session_factory", lambda: sf)
+    try:
+        yield sf
+    finally:
+        engine.dispose()
+
+
 async def _collect_asgi_sse(
     app: FastAPI,
     path: str,
