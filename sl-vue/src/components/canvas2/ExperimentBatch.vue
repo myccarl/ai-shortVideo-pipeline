@@ -6,10 +6,13 @@ interface PendingConfirmRecord {
   payload: Record<string, unknown>;
 }
 
-// Module-scoped fallback surviving dialog close/reopen when sessionStorage is full or inaccessible (P1-10).
+// Module-scoped fallback surviving dialog close/reopen when sessionStorage is full or inaccessible (P1-10, R6 P2-02).
 // When sessionStorage contains a valid record for a scope, sessionStorage ALWAYS wins (R3 P1-08).
 const pendingFallback = new Map<string, PendingConfirmRecord>();
 const storageWriteFailed = new Set<string>();
+// Cross-instance terminal notifications so an unmounted dialog's late success disarms reopened dialogs (R6 P1-11).
+type BatchResolvedListener = (scope: string, quoteId: string, requestId: string, data: Record<string, unknown>) => void;
+const resolvedListeners = new Set<BatchResolvedListener>();
 </script>
 
 <script setup lang="ts">
@@ -163,7 +166,8 @@ function readPending(scope: string): PendingConfirmRecord | null {
         const parsed = JSON.parse(raw) as PendingConfirmRecord;
         if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
           storageWriteFailed.delete(scope);
-          pendingFallback.delete(scope);
+          // R6 P2-02: Keep module-scoped mirror synchronized so writable -> SecurityError transitions preserve request_id!
+          pendingFallback.set(scope, parsed);
           return parsed;
         }
         return null;
@@ -174,27 +178,26 @@ function readPending(scope: string): PendingConfirmRecord | null {
       return null;
     }
   } catch {
-    // Fall back to in-memory map if sessionStorage throws/is inaccessible.
+    // Fall back to in-memory map if sessionStorage throws/is inaccessible (including SecurityError transitions!).
   }
   return pendingFallback.get(scope) || null;
 }
 
 function writePending(rec: PendingConfirmRecord): void {
+  // R6 P2-02: Always keep the in-memory copy for the page session until explicitly cleared for this exact request!
+  pendingFallback.set(rec.scopeKey, rec);
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.setItem(storageKey(rec.scopeKey), JSON.stringify(rec));
       storageWriteFailed.delete(rec.scopeKey);
-      pendingFallback.delete(rec.scopeKey);
       return;
     }
   } catch {
-    // QuotaExceededError or disabled storage: keep fallback and mark write failure for this scope!
+    // QuotaExceededError or disabled storage: mark write failure for this scope!
     storageWriteFailed.add(rec.scopeKey);
-    pendingFallback.set(rec.scopeKey, rec);
     return;
   }
   storageWriteFailed.add(rec.scopeKey);
-  pendingFallback.set(rec.scopeKey, rec);
 }
 
 function clearPending(scope: string): void {
@@ -385,6 +388,21 @@ async function confirmBatch() {
   notice.value = "";
   const qid = quote.value.quote_id;
   let pending = readPending(scope);
+  // R6 P1-11: Never silently mint a new UUID if the UI was showing "用原请求 ID 核对/重试"
+  // for this exact quote (e.g. an older unmounted dialog just resolved and cleared the pending record)!
+  if ((!pending || pending.quote_id !== qid) && hasPendingConfirm.value && pendingQuoteId.value === qid) {
+    hasPendingConfirm.value = false;
+    pendingQuoteId.value = null;
+    unresolvedNotice.value = "";
+    quote.value = null;
+    quoteSeq += 1;
+    quoting.value = false;
+    await loadBatches();
+    if (!activeBatch.value) {
+      notice.value = "原待核对请求状态已变化，已刷新批次列表；如需发起新渲染，请重新获取报价。";
+    }
+    return;
+  }
   if (!pending || pending.quote_id !== qid) {
     const rid = crypto.randomUUID();
     pending = {
@@ -410,8 +428,12 @@ async function confirmBatch() {
   confirming.value = true;
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
-    // P1-08 / P1-12: Clear ONLY the exact matching (scope, quote_id, request_id) from the authoritative store!
+    // P1-08 / P1-12 / R6 P1-11: Clear ONLY the exact matching (scope, quote_id, request_id) from the authoritative store,
+    // then notify any currently mounted dialog viewing this exact scope+quote/request!
     const cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
+    for (const listener of resolvedListeners) {
+      listener(scope, req.quote_id, req.request_id, data as Record<string, unknown>);
+    }
     if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
     if (cleared) {
       hasPendingConfirm.value = false;
@@ -517,8 +539,37 @@ watch(
   { immediate: true },
 );
 
+const onOtherInstanceResolved: BatchResolvedListener = (scope, qid, rid, rawData) => {
+  if (unmounted || scope !== currentScopeKey()) return;
+  const data = rawData as unknown as BatchData;
+  const curPending = readPending(scope);
+  // Never clear a newer R2 pending request when an older R1 resolves late!
+  if (curPending && curPending.request_id !== rid) {
+    confirmedSeqFloor = ++loadSeq;
+    batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
+    schedulePollIfActive();
+    return;
+  }
+  const matchesPending = hasPendingConfirm.value && pendingQuoteId.value === qid;
+  const matchesQuote = quote.value?.quote_id === qid;
+  if (matchesPending || matchesQuote) {
+    hasPendingConfirm.value = false;
+    pendingQuoteId.value = null;
+    unresolvedNotice.value = "";
+    quote.value = null;
+    quoteSeq += 1;
+    quoting.value = false;
+    confirmedSeqFloor = ++loadSeq;
+    batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
+    notice.value = `已确认批次 ${data.id}（整组上限 ${fmtMoney(data.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
+    schedulePollIfActive();
+  }
+};
+resolvedListeners.add(onOtherInstanceResolved);
+
 onBeforeUnmount(() => {
   unmounted = true;
+  resolvedListeners.delete(onOtherInstanceResolved);
   stopPoll();
 });
 </script>

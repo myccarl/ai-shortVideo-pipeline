@@ -1196,62 +1196,76 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
     current_charges = [c for c in charges if c not in prior_charges]
     total_effective_c = min(lim_c, settled_c + unverified_c + frozen_c)
 
-    def _target_status(amt_c: int) -> str:
-        if not terminal:
+    # R6 P1-05: Strict multi-charge period attribution — never silently guess or mutate historical charges!
+    multi_charge = len(charges) > 1
+    if multi_charge:
+        unattributed = [
+            a.action_key
+            for a in actions
+            if a.state in ("ready", "submitting", "submitted", "done", "unknown")
+            and (a.receipt or {}).get("billing_charge_id") is None
+            and not (a.receipt or {}).get("pending_current_period")
+        ]
+        if unattributed:
+            log.warning(
+                "batch %s has %d charges and %d unattributed actions (preserving historical charges untouched): %s",
+                batch.id, len(charges), len(unattributed), unattributed,
+            )
+            return
+
+    def _charge_target_status(amt_c: int, *, has_unknown: bool, has_active: bool) -> str:
+        if not terminal or has_active:
             return "reserved" if amt_c > 0 else "released"
-        if unverified_c > 0 and amt_c > 0:
+        if has_unknown and amt_c > 0:
             return "unverified"
         if amt_c > 0:
             return "settled"
         return "released"
 
-    # R5 P1-02: Strict PER-ACTION billing_charge_id attribution across months!
-    # An action settled in the current month (under uc2) can NEVER be backdated into a prior charge (uc1).
+    # R5 P1-02 & R6 P2-01: Strict PER-ACTION billing_charge_id attribution & per-charge status!
+    # An action settled in the current month (under uc2) can NEVER be backdated into a prior charge (uc1),
+    # and a prior-month unverified action NEVER marks a purely settled current-month charge as unverified.
     prior_ids = {c.id for c in prior_charges}
     prior_sum_c = 0
     for pc in prior_charges:
         pc_amt = to_cents(pc.amount_cny)
         pc_earned_c = 0
+        pc_has_action = False
+        pc_has_unknown = False
+        pc_has_active = False
         for a in actions:
             a_rec = a.receipt or {}
             a_cid = a_rec.get("billing_charge_id")
-            if a_cid is None:
-                # Legacy fallback for rows without explicit billing_charge_id.
+            if a_cid is None and not multi_charge:
                 if pc.id == batch.usage_charge_id and a.state in ("done", "unknown", "submitting", "submitted"):
                     a_cid = pc.id
             if a_cid != pc.id:
                 continue
+            pc_has_action = True
             if a.state == "done":
                 pc_earned_c += to_cents(a.settled_cny if a.settled_cny is not None else a.limit_cny)
-            elif a.state in ("unknown", "submitting", "submitted"):
+            elif a.state == "unknown":
                 pc_earned_c += to_cents(a.limit_cny)
+                pc_has_unknown = True
+            elif a.state in ("submitting", "submitted"):
+                pc_earned_c += to_cents(a.limit_cny)
+                pc_has_unknown = True
+                pc_has_active = True
+            elif a.state == "ready" and not terminal:
+                pc_earned_c += to_cents(a.limit_cny)
+                pc_has_active = True
         if pc.status == "settled":
-            # Never silently inflate an already-settled prior charge; cap only if an action was released.
-            keep_c = min(pc_amt, pc_earned_c) if any(
-                (a.receipt or {}).get("billing_charge_id") == pc.id for a in actions
-            ) else pc_amt
+            keep_c = min(pc_amt, pc_earned_c) if pc_has_action else pc_amt
             if keep_c < pc_amt:
                 pc.amount_cny = cents_decimal(keep_c)
                 pc.status = "settled" if keep_c > 0 else "released"
                 pc.updated_at = now
             prior_sum_c += keep_c
         elif pc.status in ("unverified", "reserved"):
-            keep_c = min(pc_amt, pc_earned_c)
-            pc_has_unknown = any(
-                ((a.receipt or {}).get("billing_charge_id") == pc.id or (
-                    (a.receipt or {}).get("billing_charge_id") is None and pc.id == batch.usage_charge_id
-                ))
-                and a.state in ("unknown", "submitting", "submitted")
-                for a in actions
-            )
+            keep_c = min(pc_amt, pc_earned_c) if pc_has_action else pc_amt
             if keep_c != pc_amt or terminal or pc.status == "reserved":
                 pc.amount_cny = cents_decimal(keep_c)
-                if keep_c == 0:
-                    pc.status = "released"
-                elif pc_has_unknown:
-                    pc.status = "unverified"
-                else:
-                    pc.status = "settled"
+                pc.status = _charge_target_status(keep_c, has_unknown=pc_has_unknown, has_active=pc_has_active)
                 pc.updated_at = now
             prior_sum_c += keep_c
         else:
@@ -1259,11 +1273,33 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
 
     current_needed_c = max(0, total_effective_c - prior_sum_c)
 
+    # R6 P2-01: Derive current-month charge status ONLY from actions NOT attributed to prior charges.
+    cur_has_unknown = False
+    cur_has_active = False
+    for a in actions:
+        a_cid = (a.receipt or {}).get("billing_charge_id")
+        if a_cid in prior_ids:
+            continue
+        if a_cid is None and multi_charge:
+            # Unattributed legacy multi-charge action: treat conservatively.
+            if a.state in ("unknown", "submitting", "submitted"):
+                cur_has_unknown = True
+            continue
+        if a.state == "unknown":
+            cur_has_unknown = True
+        elif a.state in ("submitting", "submitted"):
+            cur_has_unknown = True
+            cur_has_active = True
+        elif a.state == "ready" and not terminal:
+            cur_has_active = True
+
+    cur_status = _charge_target_status(current_needed_c, has_unknown=cur_has_unknown, has_active=cur_has_active)
+
     primary_uc: UsageCharge | None = None
     if current_charges:
         primary_uc = current_charges[-1]
         primary_uc.amount_cny = cents_decimal(current_needed_c)
-        primary_uc.status = _target_status(current_needed_c)
+        primary_uc.status = cur_status
         primary_uc.updated_at = now
         for extra in current_charges[:-1]:
             extra.amount_cny = Decimal("0")
@@ -1277,7 +1313,7 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
             ref_id=batch.id,
             title=f"实验批量续办（跨月增量）",
             amount_cny=cents_decimal(current_needed_c),
-            status=_target_status(current_needed_c),
+            status=cur_status,
             user_id=batch.actor,
             created_at=now,
             updated_at=now,
@@ -1289,17 +1325,27 @@ async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[
         for pc in prior_charges:
             pc.updated_at = now
 
-    if primary_uc is not None:
+    if primary_uc is not None and not (multi_charge and any(
+        a.state in ("ready", "submitting", "submitted", "done", "unknown")
+        and (a.receipt or {}).get("billing_charge_id") is None
+        and not (a.receipt or {}).get("pending_current_period")
+        for a in actions
+    )):
         # Stamp billing_charge_id onto every active/settled/unknown action not attributed to a prior charge!
         for a in actions:
             if a.state not in ("ready", "submitting", "submitted", "done", "unknown"):
                 continue
             a_rec = dict(a.receipt or {})
             a_cid = a_rec.get("billing_charge_id")
+            changed = False
             if a_cid is None or a_cid not in prior_ids:
                 if a_cid != primary_uc.id:
                     a_rec["billing_charge_id"] = primary_uc.id
-                    a.receipt = a_rec
+                    changed = True
+            if a_rec.pop("pending_current_period", None) is not None:
+                changed = True
+            if changed:
+                a.receipt = a_rec
 
 
 async def confirm_batch(
@@ -1578,7 +1624,12 @@ async def _heartbeat_lease(batch_id: str, lease_token: int) -> None:
         try:
             async with sf() as db:
                 batch = (
-                    await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())
+                    await db.execute(
+                        select(ExperimentBatch)
+                        .where(ExperimentBatch.id == batch_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
                 ).scalar_one_or_none()
                 if not batch or batch.status not in ACTIVE_STATUSES or not _lease_matches(batch, lease_token):
                     return
@@ -1682,7 +1733,8 @@ async def _sync_child_order(
         "released_cny": float(arow.released_cny or 0),
         "task_id": arow.task_id,
         "billing_status": (
-            "settled" if arow.state == "done"
+            rec.get("billing_resolution") if arow.state == "done" and rec.get("billing_resolution") in ("unbilled", "refunded")
+            else "settled" if arow.state == "done"
             else "unverified" if arow.state == "unknown"
             else "released" if arow.state in ("failed", "released", "cancelled")
             else "reserved"
@@ -1932,15 +1984,30 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 if _fault_hook:
                     _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
 
-                # R5 P1-01: Re-verify lease & cancellation right BEFORE dispatching provider.submit()!
+                provider = FakeSceneProvider(b_folder / "provider")
+                # R6 P1-02: Re-verify lease & cancellation AFTER provider construction and right BEFORE dispatch!
                 async with sf() as db:
-                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
                     if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
                         log.warning("batch %s worker fenced out right before video dispatch (token=%s)", batch_id, lease_token)
                         fenced_out = True
                         break
                     if (bcheck.outcome or {}).get("cancel_requested"):
-                        arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                        arow = (
+                            await db.execute(
+                                select(ExperimentBatchAction)
+                                .where(ExperimentBatchAction.id == aid)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                        ).scalar_one()
                         arow.state = "released"
                         arow.settled_cny = Decimal("0")
                         arow.unverified_cny = Decimal("0")
@@ -1951,8 +2018,9 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         cancelled = True
                         break
 
-                provider = FakeSceneProvider(b_folder / "provider")
-                sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_key)
+                # R6 P1-06: Pass the per-attempt idempotency key `a_task_id` (NOT shared `a_key`)!
+                # Same attempt replay stays stable; newly authorized attempts get distinct provider IDs.
+                sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_task_id)
                 # P1-03: Strictly verify provider acceptance envelope & valid task ID before registering/settling!
                 sub_code = sub_resp.get("code") if isinstance(sub_resp, dict) else None
                 sub_data = sub_resp.get("data") if isinstance(sub_resp, dict) else None
@@ -1960,7 +2028,14 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 valid_tid = isinstance(provider_task_id, str) and bool(provider_task_id.strip())
                 if not isinstance(sub_resp, dict) or sub_code != 0 or not valid_tid:
                     async with sf() as db:
-                        arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                        arow = (
+                            await db.execute(
+                                select(ExperimentBatchAction)
+                                .where(ExperimentBatchAction.id == aid)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                        ).scalar_one()
                         arow.receipt = {
                             **(arow.receipt or {}),
                             "local_task_id": a_task_id,
@@ -1972,40 +2047,91 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         f"供应商提交未返回有效受理任务号（code={sub_code!r}），已保留待核实，未按成功结算"
                     )
                 provider_task_id = provider_task_id.strip()
-                # Persist provider_task_id immediately BEFORE asset registration so poll() can query original submission!
+                # R6 P1-03: Persist accepted provider_task_id even if fenced out during submit()!
+                # When fenced out, record ONLY immutable receipt evidence for this exact attempt so the
+                # current owner can reconcile it; never mutate lease, status, assets, or child order!
                 async with sf() as db:
-                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
-                    if not _lease_matches(bcheck, lease_token):
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    arow = (
+                        await db.execute(
+                            select(ExperimentBatchAction)
+                            .where(ExperimentBatchAction.id == aid)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    cur_rec = dict(arow.receipt or {})
+                    same_attempt = int(cur_rec.get("attempt_no") or 1) == attempt_no
+                    if _lease_matches(bcheck, lease_token):
+                        arow.task_id = provider_task_id
+                        cur_rec["local_task_id"] = a_task_id
+                        cur_rec["provider_task_id"] = provider_task_id
+                        arow.receipt = cur_rec
+                        await _sync_child_order(db, arow, status="running")
+                        await db.commit()
+                    else:
+                        late_list = list(cur_rec.get("late_receipts") or [])
+                        late_list.append({
+                            "attempt_no": attempt_no,
+                            "local_task_id": a_task_id,
+                            "provider_task_id": provider_task_id,
+                            "recorded_at": datetime.now(timezone.utc).isoformat(),
+                            "fenced_token": lease_token,
+                        })
+                        cur_rec["late_receipts"] = late_list
+                        if same_attempt and not cur_rec.get("provider_task_id"):
+                            cur_rec["provider_task_id"] = provider_task_id
+                            cur_rec["local_task_id"] = a_task_id
+                        arow.receipt = cur_rec
+                        await db.commit()
+                        log.warning(
+                            "batch %s worker fenced out after submit accepted; preserved provider_task_id=%s",
+                            batch_id, provider_task_id,
+                        )
                         fenced_out = True
                         break
-                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
-                    arow.task_id = provider_task_id
-                    arow.receipt = {
-                        **(arow.receipt or {}),
-                        "local_task_id": a_task_id,
-                        "provider_task_id": provider_task_id,
-                    }
-                    await _sync_child_order(db, arow, status="running")
-                    await db.commit()
                 a_task_id = provider_task_id
                 receipt_extra["provider_task_id"] = provider_task_id
+                # R6 P1-02: Register WebAsset + re-check lease + persist media receipt in ONE atomic tx!
+                # Do NOT hold the batch row lock while _register_asset runs (avoids blocking recover during
+                # slow hooks); lock & verify right before commit and rollback cleanly if revoked!
                 async with sf() as db:
                     new_asset = await _register_asset(db, batch.project_id, path, "scene_video", "video/mp4")
-                    await db.commit()
-                    assets[new_asset.id] = new_asset
-                media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
-                produced_by_key[a_key] = media
-                receipt_extra["media"] = media
-                # Persist media receipt immediately so crash recovery after asset registration knows it succeeded.
-                async with sf() as db:
-                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
-                    if not _lease_matches(bcheck, lease_token):
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        await db.rollback()
+                        log.warning("batch %s worker fenced out during video asset register; rolled back asset", batch_id)
                         fenced_out = True
                         break
-                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    media = {"asset_id": new_asset.id, "sha256": sha, "tail": tail_sha, "measured": measured}
+                    arow = (
+                        await db.execute(
+                            select(ExperimentBatchAction)
+                            .where(ExperimentBatchAction.id == aid)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
                     arow.receipt = {**(arow.receipt or {}), "media": media}
                     await _sync_child_order(db, arow, status="running", receipt_extra={"media": media})
                     await db.commit()
+                    assets[new_asset.id] = new_asset
+                produced_by_key[a_key] = media
+                receipt_extra["media"] = media
                 # Apply new video take to every consuming variant's in-memory doc snapshot using shared helper!
                 _apply_video_media_to_docs(
                     docs, variants, latest_subjects, a_consumers, a_payload, media, a_key, a_task_id,
@@ -2014,13 +2140,45 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 if _fault_hook:
                     _fault_hook("before_submit", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
 
-                # Mark submitted with local idempotency key BEFORE side effect so crashes can reconcile the original task!
+                # R6 P1-04: Unify lease AND cancellation check across ALL non-video actions before dispatch!
                 async with sf() as db:
-                    bcheck = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
                     if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
                         fenced_out = True
                         break
-                    arow = (await db.execute(select(ExperimentBatchAction).where(ExperimentBatchAction.id == aid).with_for_update())).scalar_one()
+                    if (bcheck.outcome or {}).get("cancel_requested"):
+                        arow = (
+                            await db.execute(
+                                select(ExperimentBatchAction)
+                                .where(ExperimentBatchAction.id == aid)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                        ).scalar_one()
+                        arow.state = "released"
+                        arow.settled_cny = Decimal("0")
+                        arow.unverified_cny = Decimal("0")
+                        arow.released_cny = cents_decimal(a_limit_c)
+                        arow.receipt = {**(arow.receipt or {}), "phase": "pre_submit", "error": "派发前收到取消请求，未执行"}
+                        await _sync_child_order(db, arow, status="cancelled", error=arow.receipt["error"])
+                        await db.commit()
+                        cancelled = True
+                        break
+                    arow = (
+                        await db.execute(
+                            select(ExperimentBatchAction)
+                            .where(ExperimentBatchAction.id == aid)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
                     arow.task_id = a_task_id
                     arow.state = "submitted"
                     arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
@@ -2031,6 +2189,39 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 if _fault_hook:
                     _fault_hook("after_submit_no_receipt", batch_id, a_key, {"kind": a_kind, "owner": a_owner, "task_id": a_task_id})
 
+                # R6 P1-02: Re-verify lease & cancellation right BEFORE dispatching non-video side effects!
+                async with sf() as db:
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        log.warning("batch %s worker fenced out before %s dispatch (token=%s)", batch_id, a_kind, lease_token)
+                        fenced_out = True
+                        break
+                    if (bcheck.outcome or {}).get("cancel_requested"):
+                        arow = (
+                            await db.execute(
+                                select(ExperimentBatchAction)
+                                .where(ExperimentBatchAction.id == aid)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                        ).scalar_one()
+                        arow.state = "released"
+                        arow.settled_cny = Decimal("0")
+                        arow.unverified_cny = Decimal("0")
+                        arow.released_cny = cents_decimal(a_limit_c)
+                        arow.receipt = {**(arow.receipt or {}), "phase": "pre_submit", "error": "派发前收到取消请求，未执行"}
+                        await _sync_child_order(db, arow, status="cancelled", error=arow.receipt["error"])
+                        await db.commit()
+                        cancelled = True
+                        break
+
             if a_kind == "image":
                 path = vdir / f"img-{a_key[-8:]}.png"
                 color = hashlib.sha256(a_payload.get("visual", "").encode()).hexdigest()[:6]
@@ -2038,6 +2229,18 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 sha = store._hash(path)
                 async with sf() as db:
                     new_asset = await _register_asset(db, batch.project_id, path, "scene_image", "image/png")
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        await db.rollback()
+                        fenced_out = True
+                        break
                     await db.commit()
                     assets[new_asset.id] = new_asset
                 media = {"asset_id": new_asset.id, "sha256": sha}
@@ -2064,6 +2267,18 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                 sha = store._hash(mp3_path)
                 async with sf() as db:
                     new_asset = await _register_asset(db, batch.project_id, mp3_path, "scene_audio", "audio/mpeg")
+                    bcheck = (
+                        await db.execute(
+                            select(ExperimentBatch)
+                            .where(ExperimentBatch.id == batch_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one()
+                    if bcheck.status not in ACTIVE_STATUSES or not _lease_matches(bcheck, lease_token):
+                        await db.rollback()
+                        fenced_out = True
+                        break
                     await db.commit()
                     assets[new_asset.id] = new_asset
                 dv = {
@@ -2378,17 +2593,36 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
         return
 
     # Final reconciliation keeping exact integer-cent conservation!
-    # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
+    # Global lock order (P1-02, R6 P1-01): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
     async with sf() as db:
-        meta = await db.get(ExperimentBatch, batch_id)
-        if meta is not None:
-            await _lock_workspace(db, meta.workspace_id)
-            await db.execute(select(WebProject).filter_by(id=meta.project_id, workspace_id=meta.workspace_id).with_for_update())
-        batch = (await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == batch_id).with_for_update())).scalar_one()
+        meta_row = (
+            await db.execute(select(ExperimentBatch.workspace_id, ExperimentBatch.project_id).where(ExperimentBatch.id == batch_id))
+        ).one_or_none()
+        if meta_row is not None:
+            await _lock_workspace(db, meta_row[0])
+            await db.execute(select(WebProject).filter_by(id=meta_row[1], workspace_id=meta_row[0]).with_for_update())
+        batch = (
+            await db.execute(
+                select(ExperimentBatch)
+                .where(ExperimentBatch.id == batch_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
         if not _lease_matches(batch, lease_token):
             log.warning("batch %s worker fenced out at final reconciliation", batch_id)
             return
-        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_id).order_by(ExperimentBatchAction.seq).with_for_update())).scalars().all())
+        acts = list(
+            (
+                await db.execute(
+                    select(ExperimentBatchAction)
+                    .filter_by(batch_id=batch_id)
+                    .order_by(ExperimentBatchAction.seq)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
+        )
         await _reconcile_batch_financials(db, batch, acts, terminal=True)
         for a in acts:
             if a.state == "released":
@@ -2526,10 +2760,10 @@ async def _try_recover_post_from_revision(
 
 
 def _has_blocking_poll_evidence(rec: dict[str, Any]) -> bool:
-    """True when prior reconciliation recorded a non-terminal, error, failed, or contradictory status (R4 P1-04, R5 P1-08)."""
+    """True when prior reconciliation recorded a non-terminal, error, failed, or contradictory status (R4 P1-04, R5 P1-08, R6 P1-08)."""
     if rec.get("billing_conflict") is True or rec.get("provider_media_invalid") is True:
         return True
-    if rec.get("provider_poll_error"):
+    if rec.get("provider_poll_failed") is True or rec.get("provider_poll_error_type") or rec.get("provider_poll_error"):
         return True
     poll_st = rec.get("provider_poll_status")
     if poll_st is not None and str(poll_st).strip().lower() not in ("succeeded", "completed"):
@@ -2543,7 +2777,7 @@ def _reconcile_provider_poll_response(
     rec: dict[str, Any],
     assets: dict[str, WebAsset],
 ) -> tuple[str | None, dict[str, Any]]:
-    """Strictly verify poll envelope, exact task ID, terminal state, billing proof, & media integrity (P1-04, P1-05)."""
+    """Strictly verify poll envelope, exact task ID, terminal state, billing proof, & media integrity (P1-04, P1-05, R6 P1-09)."""
     new_rec = dict(rec)
     if not isinstance(polled, dict) or polled.get("code") != 0:
         new_rec["provider_poll_status"] = "invalid_envelope"
@@ -2561,12 +2795,15 @@ def _reconcile_provider_poll_response(
     st_l = str(item.get("status") or "").strip().lower()
     new_rec["provider_poll_status"] = st_l or "unknown"
     new_rec.pop("provider_poll_error", None)
+    new_rec.pop("provider_poll_failed", None)
+    new_rec.pop("provider_poll_error_type", None)
     billing_st = str(item.get("billing_status") or "").strip().lower()
     charged = item.get("charged")
     refunded = item.get("refunded")
     prior_charged = bool(rec.get("billing_confirmed_charged"))
     curr_charged = charged is True or billing_st == "charged"
     proven_reversed = refunded is True or billing_st in ("refunded", "reversed", "voided")
+    proven_unbilled = charged is False or billing_st in ("not_billed", "unbilled")
     if curr_charged:
         new_rec["billing_confirmed_charged"] = True
     if st_l == "not_submitted":
@@ -2590,25 +2827,20 @@ def _reconcile_provider_poll_response(
         return "not_submitted", new_rec
     if st_l in ("failed", "cancelled"):
         new_rec["provider_confirmed_failed"] = True
-        proven_unbilled = (
-            charged is False
-            or proven_reversed
-            or billing_st in ("not_billed", "unbilled")
-        )
         proven_charged = curr_charged or prior_charged
         has_media = bool(new_rec.get("media"))
-        # P1-05: Without explicit unbilled proof, NEVER blindly re-submit a task that returned failed/cancelled
-        # (especially when local media is already registered or billing state is indeterminate)!
         if proven_charged and not proven_reversed:
             new_rec["billing_confirmed_charged"] = True
             new_rec["billing_conflict"] = True
             new_rec["error"] = f"供应商回执（{st_l}）显示已计费，已暂停重发并保留待核实"
             return None, new_rec
-        if proven_unbilled and not has_media:
+        if (proven_unbilled or proven_reversed) and not has_media:
             new_rec.pop("billing_conflict", None)
+            if proven_reversed:
+                new_rec.pop("billing_confirmed_charged", None)
+                new_rec["billing_reversed"] = True
             return "not_submitted", new_rec
-        if proven_unbilled and has_media:
-            # Explicit unbilled proof overrides conflict for retry only if media isn't trusted? Keep cautious hold.
+        if (proven_unbilled or proven_reversed) and has_media:
             new_rec["billing_conflict"] = True
             new_rec["error"] = f"供应商回执（{st_l}）与已登记视频产物冲突，请人工核对后再决定是否重发"
             return None, new_rec
@@ -2620,11 +2852,29 @@ def _reconcile_provider_poll_response(
         )
         return None, new_rec
     if st_l in ("succeeded", "completed"):
+        # R6 P1-09: Separate media usability from billing outcome!
+        # Never book unbilled/refunded success at full cap price; keep contradictory evidence frozen.
+        if proven_unbilled and curr_charged:
+            new_rec["billing_conflict"] = True
+            new_rec["error"] = "供应商回执同时显示未计费与已计费，保留待核实"
+            return None, new_rec
+        if proven_unbilled and prior_charged and not proven_reversed:
+            new_rec["billing_conflict"] = True
+            new_rec["error"] = "供应商回执（未计费）与历史已计费证据冲突，保留待核实"
+            return None, new_rec
         media = new_rec.get("media")
         if media and _verify_hydrated_media(media, assets):
             new_rec.pop("provider_media_invalid", None)
             new_rec.pop("billing_conflict", None)
             new_rec.pop("error", None)
+            if proven_reversed:
+                new_rec.pop("billing_confirmed_charged", None)
+                new_rec["billing_reversed"] = True
+                new_rec["billing_resolution"] = "refunded"
+                return "verified_refunded", new_rec
+            if proven_unbilled:
+                new_rec["billing_resolution"] = "unbilled"
+                return "verified_unbilled", new_rec
             return "verified_done", new_rec
         # Provider succeeded but local file is missing/corrupt/unregistered: keep unverified (NEVER mark done or re-buy)!
         new_rec["provider_media_invalid"] = bool(media)
@@ -2660,22 +2910,36 @@ async def recover() -> dict[str, int]:
         if bid in _batch_workers and not _batch_workers[bid].done():
             continue
         async with usage.reservation_lock, sf() as db:
-            meta = await db.get(ExperimentBatch, bid)
-            if not meta or meta.status not in (ACTIVE_STATUSES + ("unverified",)):
+            # R6 P1-01: Fetch ONLY immutable locator scalars before locking so we never reuse a stale
+            # identity-map ExperimentBatch row after waiting on Workspace/Project/Batch locks!
+            meta_row = (
+                await db.execute(
+                    select(ExperimentBatch.workspace_id, ExperimentBatch.project_id, ExperimentBatch.status)
+                    .where(ExperimentBatch.id == bid)
+                )
+            ).one_or_none()
+            if not meta_row or meta_row[2] not in (ACTIVE_STATUSES + ("unverified",)):
                 continue
-            was_unverified = meta.status == "unverified"
+            ws_id, proj_id, _ = meta_row
             # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
-            await _lock_workspace(db, meta.workspace_id)
+            await _lock_workspace(db, ws_id)
             await db.execute(
                 select(WebProject)
-                .filter_by(id=meta.project_id, workspace_id=meta.workspace_id)
+                .filter_by(id=proj_id, workspace_id=ws_id)
                 .with_for_update()
             )
             batch = (
-                await db.execute(select(ExperimentBatch).where(ExperimentBatch.id == bid).with_for_update())
+                await db.execute(
+                    select(ExperimentBatch)
+                    .where(ExperimentBatch.id == bid)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
             ).scalar_one_or_none()
             if not batch or batch.status not in (ACTIVE_STATUSES + ("unverified",)):
                 continue
+            # Recompute eligibility strictly from the FRESH locked row (NEVER from pre-lock state)!
+            was_unverified = batch.status == "unverified"
             # P1-01: Cross-process lease check! Never steal or release an active batch held by another live process!
             if not was_unverified and _is_lease_alive(bid, batch.outcome):
                 continue
@@ -2686,6 +2950,7 @@ async def recover() -> dict[str, int]:
                         .filter_by(batch_id=bid)
                         .order_by(ExperimentBatchAction.seq)
                         .with_for_update()
+                        .execution_options(populate_existing=True)
                     )
                 ).scalars().all()
             )
@@ -2796,11 +3061,22 @@ async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
                 select(ExperimentBatch)
                 .filter_by(id=batch_id, workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         if not batch:
             raise LookupError("批次不存在")
-        acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all())
+        acts = list(
+            (
+                await db.execute(
+                    select(ExperimentBatchAction)
+                    .filter_by(batch_id=batch.id)
+                    .order_by(ExperimentBatchAction.seq)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
+        )
         if batch.status in ACTIVE_STATUSES:
             batch.outcome = {**(batch.outcome or {}), "cancel_requested": True}
             worker_alive = _is_lease_alive(batch.id, batch.outcome)
@@ -2850,6 +3126,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                 select(ExperimentBatch)
                 .filter_by(id=batch_id, workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         if not batch:
@@ -2862,7 +3139,15 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         if batch.status not in ("partial_failed", "failed", "unverified", "cancelled"):
             raise store.Conflict(f"当前状态 ({batch.status}) 不支持续办")
         acts = list(
-            (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id).order_by(ExperimentBatchAction.seq))).scalars().all()
+            (
+                await db.execute(
+                    select(ExperimentBatchAction)
+                    .filter_by(batch_id=batch.id)
+                    .order_by(ExperimentBatchAction.seq)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
         )
         # First pass: reconcile unknown tasks (NEVER blind re-submit!) and collect blocked variants.
         assets_pre = {a.id: a for a in await store._assets(db, owner.id)}
@@ -2898,14 +3183,23 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         resolution, new_rec = _reconcile_provider_poll_response(polled, prov_tid, rec, assets_pre)
                         a.receipt = new_rec
                     except Exception as exc:
-                        rec["provider_poll_error"] = str(exc)
+                        # R6 P1-08: Record explicit boolean & exception type so blank-message errors like TimeoutError()
+                        # NEVER masquerade as successful polls on restart/recovery!
+                        rec["provider_poll_failed"] = True
+                        rec["provider_poll_error_type"] = type(exc).__name__
+                        rec["provider_poll_error"] = str(exc) or type(exc).__name__
                         a.receipt = rec
-                if resolution == "verified_done":
+                if resolution in ("verified_done", "verified_unbilled", "verified_refunded"):
                     al = to_cents(a.limit_cny)
                     a.state = "done"
-                    a.settled_cny = cents_decimal(al)
-                    a.unverified_cny = Decimal("0")
-                    a.released_cny = Decimal("0")
+                    if resolution in ("verified_unbilled", "verified_refunded"):
+                        a.settled_cny = Decimal("0")
+                        a.unverified_cny = Decimal("0")
+                        a.released_cny = cents_decimal(al)
+                    else:
+                        a.settled_cny = cents_decimal(al)
+                        a.unverified_cny = Decimal("0")
+                        a.released_cny = Decimal("0")
                     await _sync_child_order(db, a, status="completed")
                 elif resolution == "not_submitted":
                     # R5 P1-06: Archive closed attempt & clear active task fields so attempt 1 can NEVER
@@ -2927,8 +3221,8 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                     new_rec["phase"] = "pre_submit"
                     for stale_key in (
                         "provider_task_id", "local_task_id", "provider_poll_status",
-                        "provider_poll_error", "provider_confirmed_failed",
-                        "billing_conflict", "billing_charge_id", "media", "error",
+                        "provider_poll_error", "provider_poll_failed", "provider_poll_error_type",
+                        "provider_confirmed_failed", "billing_conflict", "billing_charge_id", "media", "error",
                     ):
                         new_rec.pop(stale_key, None)
                     a.task_id = None
@@ -2943,20 +3237,81 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                     a.unverified_cny = a.limit_cny
                     still_unverified += 1
                     blocked_variants.update(a.consumers or [])
+        # R6 P1-07: Persist ALL reconciled provider evidence durably in its OWN short transaction
+        # BEFORE any budget/preflight validation! A subsequent QuotaExceeded/Conflict on variant A
+        # can NEVER roll back variant B's already-received billing proof!
+        resolved_pending_ids = {a.id for a in pending_actions}
+        await _reconcile_batch_financials(db, batch, acts, terminal=True)
+        batch.outcome = {**(batch.outcome or {}), "variants": v_out_resume}
+        if still_unverified:
+            batch.status = "unverified"
+        elif all(a.state == "done" for a in acts):
+            batch.status = "completed"
+        elif batch.status == "unverified":
+            batch.status = "partial_failed" if any(a.state == "done" for a in acts) else "failed"
+        await db.commit()
+
+        # Re-acquire locks and refresh rows after phase-1 commit (avoids MissingGreenlet & stale reads!).
+        await _lock_workspace(db, ws)
+        owner, exp, by_label = await _load_experiment_bundle(db, pid, exp_id, lock_project=True)
+        batch = (
+            await db.execute(
+                select(ExperimentBatch)
+                .filter_by(id=batch_id, workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+        if _is_lease_alive(batch.id, batch.outcome):
+            raise store.Conflict("批次在核对期间已被其他执行者接管，请稍后再试")
+        acts = list(
+            (
+                await db.execute(
+                    select(ExperimentBatchAction)
+                    .filter_by(batch_id=batch.id)
+                    .order_by(ExperimentBatchAction.seq)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
+        )
+        pending_actions = [a for a in acts if a.id in resolved_pending_ids]
+
         # Second pass: identify failed/released/cancelled actions whose consumers aren't blocked by an unknown task.
         for a in acts:
-            if a.state in ("done", "unknown", "ready"):
+            if a.state in ("done", "unknown", "ready") or a.id in resolved_pending_ids:
                 continue
             if a.state in ("failed", "released", "cancelled"):
                 if a.consumers and all(lbl in blocked_variants for lbl in a.consumers):
                     continue
                 pending_actions.append(a)
         if not pending_actions:
-            await _reconcile_batch_financials(db, batch, acts, terminal=True)
-            batch.outcome = {**(batch.outcome or {}), "variants": v_out_resume}
-            batch.status = "unverified" if still_unverified else ("completed" if all(a.state == "done" for a in acts) else batch.status)
-            await db.commit()
             return _serialize_batch(batch, acts)
+
+        # R6 P1-05: Refuse multi-charge legacy batches where any non-released action lacks billing_charge_id!
+        all_charges_check = list(
+            (
+                await db.execute(
+                    select(UsageCharge)
+                    .filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
+                    .order_by(UsageCharge.created_at.asc(), UsageCharge.id.asc())
+                )
+            ).scalars().all()
+        )
+        pending_ids_pre = {a.id for a in pending_actions}
+        if len(all_charges_check) > 1:
+            unattributed_keys = [
+                a.action_key
+                for a in acts
+                if a.id not in pending_ids_pre
+                and a.state in ("ready", "submitting", "submitted", "done", "unknown")
+                and (a.receipt or {}).get("billing_charge_id") is None
+            ]
+            if unattributed_keys:
+                raise store.Conflict(
+                    "历史跨期批次存在缺少账期归属（billing_charge_id）的动作，无法可靠核定各月额度，已阻断新增消费："
+                    + ", ".join(unattributed_keys)
+                )
 
         # Pre-resume validation (P1-03 & P1-06): re-verify rule/rate card, ALL reused media/files, first frames, and price increases!
         live_rates = budget.rates()
@@ -3083,6 +3438,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             for a in pending_actions:
                 a_rec = dict(a.receipt or {})
                 a_rec.pop("billing_charge_id", None)
+                a_rec["pending_current_period"] = True
                 a.receipt = a_rec
                 a.state = "ready"
                 a.released_cny = Decimal("0")

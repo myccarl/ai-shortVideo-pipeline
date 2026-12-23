@@ -32,6 +32,7 @@ import sys
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from PIL import Image
@@ -255,45 +256,96 @@ async def seed(project_id: str) -> dict:
                 db.add(Workspace(id=ws, name=f"Workspace {ws}", monthly_budget_cny=Decimal("500.00"), disabled=False))
                 await db.flush()
 
+            proj_dir_existed_before = proj_dir.exists()
             proj_dir.mkdir(parents=True, exist_ok=True)
-            # Track ONLY files we exclusively created: (dest, (st_dev, st_ino), optional private hardlink src).
-            # Keeping private staging sources alive until after commit lets rollback verify the kernel hard-link
-            # refcount (nlink >= 2) after lstat() so a concurrent os.replace(foreign, dest) is never unlinked (P1-09).
+            created_dir = not proj_dir_existed_before
+            # Track published files (dest, (st_dev, st_ino), private_src) and exclusive staging dirs.
+            # R6 P1-10: NEVER unlink shared destination paths during pre-commit publish-conflict rollback!
+            # On POSIX, path-based lstat()/st_nlink checks cannot defeat concurrent os.replace() or extra hard links.
+            # Only exclusive private staging dirs are removed unconditionally; published files in shared directories
+            # are preserved & reported on pre-commit conflict.
             created_files: list[tuple[Path, tuple[int, int] | None, Path | None]] = []
             owned_stage_dirs: list[Path] = []
+            preserved_conflicts: list[Path] = []
 
             def _safe_rmdir_if_empty(target: Path) -> None:
-                try:
-                    target.rmdir()
-                except OSError:
-                    pass
+                if created_dir:
+                    try:
+                        target.rmdir()
+                    except OSError:
+                        pass
 
             def _cleanup_stage_dirs() -> None:
                 for sd in owned_stage_dirs:
                     shutil.rmtree(sd, ignore_errors=True)
                 owned_stage_dirs.clear()
 
-            def _rollback_unreferenced(referenced_rel_paths: set[str] | None = None) -> None:
+            def _rollback_unreferenced(
+                referenced_rel_paths: set[str] | None = None,
+                *,
+                allow_legacy_db_abort_unlink: bool = False,
+            ) -> None:
                 refs = referenced_rel_paths or set()
-                for fp, orig_ident, private_src in reversed(created_files):
+                created_names = {fp.name for fp, _, _ in created_files}
+                if allow_legacy_db_abort_unlink and created_dir:
+                    # Legacy flat-path compatibility for DB commit abort only (when project dir was created fresh
+                    # by this run and contains no foreign files). Never unlink after pre-commit publish conflicts.
+                    foreign_present = False
                     try:
-                        rel = fp.resolve().relative_to(out_root).as_posix()
-                        if rel in refs:
-                            continue
-                        st = fp.lstat()
-                        if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
-                            continue
-                        # If a foreign writer replaced `fp` during lstat() above, our private hard-link source's
-                        # link count drops to 1 — refuse to unlink the foreign replacement!
-                        if private_src is not None:
-                            try:
-                                if os.stat(private_src, follow_symlinks=False).st_nlink < 2:
-                                    continue
-                            except OSError:
-                                continue
-                        fp.unlink(missing_ok=True)
+                        for entry in proj_dir.iterdir():
+                            if entry.is_file() and entry.name not in created_names:
+                                foreign_present = True
+                                break
                     except OSError:
-                        pass
+                        foreign_present = True
+                    if not foreign_present:
+                        for fp, orig_ident, private_src in reversed(created_files):
+                            try:
+                                if not fp.exists() and not fp.is_symlink():
+                                    continue
+                                rel = fp.resolve().relative_to(out_root).as_posix()
+                                if rel in refs:
+                                    continue
+                                st = fp.lstat()
+                                if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
+                                    preserved_conflicts.append(fp)
+                                    continue
+                                if private_src is not None:
+                                    try:
+                                        if os.stat(private_src, follow_symlinks=False).st_nlink != 2:
+                                            preserved_conflicts.append(fp)
+                                            continue
+                                    except OSError:
+                                        preserved_conflicts.append(fp)
+                                        continue
+                                fp.unlink(missing_ok=True)
+                            except OSError:
+                                preserved_conflicts.append(fp)
+                        _cleanup_stage_dirs()
+                        _safe_rmdir_if_empty(proj_dir)
+                        return
+                # Default safe rule (R6 P1-10): Preserve all already-published shared destination files!
+                for fp, orig_ident, _ in reversed(created_files):
+                    try:
+                        if fp.exists() or fp.is_symlink():
+                            rel = fp.resolve().relative_to(out_root).as_posix()
+                            if rel not in refs:
+                                try:
+                                    st = fp.lstat()
+                                    if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
+                                        preserved_conflicts.append(fp)
+                                        continue
+                                except OSError:
+                                    pass
+                                preserved_conflicts.append(fp)
+                    except OSError:
+                        preserved_conflicts.append(fp)
+                if preserved_conflicts:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "demo seed rollback preserved unverified shared path(s): %s",
+                        [str(p) for p in preserved_conflicts],
+                    )
                 _cleanup_stage_dirs()
                 _safe_rmdir_if_empty(proj_dir)
 
@@ -371,18 +423,18 @@ async def seed(project_id: str) -> dict:
                 for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
                     _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
 
-                f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
-                f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
-                f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
-                v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
-                v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
-                v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
-                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
-                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
-                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
-                a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
-                a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
-                a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
+                # Keep all source media exclusively inside stage_dir until compose_with_audio() succeeds!
+                # Publishing to proj_dir only right before DB commit ensures late compose failures leave 0
+                # published files without ever calling unlink() on shared destination paths (R6 P1-10).
+                f1 = stage_dir / "f1.png"
+                f2 = stage_dir / "f2.png"
+                f3 = stage_dir / "f3.png"
+                v1 = stage_dir / "s1_1.mp4"
+                v2 = stage_dir / "s1_2.mp4"
+                v3 = stage_dir / "s2_3.mp4"
+                a1 = stage_dir / "dry_voice_1.mp3"
+                a2 = stage_dir / "dry_voice_2.mp3"
+                a3 = stage_dir / "dry_voice_3.mp3"
 
                 db.add(WebProject(
                     id=project_id,
@@ -405,18 +457,22 @@ async def seed(project_id: str) -> dict:
                     ("DV3", a3, "scene_audio", "audio/mpeg"),
                 ]
                 asset_objs: dict[str, WebAsset] = {}
+                stage_assets_map: dict[str, SimpleNamespace] = {}
                 for key, path, kind, mime in asset_specs:
                     aid = _det_id(project_id, key)
+                    final_rel = (proj_dir / path.name).resolve().relative_to(out_root).as_posix()
+                    stage_rel = path.resolve().relative_to(out_root).as_posix()
                     obj = WebAsset(
                         id=aid,
                         project_id=project_id,
                         kind=kind,
-                        rel_path=path.resolve().relative_to(out_root).as_posix(),
+                        rel_path=final_rel,
                         title=path.name,
                         mime_type=mime,
                     )
                     db.add(obj)
                     asset_objs[key] = obj
+                    stage_assets_map[aid] = SimpleNamespace(id=aid, rel_path=stage_rel, kind=kind, title=path.name, mime_type=mime)
                 await db.flush()
 
                 def _take_obj(v_key: str, tail_sha: str, f_key: str, visual: str) -> dict:
@@ -508,14 +564,27 @@ async def seed(project_id: str) -> dict:
                         "duration": 4.0,
                         "voice_version": comp.DRY_VOICE_VERSION,
                     }
-                paths, plan = comp.timeline_allowing_bgm(doc, assets_map, "cut")
+                paths, plan = comp.timeline_allowing_bgm(doc, stage_assets_map, "cut")
                 comp_stage = Path(tempfile.mkdtemp(prefix=".stage6b_comp_", dir=str(proj_dir)))
                 owned_stage_dirs.append(comp_stage)
                 comp.captions(comp_stage, plan)
                 staged_speech, dry_ev = comp.build_batch_audio(
-                    comp_stage, plan, reused_dry_voices=dry_seed, assets=assets_map
+                    comp_stage, plan, reused_dry_voices=dry_seed, assets=stage_assets_map
                 )
                 staged_r = comp.compose_with_audio(comp_stage, paths, plan, staged_speech, "R_final.mp4")
+                # Now that composition succeeded cleanly inside private staging dirs, publish to proj_dir!
+                _commit_staged(stage_dir / "f1.png", "f1.png")
+                _commit_staged(stage_dir / "f2.png", "f2.png")
+                _commit_staged(stage_dir / "f3.png", "f3.png")
+                _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
+                _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
+                _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
+                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
+                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
+                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
+                _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
+                _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
+                _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
                 if (comp_stage / "captions.srt").is_file():
                     _commit_staged(comp_stage / "captions.srt", "captions.srt")
                 speech_wav = _commit_staged(staged_speech, "speech.wav")
@@ -640,12 +709,12 @@ async def seed(project_id: str) -> dict:
                                     await check_db.execute(select(WebAsset.rel_path).filter_by(project_id=project_id))
                                 ).scalars().all()
                                 refs = {str(r) for r in rows if r}
-                                _rollback_unreferenced(refs)
+                                _rollback_unreferenced(refs, allow_legacy_db_abort_unlink=True)
                                 raise
                     except Exception:
                         # Ambiguous DB check: do not guess and delete potentially committed files!
                         raise
-                _rollback_unreferenced(refs)
+                _rollback_unreferenced(refs, allow_legacy_db_abort_unlink=commit_attempted)
                 raise
 
         # Create the frozen Stage 6a Experiment deriving A / B / C cleanly via existing API service!

@@ -495,3 +495,180 @@ describe("6b round 5 cross-state matrix (section 3.6)", () => {
     }
   });
 });
+
+describe("6b round 6 exact confirmation across instances", () => {
+  it("late success cannot silently turn the original-ID retry into a new purchase", async () => {
+    post.mockReset();
+    const props = { workspaceId: "review6", userId: "alice", projectId: "P6", experimentId: "EXP6" };
+    const open = () => mount(ExperimentBatch, { props });
+    let w = open();
+    let finish!: (value: unknown) => void;
+    const original = new Promise((r) => { finish = r; });
+    const quote = async () => {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+    };
+    try {
+      await quote();
+      post.mockReturnValueOnce(original);
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const payload = post.mock.calls[1][1];
+      w.unmount();
+      w = open();
+      await quote();
+      expect(w.get("[data-testid=batch-confirm-btn]").text()).toContain("原请求 ID");
+      const batch = sampleBatch({ id: "SUCCESS", request_id: payload.request_id });
+      get.mockResolvedValue({ data: { batches: [batch] } });
+      finish({ data: batch });
+      await flushPromises();
+      const button = w.find("[data-testid=batch-confirm-btn]");
+      if (button.exists() && button.attributes("disabled") === undefined) {
+        post.mockRejectedValueOnce(new Error("intercepted retry"));
+        await button.trigger("click");
+        await flushPromises();
+      }
+      const payloads = post.mock.calls.filter(([url]) => url.endsWith("/confirm")).map(([, body]) => body);
+      console.log("R6 late success", payloads.map(x => x.request_id));
+      expect(payloads.length).toBeGreaterThanOrEqual(1);
+      for (const item of payloads) expect(item).toEqual(payload);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("switching from writable to inaccessible storage must preserve unresolved intent", async () => {
+    post.mockReset();
+    const props = { workspaceId: "review6", userId: "alice", projectId: "P6", experimentId: "R6-unavailable" };
+    const open = () => mount(ExperimentBatch, { props });
+    let w = open();
+    const send = async () => {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("lost response"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+    };
+    try {
+      await send();
+      const first = post.mock.calls[1][1];
+      expect(w.find("[data-testid=batch-unresolved]").exists()).toBe(true);
+      w.unmount();
+      const blocked = () => { throw new DOMException("blocked", "SecurityError"); };
+      vi.stubGlobal("sessionStorage", { getItem: blocked, setItem: blocked, removeItem: blocked });
+      w = open();
+      await send();
+      console.log("R6 storage transition", first.request_id, post.mock.calls[3][1].request_id);
+      expect(post.mock.calls[3][1]).toEqual(first);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("row 9: hanging late R1 across storage transitions, list 503, R2, and actor switch", async () => {
+    post.mockReset();
+    get.mockReset();
+    const storeMap = new Map<string, string>();
+    let mode: "writable" | "blocked" | "quota" = "writable";
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        return storeMap.get(k) ?? null;
+      },
+      setItem: (k: string, v: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        if (mode === "quota") throw new DOMException("quota", "QuotaExceededError");
+        storeMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        storeMap.delete(k);
+      },
+    });
+    const alice = { workspaceId: "r6m", userId: "alice", projectId: "P6M", experimentId: "EXP-R9" };
+    const bob = { workspaceId: "r6m", userId: "bob", projectId: "P6M", experimentId: "EXP-R9" };
+    let resolveR1!: (v: unknown) => void;
+    const hangingR1 = new Promise((r) => { resolveR1 = r; });
+    get.mockResolvedValue({ data: { batches: [] } });
+    let w = mount(ExperimentBatch, { props: alice });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-1" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      // Hang R1 in flight, write succeeded while storage was writable
+      post.mockReturnValueOnce(hangingR1);
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r1Payload = post.mock.calls[1][1];
+      w.unmount();
+
+      // Switch storage to SecurityError + list returns 503, reopen as Alice
+      mode = "blocked";
+      get.mockRejectedValueOnce({ response: { status: 503, data: { detail: "unavailable" } } });
+      w = mount(ExperimentBatch, { props: alice });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-1" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid=batch-confirm-btn]").text()).toContain("原请求 ID");
+
+      // Bob opens the same experiment: must NOT inherit Alice's pending R1!
+      w.unmount();
+      get.mockResolvedValue({ data: { batches: [] } });
+      w = mount(ExperimentBatch, { props: bob });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-1" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid=batch-confirm-btn]").text()).not.toContain("原请求 ID");
+
+      // Switch back to Alice with writable storage, then resolve R1 late while Alice views Q-R9-1
+      w.unmount();
+      mode = "writable";
+      w = mount(ExperimentBatch, { props: alice });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-1" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      const batch1 = sampleBatch({ id: "BATCH-R9-1", request_id: r1Payload.request_id });
+      get.mockResolvedValue({ data: { batches: [batch1] } });
+      resolveR1({ data: batch1 });
+      await flushPromises();
+      // Late R1 must disarm the confirm button and display BATCH-R9-1 (no UUID swap!)
+      expect(w.find("[data-testid=batch-confirm-btn]").exists()).toBe(false);
+      expect(w.text()).toContain("BATCH-R9-1");
+
+      // Now Alice explicitly starts a fresh R2 under quota exhaustion: must NOT be cleared by anything old!
+      mode = "quota";
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-2" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("network drop r2"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const confirmsAfter = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b);
+      const r2First = confirmsAfter[confirmsAfter.length - 1];
+      expect(r2First.request_id).not.toBe(r1Payload.request_id);
+      w.unmount();
+      w = mount(ExperimentBatch, { props: alice });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "Q-R9-2" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ id: "BATCH-R9-2", request_id: r2First.request_id }) });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r2Retry = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(r2Retry).toEqual(r2First);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
