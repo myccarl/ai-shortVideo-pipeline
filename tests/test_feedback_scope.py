@@ -34,3 +34,38 @@ async def test_legacy_metric_candidates_history_and_updates_are_scoped():
                 context.reset_current(token)
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_legacy_assignment_rechecks_links_and_keeps_an_audit():
+    from db.models import WebProject, WebProjectEvent
+    from scripts.confirm_video_ownership import assign
+
+    sf, engine = _build_sqlite_session_factory()
+    try:
+        async with sf() as db:
+            db.add(VideoRecord(id="OLD"))
+            db.add(WebProject(id="P", conversation_id="p", last_video_id="OLD", workspace_id="owner"))
+            await db.flush()
+            await db.execute(update(VideoRecord).values(workspace_id=None))
+            await db.commit()
+        async with sf() as db:
+            preview = await assign(db, "owner", ["OLD"])
+            assert preview["candidates"] == {"OLD": ["P"]} and not preview["written"]
+            assert (await assign(db, "elsewhere", ["OLD"]))["unresolved"] == ["OLD"]
+            db.add(WebProject(id="Q", conversation_id="q", last_video_id="OLD", workspace_id="owner"))
+            await db.commit()
+        async with sf() as db:
+            with pytest.raises(ValueError):
+                await assign(db, "owner", ["OLD"], confirm=preview["digest"], operator="admin")
+            assert (await db.get(VideoRecord, "OLD")).workspace_id is None
+            latest = await assign(db, "owner", ["OLD"])
+            done = await assign(db, "owner", ["OLD"], confirm=latest["digest"], operator="admin")
+            assert done["written"] == 1
+        async with sf() as db:
+            assert (await db.get(VideoRecord, "OLD")).workspace_id == "owner"
+            events = (await db.execute(select(WebProjectEvent))).scalars().all()
+            assert {e.project_id for e in events} == {"P", "Q"}
+            assert all(e.payload["digest"] == latest["digest"] for e in events)
+    finally:
+        engine.dispose()
