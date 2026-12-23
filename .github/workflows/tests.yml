@@ -61,12 +61,14 @@ jobs:
       # own database fixtures and offline provider configuration unchanged.
       - name: PostgreSQL migration and purchase concurrency
         env:
+          REVIEW_ISOLATED: "1"
+          WEB_FAKE_PIPELINE: "1"
           DATABASE_URL: postgresql+asyncpg://postgres:ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pr51_review
         run: |
           python -m alembic upgrade head
           python -m alembic downgrade 031
           python -m alembic upgrade head
-          python -m pytest tests/test_review6b_round13.py tests/test_review6b_closeout.py tests/test_experiment_import.py -m pg -v -p no:cacheprovider -rs --durations=10
+          python -m pytest -m pg -v -p no:cacheprovider -rs --durations=10
 
       - name: pytest
         run: python -m pytest -v -p no:cacheprovider -rs --durations=30
@@ -88,3 +90,7 @@ jobs:
       - run: npm ci
       - run: npm run type-check
       - run: npm test
+      - run: npm run build
+      - run: npm run build -- --outDir dist/demo
+        env:
+          VITE_DEMO: "1"

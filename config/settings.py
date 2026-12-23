@@ -79,8 +79,8 @@ class Settings(BaseSettings):
     scene_studio_workspaces: str = ""  # Opt-in branch editing and explicit port connections.
     scene_render_workspaces: str = ""  # Offline scene sandbox, also requires WEB_FAKE_PIPELINE.
     experiment_workspaces: str = ""  # Stage 6a: opt-in publish experiment definition & preview.
-    experiment_import_workspaces: str = ""  # Stage 6d: stays empty/closed before 6d.
-    experiment_insight_workspaces: str = ""  # Stage 6e: stays empty/closed before 6e.
+    experiment_import_workspaces: str = ""  # Stage 6d: manual metric imports.
+    experiment_insight_workspaces: str = ""  # Stage 6e: opt-in, revocable experiment advice.
     scene_mock_whole_usd_per_sec: float = 0.084
     take_budget_enabled: bool = True
     frame_pair_pilot_workspaces: str = ""
