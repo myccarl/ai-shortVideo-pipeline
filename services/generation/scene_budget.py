@@ -77,6 +77,13 @@ async def get(pid, oid):
         return public(row)
 
 
+def spendable_cents(amount: Decimal | float) -> int:
+    """An integral-cent purchase must fit the *unrounded* available amount."""
+    # 4c histories and other workspace charges may carry fractions of a cent.
+    # Only project the final balance to whole spendable cents, never its debits.
+    return int(Decimal(str(amount)) * 100)
+
+
 async def funds(db, owner, exclude=None, exclude_batch=None):
     review = await store._review(db, owner)
     spent = Decimal(str(review.get("spent_cny") or 0))
@@ -89,8 +96,9 @@ async def funds(db, owner, exclude=None, exclude_batch=None):
         if batch.status in take_budget.ACTIVE:
             reserved += Decimal(str(batch.quote["total_cny"]))
         else:
-            known = review.get("accounted_takes", {}).get(batch.id, 0)
-            spent += Decimal(str(max(0, batch.outcome.get("settled_cny", 0) - known)))
+            known = Decimal(str(review.get("accounted_takes", {}).get(batch.id, 0)))
+            paid = Decimal(str(batch.outcome.get("settled_cny", 0)))
+            spent += max(Decimal(0), paid - known)
     scene_spent, scene_reserved = await take_budget.scene_totals(db, owner.id, exclude)
     batch_spent, batch_reserved = await take_budget.experiment_batch_totals(db, owner.id, exclude_batch)
     spent += scene_spent + batch_spent
@@ -103,8 +111,8 @@ async def funds(db, owner, exclude=None, exclude_batch=None):
     return dict(
         history_cny=price(spent),
         reserved_cny=price(reserved),
-        project_remaining_cny=price(max(0, limit - spent - reserved)) if limit else None,
-        workspace_remaining_cny=price(left) if left is not None else None,
+        project_remaining_cny=spendable_cents(max(0, limit - spent - reserved)) / 100 if limit else None,
+        workspace_remaining_cny=spendable_cents(left) / 100 if left is not None else None,
         disabled=bool(ws and ws.disabled),
     )
 

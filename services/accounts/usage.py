@@ -81,6 +81,11 @@ def _yuan(value: Decimal | float | None) -> float:
     return round(float(value or 0), 2)
 
 
+def _quota_amount(value: Decimal) -> str:
+    """Show the actual ledger precision when rounding would hide a shortage."""
+    return format(value, ".2f" if value == round(value, 2) else ".4f")
+
+
 async def _with_db(fn):
     factory = db_connection.get_session_factory()
 
@@ -144,8 +149,8 @@ async def place_hold(sess, ws, kind, ref_id, amount_d, title, principal):
         if spent + amount_d > budget:
             left = max(Decimal(0), budget - spent)
             raise QuotaExceeded(
-                f"本月额度不够：上限 ¥{_yuan(budget):.2f}，已用 ¥{_yuan(spent):.2f}，"
-                f"剩 ¥{_yuan(left):.2f}，这次预计要 ¥{_yuan(amount_d):.2f}。请联系管理员提高额度"
+                f"本月额度不够，上限 ¥{_quota_amount(budget)}，已用 ¥{_quota_amount(spent)}，"
+                f"剩 ¥{_quota_amount(left)}，这次预计要 ¥{_quota_amount(amount_d)}。请联系管理员提高额度"
             )
     row = (await sess.execute(
         select(UsageCharge).where(

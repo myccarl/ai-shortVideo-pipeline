@@ -1321,3 +1321,365 @@ describe("6b confirmation, cancellation, polling and quote evidence", () => {
     } finally { b.unmount(); }
   });
 });
+
+describe("Round 11 independent review — interleaved batch clients", () => {
+  const open = (experimentId: string) => mount(ExperimentBatch, { props: { projectId: "CUP6R11", experimentId } });
+  const click = async (w: ReturnType<typeof open>, action: string) => {
+    await w.get('[data-testid=batch-' + action + '-btn]').trigger("click");
+    await flushPromises();
+  };
+  const running = (id: string, request_id: string, token = 1, cancel_requested = false) => sampleBatch({
+    id, request_id, status: "running", settled_cny: 0, released_cny: 0, frozen_cny: 3.46, actions: [],
+    outcome: { lease: { token }, cancel_requested, sequence: 1, variants: {} },
+  });
+  const cancelled = (id: string, request_id: string, token = 2) => sampleBatch({
+    id, request_id, status: "cancelled", settled_cny: 0, released_cny: 3.46, frozen_cny: 0, actions: [],
+    outcome: { lease: { token }, cancel_requested: true, sequence: 2, variants: {} },
+  });
+
+  it.each([404, 408, 429])("retry HTTP %s is not proof that the original in-flight purchase failed", async (status) => {
+    const exp = "RET" + status;
+    const w1 = open(exp);
+    let ok!: (reply: unknown) => void;
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click(w1, "quote");
+    post.mockReturnValueOnce(new Promise(resolve => { ok = resolve; }));
+    await click(w1, "confirm");
+    const id = post.mock.calls[1][1].request_id;
+    w1.unmount();
+    const w2 = open(exp);
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w2, "quote");
+      // R1 already accepted by server, reply is delayed. After fetching the quote (Q), rendering is
+      // disabled for the R1 retry (404). It is re-enabled before the next quote shown below.
+      post.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: status === 404 ? "当前工作区未开放离线批量渲染" : "retry later" } } });
+      await click(w2, "confirm");
+      expect(post.mock.calls[3][1].request_id).toBe(id);
+      ok({ data: running("LIVE", id) });
+      await flushPromises();
+      const after = w2.text();
+      if (!w2.find('[data-testid=batch-active]').exists()) {
+        post.mockResolvedValueOnce({ data: sampleQuote() });
+        await click(w2, "quote");
+        post.mockReturnValueOnce(new Promise(() => { }));
+        await click(w2, "confirm");
+        const ids = post.mock.calls.filter(([url]) => url.endsWith("/confirm")).map(([, payload]) => payload.request_id);
+        expect(new Set(ids).size).toBe(1);
+      }
+      expect(after).toContain("LIVE");
+      expect(w2.find('[data-testid=batch-cancel-btn]').exists()).toBe(true);
+    } finally { w2.unmount(); }
+  });
+
+  it.each(["cancelled", "failed", "partial_failed", "newRunning"])("detects the active batch regardless of creation order: newest %s", async newest => {
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const live = running("LIVE", "o", 3);
+    const dead = cancelled("DEAD", "n");
+    const other = newest === "newRunning" ? dead : {
+      ...dead, status: newest, settled_cny: newest === "partial_failed" ? .01 : 0,
+      released_cny: newest === "partial_failed" ? 3.45 : 3.46,
+      outcome: { ...dead.outcome, cancel_requested: newest === "cancelled" },
+    };
+    const [first, second] = newest === "newRunning" ? [live, other] : [other, live];
+    get.mockResolvedValue({
+      data: {
+        batches: [
+          { ...first, created_at: "2026-12-22T01:00:00Z" },
+          { ...second, created_at: "2026-12-22T00:00:00Z" }
+        ]
+      }
+    });
+    const w = open("OLDLIVE" + newest);
+    try {
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(4000);
+      await flushPromises();
+      expect(w.text()).toContain("LIVE");
+      expect(w.find('[data-testid=batch-cancel-btn]').exists()).toBe(true);
+      expect(get.mock.calls.length).toBeGreaterThan(1);
+    } finally { w.unmount(); vi.useRealTimers(); }
+  });
+
+  it.each(["oldConflict", "newConflict"])("shows a historical charge blocking the project regardless of batch position: %s", async pos => {
+    const conflict = {
+      ...running("HIST", "old", 4), status: "unverified", settled_cny: 3.46, frozen_cny: 0,
+      actions: [{ ...sampleBatch().actions[0], receipt: { history_billing_conflict: true } }]
+    };
+    const newer = cancelled("OTHER", "n");
+    const [first, second] = pos === "newConflict" ? [conflict, newer] : [newer, conflict];
+    get.mockResolvedValue({
+      data: {
+        batches: [
+          { ...first, created_at: "2026-12-22T01:00:00Z" },
+          { ...second, created_at: "2026-12-22T00:00:00Z" }
+        ]
+      }
+    });
+    const w = open("HIST" + pos);
+    try {
+      await flushPromises();
+      expect(w.text()).toContain("历史计费回执冲突");
+      expect(w.text()).toContain("HIST");
+    } finally { w.unmount(); }
+  });
+
+  it("does not retain a cancellation and freed funds notice after a different client resumed", async () => {
+    get.mockResolvedValueOnce({ data: { batches: [running("OLD", "o")] } });
+    const w = open("STALE_RELEASE");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: cancelled("OLD", "o") });
+      await click(w, "cancel");
+      expect(w.text()).toContain("新增释放 ¥3.46");
+      get.mockResolvedValueOnce({ data: { batches: [running("OLD", "o", 3)] } });
+      await click(w, "refresh");
+      expect(w.text()).toContain("冻结中 ¥3.46");
+      expect(w.text()).not.toContain("已取消，新增释放");
+    } finally { w.unmount(); }
+  });
+});
+
+describe("Round 11 independent review — reconcile-only resume", () => {
+  const open = (experimentId: string) => mount(ExperimentBatch, { props: { projectId: "CUP6R11", experimentId } });
+  const click = async (w: ReturnType<typeof open>, action: string) => {
+    await w.get('[data-testid=batch-' + action + '-btn]').trigger("click");
+    await flushPromises();
+  };
+  const outcome = { lease: { token: 2 }, sequence: 2, variants: {} };
+  const held = sampleBatch({
+    id: "HELD", status: "unverified", settled_cny: 1.01, unverified_cny: 2.45,
+    outcome, updated_at: "2026-12-22T00:00:03Z",
+    actions: [{ ...sampleBatch().actions[0], state: "unknown", settled_cny: null, unverified_cny: 2.45 }]
+  });
+  const free = sampleBatch({
+    id: "HELD", status: "unverified", settled_cny: 1.01, unverified_cny: 0, released_cny: 2.45,
+    outcome, updated_at: "2026-12-22T00:00:08Z",
+    actions: [{
+      ...sampleBatch().actions[0], state: "unknown", settled_cny: null, unverified_cny: 0, released_cny: 2.45,
+      receipt: { billing_confirmed_free: true }
+    }]
+  });
+  it("pending provider with no execution started does not advertise a successful resume", async () => {
+    get.mockResolvedValue({ data: { batches: [held] } });
+    const w = open("HELDNOW");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: held });
+      await click(w, "resume");
+      expect(w.text()).not.toContain("已续办");
+    } finally { w.unmount(); }
+  });
+  it("older unverified HTTP resume result cannot revert a verified zero charge in a newer GET with the same token", async () => {
+    get.mockResolvedValueOnce({ data: { batches: [held] } }).mockResolvedValue({ data: { batches: [free] } });
+    const w = open("R11LATE");
+    try {
+      await flushPromises();
+      let finish!: (reply: unknown) => void;
+      post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await click(w, "resume");
+      await click(w, "refresh");
+      const before = w.get("[data-testid=batch-active]").text();
+      expect(before).toContain("已释放 ¥2.45");
+      finish({ data: held });
+      await flushPromises();
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已释放 ¥2.45");
+    } finally { w.unmount(); }
+  });
+  it("reloads phase 1 release when phase 2 resume is refused for quota", async () => {
+    get.mockResolvedValueOnce({ data: { batches: [held] } }).mockResolvedValue({
+      data: {
+        batches: [
+          { ...free, status: "partial_failed", actions: [{ ...free.actions[0], state: "released", settled_cny: 0 }] }
+        ]
+      }
+    });
+    const w = open("R11QUOTA");
+    try {
+      await flushPromises();
+      post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 402, data: { detail: "差一分" } } });
+      await click(w, "resume");
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已释放 ¥2.45");
+    } finally { w.unmount(); }
+  });
+});
+
+describe("Batch confirmations and reconciliation across overlapping requests", () => {
+  const open = (experimentId: string) =>
+    mount(ExperimentBatch, { props: { projectId: "UI11", experimentId } });
+  const click = async (w: ReturnType<typeof open>, name: string) => {
+    await w.get(`[data-testid=batch-${name}-btn]`).trigger("click");
+    await flushPromises();
+  };
+  const reply = (...rows: unknown[]) => ({ data: { batches: rows } });
+
+  it("keeps a concurrent 409 retry unresolved until the original POST or GET proves success", async () => {
+    const first = open("same-request");
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click(first, "quote");
+    let resolve!: (value: unknown) => void;
+    post.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    await click(first, "confirm");
+    const original = post.mock.calls[1][1];
+    first.unmount();
+    const second = open("same-request");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(second, "quote");
+      post.mockRejectedValueOnce({ response: { status: 409 } });
+      await click(second, "confirm");
+      expect(post.mock.calls[3][1]).toEqual(original);
+      expect(second.get("[data-testid=batch-confirm-btn]").text()).toContain("原请求 ID");
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "changed" }) });
+      await click(second, "quote");
+      expect(second.get("[data-testid=batch-confirm-btn]").attributes("disabled")).toBeDefined();
+      resolve({ data: sampleBatch({ id: "ACCEPTED", request_id: original.request_id }) });
+      await flushPromises();
+      expect(second.get("[data-testid=batch-active]").text()).toContain("ACCEPTED");
+      expect(second.find("[data-testid=batch-confirm-btn]").exists()).toBe(false);
+    } finally { second.unmount(); }
+  });
+
+  it("targets the actual queued batch and keeps a historical dispute visible when the selection changes", async () => {
+    const live = sampleBatch({ id: "LIVE", status: "queued", outcome: { lease: { token: 3 } } });
+    const newer = sampleBatch({
+      id: "DISPUTE", status: "unverified",
+      actions: [{ ...sampleBatch().actions[0], receipt: { history_billing_conflict: true } }],
+    });
+    get.mockResolvedValueOnce(reply(newer, live));
+    const w = open("older-live");
+    try {
+      await flushPromises();
+      expect(w.get("[data-testid=batch-history-conflict]").text()).toContain("DISPUTE");
+      post.mockResolvedValueOnce({ data: {
+        ...live, status: "cancelled", released_cny: 3.46,
+        outcome: { cancel_requested: true, lease: { token: 4 } },
+      } });
+      await click(w, "cancel");
+      expect(post.mock.calls[0][1]).toEqual({ batch_id: "LIVE" });
+      expect(w.get("[data-testid=batch-notice]").text()).toContain("新增释放");
+      await w.get("[data-testid=batch-select]").setValue("DISPUTE");
+      expect(w.get(".batch-status-row").text()).toContain("DISPUTE");
+      expect(w.text()).not.toContain("新增释放");
+      expect(w.get("[data-testid=batch-history-conflict]").text()).toContain("DISPUTE");
+    } finally { w.unmount(); }
+  });
+
+  const timestamp = "2026-12-22T01:00:00.000010Z";
+  const held = sampleBatch({
+    status: "unverified", outcome: { sequence: 2, lease: { token: 4 } },
+    settled_cny: 1.01, unverified_cny: 2.45, updated_at: timestamp,
+  });
+  it.each(["earlier", "same", "missing"])("protects a reconciled ledger from a late %s timestamp", async mode => {
+    const previous = { ...held, updated_at: mode === "missing" ? null : timestamp };
+    const free = {
+      ...previous, unverified_cny: 0, released_cny: 2.45,
+      updated_at: mode === "earlier" ? "2026-12-22T01:00:00.000011Z" : previous.updated_at,
+    };
+    get.mockResolvedValueOnce(reply(previous)).mockResolvedValue(reply(free));
+    const w = open("receipt-" + mode);
+    try {
+      await flushPromises();
+      let finish!: (value: unknown) => void;
+      post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await click(w, "resume");
+      await click(w, "refresh");
+      finish({ data: previous });
+      await flushPromises();
+      expect(w.get(".batch-status-row").text()).toContain("已释放 ¥2.45");
+    } finally { w.unmount(); }
+  });
+
+  it("keeps a newer GET that was already in flight when an earlier resume returned", async () => {
+    get.mockResolvedValueOnce(reply(held));
+    const w = open("resume-first");
+    try {
+      await flushPromises();
+      let finish!: (value: unknown) => void, read!: (value: unknown) => void;
+      post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await click(w, "resume");
+      get.mockReturnValueOnce(new Promise(resolve => { read = resolve; }));
+      await click(w, "refresh");
+      finish({ data: held });
+      await flushPromises();
+      read(reply({ ...held, released_cny: 2.45, unverified_cny: 0, updated_at: "2026-12-22T01:00:01Z" }));
+      await flushPromises();
+      expect(w.get(".batch-status-row").text()).toContain("已释放 ¥2.45");
+    } finally { w.unmount(); }
+  });
+
+  it("preserves the original quota error and lets a later manual ledger refresh recover", async () => {
+    get.mockResolvedValueOnce(reply(held)).mockRejectedValueOnce(new Error("offline"));
+    const w = open("retry-quota");
+    try {
+      await flushPromises();
+      post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 402, data: { detail: "余额不足" } } });
+      await click(w, "resume");
+      expect(w.get("[data-testid=batch-error]").text()).toContain("余额不足");
+      expect(w.get("[data-testid=batch-error]").text()).toContain("读取批次记录失败");
+      get.mockResolvedValueOnce(reply({ ...held, released_cny: 2.45, unverified_cny: 0 }));
+      await click(w, "refresh");
+      expect(w.get(".batch-status-row").text()).toContain("已释放 ¥2.45");
+      expect(w.get("[data-testid=batch-error]").text()).not.toContain("读取批次记录失败");
+    } finally { w.unmount(); }
+  });
+
+  it("suppresses only the unavailable video and restores it without rerender or charge", async () => {
+    const complete = sampleBatch();
+    const variants = complete.outcome.variants;
+    get.mockResolvedValueOnce(reply({
+      ...complete, status: "delivery_unavailable",
+      outcome: { variants: {
+        ...variants, A: { ...variants.A, status: "delivery_unavailable", deliverable: false, delivery_error: "资产 A 缺失" },
+      } },
+    }));
+    const w = open("missing-mp4");
+    try {
+      await flushPromises();
+      expect(w.get(".batch-status-row").text()).toContain("成片暂不可用");
+      expect(w.get(".batch-status-row").text()).toContain("已结算 ¥3.46");
+      expect(w.get("[data-testid=batch-out-A]").text()).toContain("资产 A 缺失");
+      expect(w.find("[data-testid=batch-out-A] video").exists()).toBe(false);
+      expect(w.findAll("video")).toHaveLength(2);
+      expect(w.find("[data-testid=batch-resume-btn]").exists()).toBe(false);
+      get.mockResolvedValueOnce(reply(complete));
+      await click(w, "refresh");
+      expect(w.findAll("video")).toHaveLength(3);
+      expect(post).not.toHaveBeenCalled();
+    } finally { w.unmount(); }
+  });
+});
+
+it("keeps the verified request acknowledgement on completion only while its own batch is visible", async () => {
+  const w = mount(ExperimentBatch, { props: { projectId: "UI11", experimentId: "acknowledged" } });
+  const click = async (op: string) => {
+    await w.get(`[data-testid=batch-${op}-btn]`).trigger("click");
+    await flushPromises();
+  };
+  try {
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click("quote");
+    let finish!: (value: unknown) => void;
+    post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await click("confirm");
+    const row = sampleBatch({ request_id: post.mock.calls[1][1].request_id, id: "OBSERVED" });
+    const other = sampleBatch({ id: "OTHER" });
+    const running = { ...row, status: "running", outcome: { lease: { token: 1 } } };
+    get.mockResolvedValueOnce({ data: { batches: [running, other] } });
+    await click("refresh");
+    get.mockResolvedValueOnce({ data: { batches: [{ ...row, outcome: { lease: { token: 2 } } }, other] } });
+    await click("refresh");
+    finish({ data: running });
+    await flushPromises();
+    expect(w.get("[data-testid=batch-notice]").text()).toContain("已核对批次 OBSERVED");
+    expect(w.get(".batch-status-row").text()).toContain("已完成");
+    await w.get("[data-testid=batch-select]").setValue("OTHER");
+    expect(w.find("[data-testid=batch-notice]").exists()).toBe(false);
+  } finally { w.unmount(); }
+});

@@ -105,6 +105,17 @@ def _extract_tail(video_path: Path, tail_path: Path) -> str:
     return _sha_file(tail_path)
 
 
+def _check_seed_path(path: Path, proj_dir: Path) -> None:
+    """The seed namespace is the named project, never a resolved alias of it."""
+    if (not path.is_relative_to(proj_dir) or ".." in path.parts
+            or proj_dir.is_symlink() or path.is_symlink() or path.resolve() != path):
+        raise SystemExit(f"Unsafe demo project path: {path}")
+    # On a case-insensitive volume, two distinct database IDs can also alias
+    # a directory without using any symlinks. Check the on-disk spelling.
+    if path == proj_dir and path.exists() and path.name not in os.listdir(path.parent):
+        raise SystemExit(f"Unsafe demo project path: {path}")
+
+
 def _verify_original_inputs(project_id, out_root, proj_dir, assets, shots, outcome, *, incomplete):
     """Check the exact baseline paths and receipts, including pre-manifest completed demos."""
     final = outcome.get("final") or {}
@@ -112,8 +123,9 @@ def _verify_original_inputs(project_id, out_root, proj_dir, assets, shots, outco
     if not final_row or final.get("asset_id") != final_row.id:
         raise SystemExit("Baseline final asset changed.")
     folder = Path(final_row.rel_path).parent
-    if folder.is_absolute() or ".." in folder.parts or not (out_root / folder).resolve().is_relative_to(proj_dir):
+    if folder.is_absolute() or ".." in folder.parts:
         raise SystemExit("Baseline folder is outside the demo project.")
+    _check_seed_path(out_root / folder, proj_dir)
 
     expected = {}
 
@@ -174,9 +186,8 @@ async def seed(project_id: str) -> dict:
         if ws not in allowed:
             raise SystemExit(f"Workspace {ws!r} must be enabled in {attr.upper()}.")
 
-    proj_dir = (out_root / project_id).resolve()
-    if not proj_dir.is_relative_to(out_root):
-        raise SystemExit(f"Unsafe project output directory: {proj_dir}")
+    proj_dir = out_root / project_id
+    _check_seed_path(proj_dir, proj_dir)
     sf = connection.get_session_factory()
     principal = context.Principal(workspace_id=ws, user_id="demo6b", username="demo6b", is_admin=True)
     from contextlib import contextmanager
@@ -230,7 +241,16 @@ async def seed(project_id: str) -> dict:
             preview_hash=prev["preview_hash"],
         )
         try:
-            return await exp_mod.create(project_id, c_req)
+            # Both fresh and recovered seeds have already paid for R. Serialize
+            # only this free write with suspension, without reserving R again.
+            async with sf() as guard:
+                ws_row = (await guard.execute(
+                    select(Workspace).where(Workspace.id == ws).with_for_update(read=True)
+                )).scalar_one_or_none()
+                if ws_row is None or ws_row.disabled:
+                    raise SystemExit(f"Workspace {ws!r} is missing or disabled.")
+                _check_seed_path(proj_dir, proj_dir)
+                return await exp_mod.create(project_id, c_req)
         except Exception:
             # A timeout after COMMIT is not a rollback. Re-read the exact idempotency key
             # on a separate connection. Never compensate a committed baseline on this path.
@@ -285,8 +305,9 @@ async def seed(project_id: str) -> dict:
                 r_asset_row = assets_rows.get(exp0.final_asset_id)
                 if not r_asset_row:
                     raise SystemExit(f"Existing project {project_id!r} baseline R asset row missing.")
-                r_fp = (out_root / r_asset_row.rel_path).resolve()
-                if not r_fp.is_relative_to(out_root) or not r_fp.is_file():
+                r_fp = out_root / r_asset_row.rel_path
+                _check_seed_path(r_fp, proj_dir)
+                if not r_fp.is_file():
                     raise SystemExit(f"Existing project {project_id!r} baseline R file missing: {r_fp}")
                 if exp0.final_sha256 and _sha_file(r_fp) != exp0.final_sha256:
                     raise SystemExit(f"Existing project {project_id!r} baseline R SHA-256 mismatch.")
@@ -342,8 +363,9 @@ async def seed(project_id: str) -> dict:
                     dv_row = assets_rows.get(dv_aid)
                     if not dv_row or not dv_sha or dv_row.project_id != project_id:
                         raise SystemExit(f"Existing project {project_id!r} dry voice receipt invalid/foreign: {dv_aid}")
-                    dv_fp = (out_root / dv_row.rel_path).resolve()
-                    if not dv_fp.is_relative_to(out_root) or not dv_fp.is_file() or _sha_file(dv_fp) != dv_sha:
+                    dv_fp = out_root / dv_row.rel_path
+                    _check_seed_path(dv_fp, proj_dir)
+                    if not dv_fp.is_file() or _sha_file(dv_fp) != dv_sha:
                         raise SystemExit(f"Existing project {project_id!r} dry voice file missing or SHA-256 mismatch: {dv_fp}")
                     matched_shots.add(sid)
                 if matched_shots != set(r_shots.keys()):
@@ -354,14 +376,6 @@ async def seed(project_id: str) -> dict:
                 branch_id = r_br.id
                 if incomplete:
                     await db.rollback()
-                    # The original seed is already paid. Only the missing experiment
-                    # is written on retry. Keep workspace suspension serialized with
-                    # that write, without reserving the baseline a second time.
-                    ws_row = (await db.execute(
-                        select(Workspace).where(Workspace.id == ws).with_for_update(read=True)
-                    )).scalar_one_or_none()
-                    if ws_row is None or ws_row.disabled:
-                        raise SystemExit(f"Workspace {ws!r} is missing or disabled.")
                     experiment_id = (await _ensure_experiment(branch_id))["id"]
                 else:
                     experiment_id = exp0.id
@@ -397,6 +411,15 @@ async def seed(project_id: str) -> dict:
             publishing = False
             proj_dir_existed_before = proj_dir.exists()
             proj_dir.mkdir(parents=True, exist_ok=True)
+            _check_seed_path(proj_dir, proj_dir)
+            seed_directory = proj_dir.lstat()
+
+            def _same_directory() -> bool:
+                try:
+                    return os.path.samestat(seed_directory, proj_dir.lstat()) and publish_dir.resolve() == publish_dir
+                except (OSError, RuntimeError):
+                    return False
+
             created_dir = not proj_dir_existed_before
             # Track published files (dest, (st_dev, st_ino), expected_sha256) and exclusive staging dirs.
             created_files: list[tuple[Path, tuple[int, int] | None, str | None]] = []
@@ -411,6 +434,8 @@ async def seed(project_id: str) -> dict:
                         pass
 
             def _cleanup_stage_dirs() -> None:
+                if not _same_directory():
+                    return
                 for sd in owned_stage_dirs:
                     shutil.rmtree(sd, ignore_errors=True)
                 owned_stage_dirs.clear()
@@ -422,6 +447,8 @@ async def seed(project_id: str) -> dict:
                 # bundle, even if we created it. Retire flat links with a reversible
                 # move, checking both sides of rename; an ambiguous move is retained.
                 import logging
+                if not _same_directory():
+                    return
                 if publishing and not using_bundle_subdir and not referenced_rel_paths:
                     try:
                         quarantine = Path(tempfile.mkdtemp(prefix=".aborted6b_", dir=proj_dir))
@@ -450,6 +477,8 @@ async def seed(project_id: str) -> dict:
                 _safe_rmdir_if_empty(proj_dir)
 
             def _commit_staged(src: Path, dest_name: str) -> Path:
+                if not _same_directory():
+                    raise SystemExit("Demo output directory changed before publication.")
                 dest = publish_dir / dest_name
                 src_sha = _sha_file(src)
                 try:
@@ -488,6 +517,8 @@ async def seed(project_id: str) -> dict:
 
             def _verify_published_integrity() -> str | None:
                 """Verify BOTH (st_dev, st_ino) AND full SHA-256 of every published file (R8 P1-05)."""
+                if not _same_directory():
+                    return "Demo output directory changed during publication"
                 for fp, orig_ident, expected_sha in created_files:
                     try:
                         st_now = fp.lstat()
@@ -739,6 +770,8 @@ async def seed(project_id: str) -> dict:
                 ))
                 await db.flush()
 
+                if not _same_directory():
+                    raise SystemExit("Demo output directory changed before publication.")
                 if any((proj_dir / name).exists() for name in expected_names) or any(proj_dir.glob(".aborted6b_*")):
                     publish_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=str(proj_dir)))
                     using_bundle_subdir = True
@@ -779,7 +812,7 @@ async def seed(project_id: str) -> dict:
                     id=_det_id(project_id, "RFINAL"),
                     project_id=project_id,
                     kind="scene_video",
-                    rel_path=r_final.resolve().relative_to(out_root).as_posix(),
+                    rel_path=r_final.relative_to(out_root).as_posix(),
                     title="R_final.mp4",
                     mime_type="video/mp4",
                 )

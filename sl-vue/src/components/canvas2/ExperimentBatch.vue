@@ -12,6 +12,9 @@ const pendingFallback = new Map<string, PendingConfirmRecord>();
 const storageWriteFailed = new Set<string>();
 // R7 P1-10: Tombstones for explicitly retired (abandoned/completed) request IDs + monotonic generation per scope.
 const retiredRequestIds = new Map<string, Set<string>>();
+// Multiple dialogs can retry the same UUID. A rejected request must not retire
+// a concurrent confirmation that can still return a committed purchase.
+const inFlightConfirms = new Map<string, number>();
 const pendingGenCounter = new Map<string, number>();
 
 function nextPendingGen(scope: string): number {
@@ -142,6 +145,8 @@ interface BatchData {
       {
         status: string;
         asset_id?: string;
+        deliverable?: boolean;
+        delivery_error?: string | null;
         sha256?: string;
         measured_sec?: number;
         branch_id?: string;
@@ -155,6 +160,7 @@ interface BatchData {
   };
   actions: BatchActionView[];
   created_at: string | null;
+  updated_at?: string | null;
 }
 
 const props = defineProps<{
@@ -288,22 +294,39 @@ function clearPendingIfMatches(scope: string, quoteId: string, requestId: string
 
 const quote = ref<BatchQuoteData | null>(null);
 const batches = ref<BatchData[]>([]);
-const activeBatch = computed(() => batches.value[0] || null);
-const historyConflicts = computed(() =>
-  activeBatch.value?.actions?.filter(a => a.receipt?.history_billing_conflict === true) ?? [],
-);
+const selectedBatchId = ref("");
+function isExecuting(b: BatchData): boolean {
+  return b.status === "queued" || b.status === "running";
+}
+// Creation order differs from execution order after a remote resume. Keep
+// cancel visible for the live batch and retain its details once it finishes.
+const runningBatch = computed(() => batches.value.find(isExecuting));
+const activeBatch = computed(() => runningBatch.value
+  ?? batches.value.find(b => b.id === selectedBatchId.value)
+  ?? batches.value[0] ?? null);
+const historyConflicts = computed(() => batches.value.flatMap(batch =>
+  (batch.actions || []).filter(a => a.receipt?.history_billing_conflict === true)
+    .map(action => ({ batchId: batch.id, action })),
+));
 const quoting = ref(false);
 const confirming = ref(false);
 const acting = ref(false);
 const error = ref("");
 const listError = ref("");
 const notice = ref("");
+// A verified request remains verified through execution and settlement.
+// Status/amount notices, on the other hand, belong to one snapshot.
+let acknowledgedBatchId = "";
+function clearNotice() {
+  acknowledgedBatchId = "";
+  notice.value = "";
+}
 const unresolvedNotice = ref("");
 const hasPendingConfirm = ref(false);
 const pendingQuoteId = ref<string | null>(null);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollFailures = 0;
-let cancelTracking: { batchId: string; releasedCents: number; token: number } | null = null;
+let cancelTracking: { batchId: string; releasedCents: number; token: number; final: boolean } | null = null;
 let pendingRequestId: string | null = null;
 let unmounted = false;
 let scopeEpoch = 0;
@@ -349,6 +372,7 @@ const statusLabel: Record<string, string> = {
   cancelled: "已取消",
   unverified: "待核实",
   expired: "已过期",
+  delivery_unavailable: "成片暂不可用",
 };
 
 const kindLabel: Record<string, string> = {
@@ -396,7 +420,7 @@ function stopPoll() {
 function schedulePollIfActive() {
   stopPoll();
   if (unmounted) return;
-  if (activeBatch.value && (activeBatch.value.status === "queued" || activeBatch.value.status === "running")) {
+  if (runningBatch.value) {
     const scope = currentScopeKey();
     const epoch = scopeEpoch;
     pollTimer = setTimeout(() => {
@@ -410,15 +434,18 @@ function schedulePollIfActive() {
 //   to replace an older `partial_failed` / `failed` / `cancelled` snapshot!).
 // - Within the same generation, a late `queued`/`running` response NEVER regresses an observed terminal state,
 //   and a lower `outcome.sequence` never overwrites a higher one.
-const TERMINAL_BATCH_STATUSES = new Set(["completed", "partial_failed", "failed", "cancelled", "unverified", "expired"]);
+const TERMINAL_BATCH_STATUSES = new Set(["completed", "partial_failed", "failed", "cancelled", "unverified", "expired", "delivery_unavailable"]);
 
 function updateCancellationNotice() {
   const b = activeBatch.value;
   if (!cancelTracking) return;
+  const higherToken = b && batchLeaseToken(b) > cancelTracking.token;
+  // Revocation can advance the token once when the original cancel completes.
+  // A later lease must never inherit the released amount from that cancel.
   if (!b || b.id !== cancelTracking.batchId ||
-      (!TERMINAL_BATCH_STATUSES.has(b.status) && batchLeaseToken(b) > cancelTracking.token)) {
+      (higherToken && (cancelTracking.final || isExecuting(b) || !b.outcome.cancel_requested))) {
     cancelTracking = null;
-    notice.value = "";
+    clearNotice();
     return;
   }
   if (!TERMINAL_BATCH_STATUSES.has(b.status)) {
@@ -430,7 +457,8 @@ function updateCancellationNotice() {
   const delta = Math.round(b.released_cny * 100) - cancelTracking.releasedCents;
   const amount = delta > 0 ? `新增释放 ${fmtMoney(delta / 100)}` : "已释放额度未增加";
   notice.value = `批次 ${b.id} ${statusLabel[b.status] || b.status}，${amount}。`;
-  cancelTracking = null;
+  cancelTracking.token = batchLeaseToken(b);
+  cancelTracking.final = true;
 }
 
 function batchSeq(b: BatchData): number {
@@ -439,8 +467,17 @@ function batchSeq(b: BatchData): number {
 function batchLeaseToken(b: BatchData): number {
   return Number((b.outcome as { lease?: { token?: number } } | undefined)?.lease?.token ?? 0);
 }
-function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData, explicitNewAction = false): BatchData {
-  if (!existing || existing.id !== incoming.id || explicitNewAction) return incoming;
+function updatedMicros(b: BatchData): number {
+  if (!b.updated_at) return 0;
+  // SQL timestamps can differ within a millisecond. Date.parse truncates
+  // the final three fractional digits, so keep those for same-lease updates.
+  const time = Date.parse(b.updated_at);
+  const fraction = b.updated_at.match(/\.(\d+)/)?.[1] ?? "";
+  return Number.isFinite(time) ? time * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6)) : 0;
+}
+
+function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData, atStart?: BatchData): BatchData {
+  if (!existing || existing.id !== incoming.id) return incoming;
   const exTok = batchLeaseToken(existing);
   const inTok = batchLeaseToken(incoming);
   const exTerm = TERMINAL_BATCH_STATUSES.has(existing.status);
@@ -453,6 +490,19 @@ function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData
   const inSeq = batchSeq(incoming);
   if (exTerm && !inTerm) return existing;
   if (inSeq < exSeq) return existing;
+  // Reconciliation can change accounting without scheduling a worker.
+  if (exTok === inTok && exSeq === inSeq) {
+    const delta = updatedMicros(incoming) - updatedMicros(existing);
+    if (delta < 0) return existing;
+    // Legacy/SQLite rows can have no timestamp, or the same second. A reply
+    // identical to the balance at request start must not undo a release
+    // observed in the meantime (GET and POST can arrive in either order).
+    if (delta === 0 && atStart && atStart !== existing && exTerm && inTerm &&
+        atStart.unverified_cny === incoming.unverified_cny &&
+        atStart.released_cny === incoming.released_cny &&
+        (existing.unverified_cny !== incoming.unverified_cny ||
+         existing.released_cny !== incoming.released_cny)) return existing;
+  }
   return incoming;
 }
 
@@ -468,6 +518,7 @@ async function loadBatches() {
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
   const seq = ++loadSeq;
+  const atStart = new Map(batches.value.map(b => [b.id, b]));
   try {
     const { data } = await client.get(`${base.value}/batches`);
     if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
@@ -479,7 +530,14 @@ async function loadBatches() {
     listError.value = "";
     pollFailures = 0;
     const existingMap = new Map(batches.value.map((b) => [b.id, b]));
-    batches.value = incoming.map((b) => mergeBatchSnapshot(existingMap.get(b.id), b));
+    const previous = activeBatch.value;
+    batches.value = incoming.map(b => mergeBatchSnapshot(existingMap.get(b.id), b, atStart.get(b.id)));
+    if (runningBatch.value) selectedBatchId.value = runningBatch.value.id;
+    const current = activeBatch.value;
+    if (previous && (previous.id !== current?.id || (previous.id !== acknowledgedBatchId &&
+        (previous.status !== current.status || batchLeaseToken(previous) !== batchLeaseToken(current))))) {
+      clearNotice();
+    }
     const pending = readPending(scope);
     const matched = pending && batches.value.find(
       b => b.request_id === pending.request_id && b.quote_id === pending.quote_id,
@@ -510,7 +568,7 @@ async function fetchQuote() {
   if (confirming.value && isCurrent(scope, epoch)) return;
   cancelTracking = null;
   error.value = "";
-  notice.value = "";
+  clearNotice();
   quoting.value = true;
   try {
     const { data } = await client.post(`${base.value}/quote`, {});
@@ -530,7 +588,7 @@ async function confirmBatch() {
   const epoch = scopeEpoch;
   if (props.demo || !quote.value || confirming.value || acting.value || !quote.value.can_confirm || !quote.value.affordable) return;
   error.value = "";
-  notice.value = "";
+  clearNotice();
   const qid = quote.value.quote_id;
   let pending = readPending(scope);
   // R6 P1-11: Never silently mint a new UUID if the UI was showing "用原请求 ID 核对/重试"
@@ -548,7 +606,12 @@ async function confirmBatch() {
     }
     return;
   }
-  if (!pending || pending.quote_id !== qid) {
+  if (pending && pending.quote_id !== qid) {
+    syncPendingNotice(scope);
+    error.value = "另一份报价的确认结果尚未核实，请先核对原请求。";
+    return;
+  }
+  if (!pending) {
     const rid = crypto.randomUUID();
     pending = {
       scopeKey: scope,
@@ -572,33 +635,28 @@ async function confirmBatch() {
   // P2-04: Separate confirmSeq from batchActionSeq so cancel/resume never cancels confirm's completion/finally!
   const seq = ++confirmSeq;
   confirming.value = true;
+  const key = JSON.stringify([scope, req.request_id]);
+  inFlightConfirms.set(key, (inFlightConfirms.get(key) ?? 0) + 1);
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
     acknowledge(req, data, "post");
   } catch (e: unknown) {
     if (isRetired(scope, req.request_id)) return;
     const status = (e as { response?: { status?: number } })?.response?.status;
-    let cleared = false;
-    if (status && status < 500) {
-      cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
-      if (cleared) {
-        for (const listener of rejectedListeners) {
-          listener(scope, req.quote_id, req.request_id, extractApiError(e));
-        }
+    // An unavailable endpoint (including the disabled-render 404), proxy
+    // timeout or throttling cannot tell us whether the original POST committed.
+    const rejected = status && [400, 402, 409, 422].includes(status) && inFlightConfirms.get(key) === 1;
+    if (rejected && clearPendingIfMatches(scope, req.quote_id, req.request_id)) {
+      for (const listener of rejectedListeners) {
+        listener(scope, req.quote_id, req.request_id, extractApiError(e));
       }
-    }
-    if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
-    if (!status || status >= 500) {
+    } else if (isCurrent(scope, epoch) && seq === confirmSeq) {
       syncPendingNotice(scope);
-    } else if (cleared) {
-      hasPendingConfirm.value = false;
-      pendingQuoteId.value = null;
-      unresolvedNotice.value = "";
-      error.value = extractApiError(e);
-    } else {
-      error.value = extractApiError(e);
     }
   } finally {
+    const remaining = (inFlightConfirms.get(key) ?? 1) - 1;
+    if (remaining > 0) inFlightConfirms.set(key, remaining);
+    else inFlightConfirms.delete(key);
     if (isCurrent(scope, epoch) && seq === confirmSeq) confirming.value = false;
   }
 }
@@ -608,24 +666,26 @@ async function cancelActiveBatch() {
   const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value || confirming.value) return;
   const seq = ++batchActionSeq;
-  const batchId = activeBatch.value.id;
-  const releasedCents = Math.round(activeBatch.value.released_cny * 100);
+  const loadAtStart = loadSeq;
+  const target = activeBatch.value;
+  const batchId = target.id;
+  const releasedCents = Math.round(target.released_cny * 100);
   cancelTracking = null;
-  notice.value = "";
+  clearNotice();
   error.value = "";
   acting.value = true;
   try {
     // Allow the server's 30s dispatch-lock wait to return its actual result.
     const { data } = await client.post(`${base.value}/cancel`, { batch_id: batchId }, { timeout: 35_000 });
     if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
-    confirmedSeqFloor = ++loadSeq;
+    confirmedSeqFloor = Math.max(confirmedSeqFloor, loadAtStart);
     const prev = batches.value.find((b) => b.id === data.id);
-    const merged = mergeBatchSnapshot(prev, data as BatchData);
+    const merged = mergeBatchSnapshot(prev, data as BatchData, target);
     batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
     if (merged === prev) {
       notice.value = `批次 ${merged.id} 当前${statusLabel[merged.status] || merged.status}，已忽略迟到取消回包。`;
     } else {
-      cancelTracking = { batchId, releasedCents, token: batchLeaseToken(merged) };
+      cancelTracking = { batchId, releasedCents, token: batchLeaseToken(merged), final: false };
       updateCancellationNotice();
     }
     schedulePollIfActive();
@@ -641,27 +701,41 @@ async function resumeActiveBatch() {
   const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value || confirming.value) return;
   const seq = ++batchActionSeq;
+  const loadAtStart = loadSeq;
+  const target = activeBatch.value;
   cancelTracking = null;
+  clearNotice();
   error.value = "";
   acting.value = true;
   try {
-    const { data } = await client.post(`${base.value}/resume`, { batch_id: activeBatch.value.id });
+    const { data } = await client.post(`${base.value}/resume`, { batch_id: target.id });
     if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
-    confirmedSeqFloor = ++loadSeq;
+    confirmedSeqFloor = Math.max(confirmedSeqFloor, loadAtStart);
     const prev = batches.value.find((b) => b.id === data.id);
-    const merged = mergeBatchSnapshot(prev, data as BatchData);
+    const merged = mergeBatchSnapshot(prev, data as BatchData, target);
     batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
-    if (merged === prev && TERMINAL_BATCH_STATUSES.has(merged.status)) {
-      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到续办回包。`;
-    } else {
-      notice.value = `批次 ${merged.id} 已续办（仅重试未完成动作，不重买成功项）。`;
+    if (merged.id === activeBatch.value?.id) {
+      const status = statusLabel[merged.status] ?? merged.status;
+      notice.value = isExecuting(merged) && batchLeaseToken(merged) > batchLeaseToken(target)
+        ? `批次 ${merged.id} 已续办，当前${status}。`
+        : `批次 ${merged.id} 已核对，当前${status}。`;
     }
     schedulePollIfActive();
   } catch (e) {
-    if (isCurrent(scope, epoch) && seq === batchActionSeq) error.value = extractApiError(e);
+    if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
+    error.value = extractApiError(e);
+    // Phase one can commit a refund or release even when phase two refuses
+    // a new hold. Re-read the ledger without masking the action error.
+    await loadBatches();
   } finally {
     if (isCurrent(scope, epoch) && seq === batchActionSeq) acting.value = false;
   }
+}
+
+function selectBatch(event: Event) {
+  selectedBatchId.value = (event.target as HTMLSelectElement).value;
+  cancelTracking = null;
+  clearNotice();
 }
 
 function assetUrl(assetId?: string): string {
@@ -683,11 +757,12 @@ watch(
     acting.value = false;
     quote.value = null;
     batches.value = [];
+    selectedBatchId.value = "";
     cancelTracking = null;
     listError.value = "";
     pollFailures = 0;
     error.value = "";
-    notice.value = "";
+    clearNotice();
     syncPendingNotice(currentScopeKey());
     void loadBatches();
   },
@@ -710,6 +785,8 @@ const onResolved: BatchResolvedListener = (req, rawData, via) => {
   confirmedSeqFloor = ++loadSeq;
   cancelTracking = null;
   const data = rawData as BatchData;
+  selectedBatchId.value = via === "post" ? data.id : "";
+  error.value = "";
   const prev = batches.value.find(b => b.id === data.id);
   const merged = mergeBatchSnapshot(prev, data);
   if (via === "list" && prev) {
@@ -718,9 +795,15 @@ const onResolved: BatchResolvedListener = (req, rawData, via) => {
   } else {
     batches.value = [merged, ...batches.value.filter(b => b.id !== data.id)];
   }
-  notice.value = via === "list"
-    ? `已核对批次 ${merged.id}，不再重复提交。`
-    : `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），${statusLabel[merged.status] || merged.status}。`;
+  clearNotice();
+  if (activeBatch.value?.id === merged.id) {
+    if (via === "list") {
+      acknowledgedBatchId = merged.id;
+      notice.value = `已核对批次 ${merged.id}，不再重复提交。`;
+    } else {
+      notice.value = `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），${statusLabel[merged.status] || merged.status}。`;
+    }
+  }
   schedulePollIfActive();
 };
 const onRejected: BatchRejectedListener = (scope, qid, rid, reason) => {
@@ -839,7 +922,8 @@ onBeforeUnmount(() => {
       <div class="batch-actions-bar">
         <button
           class="confirm"
-          :disabled="demo || confirming || acting || !quote.can_confirm || !quote.affordable"
+          :disabled="demo || confirming || acting || !quote.can_confirm || !quote.affordable ||
+            (hasPendingConfirm && pendingQuoteId !== quote.quote_id)"
           data-testid="batch-confirm-btn"
           @click="confirmBatch"
         >
@@ -855,6 +939,19 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="activeBatch" class="active-batch" data-testid="batch-active">
+      <label v-if="batches.length > 1" class="batch-choice">
+        查看批次
+        <select
+          data-testid="batch-select"
+          :value="activeBatch.id"
+          :disabled="!!runningBatch || confirming || acting"
+          @change="selectBatch"
+        >
+          <option v-for="b in batches" :key="b.id" :value="b.id">
+            {{ b.id }} · {{ statusLabel[b.status] || b.status }}
+          </option>
+        </select>
+      </label>
       <div class="batch-status-row">
         <strong>批次 <code>{{ activeBatch.id }}</code></strong>
         <span class="tag">{{ statusLabel[activeBatch.status] || activeBatch.status }}</span>
@@ -887,19 +984,24 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <p v-for="a in historyConflicts" :key="a.id" class="warn" role="alert" data-testid="batch-history-conflict">
-        动作 #{{ a.seq + 1 }}（{{ a.owner_label }} · {{ kindLabel[a.kind] || a.kind }}）历史计费回执冲突，请核对原任务及账单。
+      <p v-for="{ batchId, action: a } in historyConflicts" :key="batchId + ':' + a.id" class="warn" role="alert" data-testid="batch-history-conflict">
+        批次 {{ batchId }} 动作 #{{ a.seq + 1 }}（{{ a.owner_label }} · {{ kindLabel[a.kind] || a.kind }}）历史计费回执冲突，请核对原任务及账单。
       </p>
       <div class="variant-outputs">
         <article v-for="lbl in ['A', 'B', 'C']" :key="lbl" class="out-card" :data-testid="`batch-out-${lbl}`">
           <div class="out-head">
             <b>版本 {{ lbl }}</b>
-            <span class="tag">{{ statusLabel[activeBatch.outcome.variants?.[lbl]?.status || 'queued'] || activeBatch.outcome.variants?.[lbl]?.status }}</span>
+            <span v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false && activeBatch.outcome.variants?.[lbl]?.asset_id" class="tag">成片暂不可用</span>
+            <span v-else class="tag">{{ statusLabel[activeBatch.outcome.variants?.[lbl]?.status || 'queued'] || activeBatch.outcome.variants?.[lbl]?.status }}</span>
           </div>
           <p v-if="activeBatch.outcome.variants?.[lbl]?.error" class="err small">
             {{ activeBatch.outcome.variants?.[lbl]?.error }}
           </p>
-          <template v-if="activeBatch.outcome.variants?.[lbl]?.asset_id">
+          <p
+            v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false || activeBatch.outcome.variants?.[lbl]?.status === 'delivery_unavailable'"
+            class="err small"
+          >{{ activeBatch.outcome.variants?.[lbl]?.delivery_error }}</p>
+          <template v-else-if="activeBatch.outcome.variants?.[lbl]?.asset_id">
             <video
               controls
               preload="metadata"
@@ -963,6 +1065,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+.batch-choice select {
+  max-width: 100%;
+  padding: 4px;
 }
 .batch-head {
   display: flex;
