@@ -403,3 +403,95 @@ describe("6b request recovery with a full browser session store", () => {
     }
   });
 });
+
+describe("6b round 5 confirmation across dialog recreation", () => {
+  it.each(["quota", "disabled"])("retains the ID after remount when storage is %s", async mode => {
+    post.mockReset();
+    const props = { workspaceId: "R5", userId: "alice", projectId: "P5", experimentId: "R5"+mode };
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => {
+        if (mode === "disabled") throw new DOMException("blocked", "SecurityError");
+        return null;
+      },
+      removeItem: () => {},
+      setItem: () => { throw new DOMException("unavailable", mode === "quota" ? "QuotaExceededError" : "SecurityError"); },
+    });
+    const open = () => mount(ExperimentBatch, { props });
+    let w = open();
+    async function tryConfirm() {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("reply lost"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+    }
+    try {
+      await tryConfirm();
+      const first = post.mock.calls[1][1];
+      expect(w.find("[data-testid=batch-unresolved]").exists()).toBe(true);
+      w.unmount();
+      w = open();
+      await flushPromises();
+      const restored = w.find("[data-testid=batch-unresolved]").exists();
+      await tryConfirm();
+      console.log("R5 remount", mode, restored, first.request_id, post.mock.calls[3][1].request_id);
+      expect(post.mock.calls[3][1]).toEqual(first);
+      expect(restored).toBe(true);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("6b round 5 cross-state matrix (section 3.6)", () => {
+  it("isolates quota fallback across actors, list 503, remount, and late R1 response", async () => {
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw Object.assign(new Error("QuotaExceededError"), { name: "QuotaExceededError" });
+    });
+    const mountAs = (userId: string) =>
+      mount(ExperimentBatch, { props: { projectId: "R5MAT", experimentId: "EXP1", workspaceId: "ws1", userId } });
+
+    const alice1 = mountAs("alice");
+    await flushPromises();
+    const q1 = sampleQuote({ quote_id: "a".repeat(64) });
+    post.mockResolvedValueOnce({ data: q1 });
+    await alice1.get("[data-testid=batch-quote-btn]").trigger("click");
+    await flushPromises();
+
+    // Lost ack for Alice R1 under full sessionStorage
+    post.mockRejectedValueOnce(new Error("network drop"));
+    await alice1.get("[data-testid=batch-confirm-btn]").trigger("click");
+    await flushPromises();
+    const aliceReq = post.mock.calls[1][1];
+    alice1.unmount();
+
+    // Bob opens the exact same experiment -> MUST NOT see Alice's pending state!
+    get.mockResolvedValueOnce({ data: { batches: [] } });
+    const bob = mountAs("bob");
+    await flushPromises();
+    expect(bob.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+    bob.unmount();
+
+    // Alice reopens while list GET returns 503 -> MUST restore original request_id and retry verbatim!
+    get.mockRejectedValueOnce({ response: { status: 503 } });
+    const alice2 = mountAs("alice");
+    try {
+      await flushPromises();
+      expect(alice2.find("[data-testid=batch-unresolved]").exists()).toBe(true);
+      post.mockResolvedValueOnce({ data: q1 });
+      await alice2.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ id: "ALICE_B1", request_id: aliceReq.request_id }) });
+      await alice2.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[3][1]).toEqual(aliceReq);
+      expect(alice2.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+    } finally {
+      alice2.unmount();
+      spy.mockRestore();
+    }
+  });
+});

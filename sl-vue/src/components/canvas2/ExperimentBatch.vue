@@ -1,3 +1,17 @@
+<script lang="ts">
+interface PendingConfirmRecord {
+  scopeKey: string;
+  quote_id: string;
+  request_id: string;
+  payload: Record<string, unknown>;
+}
+
+// Module-scoped fallback surviving dialog close/reopen when sessionStorage is full or inaccessible (P1-10).
+// When sessionStorage contains a valid record for a scope, sessionStorage ALWAYS wins (R3 P1-08).
+const pendingFallback = new Map<string, PendingConfirmRecord>();
+const storageWriteFailed = new Set<string>();
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import client from "@/api/client";
@@ -113,13 +127,6 @@ interface BatchData {
   created_at: string | null;
 }
 
-interface PendingConfirmRecord {
-  scopeKey: string;
-  quote_id: string;
-  request_id: string;
-  payload: Record<string, unknown>;
-}
-
 const props = defineProps<{
   projectId: string;
   experimentId: string;
@@ -141,13 +148,12 @@ function storageKey(scope: string): string {
   return `exp6b_pending:${scope}`;
 }
 
-// Authoritative cross-instance rule (P1-08 + P1-09):
+// Authoritative cross-instance rule (R3 P1-08 + R4 P1-09 + R5 P1-10):
 // - If sessionStorage has a valid record for `scope`, it ALWAYS wins (an unmounted R1 instance can never
 //   overwrite or delete a newer R2 written by another instance).
 // - If sessionStorage is readable but the last write to `scope` threw QuotaExceededError, or if
-//   sessionStorage is disabled/inaccessible, consult the per-scope fallback so request_id is retained!
-const pendingFallback = new Map<string, PendingConfirmRecord>();
-const storageWriteFailed = new Set<string>();
+//   sessionStorage is disabled/inaccessible, consult the MODULE-SCOPED fallback so request_id survives
+//   dialog unmount/remount!
 
 function readPending(scope: string): PendingConfirmRecord | null {
   try {

@@ -256,8 +256,11 @@ async def seed(project_id: str) -> dict:
                 await db.flush()
 
             proj_dir.mkdir(parents=True, exist_ok=True)
-            # Track ONLY files we exclusively created, keyed by (st_dev, st_ino), so rollback NEVER touches foreign files (P1-06).
-            created_files: list[tuple[Path, tuple[int, int] | None]] = []
+            # Track ONLY files we exclusively created: (dest, (st_dev, st_ino), optional private hardlink src).
+            # Keeping private staging sources alive until after commit lets rollback verify the kernel hard-link
+            # refcount (nlink >= 2) after lstat() so a concurrent os.replace(foreign, dest) is never unlinked (P1-09).
+            created_files: list[tuple[Path, tuple[int, int] | None, Path | None]] = []
+            owned_stage_dirs: list[Path] = []
 
             def _safe_rmdir_if_empty(target: Path) -> None:
                 try:
@@ -265,9 +268,14 @@ async def seed(project_id: str) -> dict:
                 except OSError:
                     pass
 
+            def _cleanup_stage_dirs() -> None:
+                for sd in owned_stage_dirs:
+                    shutil.rmtree(sd, ignore_errors=True)
+                owned_stage_dirs.clear()
+
             def _rollback_unreferenced(referenced_rel_paths: set[str] | None = None) -> None:
                 refs = referenced_rel_paths or set()
-                for fp, orig_ident in reversed(created_files):
+                for fp, orig_ident, private_src in reversed(created_files):
                     try:
                         rel = fp.resolve().relative_to(out_root).as_posix()
                         if rel in refs:
@@ -275,25 +283,34 @@ async def seed(project_id: str) -> dict:
                         st = fp.lstat()
                         if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
                             continue
+                        # If a foreign writer replaced `fp` during lstat() above, our private hard-link source's
+                        # link count drops to 1 — refuse to unlink the foreign replacement!
+                        if private_src is not None:
+                            try:
+                                if os.stat(private_src, follow_symlinks=False).st_nlink < 2:
+                                    continue
+                            except OSError:
+                                continue
                         fp.unlink(missing_ok=True)
                     except OSError:
                         pass
+                _cleanup_stage_dirs()
                 _safe_rmdir_if_empty(proj_dir)
 
             def _commit_staged(src: Path, dest_name: str) -> Path:
                 dest = proj_dir / dest_name
                 try:
-                    # P1-08: Capture identity from the PRIVATE staging source BEFORE linking.
+                    # R4 P1-08: Capture identity from the PRIVATE staging source BEFORE linking.
                     # A hard link shares (st_dev, st_ino) with `src`, so a concurrent os.replace(foreign, dest)
                     # after os.link() can NEVER poison created_files with a foreign file's inode!
                     src_st = src.lstat()
                     os.link(src, dest)
-                    created_files.append((dest, (src_st.st_dev, src_st.st_ino)))
+                    created_files.append((dest, (src_st.st_dev, src_st.st_ino), src))
                     return dest
                 except FileExistsError:
                     raise SystemExit(f"Refusing to overwrite existing file: {dest}") from None
                 except OSError:
-                    # P1-08 & P2-01: Exclusive create ('xb'), immediately capture fd identity and register
+                    # R4 P1-08 & P2-01: Exclusive create ('xb'), immediately capture fd identity and register
                     # BEFORE copying bytes so ENOSPC / write / close / registration errors clean up partials
                     # while never deleting a concurrent replacement.
                     try:
@@ -304,7 +321,7 @@ async def seed(project_id: str) -> dict:
                     try:
                         fd_st = os.fstat(out_f.fileno())
                         ident = (fd_st.st_dev, fd_st.st_ino)
-                        created_files.append((dest, ident))
+                        created_files.append((dest, ident, None))
                         with out_f, open(src, "rb") as in_f:
                             shutil.copyfileobj(in_f, out_f)
                         return dest
@@ -326,48 +343,46 @@ async def seed(project_id: str) -> dict:
             try:
                 try:
                     stage_dir = Path(tempfile.mkdtemp(prefix=".stage6b_", dir=str(proj_dir)))
+                    owned_stage_dirs.append(stage_dir)
                 except Exception:
                     _rollback_unreferenced()
                     raise
 
-                try:
-                    # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices inside stage_dir
-                    s1_id = _det_id(project_id, "scene1").lower()
-                    s2_id = _det_id(project_id, "scene2").lower()
-                    k1 = _det_id(project_id, "shot1").lower()
-                    k2 = _det_id(project_id, "shot2").lower()
-                    k3 = _det_id(project_id, "shot3").lower()
+                # Generate real PNG first frames, 3 independent 4s silent MP4s, 3 dry MP3 voices inside stage_dir
+                s1_id = _det_id(project_id, "scene1").lower()
+                s2_id = _det_id(project_id, "scene2").lower()
+                k1 = _det_id(project_id, "shot1").lower()
+                k2 = _det_id(project_id, "shot2").lower()
+                k3 = _det_id(project_id, "shot3").lower()
 
-                    Image.new("RGB", (720, 1280), "#194f89").save(stage_dir / "f1.png")
-                    Image.new("RGB", (720, 1280), "#3f9eac").save(stage_dir / "f2.png")
-                    Image.new("RGB", (720, 1280), "#e5c981").save(stage_dir / "f3.png")
+                Image.new("RGB", (720, 1280), "#194f89").save(stage_dir / "f1.png")
+                Image.new("RGB", (720, 1280), "#3f9eac").save(stage_dir / "f2.png")
+                Image.new("RGB", (720, 1280), "#e5c981").save(stage_dir / "f3.png")
 
-                    _make_video(stage_dir / "s1_1.mp4", 4, "0x194f89")
-                    _make_video(stage_dir / "s1_2.mp4", 4, "0x3f9eac")
-                    _make_video(stage_dir / "s2_3.mp4", 4, "0xe5c981")
-                    t1 = _extract_tail(stage_dir / "s1_1.mp4", stage_dir / "s1_1_tail.jpg")
-                    t2 = _extract_tail(stage_dir / "s1_2.mp4", stage_dir / "s1_2_tail.jpg")
-                    t3 = _extract_tail(stage_dir / "s2_3.mp4", stage_dir / "s2_3_tail.jpg")
+                _make_video(stage_dir / "s1_1.mp4", 4, "0x194f89")
+                _make_video(stage_dir / "s1_2.mp4", 4, "0x3f9eac")
+                _make_video(stage_dir / "s2_3.mp4", 4, "0xe5c981")
+                t1 = _extract_tail(stage_dir / "s1_1.mp4", stage_dir / "s1_1_tail.jpg")
+                t2 = _extract_tail(stage_dir / "s1_2.mp4", stage_dir / "s1_2_tail.jpg")
+                t3 = _extract_tail(stage_dir / "s2_3.mp4", stage_dir / "s2_3_tail.jpg")
 
-                    # Real per-shot dry voice MP3 files (4s windows)
-                    voice_id = "demo_zh_female"
-                    for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
-                        _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
+                # Real per-shot dry voice MP3 files (4s windows)
+                voice_id = "demo_zh_female"
+                for name, txt in (("dry_voice_1.mp3", SHOT1_NARRATION), ("dry_voice_2.mp3", SHOT2_NARRATION), ("dry_voice_3.mp3", SHOT3_NARRATION)):
+                    _synthesize_speech_like_tts(txt, str(stage_dir / name), target_duration_sec=4.0)
 
-                    f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
-                    f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
-                    f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
-                    v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
-                    v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
-                    v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
-                    _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
-                    _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
-                    _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
-                    a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
-                    a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
-                    a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
-                finally:
-                    shutil.rmtree(stage_dir, ignore_errors=True)
+                f1 = _commit_staged(stage_dir / "f1.png", "f1.png")
+                f2 = _commit_staged(stage_dir / "f2.png", "f2.png")
+                f3 = _commit_staged(stage_dir / "f3.png", "f3.png")
+                v1 = _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
+                v2 = _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
+                v3 = _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
+                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
+                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
+                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
+                a1 = _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
+                a2 = _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
+                a3 = _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
 
                 db.add(WebProject(
                     id=project_id,
@@ -495,18 +510,16 @@ async def seed(project_id: str) -> dict:
                     }
                 paths, plan = comp.timeline_allowing_bgm(doc, assets_map, "cut")
                 comp_stage = Path(tempfile.mkdtemp(prefix=".stage6b_comp_", dir=str(proj_dir)))
-                try:
-                    comp.captions(comp_stage, plan)
-                    staged_speech, dry_ev = comp.build_batch_audio(
-                        comp_stage, plan, reused_dry_voices=dry_seed, assets=assets_map
-                    )
-                    staged_r = comp.compose_with_audio(comp_stage, paths, plan, staged_speech, "R_final.mp4")
-                    if (comp_stage / "captions.srt").is_file():
-                        _commit_staged(comp_stage / "captions.srt", "captions.srt")
-                    speech_wav = _commit_staged(staged_speech, "speech.wav")
-                    r_final = _commit_staged(staged_r, "R_final.mp4")
-                finally:
-                    shutil.rmtree(comp_stage, ignore_errors=True)
+                owned_stage_dirs.append(comp_stage)
+                comp.captions(comp_stage, plan)
+                staged_speech, dry_ev = comp.build_batch_audio(
+                    comp_stage, plan, reused_dry_voices=dry_seed, assets=assets_map
+                )
+                staged_r = comp.compose_with_audio(comp_stage, paths, plan, staged_speech, "R_final.mp4")
+                if (comp_stage / "captions.srt").is_file():
+                    _commit_staged(comp_stage / "captions.srt", "captions.srt")
+                speech_wav = _commit_staged(staged_speech, "speech.wav")
+                r_final = _commit_staged(staged_r, "R_final.mp4")
                 r_sha = _sha_file(r_final)
                 r_asset = WebAsset(
                     id=_det_id(project_id, "RFINAL"),
@@ -608,6 +621,7 @@ async def seed(project_id: str) -> dict:
                 ))
                 commit_attempted = True
                 await db.commit()
+                _cleanup_stage_dirs()
             except BaseException:
                 # P1-07: Roll back the failed session first so uncommitted flushed rows cannot masquerade
                 # as committed records on shared-connection backends; if commit truly succeeded with a lost
