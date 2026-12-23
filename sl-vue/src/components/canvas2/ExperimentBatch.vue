@@ -34,7 +34,7 @@ function retireRequest(scope: string, requestId: string): void {
 }
 
 // Cross-instance terminal notifications so an unmounted dialog's late success disarms reopened dialogs (R6 P1-11).
-type BatchResolvedListener = (scope: string, quoteId: string, requestId: string, data: Record<string, unknown>) => void;
+type BatchResolvedListener = (req: PendingConfirmRecord, data: unknown, via: "list" | "post") => void;
 const resolvedListeners = new Set<BatchResolvedListener>();
 type BatchRejectedListener = (scope: string, qid: string, rid: string, reason: string) => void;
 const rejectedListeners = new Set<BatchRejectedListener>();
@@ -97,6 +97,7 @@ interface BatchQuoteData {
     new_cost_cny: number;
     history_paid_cny: number | null;
     known_history_subtotal_cny: number;
+    bgm?: Record<string, unknown> | null;
   };
   variants: Record<string, VariantQuoteView>;
   actions: Array<{
@@ -135,6 +136,7 @@ interface BatchData {
   conservation_ok: boolean;
   outcome: {
     sequence?: number;
+    cancel_requested?: boolean;
     variants?: Record<
       string,
       {
@@ -287,15 +289,21 @@ function clearPendingIfMatches(scope: string, quoteId: string, requestId: string
 const quote = ref<BatchQuoteData | null>(null);
 const batches = ref<BatchData[]>([]);
 const activeBatch = computed(() => batches.value[0] || null);
+const historyConflicts = computed(() =>
+  activeBatch.value?.actions?.filter(a => a.receipt?.history_billing_conflict === true) ?? [],
+);
 const quoting = ref(false);
 const confirming = ref(false);
 const acting = ref(false);
 const error = ref("");
+const listError = ref("");
 const notice = ref("");
 const unresolvedNotice = ref("");
 const hasPendingConfirm = ref(false);
 const pendingQuoteId = ref<string | null>(null);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let pollFailures = 0;
+let cancelTracking: { batchId: string; releasedCents: number; token: number } | null = null;
 let pendingRequestId: string | null = null;
 let unmounted = false;
 let scopeEpoch = 0;
@@ -323,7 +331,9 @@ function syncPendingNotice(scope: string): void {
 
 function resetPendingConfirm(): void {
   const scope = currentScopeKey();
+  if (confirming.value) return;
   clearPending(scope);
+  pendingRequestId = null;
   hasPendingConfirm.value = false;
   pendingQuoteId.value = null;
   unresolvedNotice.value = "";
@@ -368,6 +378,14 @@ function fmtMoney(v: number | null | undefined): string {
   return `¥${Number(v).toFixed(2)}`;
 }
 
+function musicLabel(bgm: Record<string, unknown> | null | undefined): string {
+  if (bgm === null) return "无";
+  if (typeof bgm?.filename !== "string" || !bgm.filename) return "未知";
+  const ratio = bgm.volume_ratio;
+  if (typeof ratio !== "number" || !Number.isFinite(ratio)) return bgm.filename;
+  return `${bgm.filename} · ${Math.round(ratio * 1000) / 10}%`;
+}
+
 function stopPoll() {
   if (pollTimer) {
     clearTimeout(pollTimer);
@@ -383,7 +401,7 @@ function schedulePollIfActive() {
     const epoch = scopeEpoch;
     pollTimer = setTimeout(() => {
       if (isCurrent(scope, epoch)) void loadBatches();
-    }, 1000);
+    }, 1000 * 2 ** pollFailures);
   }
 }
 
@@ -393,6 +411,28 @@ function schedulePollIfActive() {
 // - Within the same generation, a late `queued`/`running` response NEVER regresses an observed terminal state,
 //   and a lower `outcome.sequence` never overwrites a higher one.
 const TERMINAL_BATCH_STATUSES = new Set(["completed", "partial_failed", "failed", "cancelled", "unverified", "expired"]);
+
+function updateCancellationNotice() {
+  const b = activeBatch.value;
+  if (!cancelTracking) return;
+  if (!b || b.id !== cancelTracking.batchId ||
+      (!TERMINAL_BATCH_STATUSES.has(b.status) && batchLeaseToken(b) > cancelTracking.token)) {
+    cancelTracking = null;
+    notice.value = "";
+    return;
+  }
+  if (!TERMINAL_BATCH_STATUSES.has(b.status)) {
+    notice.value = b.outcome.cancel_requested
+      ? `批次 ${b.id} 已记录取消请求，当前动作结束后核算额度。`
+      : `批次 ${b.id} 仍在执行，尚未确认取消。`;
+    return;
+  }
+  const delta = Math.round(b.released_cny * 100) - cancelTracking.releasedCents;
+  const amount = delta > 0 ? `新增释放 ${fmtMoney(delta / 100)}` : "已释放额度未增加";
+  notice.value = `批次 ${b.id} ${statusLabel[b.status] || b.status}，${amount}。`;
+  cancelTracking = null;
+}
+
 function batchSeq(b: BatchData): number {
   return Number((b.outcome as { sequence?: number } | undefined)?.sequence ?? 0);
 }
@@ -416,7 +456,15 @@ function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData
   return incoming;
 }
 
+// Whichever response first proves acceptance consumes this exact request once.
+// The original POST may still be pending in another instance of the dialog.
+function acknowledge(req: PendingConfirmRecord, data: BatchData, via: "list" | "post") {
+  if (!clearPendingIfMatches(req.scopeKey, req.quote_id, req.request_id)) return;
+  for (const listener of resolvedListeners) listener(req, data, via);
+}
+
 async function loadBatches() {
+  stopPoll();
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
   const seq = ++loadSeq;
@@ -428,28 +476,30 @@ async function loadBatches() {
     if (batches.value.length > 0 && seq <= confirmedSeqFloor) {
       return;
     }
+    listError.value = "";
+    pollFailures = 0;
     const existingMap = new Map(batches.value.map((b) => [b.id, b]));
     batches.value = incoming.map((b) => mergeBatchSnapshot(existingMap.get(b.id), b));
     const pending = readPending(scope);
-    if (pending && batches.value.some((b) => b.request_id === pending.request_id)) {
-      const matched = batches.value.find((b) => b.request_id === pending.request_id);
-      clearPendingIfMatches(scope, pending.quote_id, pending.request_id);
-      hasPendingConfirm.value = false;
-      pendingQuoteId.value = null;
-      unresolvedNotice.value = "";
-      quote.value = null;
-      // P2-01: Discard any in-flight quote request that started before this exact success was reconciled!
-      quoteSeq += 1;
-      quoting.value = false;
-      notice.value = `已核对批次 ${matched?.id || ""}，不再重复提交。`;
+    const matched = pending && batches.value.find(
+      b => b.request_id === pending.request_id && b.quote_id === pending.quote_id,
+    );
+    if (pending && matched) {
+      acknowledge(pending, matched, "list");
     } else {
       syncPendingNotice(scope);
     }
+    updateCancellationNotice();
     schedulePollIfActive();
   } catch (e) {
     if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
-    error.value = `读取批次记录失败：${extractApiError(e)}`;
+    listError.value = `读取批次记录失败，${extractApiError(e)}`;
     syncPendingNotice(scope);
+    const status = (e as { response?: { status?: number } })?.response?.status;
+    if (!status || status === 408 || status === 429 || status >= 500) {
+      pollFailures = Math.min(pollFailures + 1, 4);
+      schedulePollIfActive();
+    }
   }
 }
 
@@ -458,6 +508,7 @@ async function fetchQuote() {
   const epoch = scopeEpoch;
   const seq = ++quoteSeq;
   if (confirming.value && isCurrent(scope, epoch)) return;
+  cancelTracking = null;
   error.value = "";
   notice.value = "";
   quoting.value = true;
@@ -523,33 +574,9 @@ async function confirmBatch() {
   confirming.value = true;
   try {
     const { data } = await client.post(`${base.value}/confirm`, req.payload);
-    // P1-08 / P1-12 / R6 P1-11: Clear ONLY the exact matching (scope, quote_id, request_id) from the authoritative store,
-    // then notify any currently mounted dialog viewing this exact scope+quote/request!
-    const cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
-    for (const listener of resolvedListeners) {
-      listener(scope, req.quote_id, req.request_id, data as Record<string, unknown>);
-    }
-    if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
-    if (cleared) {
-      hasPendingConfirm.value = false;
-      pendingQuoteId.value = null;
-      unresolvedNotice.value = "";
-    }
-    quote.value = null;
-    quoteSeq += 1;
-    quoting.value = false;
-    // Advance floor so any in-flight pre-confirm GET or older resume response is strictly discarded!
-    confirmedSeqFloor = ++loadSeq;
-    const prevMatch = batches.value.find((b) => b.id === data.id);
-    const mergedBatch = mergeBatchSnapshot(prevMatch, data as BatchData);
-    batches.value = [mergedBatch, ...batches.value.filter((b) => b.id !== data.id)];
-    if (mergedBatch === prevMatch && TERMINAL_BATCH_STATUSES.has(mergedBatch.status)) {
-      notice.value = `批次 ${mergedBatch.id} 已为最新状态（${statusLabel[mergedBatch.status] || mergedBatch.status}），已忽略迟到回包。`;
-    } else {
-      notice.value = `已确认批次 ${mergedBatch.id}（整组上限 ${fmtMoney(mergedBatch.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
-    }
-    schedulePollIfActive();
+    acknowledge(req, data, "post");
   } catch (e: unknown) {
+    if (isRetired(scope, req.request_id)) return;
     const status = (e as { response?: { status?: number } })?.response?.status;
     let cleared = false;
     if (status && status < 500) {
@@ -581,19 +608,25 @@ async function cancelActiveBatch() {
   const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value || confirming.value) return;
   const seq = ++batchActionSeq;
+  const batchId = activeBatch.value.id;
+  const releasedCents = Math.round(activeBatch.value.released_cny * 100);
+  cancelTracking = null;
+  notice.value = "";
   error.value = "";
   acting.value = true;
   try {
-    const { data } = await client.post(`${base.value}/cancel`, { batch_id: activeBatch.value.id });
+    // Allow the server's 30s dispatch-lock wait to return its actual result.
+    const { data } = await client.post(`${base.value}/cancel`, { batch_id: batchId }, { timeout: 35_000 });
     if (!isCurrent(scope, epoch) || seq !== batchActionSeq) return;
     confirmedSeqFloor = ++loadSeq;
     const prev = batches.value.find((b) => b.id === data.id);
     const merged = mergeBatchSnapshot(prev, data as BatchData);
     batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
-    if (merged === prev && TERMINAL_BATCH_STATUSES.has(merged.status)) {
-      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到取消回包。`;
+    if (merged === prev) {
+      notice.value = `批次 ${merged.id} 当前${statusLabel[merged.status] || merged.status}，已忽略迟到取消回包。`;
     } else {
-      notice.value = `批次 ${merged.id} 已请求取消，未开始动作已释放额度。`;
+      cancelTracking = { batchId, releasedCents, token: batchLeaseToken(merged) };
+      updateCancellationNotice();
     }
     schedulePollIfActive();
   } catch (e) {
@@ -608,6 +641,7 @@ async function resumeActiveBatch() {
   const epoch = scopeEpoch;
   if (!activeBatch.value || acting.value || confirming.value) return;
   const seq = ++batchActionSeq;
+  cancelTracking = null;
   error.value = "";
   acting.value = true;
   try {
@@ -649,6 +683,9 @@ watch(
     acting.value = false;
     quote.value = null;
     batches.value = [];
+    cancelTracking = null;
+    listError.value = "";
+    pollFailures = 0;
     error.value = "";
     notice.value = "";
     syncPendingNotice(currentScopeKey());
@@ -657,42 +694,41 @@ watch(
   { immediate: true },
 );
 
-const onOtherInstanceResolved: BatchResolvedListener = (scope, qid, rid, rawData) => {
-  if (unmounted || scope !== currentScopeKey()) return;
-  const data = rawData as unknown as BatchData;
-  const prevMatch = batches.value.find((b) => b.id === data.id);
-  const merged = mergeBatchSnapshot(prevMatch, data);
-  const curPending = readPending(scope);
-  // Never clear a newer R2 pending request when an older R1 resolves late!
-  if (curPending && curPending.request_id !== rid) {
-    confirmedSeqFloor = ++loadSeq;
-    batches.value = [merged, ...batches.value.filter((b) => b.id !== data.id)];
-    schedulePollIfActive();
-    return;
+const onResolved: BatchResolvedListener = (req, rawData, via) => {
+  if (unmounted || req.scopeKey !== currentScopeKey() ||
+      pendingRequestId !== req.request_id || pendingQuoteId.value !== req.quote_id) return;
+  // A GET acknowledgement is authoritative even with a POST still awaiting its reply.
+  confirmSeq += 1;
+  confirming.value = false;
+  pendingRequestId = null;
+  hasPendingConfirm.value = false;
+  pendingQuoteId.value = null;
+  unresolvedNotice.value = "";
+  quote.value = null;
+  quoteSeq += 1;
+  quoting.value = false;
+  confirmedSeqFloor = ++loadSeq;
+  cancelTracking = null;
+  const data = rawData as BatchData;
+  const prev = batches.value.find(b => b.id === data.id);
+  const merged = mergeBatchSnapshot(prev, data);
+  if (via === "list" && prev) {
+    // Keep the server's list order if a newer batch is already present.
+    batches.value = batches.value.map(b => b.id === data.id ? merged : b);
+  } else {
+    batches.value = [merged, ...batches.value.filter(b => b.id !== data.id)];
   }
-  const matchesPending = hasPendingConfirm.value && pendingQuoteId.value === qid;
-  const matchesQuote = quote.value?.quote_id === qid;
-  if (matchesPending || matchesQuote) {
-    hasPendingConfirm.value = false;
-    pendingQuoteId.value = null;
-    unresolvedNotice.value = "";
-    quote.value = null;
-    quoteSeq += 1;
-    quoting.value = false;
-    confirmedSeqFloor = ++loadSeq;
-    batches.value = [merged, ...batches.value.filter((b) => b.id !== data.id)];
-    if (merged === prevMatch && TERMINAL_BATCH_STATUSES.has(merged.status)) {
-      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到回包。`;
-    } else {
-      notice.value = `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
-    }
-    schedulePollIfActive();
-  }
+  notice.value = via === "list"
+    ? `已核对批次 ${merged.id}，不再重复提交。`
+    : `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），${statusLabel[merged.status] || merged.status}。`;
+  schedulePollIfActive();
 };
 const onRejected: BatchRejectedListener = (scope, qid, rid, reason) => {
   if (unmounted || scope !== currentScopeKey() || pendingRequestId !== rid || pendingQuoteId.value !== qid) return;
   const newer = readPending(scope);
   if (newer && newer.request_id !== rid) return;
+  confirmSeq += 1;
+  confirming.value = false;
   syncPendingNotice(scope);
   if (quote.value && quote.value.quote_id !== qid) return;
   quote.value = null;
@@ -701,11 +737,11 @@ const onRejected: BatchRejectedListener = (scope, qid, rid, reason) => {
   error.value = reason + "，请重新报价。";
 };
 rejectedListeners.add(onRejected);
-resolvedListeners.add(onOtherInstanceResolved);
+resolvedListeners.add(onResolved);
 
 onBeforeUnmount(() => {
   unmounted = true;
-  resolvedListeners.delete(onOtherInstanceResolved);
+  resolvedListeners.delete(onResolved);
   rejectedListeners.delete(onRejected);
   stopPoll();
 });
@@ -728,7 +764,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <p v-if="error" class="err" role="alert" data-testid="batch-error">{{ error }}</p>
+    <p v-if="error || listError" class="err" role="alert" data-testid="batch-error">
+      {{ [error, listError].filter(Boolean).join(" · ") }}
+    </p>
     <div v-if="unresolvedNotice" class="warn" role="status" data-testid="batch-unresolved">
       <span>{{ unresolvedNotice }}</span>
       <button
@@ -736,6 +774,7 @@ onBeforeUnmount(() => {
         type="button"
         class="outline tiny-btn"
         data-testid="batch-reset-pending-btn"
+        :disabled="confirming"
         @click="resetPendingConfirm"
       >
         放弃待确认并新建
@@ -782,7 +821,7 @@ onBeforeUnmount(() => {
               <td>0</td>
               <td>原片</td>
               <td>¥0.00（历史 {{ fmtMoney(quote.control.history_paid_cny) }}）</td>
-              <td>无</td>
+              <td>{{ musicLabel(quote.control.bgm) }}</td>
             </tr>
             <tr v-for="lbl in ['A', 'B', 'C']" :key="lbl">
               <td><b>{{ lbl }}</b> · {{ quote.variants[lbl]?.title }}</td>
@@ -791,7 +830,7 @@ onBeforeUnmount(() => {
               <td>{{ quote.variants[lbl]?.new_voice_count }}</td>
               <td>{{ quote.variants[lbl]?.reused_items.length }}</td>
               <td>{{ fmtMoney(quote.variants[lbl]?.owned_limit_cny) }}</td>
-              <td>{{ quote.variants[lbl]?.bgm ? quote.variants[lbl]?.bgm?.filename : "无" }}</td>
+              <td>{{ musicLabel(quote.variants[lbl]?.bgm) }}</td>
             </tr>
           </tbody>
         </table>
@@ -848,6 +887,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <p v-for="a in historyConflicts" :key="a.id" class="warn" role="alert" data-testid="batch-history-conflict">
+        动作 #{{ a.seq + 1 }}（{{ a.owner_label }} · {{ kindLabel[a.kind] || a.kind }}）历史计费回执冲突，请核对原任务及账单。
+      </p>
       <div class="variant-outputs">
         <article v-for="lbl in ['A', 'B', 'C']" :key="lbl" class="out-card" :data-testid="`batch-out-${lbl}`">
           <div class="out-head">

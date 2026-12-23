@@ -36,11 +36,12 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 FORBIDDEN_DB_NAMES = frozenset({"myaivideos", "postgres", "template0", "template1"})
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,16}$")
 
+BASELINE_COST = Decimal("0.27")
 SHOT1_NARRATION = "手冲总是又苦又涩？"
 SHOT2_NARRATION = "水温稳在九十二度。"
 SHOT3_NARRATION = "釉面蓝杯一杯到位。"
@@ -104,13 +105,66 @@ def _extract_tail(video_path: Path, tail_path: Path) -> str:
     return _sha_file(tail_path)
 
 
+def _verify_original_inputs(project_id, out_root, proj_dir, assets, shots, outcome, *, incomplete):
+    """Check the exact baseline paths and receipts, including pre-manifest completed demos."""
+    final = outcome.get("final") or {}
+    final_row = assets.get(_det_id(project_id, "RFINAL"))
+    if not final_row or final.get("asset_id") != final_row.id:
+        raise SystemExit("Baseline final asset changed.")
+    folder = Path(final_row.rel_path).parent
+    if folder.is_absolute() or ".." in folder.parts or not (out_root / folder).resolve().is_relative_to(proj_dir):
+        raise SystemExit("Baseline folder is outside the demo project.")
+
+    expected = {}
+
+    def register(name, asset_id, receipt):
+        row = assets.get(asset_id)
+        if (not row or row.rel_path != (folder / name).as_posix()
+                or receipt.get("asset_id") != asset_id or not receipt.get("sha256")):
+            raise SystemExit(f"Baseline asset or receipt changed: {name}")
+        expected[name] = receipt["sha256"]
+
+    register("R_final.mp4", final_row.id, final)
+    expected["speech.wav"] = outcome.get("speech_sha256")
+    voices = {item["shot_id"]: item for item in outcome["dry_voices"]}
+    for i, stem in enumerate(("s1_1", "s1_2", "s2_3"), start=1):
+        sid = _det_id(project_id, f"shot{i}").lower()
+        shot = shots.get(sid) or {}
+        take = (shot.get("takes") or {}).get(shot.get("selected")) or {}
+        media = take.get("media") or {}
+        register(f"{stem}.mp4", _det_id(project_id, f"V{i}"), media)
+        expected[f"{stem}_tail.jpg"] = media.get("tail")
+        frame = (take.get("used_source") or {}).get("frame") or {}
+        register(f"f{i}.png", _det_id(project_id, f"F{i}"), frame)
+        if ((shot.get("source") or {}).get("frame") != frame["asset_id"]
+                or (shot.get("frames") or {}).get(frame["asset_id"]) != frame):
+            raise SystemExit(f"Baseline frame binding changed: {sid}")
+        register(f"dry_voice_{i}.mp3", _det_id(project_id, f"DV{i}"), voices.get(sid, {}))
+
+    # R9 seeds always have a manifest. Older, completed seeds retain the hashes
+    # of all inputs in their original revision and compose order.
+    if incomplete or "seed_nonce" in outcome or "seed_manifest" in outcome:
+        manifest = outcome.get("seed_manifest")
+        if not isinstance(manifest, dict):
+            raise SystemExit("Missing seed manifest.")
+        if (out_root / folder / "captions.srt").exists():
+            expected["captions.srt"] = manifest.get((folder / "captions.srt").as_posix())
+        if manifest != {(folder / name).as_posix(): digest for name, digest in expected.items()}:
+            raise SystemExit("Seed manifest does not cover the original baseline.")
+    for name, digest in expected.items():
+        path = out_root / folder / name
+        if (not digest or path.is_symlink() or not path.resolve().is_relative_to(proj_dir)
+                or not path.is_file() or _sha_file(path) != digest):
+            raise SystemExit(f"Seed file missing or changed: {name}")
+
+
 async def seed(project_id: str) -> dict:
     _, out_root, ws = _validate_env(project_id)
     from config.settings import get_settings
     from db import connection
     from db.models import SceneBranch, SceneBranchEvent, SceneOrder, SceneRevision, UsageCharge, WebAsset, WebProject, Workspace
     from layers.L3_visual.scene_contract import fingerprint
-    from services.accounts import context
+    from services.accounts import context, usage
     from services.generation import experiments as exp_mod, graph, scene_budget as budget, scene_composition as comp, scene_graph as sg
     from services.generation.fakes import _synthesize_speech_like_tts
 
@@ -203,31 +257,27 @@ async def seed(project_id: str) -> dict:
                 incomplete = exp0 is None
                 if r_br.id != _det_id(project_id, "BRR") or r_br.archived or r_br.head != 1:
                     raise SystemExit("Unrecognized or modified baseline branch.")
+                seed_order = await db.get(SceneOrder, order_id)
+                if not seed_order or (seed_order.workspace_id, seed_order.project_id, seed_order.branch_id,
+                                      seed_order.request_id, seed_order.status) != (
+                        ws, project_id, r_br.id, f"seed6b-{project_id}-comp", "completed"):
+                    raise SystemExit("No verifiable demo baseline order.")
+                if (seed_order.outcome or {}).get("seed_interrupted"):
+                    raise SystemExit("Interrupted seed contains concurrent changes. Preserve it for manual review.")
+                final = (seed_order.outcome or {}).get("final") or {}
                 if incomplete:
                     if exps or len(brs) != 1:
                         raise SystemExit("Existing project has unrelated experiments or branches.")
-                    seed_order = await db.get(SceneOrder, order_id)
-                    if not seed_order or (seed_order.workspace_id, seed_order.project_id, seed_order.branch_id,
-                                          seed_order.request_id, seed_order.status) != (
-                            ws, project_id, r_br.id, f"seed6b-{project_id}-comp", "completed"):
-                        raise SystemExit("No verifiable demo baseline order.")
-                    manifest = (seed_order.outcome or {}).get("seed_manifest") or {}
-                    if not manifest or set(expected_names) - {"captions.srt"} - {Path(key).name for key in manifest}:
-                        raise SystemExit("Missing complete seed manifest.")
-                    for rel, sha in manifest.items():
-                        fp = out_root / rel
-                        if not fp.resolve().is_relative_to(proj_dir) or not fp.is_file() or _sha_file(fp) != sha:
-                            raise SystemExit(f"Interrupted seed file missing or changed: {rel}")
                     charges = (await db.execute(select(UsageCharge).filter_by(
                         workspace_id=ws, kind="scene_mock", ref_id=order_id, user_id="demo6b",
                     ))).scalars().all()
-                    if len(charges) != 1 or charges[0].amount_cny != Decimal("0.27") or charges[0].status != "settled":
+                    if len(charges) != 1 or charges[0].amount_cny != BASELINE_COST or charges[0].status != "settled":
                         raise SystemExit("Cannot verify original baseline charge.")
-                    final = seed_order.outcome.get("final") or {}
                     exp0 = SimpleNamespace(final_asset_id=_det_id(project_id, "RFINAL"), final_sha256=final.get("sha256"))
                     if not exp0.final_sha256:
                         raise SystemExit("Incomplete seed has no baseline fingerprint.")
-                if not exp0.final_asset_id:
+                if (not exp0.final_asset_id or exp0.final_asset_id != final.get("asset_id")
+                        or exp0.final_sha256 != final.get("sha256")):
                     raise SystemExit(f"Existing project {project_id!r} experiment missing baseline final_asset_id.")
                 assets_rows = {
                     a.id: a for a in (await db.execute(select(WebAsset).filter_by(project_id=project_id))).scalars().all()
@@ -256,30 +306,18 @@ async def seed(project_id: str) -> dict:
                 if not r_rev or not isinstance(r_rev.snapshot, dict):
                     raise SystemExit(f"Existing project {project_id!r} missing baseline revision snapshot.")
                 r_doc = r_rev.snapshot
-                if incomplete and (
+                if (
                     r_rev.actor != "demo6b" or r_rev.request_id != f"seed6b-{project_id}-r1"
                     or (r_doc.get("final") or {}).get("asset_id") != exp0.final_asset_id
                     or (r_doc.get("final") or {}).get("sha256") != exp0.final_sha256
-                    or len(assets_rows) != 10 or any(a.rel_path not in manifest for a in assets_rows.values())
+                    or (incomplete and len(assets_rows) != 10)
                 ):
                     raise SystemExit("Baseline ownership or media references changed.")
                 r_shots = r_doc.get("shots") or {}
                 if len(r_shots) < 3:
                     raise SystemExit(f"Existing project {project_id!r} baseline missing 3 shots.")
                 r_voice_id = str(r_doc.get("voice") or "")
-                r_ords = (await db.execute(select(SceneOrder).filter_by(workspace_id=ws, project_id=project_id, branch_id=r_br.id))).scalars().all()
-                matched_ord = next(
-                    (
-                        o for o in r_ords
-                        if o.status == "completed"
-                        and ((o.outcome or {}).get("final") or {}).get("asset_id") == exp0.final_asset_id
-                        and (not exp0.final_sha256 or ((o.outcome or {}).get("final") or {}).get("sha256") == exp0.final_sha256)
-                    ),
-                    None,
-                )
-                if matched_ord is None:
-                    raise SystemExit(f"Existing project {project_id!r} missing completed compose order matching baseline R final asset.")
-                dv_list = (matched_ord.outcome or {}).get("dry_voices") or []
+                dv_list = (seed_order.outcome or {}).get("dry_voices") or []
                 matched_shots: set[str] = set()
                 for dv in dv_list:
                     if not isinstance(dv, dict) or dv.get("is_dry") is not True:
@@ -310,9 +348,20 @@ async def seed(project_id: str) -> dict:
                     matched_shots.add(sid)
                 if matched_shots != set(r_shots.keys()):
                     raise SystemExit(f"Existing project {project_id!r} incomplete dry voices ({len(matched_shots)}/{len(r_shots)} shots).")
+                _verify_original_inputs(
+                    project_id, out_root, proj_dir, assets_rows, r_shots, seed_order.outcome, incomplete=incomplete
+                )
                 branch_id = r_br.id
                 if incomplete:
-                    await db.rollback()  # close the read transaction before calling the service
+                    await db.rollback()
+                    # The original seed is already paid. Only the missing experiment
+                    # is written on retry. Keep workspace suspension serialized with
+                    # that write, without reserving the baseline a second time.
+                    ws_row = (await db.execute(
+                        select(Workspace).where(Workspace.id == ws).with_for_update(read=True)
+                    )).scalar_one_or_none()
+                    if ws_row is None or ws_row.disabled:
+                        raise SystemExit(f"Workspace {ws!r} is missing or disabled.")
                     experiment_id = (await _ensure_experiment(branch_id))["id"]
                 else:
                     experiment_id = exp0.id
@@ -322,23 +371,30 @@ async def seed(project_id: str) -> dict:
                     "r_final_asset_id": exp0.final_asset_id, "r_final_sha256": exp0.final_sha256,
                 }
 
-            # R8 P1-06: On clean initial run publish into proj_dir (preserving existing layout compatibility).
-            # If proj_dir already contains unreferenced files from a prior aborted run (WebProject absent),
-            # NEVER overwrite or unlink those shared paths — publish cleanly into a fresh immutable bundle subdir!
+            async def _check_workspace(*, lock: bool) -> None:
+                stmt = select(Workspace).where(Workspace.id == ws)
+                if lock:
+                    stmt = stmt.with_for_update().execution_options(populate_existing=True)
+                workspace = (await db.execute(stmt)).scalar_one_or_none()
+                if workspace is None:
+                    if not lock:
+                        return
+                    workspace = Workspace(id=ws, name=f"Workspace {ws}", monthly_budget_cny=Decimal("500.00"))
+                    db.add(workspace)
+                    await db.flush()
+                if workspace.disabled:
+                    raise SystemExit(f"Workspace {ws!r} is disabled.")
+                cap = workspace.monthly_budget_cny
+                if cap is not None and (not cap.is_finite() or await usage._spent(db, ws) + BASELINE_COST > cap):
+                    raise SystemExit(f"Workspace {ws!r} has insufficient monthly budget.")
+
+            # Fast refusal before touching the output directory. Do not hold a
+            # workspace lock over FFmpeg. Admission is repeated before publishing.
+            await _check_workspace(lock=False)
+            await db.rollback()
             publish_dir = proj_dir
             using_bundle_subdir = False
-            if proj_dir.exists():
-                conflicts = [name for name in expected_names if (proj_dir / name).exists()]
-                if conflicts or any(proj_dir.glob(".aborted6b_*")):
-                    proj_dir.mkdir(parents=True, exist_ok=True)
-                    publish_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=str(proj_dir)))
-                    using_bundle_subdir = True
-
-            ws_row = await db.get(Workspace, ws)
-            if not ws_row:
-                db.add(Workspace(id=ws, name=f"Workspace {ws}", monthly_budget_cny=Decimal("500.00"), disabled=False))
-                await db.flush()
-
+            publishing = False
             proj_dir_existed_before = proj_dir.exists()
             proj_dir.mkdir(parents=True, exist_ok=True)
             created_dir = not proj_dir_existed_before
@@ -366,7 +422,7 @@ async def seed(project_id: str) -> dict:
                 # bundle, even if we created it. Retire flat links with a reversible
                 # move, checking both sides of rename; an ambiguous move is retained.
                 import logging
-                if not using_bundle_subdir and not referenced_rel_paths:
+                if publishing and not using_bundle_subdir and not referenced_rel_paths:
                     try:
                         quarantine = Path(tempfile.mkdtemp(prefix=".aborted6b_", dir=proj_dir))
                     except OSError:
@@ -443,29 +499,66 @@ async def seed(project_id: str) -> dict:
                         return f"Published path {fp} became unavailable ({exc})"
                 return None
 
-            async def _compensate_invalid_seed() -> None:
-                """Compensate only a provably invalid, untouched seed, never on lost ACK."""
+            async def _seed_state(session):
+                # Compare the actual database values (including JSON, server defaults,
+                # timestamps and primary keys), not a count or a caller-supplied tag.
+                branch_id = _det_id(project_id, "BRR")
+                tables = (
+                    (WebProject, WebProject.id == project_id, 1),
+                    (SceneBranch, SceneBranch.project_id == project_id, 1),
+                    (SceneOrder, SceneOrder.branch_id == branch_id, 1),
+                    (SceneRevision, SceneRevision.branch_id == branch_id, 1),
+                    (SceneBranchEvent, SceneBranchEvent.branch_id == branch_id, 1),
+                    (WebAsset, WebAsset.project_id == project_id, 10),
+                    (UsageCharge, (UsageCharge.workspace_id == ws) & (UsageCharge.kind == "scene_mock")
+                     & (UsageCharge.ref_id == order_id), 1),
+                )
+                snapshot = []
+                for model, where, expected in tables:
+                    table = model.__table__
+                    stmt = select(table).where(where).order_by(*table.primary_key.columns).with_for_update()
+                    rows = (await session.execute(stmt)).all()
+                    if len(rows) != expected:
+                        return None
+                    snapshot.extend(tuple(row) for row in rows)
+                return snapshot
+
+            async def _compensate_invalid_seed(before) -> None:
+                """Never cascade a delete into another writer's work."""
                 async with sf() as reader:
-                    proj = (await reader.execute(select(WebProject).filter_by(
-                        id=project_id, workspace_id=ws, conversation_id=f"conv-{project_id}",
+                    await reader.execute(select(Workspace.id).where(Workspace.id == ws).with_for_update())
+                    unchanged = before is not None and await _seed_state(reader) == before
+                    # The parent rows are locked. Check other inbound references,
+                    # including operator events, graph nodes and experiments.
+                    owned = {m.__table__ for m in (
+                        WebProject, WebAsset, SceneBranch, SceneRevision, SceneBranchEvent, SceneOrder
+                    )}
+                    targets = {"web_projects.id": project_id, "scene_branches.id": _det_id(project_id, "BRR"),
+                               "scene_orders.id": order_id}
+                    other = []
+                    for table in WebProject.metadata.tables.values():
+                        if table in owned:
+                            continue
+                        predicates = [fk.parent == targets[fk.target_fullname] for fk in table.foreign_keys
+                                      if fk.target_fullname in targets]
+                        if "workspace_id" in table.c and "project_id" in table.c:
+                            # Some business evidence (e.g. cost records) has no FK.
+                            predicates.append((table.c.workspace_id == ws) & (table.c.project_id == project_id))
+                        if predicates:
+                            other.append(select(1).select_from(table).where(or_(*predicates)).exists())
+                    order = (await reader.execute(select(SceneOrder).filter_by(
+                        id=order_id, workspace_id=ws, project_id=project_id,
                     ).with_for_update())).scalar_one_or_none()
-                    if proj is None:
+                    if not order or (order.outcome or {}).get("seed_nonce") != seed_nonce:
                         return
-                    for model, count in ((exp_mod.Experiment, 0), (SceneBranch, 1), (SceneRevision, 1),
-                                         (SceneBranchEvent, 1), (SceneOrder, 1), (WebAsset, 10)):
-                        rows = (await reader.execute(select(model).filter_by(project_id=project_id).with_for_update())).scalars().all()
-                        if len(rows) != count:
-                            return
-                    order = await reader.get(SceneOrder, order_id)
-                    if not order or order.project_id != project_id or order.workspace_id != ws or (
-                        order.outcome or {}).get("seed_nonce") != seed_nonce:
+                    if not unchanged or (await reader.execute(select(or_(*other)))).scalar_one():
+                        # Never change the project or another writer's event. Flag only
+                        # this invocation's order so a rerun cannot complete it silently.
+                        order.outcome = {"seed_interrupted": "publication_conflict", **order.outcome}
+                        await reader.commit()
                         return
-                    charge = (await reader.execute(select(UsageCharge).filter_by(
-                        workspace_id=ws, ref_id=order_id, kind="scene_mock", user_id="demo6b",
-                        status="settled", amount_cny=Decimal("0.27"),
-                    ).with_for_update())).scalar_one()
-                    await reader.delete(charge)
-                    await reader.delete(proj)
+                    await reader.delete(await reader.get(UsageCharge, charge.id))
+                    await reader.delete(await reader.get(WebProject, project_id))
                     await reader.commit()
 
             seed_nonce = os.urandom(16).hex()
@@ -513,15 +606,6 @@ async def seed(project_id: str) -> dict:
                 a2 = stage_dir / "dry_voice_2.mp3"
                 a3 = stage_dir / "dry_voice_3.mp3"
 
-                db.add(WebProject(
-                    id=project_id,
-                    workspace_id=ws,
-                    conversation_id=f"conv-{project_id}",
-                    title="蓝色手冲杯 12 秒（6b 主案例）",
-                    status="storyboard_ready",
-                ))
-                await db.flush()
-
                 asset_specs = [
                     ("F1", f1, "scene_image", "image/png"),
                     ("F2", f2, "scene_image", "image/png"),
@@ -533,30 +617,19 @@ async def seed(project_id: str) -> dict:
                     ("DV2", a2, "scene_audio", "audio/mpeg"),
                     ("DV3", a3, "scene_audio", "audio/mpeg"),
                 ]
-                asset_objs: dict[str, WebAsset] = {}
                 stage_assets_map: dict[str, SimpleNamespace] = {}
                 for key, path, kind, mime in asset_specs:
                     aid = _det_id(project_id, key)
-                    final_rel = (publish_dir / path.name).resolve().relative_to(out_root).as_posix()
                     stage_rel = path.resolve().relative_to(out_root).as_posix()
-                    obj = WebAsset(
-                        id=aid,
-                        project_id=project_id,
-                        kind=kind,
-                        rel_path=final_rel,
-                        title=path.name,
-                        mime_type=mime,
+                    stage_assets_map[aid] = SimpleNamespace(
+                        id=aid, rel_path=stage_rel, kind=kind, title=path.name, mime_type=mime
                     )
-                    db.add(obj)
-                    asset_objs[key] = obj
-                    stage_assets_map[aid] = SimpleNamespace(id=aid, rel_path=stage_rel, kind=kind, title=path.name, mime_type=mime)
-                await db.flush()
 
                 def _take_obj(v_key: str, tail_sha: str, f_key: str, visual: str) -> dict:
                     v_path = {"V1": v1, "V2": v2, "V3": v3}[v_key]
                     f_path = {"F1": f1, "F2": f2, "F3": f3}[f_key]
-                    aid = asset_objs[v_key].id
-                    fid = asset_objs[f_key].id
+                    aid = _det_id(project_id, v_key)
+                    fid = _det_id(project_id, f_key)
                     return {
                         "selected": "1",
                         "takes": {
@@ -588,8 +661,8 @@ async def seed(project_id: str) -> dict:
                             "location": "工作室吧台",
                             "character": "",
                             "refs": [],
-                            "source": {"frame": asset_objs["F1"].id},
-                            "frames": {asset_objs["F1"].id: {"asset_id": asset_objs["F1"].id, "sha256": _sha_file(f1)}},
+                            "source": {"frame": _det_id(project_id, "F1")},
+                            "frames": {_det_id(project_id, "F1"): {"asset_id": _det_id(project_id, "F1"), "sha256": _sha_file(f1)}},
                             **_take_obj("V1", t1, "F1", "推近蓝色手冲杯，展现釉面纹理"),
                         },
                         k2: {
@@ -601,8 +674,8 @@ async def seed(project_id: str) -> dict:
                             "location": "工作室吧台",
                             "character": "",
                             "refs": [],
-                            "source": {"frame": asset_objs["F2"].id},
-                            "frames": {asset_objs["F2"].id: {"asset_id": asset_objs["F2"].id, "sha256": _sha_file(f2)}},
+                            "source": {"frame": _det_id(project_id, "F2")},
+                            "frames": {_det_id(project_id, "F2"): {"asset_id": _det_id(project_id, "F2"), "sha256": _sha_file(f2)}},
                             **_take_obj("V2", t2, "F2", "热水缓缓注入蓝色手冲杯，独立来源"),
                         },
                         k3: {
@@ -614,8 +687,8 @@ async def seed(project_id: str) -> dict:
                             "location": "展示区桌面",
                             "character": "",
                             "refs": [],
-                            "source": {"frame": asset_objs["F3"].id},
-                            "frames": {asset_objs["F3"].id: {"asset_id": asset_objs["F3"].id, "sha256": _sha_file(f3)}},
+                            "source": {"frame": _det_id(project_id, "F3")},
+                            "frames": {_det_id(project_id, "F3"): {"asset_id": _det_id(project_id, "F3"), "sha256": _sha_file(f3)}},
                             **_take_obj("V3", t3, "F3", "手冲完成杯面特写，独立收尾"),
                         },
                     },
@@ -624,7 +697,6 @@ async def seed(project_id: str) -> dict:
                 }
 
                 # Compose real 12s baseline R MP4 (no BGM, reusing the 3 dry voice MP3s!)
-                assets_map = {a.id: a for a in asset_objs.values()}
                 dry_seed = {}
                 for k, dv_key, path, txt in (
                     (k1, "DV1", a1, SHOT1_NARRATION),
@@ -633,7 +705,7 @@ async def seed(project_id: str) -> dict:
                 ):
                     dry_seed[k] = {
                         "shot_id": k,
-                        "asset_id": asset_objs[dv_key].id,
+                        "asset_id": _det_id(project_id, dv_key),
                         "sha256": _sha_file(path),
                         "is_dry": True,
                         "text_hash": _sha_text(txt),
@@ -654,6 +726,29 @@ async def seed(project_id: str) -> dict:
                 # exclusive staged originals — NEVER re-read shared destination paths after publish!
                 staged_r_sha = _sha_file(staged_r)
                 staged_speech_sha = _sha_file(staged_speech)
+                await _check_workspace(lock=True)
+                # Hold the workspace row through the baseline order and its charge.
+                if await db.get(WebProject, project_id) is not None:
+                    raise SystemExit(f"Project {project_id!r} was concurrently created.")
+                db.add(WebProject(
+                    id=project_id,
+                    workspace_id=ws,
+                    conversation_id=f"conv-{project_id}",
+                    title="蓝色手冲杯 12 秒（6b 主案例）",
+                    status="storyboard_ready",
+                ))
+                await db.flush()
+
+                if any((proj_dir / name).exists() for name in expected_names) or any(proj_dir.glob(".aborted6b_*")):
+                    publish_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=str(proj_dir)))
+                    using_bundle_subdir = True
+                for asset in stage_assets_map.values():
+                    db.add(WebAsset(
+                        id=asset.id, project_id=project_id, kind=asset.kind, title=asset.title, mime_type=asset.mime_type,
+                        rel_path=(publish_dir / asset.title).relative_to(out_root).as_posix(),
+                    ))
+                await db.flush()
+                publishing = True
                 # Publish to proj_dir and verify every published destination still points to our staged inode!
                 published_pairs = [
                     (stage_dir / "f1.png", "f1.png"),
@@ -769,22 +864,27 @@ async def seed(project_id: str) -> dict:
                     actions=[],
                 ))
                 now = datetime.now(timezone.utc)
-                db.add(UsageCharge(
+                charge = UsageCharge(
                     workspace_id=ws,
                     kind="scene_mock",
                     ref_id=ord_id,
                     title="R 基线合成（模拟）",
-                    amount_cny=Decimal("0.2700"),
+                    amount_cny=BASELINE_COST,
                     status="settled",
                     user_id="demo6b",
                     created_at=now,
                     updated_at=now,
-                ))
+                )
+                db.add(charge)
+                await db.flush()
+                seed_state = await _seed_state(db)
+                if seed_state is None:
+                    raise SystemExit("Ambiguous baseline records, refusing to publish.")
                 await db.commit()
                 # R8 P1-05: Post-commit check catches concurrent os.replace() occurring inside commit()!
                 post_err = _verify_published_integrity()
                 if post_err:
-                    await _compensate_invalid_seed()
+                    await _compensate_invalid_seed(seed_state)
                     raise SystemExit(f"{post_err}; refusing to adopt invalid media.")
                 _cleanup_stage_dirs()
             except BaseException:

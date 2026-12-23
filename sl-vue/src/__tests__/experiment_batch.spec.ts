@@ -1015,3 +1015,309 @@ describe("Round 9 definitive conflicts across the batch dialog lifetime", () => 
     }
   });
 });
+
+describe("Round 10 — quote, cancellation and request ownership", () => {
+  const wrap = (experimentId: string) => mount(ExperimentBatch, { props:{projectId:"CUP6R10",experimentId} });
+  const running = (cancel_requested = false, request_id = "r10") =>
+    sampleBatch({request_id, status:"running", settled_cny:0, released_cny:0, frozen_cny:3.46,
+      outcome:{cancel_requested, lease:{token:1},variants:{}}, actions:[]});
+
+  it("allows cancel after exact GET acknowledgement even while confirm POST is pending", async () => {
+    const w = wrap("R10GET");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({data:sampleQuote()});
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockReturnValueOnce(new Promise(() => {}));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const rid = post.mock.calls[1][1].request_id;
+      get.mockResolvedValueOnce({data:{batches:[running(false, rid)]}});
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid=batch-notice]").text()).toContain("已核对批次 BATCH1");
+      expect(w.find("[data-testid=batch-confirm-btn]").exists()).toBe(false);
+      expect(w.get("[data-testid=batch-cancel-btn]").attributes("disabled")).toBeUndefined();
+    } finally { w.unmount(); }
+  });
+
+  for (const scenario of ["still running", "already completed"]) {
+    it("never announces released funds when cancel returns " + scenario + " and zero release", async () => {
+      get.mockResolvedValueOnce({data:{batches:[running()]}});
+      const w = wrap("R10CANCEL");
+      try {
+        await flushPromises();
+        const reply = scenario === "still running" ? running(true) :
+          sampleBatch({request_id:"r10",outcome:{lease:{token:1},variants:{}}});
+        post.mockResolvedValueOnce({data:reply});
+        await w.get("[data-testid=batch-cancel-btn]").trigger("click");
+        await flushPromises();
+        const summary = w.get("[data-testid=batch-active]").text();
+        expect(summary).toContain("已释放 ¥0.00");
+        expect(summary).toContain(scenario === "still running" ? "冻结中 ¥3.46" : "已结算 ¥3.46");
+        expect(w.text()).not.toContain("未开始动作已释放额度");
+      } finally { w.unmount(); }
+    });
+  }
+
+  it("keeps polling running batch after a single transient 503", async () => {
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+    get.mockResolvedValueOnce({data:{batches:[running()]}})
+      .mockRejectedValueOnce({response:{status:503,data:{detail:"offline"}}})
+      .mockResolvedValue({data:{batches:[sampleBatch({request_id:"r10"})]}});
+    const w = wrap("R10POLL");
+    try {
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(1100);
+      await flushPromises();
+      expect(w.get("[data-testid=batch-error]").text()).toContain("读取批次记录失败");
+      await vi.advanceTimersByTimeAsync(30000);
+      await flushPromises();
+      expect(get.mock.calls.length).toBeGreaterThan(2);
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已结算 ¥3.46");
+      expect(w.find("[data-testid=batch-error]").exists()).toBe(false);
+    } finally { w.unmount(); vi.useRealTimers(); }
+  });
+
+  it("does not report R as silent when A/B inherited the same G1 C music", async () => {
+    const w = wrap("R10BGM");
+    try {
+      await flushPromises();
+      // G2 quote format. R is G1 C with 0.30 BGM, control itself lacks a bgm field.
+      const q = sampleQuote();
+      const music = {filename:"chill_warm_pad.mp3",volume_ratio:0.30};
+      const reused_items = [{kind:"bgm",filename:music.filename,inherited:true}];
+      post.mockResolvedValueOnce({data:sampleQuote({variants:{
+        A:{...q.variants.A,bgm:music,reused_items},
+        B:{...q.variants.B,bgm:music,reused_items},
+        C:{...q.variants.C,bgm:{...music,volume_ratio:0.18}},
+      }})});
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      const cells = w.get("[data-testid=batch-quote-box]").findAll("tbody tr td:last-child").map(td=>td.text());
+      expect(cells.slice(1).every(s => s.includes(music.filename))).toBe(true);
+      expect(cells[0]).not.toBe("无");
+    } finally { w.unmount(); }
+  });
+});
+
+describe("6b confirmation, cancellation, polling and quote evidence", () => {
+  const projectId = "CUP6R10GUARDS";
+  const open = (experimentId: string) => mount(ExperimentBatch, { props: { projectId, experimentId } });
+  type Dialog = ReturnType<typeof open>;
+  const click = async (w: Dialog, action: string) => {
+    await w.get(`[data-testid=batch-${action}-btn]`).trigger("click");
+    await flushPromises();
+  };
+  const active = (request_id: string, cancel_requested = false) => sampleBatch({
+    request_id, status: "running", settled_cny: 0, released_cny: 0, frozen_cny: 3.46,
+    outcome: { cancel_requested, lease: { token: 1 }, variants: {} }, actions: [],
+  });
+
+  it.each(["ok", "409", "503"])("keeps the exact GET result across cancellation and late POST %s", async mode => {
+    const w = open("R10LATE" + mode);
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(w, "quote");
+      let finish!: () => void;
+      post.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => mode === "ok"
+          ? resolve({ data: active(rid) })
+          : reject({ response: { status: Number(mode), data: { detail: "old confirmation" } } });
+      }));
+      await click(w, "confirm");
+      const rid = post.mock.calls[1][1].request_id;
+      get.mockResolvedValueOnce({ data: { batches: [active("another-request")] } });
+      await click(w, "refresh");
+      expect(w.get("[data-testid=batch-cancel-btn]").attributes("disabled")).toBeDefined();
+      expect(w.get("[data-testid=batch-confirm-btn]").attributes("disabled")).toBeDefined();
+      get.mockResolvedValueOnce({ data: { batches: [active(rid)] } });
+      await click(w, "refresh");
+      expect(w.get("[data-testid=batch-cancel-btn]").attributes("disabled")).toBeUndefined();
+      post.mockResolvedValueOnce({ data: active(rid, true) });
+      await click(w, "cancel");
+      expect(post.mock.calls[2][0]).toMatch(/\/cancel$/);
+      expect(post.mock.calls[2][2].timeout).toBeGreaterThan(30_000);
+      expect(w.get("[data-testid=batch-notice]").text()).toContain("取消请求");
+      get.mockResolvedValueOnce({ data: { batches: [sampleBatch({
+        request_id: rid, status: "cancelled", settled_cny: 0.26, released_cny: 3.20,
+        outcome: { cancel_requested: true, lease: { token: 2 } },
+      })] } });
+      await click(w, "refresh");
+      expect(w.get("[data-testid=batch-notice]").text()).toContain("¥3.20");
+      const notice = w.get("[data-testid=batch-notice]").text();
+      finish();
+      await flushPromises();
+      expect(w.get("[data-testid=batch-notice]").text()).toBe(notice);
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已取消");
+      expect(w.find("[data-testid=batch-error]").exists()).toBe(false);
+      expect(w.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it("does not consume a fresh identical quote after the old dialog is reconciled by GET", async () => {
+    const a = open("R10REOPEN");
+    let finish!: (value: unknown) => void;
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click(a, "quote");
+    post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await click(a, "confirm");
+    const rid = post.mock.calls[1][1].request_id;
+    a.unmount();
+    const done = sampleBatch({ request_id: rid });
+    get.mockResolvedValueOnce({ data: { batches: [done] } });
+    const b = open("R10REOPEN");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(b, "quote");
+      finish({ data: active(rid) });
+      await flushPromises();
+      expect(b.get("[data-testid=batch-confirm-btn]").attributes("disabled")).toBeUndefined();
+      expect(b.get("[data-testid=batch-active]").text()).toContain("已完成");
+      expect(b.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+    } finally { b.unmount(); }
+  });
+
+  it("reports the change in released amount since cancellation, not historical release", async () => {
+    const batch = { ...active("same"), frozen_cny: 3.06, released_cny: 0.40 };
+    get.mockResolvedValueOnce({ data: { batches: [batch] } });
+    const w = open("R10DELTA");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: { ...batch, status: "unverified", released_cny: 0.41, frozen_cny: 0, unverified_cny: 3.05 } });
+      await click(w, "cancel");
+      const notice = w.get("[data-testid=batch-notice]").text();
+      expect(notice).toContain("待核实");
+      expect(notice).toContain("¥0.01");
+      expect(notice).not.toContain("¥0.41");
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已释放 ¥0.41");
+    } finally { w.unmount(); }
+  });
+
+  it("backs off repeated polling failures, resets on manual refresh and exits on scope change", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const tick = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flushPromises();
+    };
+    const reply = { data: { batches: [active("running")] } };
+    get.mockResolvedValueOnce(reply).mockRejectedValue(new Error("offline"));
+    const w = open("R10BACKOFF");
+    try {
+      await flushPromises();
+      await tick(1000);
+      expect(get).toHaveBeenCalledTimes(2);
+      await tick(1999);
+      expect(get).toHaveBeenCalledTimes(2);
+      await tick(1);
+      expect(get).toHaveBeenCalledTimes(3);
+      await tick(4000 + 8000 + 16000 + 16000);
+      expect(get).toHaveBeenCalledTimes(7);
+      get.mockResolvedValue(reply);
+      await click(w, "refresh");
+      expect(w.find("[data-testid=batch-error]").exists()).toBe(false);
+      await tick(1000);
+      expect(get).toHaveBeenCalledTimes(9);
+      get.mockResolvedValue({ data: { batches: [] } });
+      await w.setProps({ userId: "another" });
+      await tick(30_000);
+      expect(get).toHaveBeenCalledTimes(10);
+      expect(w.find("[data-testid=batch-active]").exists()).toBe(false);
+    } finally { w.unmount(); vi.useRealTimers(); }
+  });
+
+  it("does not erase a cancellation error when a later list refresh succeeds", async () => {
+    const reply = { data: { batches: [active("running")] } };
+    get.mockResolvedValue(reply);
+    const w = open("R10ERROR");
+    try {
+      await flushPromises();
+      post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: "取消未生效" } } });
+      await click(w, "cancel");
+      get.mockRejectedValueOnce(new Error("offline"));
+      await click(w, "refresh");
+      await click(w, "refresh");
+      expect(w.get("[data-testid=batch-error]").text()).toContain("取消未生效");
+      expect(w.text()).not.toContain("读取批次记录失败");
+    } finally { w.unmount(); }
+  });
+
+  it("distinguishes a silent reference from missing evidence and shows inherited track volumes", async () => {
+    const w = open("R10MUSIC");
+    try {
+      await flushPromises();
+      const q = sampleQuote();
+      const bgm = { filename: "chill_warm_pad.mp3", volume_ratio: 0.30 };
+      for (const [control, expected] of [
+        [q.control, "未知"], [{ ...q.control, bgm: null }, "无"], [{ ...q.control, bgm }, "chill_warm_pad.mp3 · 30%"],
+      ] as const) {
+        post.mockResolvedValueOnce({ data: sampleQuote({ control, variants: {
+          A: { ...q.variants.A, bgm }, B: { ...q.variants.B, bgm },
+          C: { ...q.variants.C, bgm: { ...bgm, volume_ratio: 0.18 } },
+        } }) });
+        await click(w, "quote");
+        const tracks = w.get("[data-testid=batch-quote-box]").findAll("tbody tr td:last-child").map(td => td.text());
+        expect(tracks).toEqual([expected, "chill_warm_pad.mp3 · 30%", "chill_warm_pad.mp3 · 30%", "chill_warm_pad.mp3 · 18%"]);
+      }
+    } finally { w.unmount(); }
+  });
+
+  it("preserves the latest settlement while a historical charge needs verification", async () => {
+    const batch = sampleBatch();
+    const history = {
+      ...batch.actions[0], owner_label: "B", state: "done",
+      receipt: { history_billing_conflict: true, attempts: [{ billing_proof: "conflict" }] },
+    };
+    get.mockResolvedValueOnce({ data: { batches: [{ ...batch, actions: [history] }] } });
+    const w = open("R10HISTORY");
+    try {
+      await flushPromises();
+      const warning = w.get("[data-testid=batch-history-conflict]").text();
+      expect(warning).toContain("B · 视频");
+      expect(warning).toContain("历史计费回执冲突");
+      expect(warning).not.toContain("已扣");
+      expect(w.get("[data-testid=batch-active]").text()).toContain("已结算 ¥3.46");
+      get.mockResolvedValueOnce({ data: { batches: [batch] } });
+      await click(w, "refresh");
+      expect(w.find("[data-testid=batch-history-conflict]").exists()).toBe(false);
+    } finally { w.unmount(); }
+  });
+
+  it("unlocks a remounted retry after GET even if both confirm requests are still in flight", async () => {
+    const a = open("R10DUAL");
+    let resolve!: (value: unknown) => void, reject!: (reason: unknown) => void;
+    await flushPromises();
+    post.mockResolvedValueOnce({ data: sampleQuote() });
+    await click(a, "quote");
+    post.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    await click(a, "confirm");
+    const req = post.mock.calls[1][1];
+    a.unmount();
+    const b = open("R10DUAL");
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await click(b, "quote");
+      post.mockReturnValueOnce(new Promise((_, r) => { reject = r; }));
+      await click(b, "confirm");
+      expect(post.mock.calls[3][1]).toEqual(req);
+      const state = active(req.request_id);
+      get.mockResolvedValueOnce({ data: { batches: [state] } });
+      await click(b, "refresh");
+      expect(b.get("[data-testid=batch-cancel-btn]").attributes("disabled")).toBeUndefined();
+      post.mockResolvedValueOnce({ data: { ...state, status: "cancelled", frozen_cny: 0, released_cny: 3.46 } });
+      await click(b, "cancel");
+      reject({ isAxiosError: true, response: { status: 409, data: { detail: "late" } } });
+      resolve({ data: state });
+      await flushPromises();
+      expect(b.get("[data-testid=batch-notice]").text()).toContain("新增释放 ¥3.46");
+      expect(b.get("[data-testid=batch-active]").text()).toContain("已取消");
+      expect(b.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+      expect(b.find("[data-testid=batch-error]").exists()).toBe(false);
+    } finally { b.unmount(); }
+  });
+});
