@@ -350,16 +350,7 @@ async def test_r7_matrix_05_pre_dispatch_fence_zero_calls_and_post_dispatch_atom
 
     monkeypatch.setattr(eb.FakeSceneProvider, "submit", track_submit)
     hit = []
-    orig_lease_matches = eb._lease_matches
-
-    def fence_once(b_obj, tok):
-        # On the exact Tx2 check right after Tx1 committed `submitted`, simulate external takeover/cancel!
-        if not hit and action_kind == "takeover":
-            hit.append(True)
-            return False
-        return orig_lease_matches(b_obj, tok)
-
-    # For cancel, flip cancel_requested right at the hook between Tx1 and Tx2
+    # A second connection commits the change between submitted and dispatch.
     def hook_cancel(stage, bid, key, meta):
         if not hit and stage == "after_submit_no_receipt" and meta.get("owner") == target_label and meta.get("kind") == kind:
             hit.append(True)
@@ -369,16 +360,16 @@ async def test_r7_matrix_05_pre_dispatch_fence_zero_calls_and_post_dispatch_atom
             row = conn.execute("SELECT outcome FROM experiment_batches WHERE id=?", (bid,)).fetchone()
             import json as _j
             out = _j.loads(row[0]) if row and row[0] else {}
-            out["cancel_requested"] = True
+            if action_kind == "takeover":
+                out["lease"]["token"] += 1
+            else:
+                out["cancel_requested"] = True
             conn.execute("UPDATE experiment_batches SET outcome=? WHERE id=?", (_j.dumps(out), bid))
             conn.commit()
             conn.close()
 
     eb.clear_tts_call_log()
-    if action_kind == "takeover":
-        monkeypatch.setattr(eb, "_lease_matches", fence_once)
-    else:
-        eb.set_fault_hook(hook_cancel)
+    eb.set_fault_hook(hook_cancel)
     try:
         res = await eb.confirm_batch(pid, eid, req, execute_inline=True)
     finally:
@@ -403,8 +394,9 @@ async def test_r7_matrix_06_voice_asset_integrity_blocks_on_tamper(batch_env, mo
     sf = batch_env["sf"]
     q = await eb.quote_experiment(pid, eid)
     eb.clear_tts_call_log()
-    b = await eb.confirm_batch(pid, eid, _make_req(q, "r7m6-voice"), execute_inline=True)
-    assert b["status"] == "completed"
+    from tests.test_review6b_independent import fail_at
+    b = await fail_at(batch_env, "A", "post")
+    assert b["status"] == "partial_failed"
     a_voice = action(b, "voice", "A")
     aid = a_voice["receipt"]["dry_voice"]["asset_id"]
     async with sf() as db:
@@ -416,10 +408,13 @@ async def test_r7_matrix_06_voice_asset_integrity_blocks_on_tamper(batch_env, mo
     p.write_bytes(b"tampered-audio")
     try:
         assert not eb._verify_hydrated_media(a_voice["receipt"]["dry_voice"], {aid: asset})
+        with pytest.raises(eb.store.Conflict, match="干声"):
+            await eb.resume_batch(pid, eid, b["id"])
+        assert len(eb.get_tts_call_log()) == 1
     finally:
         p.write_bytes(orig)
     assert eb._verify_hydrated_media(a_voice["receipt"]["dry_voice"], {aid: asset})
-    # Re-resume completed batch does NOT re-synthesize TTS
+    # Resume the interrupted composition with the original paid TTS.
     calls_before = len(eb.get_tts_call_log())
     again = await eb.resume_batch(pid, eid, b["id"])
     assert again["status"] == "completed"
@@ -490,6 +485,11 @@ async def test_r7_matrix_08_shared_path_zero_unlink_preserves_foreign(batch_env,
     def hook_copy(src, dst, *args, **kwargs):
         if mode == "enospc_preserve" and getattr(dst, "name", None) == str(target):
             dst.write(b"part")
+            # The copy is now private. A concurrent publication at the public
+            # path must survive even when this writer subsequently runs out of space.
+            assert not target.exists()
+            link(incoming, target)
+            swapped.append(True)
             raise OSError(errno.ENOSPC, "no space")
         r = copy(src, dst, *args, **kwargs)
         if mode == "copy_abort" and getattr(dst, "name", None) == str(target) and not swapped:
@@ -513,6 +513,6 @@ async def test_r7_matrix_08_shared_path_zero_unlink_preserves_foreign(batch_env,
         assert await db.get(WebProject, folder.name) is None
     if mode == "enospc_preserve":
         assert incoming.read_bytes() == sentinel
-        assert target.exists()  # P1-08: shared path preserved, never unlinked
+        assert swapped == [True] and target.read_bytes() == sentinel
     else:
         assert swapped and target.read_bytes() == sentinel

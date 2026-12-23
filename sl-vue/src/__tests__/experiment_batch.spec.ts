@@ -970,3 +970,48 @@ describe("Round 8 independent batch-state checks", () => {
     }
   });
 });
+
+describe("Round 9 definitive conflicts across the batch dialog lifetime", () => {
+  it.each([409, 503])("reconciles the old response after remount (%i)", async (code) => {
+    const props = { projectId: "PR9", experimentId: "R9-" + code, userId: "alice", workspaceId: "offline" };
+    let reject!: (e: unknown) => void;
+    const late = new Promise<never>((_, fail) => { reject = fail; });
+    let w = mount(ExperimentBatch, { props });
+    const quote = async () => {
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+    };
+    try {
+      await flushPromises();
+      await quote();
+      post.mockReturnValueOnce(late);
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const sent = post.mock.calls.find(([u]) => u.endsWith("/confirm"))![1];
+      w.unmount();
+      w = mount(ExperimentBatch, { props });
+      await flushPromises();
+      await quote();
+      expect(w.get("[data-testid=batch-confirm-btn]").text()).toContain("用原请求 ID");
+      reject({ isAxiosError: true, response: { status: code, data: { detail: code === 409 ? "expired quote" : "retry later" } } });
+      await flushPromises();
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      if (code === 409) {
+        expect.soft(w.find("[data-testid=batch-unresolved]").exists()).toBe(false);
+        expect(w.get("[data-testid=batch-error]").text()).toContain("expired quote");
+        expect(w.get("[data-testid=batch-error]").text()).toContain("重新报价");
+        expect(w.text()).not.toContain("用原请求 ID");
+      } else {
+        expect(w.get("[data-testid=batch-confirm-btn]").text()).toContain("用原请求 ID");
+        post.mockResolvedValueOnce({ data: sampleBatch({ request_id: sent.request_id }) });
+        await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+        await flushPromises();
+        expect(post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b)).toEqual([sent, sent]);
+      }
+    } finally {
+      w.unmount();
+    }
+  });
+});

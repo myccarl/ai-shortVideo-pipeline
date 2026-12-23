@@ -944,8 +944,10 @@ onBeforeUnmount(() => {
   <dialog ref="dialog" class="exp-dialog" aria-label="发布实验" @cancel.prevent="emit('close')">
     <div class="exp-shell">
       <header class="exp-bar">
-        <strong>发布实验（6a）</strong>
-        <span class="tag">仅预览与草案 · 不渲染不扣费</span>
+        <strong>发布实验</strong>
+        <span v-if="demo" class="tag">只读演示</span>
+        <span v-else-if="tab === 'list' && selectedExp?.id" class="tag">离线渲染 · 模拟账单</span>
+        <span v-else class="tag">仅预览与草案 · 不渲染不扣费</span>
         <div class="exp-tabs">
           <button :class="{ active: tab === 'new' }" data-testid="exp-tab-new" @click="tab = 'new'">
             新建与预览

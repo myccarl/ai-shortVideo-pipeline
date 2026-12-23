@@ -36,6 +36,8 @@ function retireRequest(scope: string, requestId: string): void {
 // Cross-instance terminal notifications so an unmounted dialog's late success disarms reopened dialogs (R6 P1-11).
 type BatchResolvedListener = (scope: string, quoteId: string, requestId: string, data: Record<string, unknown>) => void;
 const resolvedListeners = new Set<BatchResolvedListener>();
+type BatchRejectedListener = (scope: string, qid: string, rid: string, reason: string) => void;
+const rejectedListeners = new Set<BatchRejectedListener>();
 </script>
 
 <script setup lang="ts">
@@ -294,6 +296,7 @@ const unresolvedNotice = ref("");
 const hasPendingConfirm = ref(false);
 const pendingQuoteId = ref<string | null>(null);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRequestId: string | null = null;
 let unmounted = false;
 let scopeEpoch = 0;
 let loadSeq = 0;
@@ -308,6 +311,7 @@ function isCurrent(scope: string, epoch: number): boolean {
 
 function syncPendingNotice(scope: string): void {
   const pending = readPending(scope);
+  pendingRequestId = pending?.request_id ?? null;
   hasPendingConfirm.value = Boolean(pending);
   pendingQuoteId.value = pending ? pending.quote_id : null;
   if (pending) {
@@ -421,7 +425,6 @@ async function loadBatches() {
     if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
     const incoming: BatchData[] = data.batches || [];
     // Never let an empty/older list response erase a batch already accepted in this epoch.
-    const existingIds = new Set(incoming.map((b) => b.id));
     if (batches.value.length > 0 && seq <= confirmedSeqFloor) {
       return;
     }
@@ -439,7 +442,7 @@ async function loadBatches() {
       quoteSeq += 1;
       quoting.value = false;
       notice.value = `已核对批次 ${matched?.id || ""}，不再重复提交。`;
-    } else if (existingIds.size > 0 && pending) {
+    } else {
       syncPendingNotice(scope);
     }
     schedulePollIfActive();
@@ -514,6 +517,7 @@ async function confirmBatch() {
     pendingQuoteId.value = pending.quote_id;
   }
   const req = pending;
+  pendingRequestId = req.request_id;
   // P2-04: Separate confirmSeq from batchActionSeq so cancel/resume never cancels confirm's completion/finally!
   const seq = ++confirmSeq;
   confirming.value = true;
@@ -550,6 +554,11 @@ async function confirmBatch() {
     let cleared = false;
     if (status && status < 500) {
       cleared = clearPendingIfMatches(scope, req.quote_id, req.request_id);
+      if (cleared) {
+        for (const listener of rejectedListeners) {
+          listener(scope, req.quote_id, req.request_id, extractApiError(e));
+        }
+      }
     }
     if (!isCurrent(scope, epoch) || seq !== confirmSeq) return;
     if (!status || status >= 500) {
@@ -680,11 +689,24 @@ const onOtherInstanceResolved: BatchResolvedListener = (scope, qid, rid, rawData
     schedulePollIfActive();
   }
 };
+const onRejected: BatchRejectedListener = (scope, qid, rid, reason) => {
+  if (unmounted || scope !== currentScopeKey() || pendingRequestId !== rid || pendingQuoteId.value !== qid) return;
+  const newer = readPending(scope);
+  if (newer && newer.request_id !== rid) return;
+  syncPendingNotice(scope);
+  if (quote.value && quote.value.quote_id !== qid) return;
+  quote.value = null;
+  quoteSeq += 1;
+  quoting.value = false;
+  error.value = reason + "，请重新报价。";
+};
+rejectedListeners.add(onRejected);
 resolvedListeners.add(onOtherInstanceResolved);
 
 onBeforeUnmount(() => {
   unmounted = true;
   resolvedListeners.delete(onOtherInstanceResolved);
+  rejectedListeners.delete(onRejected);
   stopPoll();
 });
 </script>

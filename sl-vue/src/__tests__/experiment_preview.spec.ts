@@ -1244,6 +1244,8 @@ it("isolates batch confirmations between two actors opening the same experiment"
     await w.get("[data-testid='exp-tab-list']").trigger("click");
     await flushPromises();
     expect(w.find("[data-testid='exp-batch-panel']").exists()).toBe(true);
+    expect(w.get(".exp-bar").text()).toContain("离线渲染 · 模拟账单");
+    expect(w.get(".exp-bar").text()).not.toContain("不渲染");
     return w;
   };
   const q = {

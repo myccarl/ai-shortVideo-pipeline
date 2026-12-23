@@ -258,6 +258,18 @@ async def test_r8_matrix_05_durable_sidecar_receipt_and_no_fake_id(batch_env, mo
 async def test_r8_matrix_08_voice_tamper_blocks_and_image_register_clean(batch_env, monkeypatch):
     pid, eid = ids(batch_env)
     sf = batch_env["sf"]
+    from copy import deepcopy
+    from db.models import ExperimentVariant, SceneRevision
+    from services.generation import scene_graph as sg
+
+    async with sf() as db:
+        variant = (await db.execute(select(ExperimentVariant).filter_by(experiment_id=eid, label="B"))).scalar_one()
+        rev = await db.get(SceneRevision, (variant.branch_id, variant.branch_revision))
+        doc = deepcopy(rev.snapshot)
+        doc["shots"][batch_env["shots"]["shot1"]]["source"] = {}
+        rev.snapshot = doc
+        rev.projection = sg.projection(doc)
+        await db.commit()
     q = await eb.quote_experiment(pid, eid)
     orig_reg = eb._register_asset
     img_hit = []
@@ -268,8 +280,16 @@ async def test_r8_matrix_08_voice_tamper_blocks_and_image_register_clean(batch_e
             raise OSError("image register interrupted")
         return await orig_reg(db, proj, path, kind, mime)
 
+    monkeypatch.setattr(eb, "_register_asset", fail_img_once)
+    assert q["variants"]["B"]["new_image_count"] == 1
     b = await eb.confirm_batch(pid, eid, _req(q, "r8m8-voice"), execute_inline=True)
-    assert b["status"] == "completed"
+    assert img_hit == [True]
+    img = action(b, "image", "B")
+    assert img["state"] == "failed" and not img["receipt"].get("media")
+    resumed = await eb.resume_batch(pid, eid, b["id"])
+    assert resumed["status"] == "completed"
+    assert action(resumed, "image", "B")["state"] == "done"
+    assert img_hit == [True]
     a_voice = action(b, "voice", "A")
     aid = a_voice["receipt"]["dry_voice"]["asset_id"]
     async with sf() as db:
