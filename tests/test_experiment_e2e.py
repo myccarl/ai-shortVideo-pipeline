@@ -106,6 +106,27 @@ async def test_pg_parallel_freeze_one_evidence(pg_batch_env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_observed_primary_cannot_be_replaced_by_editing_in_place(owner, monkeypatch):
+    pubs = await prepare(owner, monkeypatch)
+    key = ids(owner)
+    await confirm(owner, upload())
+    b = pubs["B"]
+    for i, changes in enumerate([dict(item_id="new-item"), dict(item_id=None),
+                                 dict(account="elsewhere", primary=False), dict(platform="other"),
+                                 dict(published_at="2026-10-01T09:00:00+08:00")]):
+        with pytest.raises(report.Conflict, match="主发布"):
+            await report.pub.register(*key, registration(
+                b["manifest"], request_id=f"change-{i}", publication_id=b["id"],
+                version=1, reason="改绑", **changes))
+    assert (await report.read(*key))["current"]["rows"]["B"]["publication"] == b
+    amended = await report.pub.register(*key, registration(
+        b["manifest"], request_id="supplement", publication_id=b["id"], item_id="fixed",
+        primary=False, version=1, reason="原绑定有误，不参与排名"))
+    assert amended["binding_version"] == 2 and not amended["primary"]
+    assert not (await report.read(*key))["current"]["decision"]["winner"]
+
+
+@pytest.mark.asyncio
 async def test_cannot_pick_best_repost_or_hide_missing_receipt(owner, monkeypatch):
     pubs = await prepare(owner, monkeypatch)
     key = ids(owner)

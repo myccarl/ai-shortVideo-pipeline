@@ -22,6 +22,7 @@ from db.models import (
 )
 from services.accounts import context
 from services.generation import experiment_batch as batches, experiments, scene_music
+from services.generation.fakes import is_fake_pipeline_enabled
 from services.generation.scene_store import Conflict
 from services.generation.web_notifier import resolve_safe_asset_path
 
@@ -92,6 +93,25 @@ def _verify_bytes(asset, sha, download):
         raise Conflict("成片丢失或哈希变化，停止交付，请恢复原片") from exc
 
 
+async def _verify_frozen_delivery(db, exp, rev, manifest, *, download=False):
+    if not rev or (rev.project_id, rev.workspace_id) != (exp.project_id, exp.workspace_id):
+        raise Conflict("找不到原始修订")
+    final = rev.snapshot.get("final") or {}
+    if (final.get("asset_id"), final.get("sha256")) != (manifest["asset_id"], manifest["sha256"]):
+        raise Conflict("成片与交付修订不匹配")
+    music = final.get("bgm") or rev.snapshot.get("bgm")
+    if music:
+        seconds = (final.get("timeline") or {}).get("seconds") or manifest["duration_sec"]
+        try:
+            await asyncio.to_thread(scene_music.verify_bgm_live, music, seconds)
+        except (OSError, ValueError) as exc:
+            raise Conflict("背景音乐授权或文件版本无法核实") from exc
+    asset = await db.get(WebAsset, manifest["asset_id"])
+    if not asset or asset.project_id != exp.project_id:
+        raise Conflict("成片不在此项目中")
+    return await asyncio.to_thread(_verify_bytes, asset, manifest["sha256"], download)
+
+
 async def _manifest(db, exp, variant, download=False):
     scope = dict(project_id=exp.project_id, workspace_id=exp.workspace_id)
     rev = (await db.execute(select(SceneRevision).filter_by(
@@ -135,22 +155,13 @@ async def _manifest(db, exp, variant, download=False):
             raise Conflict("尚未取得匹配该修订的批次交付回执")
     if not order_id or not seconds:
         raise Conflict("合成回执或时长缺失")
-    music = final.get("bgm") or rev.snapshot.get("bgm")
-    if music:
-        try:
-            await asyncio.to_thread(scene_music.verify_bgm_live, music, (final.get("timeline") or {}).get("seconds") or seconds)
-        except (OSError, ValueError) as exc:
-            raise Conflict("背景音乐授权或文件版本无法核实") from exc
-    asset = await db.get(WebAsset, aid)
-    if not asset or asset.project_id != exp.project_id:
-        raise Conflict("成片不在此项目中")
     manifest = dict(experiment_id=exp.id, variant_id=variant.id, label=variant.label, platform=exp.platform,
                     branch_id=variant.branch_id, revision=rev.revision, asset_id=aid, sha256=sha,
                     order_id=order_id, batch_id=batch_id, duration_sec=seconds, simulated=simulated,
                     suggested_title=exp.name, suggested_cover="选择首镜主体清晰的画面",
                     authorization="仅供模拟登记" if simulated else "登记前须人工确认版权及平台声明")
     manifest["code"] = digest(manifest)[:12].upper()
-    return manifest, await asyncio.to_thread(_verify_bytes, asset, sha, download)
+    return manifest, await _verify_frozen_delivery(db, exp, rev, manifest, download=download)
 
 
 async def delivery(pid, eid, vid, *, download=False):
@@ -273,15 +284,29 @@ async def register(pid, eid, req: Registration | Withdrawal):
                 manifest, _ = await _manifest(db, exp, variants[req.label])
             if manifest["code"] != req.delivery_code:
                 raise Conflict("交付版本不匹配，请重新下载核对")
+            if manifest["simulated"] != exp.is_simulated or manifest["simulated"] != is_fake_pipeline_enabled():
+                raise Conflict("模拟交付只能在隔离演示环境的模拟实验中登记，不能与真实发布混用")
+            account_changed = row is not None and (row.platform, row.account) != (req.platform, req.account)
+            binding_changed = row is not None and (
+                account_changed or row.item_id != req.item_id or utc(row.published_at) != utc(req.published_at)
+            )
+            if binding_changed and req.item_id:
+                rev = await db.get(SceneRevision, (manifest["branch_id"], manifest["revision"]))
+                await _verify_frozen_delivery(db, exp, rev, manifest)
+            # Observations retain their original account even after a demotion.
+            # Moving their row would erase the old account's primary-selection guard.
+            if account_changed and (await db.execute(select(ExperimentMetric.id).where(
+                ExperimentMetric.publication_id == row.id
+            ).limit(1))).scalar_one_or_none():
+                raise Conflict("已观测的作品不能跨账号或平台改绑主发布，请撤回后单独登记")
             # Never promote a better-performing repost after seeing this arm's numbers.
-            if req.primary and (not row or not row.details["primary"] or
-                                (row.platform, row.account) != (req.platform, req.account)):
+            if req.primary and (not row or not row.details["primary"] or binding_changed):
                 observed = (await db.execute(select(ExperimentMetric.id).join(ExperimentPublication).where(
                     ExperimentMetric.experiment_id == eid, ExperimentPublication.label == req.label,
                     ExperimentPublication.platform == req.platform, ExperimentPublication.account == req.account,
                 ).limit(1))).scalar_one_or_none()
                 if observed:
-                    raise Conflict("该版本已有观测记录，不得事后改选主发布")
+                    raise Conflict("该版本已有观测记录，不得事后改选主发布或改变其观察窗口；纠错请改为补充发布")
             if req.primary and any(r is not row and r.status in ("bound", "pending") and r.label == req.label
                                    and r.account == req.account and r.platform == req.platform
                                    and r.details["primary"] for r in rows.values()):
@@ -291,9 +316,7 @@ async def register(pid, eid, req: Registration | Withdrawal):
                                             workspace_id=exp.workspace_id, label=req.label,
                                             version=0, binding_version=1, manifest=manifest)
                 db.add(row)
-            elif (row.platform, row.account, row.item_id, utc(row.published_at)) != (
-                req.platform, req.account, req.item_id, utc(req.published_at)
-            ):
+            elif binding_changed:
                 row.binding_version += 1
             row.platform, row.account, row.item_id = req.platform, req.account, req.item_id
             row.published_at = utc(req.published_at)

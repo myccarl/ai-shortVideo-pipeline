@@ -49,6 +49,9 @@ EXPERIMENT_INSIGHT_WORKSPACES=default
    `?download=true` 返回校验过的字节。并排比较不代表发布。
    人工核对版权与平台声明后 `POST E/publications`。未知作品 ID 暂存，重发新建记录。
    `POST E/publications/withdraw` 可撤回或记删帖。所有更正保留版本和原因。
+   模拟登记要求模拟实验和隔离演示环境同时成立；关闭模拟环境后仍可查档、撤回。
+   补录作品时复核原交付的成片和音乐；已有观测的主发布不得换作品或改观察窗口。
+   登记有误时可撤回，或更正为不参评的补充发布。
 3. 选平台、账号和带偏移的截止时点。CSV/XLSX 最多 4 MB、5000 行、64 列，作品 ID 用文本。
    `POST E/imports/preview` 不入账；映射变更须重新预览。`POST E/imports/confirm`
    绑定文件、账号、映射、观察时点、发布版本与冲突证据。累计快照不相加。

@@ -45,12 +45,17 @@ async def test_independent_delivery_download_and_asset_change(batch_env):
         assert hashlib.sha256(video.content).hexdigest() == m["sha256"]
         codes.add(m["code"])
     assert len(codes) == 4 and not (await delivery.list_publications(*ids(env)))["publications"]
+    pending = await delivery.register(*ids(env), registration(m, item_id=None, request_id="pending"))
     async with env["sf"]() as db:
         asset = await db.get(WebAsset, m["asset_id"])
         (env["out_dir"] / asset.rel_path).write_bytes(b"stale")
     assert (await client.get(url + "?download=true")).status_code == 409
     with pytest.raises(delivery.Conflict):
         await delivery.register(*ids(env), registration(m))
+    with pytest.raises(delivery.Conflict, match="哈希"):
+        await delivery.register(*ids(env), registration(
+            m, request_id="late-bind", publication_id=pending["id"], version=1, reason="补录"))
+    assert (await delivery.list_publications(*ids(env)))["publications"] == [pending]
 
 
 async def test_manual_bindings_freeze_versions_and_preserve_reposts(batch_env):
@@ -102,3 +107,19 @@ async def test_wrong_workspace_or_unconfirmed_rights_cannot_register(batch_env):
             await delivery.list_publications(*ids(env))
     finally:
         context.reset_current(token)
+
+
+async def test_simulation_cannot_enter_live_registration_after_switch(batch_env, monkeypatch):
+    key = ids(batch_env)
+    manifests = await deliver(batch_env)
+    row = await delivery.register(*key, registration(manifests["B"], item_id=None))
+    monkeypatch.delenv("WEB_FAKE_PIPELINE")
+    with pytest.raises(delivery.Conflict, match="模拟"):
+        await delivery.register(*key, registration(manifests["A"]))
+    with pytest.raises(delivery.Conflict, match="模拟"):
+        await delivery.register(*key, registration(
+            manifests["B"], request_id="bind", publication_id=row["id"], version=1, reason="补录"))
+    assert (await delivery.list_publications(*key))["publications"] == [row]
+    result = await delivery.register(*key, delivery.Withdrawal(
+        publication_id=row["id"], version=1, request_id="withdraw", status="withdrawn", reason="清理模拟登记"))
+    assert result["status"] == "withdrawn"
