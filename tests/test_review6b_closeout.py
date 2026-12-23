@@ -1,6 +1,10 @@
 """Offline regressions for the post-review accounting and delivery boundaries."""
 import asyncio
+import socket
+import subprocess
+import sys
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event
@@ -17,6 +21,17 @@ from tests.test_review6b_round13 import legacy_dispute, pg_batch_env  # noqa: F4
 from tests.test_web_api import web_env  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_lease_probe_does_not_signal_live_worker_and_detects_exit():
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(0 if input() == 'done' else 1)"],
+                          stdin=subprocess.PIPE) as child:
+        outcome = {"lease": dict(owner="remote", host=socket.gethostname(), pid=child.pid,
+                                 expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())}
+        assert eb._is_lease_alive("other", outcome)
+        child.communicate(input=b"done\n", timeout=15)
+        assert child.returncode == 0
+        assert not eb._is_lease_alive("other", outcome)
 
 
 async def test_history_dispute_is_not_known_total(batch_env):
@@ -97,6 +112,7 @@ async def test_interrupted_read_before_explicit_refund_retires(batch_env, monkey
     item, = (await eb.list_batches(*ids(batch_env)))["batches"]
     assert not item["needs_reconciliation"] and len(calls) == 2
     assert not (await ledger(batch_env, result["id"]))[0].outcome["billing_readers"]
+    assert not list(batch_env["out_dir"].rglob("poll-*.json"))
 
 
 @pytest.mark.pg

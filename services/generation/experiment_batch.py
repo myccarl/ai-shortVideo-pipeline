@@ -211,6 +211,20 @@ def _is_lease_alive(batch_id: str, outcome: dict[str, Any] | None) -> bool:
         if pid == os.getpid():
             # Same process and task is NOT in _batch_workers -> definitely finished/dead.
             return False
+        if os.name == "nt":
+            # Windows os.kill(pid, 0) is not a read-only liveness probe.
+            import _winapi
+
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            except OSError as exc:
+                return exc.winerror != 87  # ERROR_INVALID_PARAMETER for an exited PID
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_OBJECT_0
+            except OSError:
+                return True  # Ambiguous ownership: wait for lease expiry.
+            finally:
+                _winapi.CloseHandle(handle)
         try:
             os.kill(pid, 0)
             return True
@@ -1446,7 +1460,7 @@ def _retire_refunded_readers(batch, actions):
     """Only an explicit reversal is final even against a delayed debit."""
     readers = (batch.outcome or {}).get("billing_readers") or []
     if not readers:
-        return False
+        return []
     refunds = [(a, proof) for a in actions
                for proof in [a.receipt or {}, *((a.receipt or {}).get("attempts") or ())]
                if _net_zero_proof(proof) == "refunded" and proof.get("provider_task_id")]
@@ -1454,9 +1468,16 @@ def _retire_refunded_readers(batch, actions):
     keep = [r for r in readers if r["until"] > now
             or not any(_same_purchase(r, a, proof) for a, proof in refunds)]
     if len(keep) == len(readers):
-        return False
+        return []
     batch.outcome = {**batch.outcome, "billing_readers": keep}
-    return True
+    return [r for r in readers if r not in keep]
+
+
+def _clean_retired(folder, readers):
+    # Only delete journals after the exact refund and retirement have committed.
+    for reader in readers:
+        if reader.get("journal") and all(k in reader for k in _POLL_ID):
+            _remove_journal(_poll_journal_path(folder, reader["reader"], reader))
 
 
 async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[ExperimentBatchAction], *, terminal: bool) -> None:
@@ -3767,6 +3788,7 @@ async def recover() -> dict[str, int]:
                         projected = bid in upgrade and await _project_disputes(db, batch, acts)
                         if projected or retired:
                             await db.commit()
+                            _clean_retired(b_folder_rec, retired)
                             summary["scanned"] += 1
                             summary["recovered_unverified"] += 1
                         break
@@ -3846,6 +3868,9 @@ async def recover() -> dict[str, int]:
                                 a.receipt = rec
                                 await _sync_child_order(db, a, status="unverified", error=rec["error"])
                     if was_unverified and not recovered_any:
+                        if retired:
+                            await db.commit()
+                            _clean_retired(b_folder_rec, retired)
                         break
                     summary["scanned"] += 1
                     await _reconcile_batch_financials(db, batch, acts, terminal=True)
@@ -3877,6 +3902,7 @@ async def recover() -> dict[str, int]:
                         "sequence": (batch.outcome or {}).get("sequence", 0) + 1,
                     }
                     await db.commit()
+                    _clean_retired(b_folder_rec, retired)
                     break
             if retry_lock:
                 await asyncio.sleep(0.05)
@@ -4152,6 +4178,7 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
         if batch_pre.status == "completed" and not readers and not _needs_reconciliation(acts_pre):
             if retired:
                 await db.commit()
+                _clean_retired(b_folder_pre, retired)
             return await _present_batch(db, batch_pre, acts_pre)
         for a in acts_pre:
             rec = a.receipt or {}
@@ -4185,6 +4212,9 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
                         "expected_count": len(payload.get("shot_ids") or ()) or 1,
                     })
 
+        if retired and not poll_targets:
+            await db.commit()
+            _clean_retired(b_folder_pre, retired)
         if poll_targets:
             try:
                 readers = _register_readers(readers, poll_targets, reader_id, time.time(), b_folder_pre, journals)
@@ -4197,6 +4227,7 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
                         _remove_journal(Path(pt["journal"].name))
                 raise
             await db.commit()
+            _clean_retired(b_folder_pre, retired)
             for pt in poll_targets:
                 for path in pt.get("retired", ()):
                     _remove_journal(path)
@@ -4280,10 +4311,6 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
         if not batch:
             raise LookupError("批次不存在")
         live = _is_lease_alive(batch.id, batch.outcome)
-        if retired:
-            _retire_refunded_readers(batch, list((await db.execute(
-                select(ExperimentBatchAction).filter_by(batch_id=batch.id)
-            )).scalars()))
         if poll_targets:
             owned = [r for r in batch.outcome.get("billing_readers", ()) if r["reader"] == reader_id]
             if len(owned) != len(poll_targets):
