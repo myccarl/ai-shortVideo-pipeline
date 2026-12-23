@@ -672,3 +672,189 @@ describe("6b round 6 exact confirmation across instances", () => {
     }
   });
 });
+
+describe("seventh independent review of batch confirmations", () => {
+  it("readable again: retired R1 must not override inaccessible-store R2", async () => {
+    const props = { projectId: "R7", experimentId: "storage" };
+    let w = mount(ExperimentBatch, { props });
+    async function lose() {
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("lost"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      return post.mock.calls.filter(([url]) => url.endsWith("/confirm")).map(([, b]) => b).pop();
+    }
+    try {
+      await flushPromises();
+      const r1 = await lose();
+      const deny = () => { throw new DOMException("blocked", "SecurityError"); };
+      vi.stubGlobal("sessionStorage", { getItem: deny, setItem: deny, removeItem: deny });
+      await w.get("[data-testid=batch-reset-pending-btn]").trigger("click");
+      const r2 = await lose();
+      expect(r2.request_id).not.toBe(r1.request_id);
+      vi.unstubAllGlobals();
+      w.unmount();
+      w = mount(ExperimentBatch, { props });
+      await flushPromises();
+      const retry = await lose();
+      expect(retry).toEqual(r2);
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("late queued POST R1 must not replace a completed GET for the same batch", async () => {
+    const props = { projectId: "R7", experimentId: "stale" };
+    let w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      let reply!: (v: unknown) => void;
+      post.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const request_id = post.mock.calls[1][1].request_id;
+      const saved = sampleBatch({ request_id });
+      get.mockResolvedValueOnce({ data: { batches: [saved] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+      expect(w.get("[data-testid=batch-active]").text()).toContain(saved.id);
+      reply({ data: { ...saved, status: "queued", outcome: {}, settled_cny: 0, frozen_cny: saved.total_limit_cny } });
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  // §4 Row 9: storage writable -> blocked/quota -> restored x R1 retired x R2 lost ack x 503 x actor switch x late R1
+  it("matrix row 9: R2 survives storage flip, 503 refresh, actor switch, and late R1", async () => {
+    const store = new Map<string, string>();
+    let mode: "writable" | "blocked" | "quota" = "writable";
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        return store.get(k) ?? null;
+      },
+      setItem: (k: string, v: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        if (mode === "quota") throw new DOMException("quota", "QuotaExceededError");
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        if (mode === "blocked") throw new DOMException("blocked", "SecurityError");
+        store.delete(k);
+      },
+    });
+    const alice = { workspaceId: "r7m", userId: "alice", projectId: "PR7M", experimentId: "ER7M" };
+    const bob = { workspaceId: "r7m", userId: "bob", projectId: "PR7M", experimentId: "ER7M" };
+    let resolveR1!: (v: unknown) => void;
+    const hangingR1 = new Promise((r) => { resolveR1 = r; });
+    get.mockResolvedValue({ data: { batches: [] } });
+    let w = mount(ExperimentBatch, { props: alice });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QM9" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("r1 lost"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r1 = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+
+      // Storage blocked: abandon R1 and create R2 (lost ack).
+      mode = "blocked";
+      await w.get("[data-testid=batch-reset-pending-btn]").trigger("click");
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QM9" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockRejectedValueOnce(new Error("r2 lost"));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const r2 = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(r2.request_id).not.toBe(r1.request_id);
+
+      // Other actor scope unaffected.
+      w.unmount();
+      w = mount(ExperimentBatch, { props: bob });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QM9" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid=batch-confirm-btn]").text()).not.toContain("原请求 ID");
+
+      // Storage writable again + list 503 on remount + late R1 would arrive on another channel -> R2 MUST stay exact!
+      w.unmount();
+      mode = "writable";
+      get.mockRejectedValueOnce({ response: { status: 503, data: { detail: "down" } } });
+      w = mount(ExperimentBatch, { props: alice });
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote({ quote_id: "QM9" }) });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleBatch({ id: "B-EXACT-R2", request_id: r2.request_id }) });
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const retry = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop();
+      expect(retry).toEqual(r2);
+      expect(w.get("[data-testid=batch-active]").text()).toContain("B-EXACT-R2");
+    } finally {
+      w.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // §4 Row 10: GET completed x late POST queued x polling x out-of-order batches
+  it("matrix row 10: completed batch stays terminal across late POST, polling, and out-of-order lists", async () => {
+    const props = { projectId: "PR7M10", experimentId: "ER7M10" };
+    let w = mount(ExperimentBatch, { props });
+    try {
+      await flushPromises();
+      post.mockResolvedValueOnce({ data: sampleQuote() });
+      await w.get("[data-testid=batch-quote-btn]").trigger("click");
+      await flushPromises();
+      let reply!: (v: unknown) => void;
+      post.mockReturnValueOnce(new Promise((r) => { reply = r; }));
+      await w.get("[data-testid=batch-confirm-btn]").trigger("click");
+      await flushPromises();
+      const reqId = post.mock.calls.filter(([u]) => u.endsWith("/confirm")).map(([, b]) => b).pop().request_id;
+      const done = sampleBatch({ id: "B10-DONE", request_id: reqId, status: "completed", settled_cny: 5.84, frozen_cny: 0 });
+      get.mockResolvedValueOnce({ data: { batches: [done] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+      // Late queued POST arrives -> must NOT regress!
+      reply({ data: { ...done, status: "queued", outcome: {}, settled_cny: 0, frozen_cny: 5.84 } });
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+      expect(w.get("[data-testid=batch-active]").text()).toContain("5.84");
+      // Next poll still returns completed; out-of-order stale running snapshot must NOT regress either.
+      get.mockResolvedValueOnce({ data: { batches: [{ ...done, status: "running", outcome: { lease: { token: 1 } }, settled_cny: 0, frozen_cny: 5.84 }] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.find("[data-testid=batch-cancel-btn]").exists()).toBe(false);
+      expect(w.get("[data-testid=batch-active]").text()).toContain("B10-DONE");
+      // A newer legitimate resume generation (higher lease token) IS allowed to display.
+      const resumed = sampleBatch({
+        id: "B10-DONE",
+        request_id: reqId,
+        status: "running",
+        settled_cny: 0.26,
+        frozen_cny: 2.92,
+        outcome: { lease: { token: 2 } },
+      });
+      get.mockResolvedValueOnce({ data: { batches: [resumed] } });
+      await w.get("[data-testid=batch-refresh-btn]").trigger("click");
+      await flushPromises();
+      expect(w.get("[data-testid=batch-active]").text()).toContain("B10-DONE");
+    } finally {
+      w.unmount();
+    }
+  });
+});

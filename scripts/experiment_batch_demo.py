@@ -282,49 +282,11 @@ async def seed(project_id: str) -> dict:
 
             def _rollback_unreferenced(
                 referenced_rel_paths: set[str] | None = None,
-                *,
-                allow_legacy_db_abort_unlink: bool = False,
             ) -> None:
+                # R7 P1-08: NEVER unlink any already-published shared destination path in proj_dir!
+                # On POSIX, path-based lstat()/st_nlink checks cannot defeat concurrent os.replace()
+                # between the final check and unlink(). Only exclusive private staging dirs are removed.
                 refs = referenced_rel_paths or set()
-                created_names = {fp.name for fp, _, _ in created_files}
-                if allow_legacy_db_abort_unlink and created_dir:
-                    # Legacy flat-path compatibility for DB commit abort only (when project dir was created fresh
-                    # by this run and contains no foreign files). Never unlink after pre-commit publish conflicts.
-                    foreign_present = False
-                    try:
-                        for entry in proj_dir.iterdir():
-                            if entry.is_file() and entry.name not in created_names:
-                                foreign_present = True
-                                break
-                    except OSError:
-                        foreign_present = True
-                    if not foreign_present:
-                        for fp, orig_ident, private_src in reversed(created_files):
-                            try:
-                                if not fp.exists() and not fp.is_symlink():
-                                    continue
-                                rel = fp.resolve().relative_to(out_root).as_posix()
-                                if rel in refs:
-                                    continue
-                                st = fp.lstat()
-                                if orig_ident is not None and (st.st_dev, st.st_ino) != orig_ident:
-                                    preserved_conflicts.append(fp)
-                                    continue
-                                if private_src is not None:
-                                    try:
-                                        if os.stat(private_src, follow_symlinks=False).st_nlink != 2:
-                                            preserved_conflicts.append(fp)
-                                            continue
-                                    except OSError:
-                                        preserved_conflicts.append(fp)
-                                        continue
-                                fp.unlink(missing_ok=True)
-                            except OSError:
-                                preserved_conflicts.append(fp)
-                        _cleanup_stage_dirs()
-                        _safe_rmdir_if_empty(proj_dir)
-                        return
-                # Default safe rule (R6 P1-10): Preserve all already-published shared destination files!
                 for fp, orig_ident, _ in reversed(created_files):
                     try:
                         if fp.exists() or fp.is_symlink():
@@ -382,13 +344,11 @@ async def seed(project_id: str) -> dict:
                             out_f.close()
                         except OSError:
                             pass
+                        # R7 P1-08: Do NOT unlink shared destination path after open/write failure —
+                        # a concurrent os.replace() could swap in a foreign file before unlink().
+                        # Preserve & report the conflict path instead.
                         if ident is not None:
-                            try:
-                                cur_st = dest.lstat()
-                                if (cur_st.st_dev, cur_st.st_ino) == ident:
-                                    dest.unlink(missing_ok=True)
-                            except OSError:
-                                pass
+                            preserved_conflicts.append(dest)
                         raise
 
             commit_attempted = False
@@ -573,23 +533,44 @@ async def seed(project_id: str) -> dict:
                 )
                 staged_r = comp.compose_with_audio(comp_stage, paths, plan, staged_speech, "R_final.mp4")
                 # Now that composition succeeded cleanly inside private staging dirs, publish to proj_dir!
-                _commit_staged(stage_dir / "f1.png", "f1.png")
-                _commit_staged(stage_dir / "f2.png", "f2.png")
-                _commit_staged(stage_dir / "f3.png", "f3.png")
-                _commit_staged(stage_dir / "s1_1.mp4", "s1_1.mp4")
-                _commit_staged(stage_dir / "s1_2.mp4", "s1_2.mp4")
-                _commit_staged(stage_dir / "s2_3.mp4", "s2_3.mp4")
-                _commit_staged(stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg")
-                _commit_staged(stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg")
-                _commit_staged(stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg")
-                _commit_staged(stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3")
-                _commit_staged(stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3")
-                _commit_staged(stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3")
+                # R7 P1-09: Compute ALL hashes, durations, and provenance STRICTLY from the verified
+                # exclusive staged originals — NEVER re-read shared destination paths after publish!
+                staged_r_sha = _sha_file(staged_r)
+                staged_speech_sha = _sha_file(staged_speech)
+                # Publish to proj_dir and verify every published destination still points to our staged inode!
+                published_pairs = [
+                    (stage_dir / "f1.png", "f1.png"),
+                    (stage_dir / "f2.png", "f2.png"),
+                    (stage_dir / "f3.png", "f3.png"),
+                    (stage_dir / "s1_1.mp4", "s1_1.mp4"),
+                    (stage_dir / "s1_2.mp4", "s1_2.mp4"),
+                    (stage_dir / "s2_3.mp4", "s2_3.mp4"),
+                    (stage_dir / "s1_1_tail.jpg", "s1_1_tail.jpg"),
+                    (stage_dir / "s1_2_tail.jpg", "s1_2_tail.jpg"),
+                    (stage_dir / "s2_3_tail.jpg", "s2_3_tail.jpg"),
+                    (stage_dir / "dry_voice_1.mp3", "dry_voice_1.mp3"),
+                    (stage_dir / "dry_voice_2.mp3", "dry_voice_2.mp3"),
+                    (stage_dir / "dry_voice_3.mp3", "dry_voice_3.mp3"),
+                ]
+                for src_p, dest_name in published_pairs:
+                    _commit_staged(src_p, dest_name)
                 if (comp_stage / "captions.srt").is_file():
                     _commit_staged(comp_stage / "captions.srt", "captions.srt")
-                speech_wav = _commit_staged(staged_speech, "speech.wav")
+                _commit_staged(staged_speech, "speech.wav")
                 r_final = _commit_staged(staged_r, "R_final.mp4")
-                r_sha = _sha_file(r_final)
+                # Verify every published destination still matches the exact inode of its staged source!
+                for fp, orig_ident, _ in created_files:
+                    try:
+                        st_now = fp.lstat()
+                        if orig_ident is not None and (st_now.st_dev, st_now.st_ino) != orig_ident:
+                            raise SystemExit(
+                                f"Published path {fp} was concurrently replaced before DB commit; aborting without overwriting or deleting foreign file."
+                            )
+                    except OSError as exc:
+                        raise SystemExit(
+                            f"Published path {fp} became unavailable before DB commit ({exc}); aborting cleanly."
+                        ) from exc
+                r_sha = staged_r_sha
                 r_asset = WebAsset(
                     id=_det_id(project_id, "RFINAL"),
                     project_id=project_id,
@@ -671,7 +652,7 @@ async def seed(project_id: str) -> dict:
                         "sequence": 1,
                         "final": {"asset_id": r_asset.id, "sha256": r_sha, "measured": plan["measured"]},
                         "dry_voices": list(dry_seed.values()),
-                        "speech_sha256": _sha_file(speech_wav),
+                        "speech_sha256": staged_speech_sha,
                         "timeline": plan,
                     },
                     actions=[],
@@ -709,12 +690,12 @@ async def seed(project_id: str) -> dict:
                                     await check_db.execute(select(WebAsset.rel_path).filter_by(project_id=project_id))
                                 ).scalars().all()
                                 refs = {str(r) for r in rows if r}
-                                _rollback_unreferenced(refs, allow_legacy_db_abort_unlink=True)
+                                _rollback_unreferenced(refs)
                                 raise
                     except Exception:
                         # Ambiguous DB check: do not guess and delete potentially committed files!
                         raise
-                _rollback_unreferenced(refs, allow_legacy_db_abort_unlink=commit_attempted)
+                _rollback_unreferenced(refs)
                 raise
 
         # Create the frozen Stage 6a Experiment deriving A / B / C cleanly via existing API service!

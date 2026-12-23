@@ -4,12 +4,35 @@ interface PendingConfirmRecord {
   quote_id: string;
   request_id: string;
   payload: Record<string, unknown>;
+  gen?: number;
 }
 
-// Module-scoped fallback surviving dialog close/reopen when sessionStorage is full or inaccessible (P1-10, R6 P2-02).
-// When sessionStorage contains a valid record for a scope, sessionStorage ALWAYS wins (R3 P1-08).
+// Module-scoped fallback surviving dialog close/reopen when sessionStorage is full or inaccessible (P1-10, R6 P2-02, R7 P1-10).
 const pendingFallback = new Map<string, PendingConfirmRecord>();
 const storageWriteFailed = new Set<string>();
+// R7 P1-10: Tombstones for explicitly retired (abandoned/completed) request IDs + monotonic generation per scope.
+const retiredRequestIds = new Map<string, Set<string>>();
+const pendingGenCounter = new Map<string, number>();
+
+function nextPendingGen(scope: string): number {
+  const n = (pendingGenCounter.get(scope) || 0) + 1;
+  pendingGenCounter.set(scope, n);
+  return n;
+}
+
+function isRetired(scope: string, requestId: string): boolean {
+  return retiredRequestIds.get(scope)?.has(requestId) === true;
+}
+
+function retireRequest(scope: string, requestId: string): void {
+  let set = retiredRequestIds.get(scope);
+  if (!set) {
+    set = new Set<string>();
+    retiredRequestIds.set(scope, set);
+  }
+  set.add(requestId);
+}
+
 // Cross-instance terminal notifications so an unmounted dialog's late success disarms reopened dialogs (R6 P1-11).
 type BatchResolvedListener = (scope: string, quoteId: string, requestId: string, data: Record<string, unknown>) => void;
 const resolvedListeners = new Set<BatchResolvedListener>();
@@ -158,62 +181,98 @@ function storageKey(scope: string): string {
 //   sessionStorage is disabled/inaccessible, consult the MODULE-SCOPED fallback so request_id survives
 //   dialog unmount/remount!
 
+// R7 P1-10: Retired tombstones & monotonic generation ensure abandoned R1 in recovered sessionStorage
+// can NEVER overwrite a newer in-memory R2!
 function readPending(scope: string): PendingConfirmRecord | null {
+  const mem = pendingFallback.get(scope) || null;
+  const memValid = mem && !isRetired(scope, mem.request_id) ? mem : null;
   try {
     if (typeof sessionStorage !== "undefined") {
       const raw = sessionStorage.getItem(storageKey(scope));
       if (raw) {
         const parsed = JSON.parse(raw) as PendingConfirmRecord;
         if (parsed && parsed.scopeKey === scope && parsed.request_id && parsed.quote_id && parsed.payload) {
+          if (isRetired(scope, parsed.request_id)) {
+            // Storage became readable again with an explicitly retired R1 — clean it out & prefer newer R2!
+            try {
+              if (memValid) {
+                sessionStorage.setItem(storageKey(scope), JSON.stringify(memValid));
+              } else {
+                sessionStorage.removeItem(storageKey(scope));
+              }
+              storageWriteFailed.delete(scope);
+            } catch {
+              // Keep tombstone winning if storage still rejects writes.
+            }
+            return memValid;
+          }
+          if (memValid && memValid.request_id !== parsed.request_id && (memValid.gen || 0) > (parsed.gen || 0)) {
+            try {
+              sessionStorage.setItem(storageKey(scope), JSON.stringify(memValid));
+              storageWriteFailed.delete(scope);
+            } catch {
+              // Keep newer in-memory R2.
+            }
+            return memValid;
+          }
           storageWriteFailed.delete(scope);
-          // R6 P2-02: Keep module-scoped mirror synchronized so writable -> SecurityError transitions preserve request_id!
-          pendingFallback.set(scope, parsed);
-          return parsed;
+          const merged = parsed.gen ? parsed : { ...parsed, gen: memValid?.request_id === parsed.request_id ? memValid.gen : nextPendingGen(scope) };
+          pendingFallback.set(scope, merged);
+          return merged;
         }
-        return null;
+        return memValid;
       }
-      if (storageWriteFailed.has(scope)) {
-        return pendingFallback.get(scope) || null;
+      if (storageWriteFailed.has(scope) || memValid) {
+        return memValid;
       }
       return null;
     }
   } catch {
     // Fall back to in-memory map if sessionStorage throws/is inaccessible (including SecurityError transitions!).
   }
-  return pendingFallback.get(scope) || null;
+  return memValid;
 }
 
 function writePending(rec: PendingConfirmRecord): void {
-  // R6 P2-02: Always keep the in-memory copy for the page session until explicitly cleared for this exact request!
-  pendingFallback.set(rec.scopeKey, rec);
+  const stamped: PendingConfirmRecord = { ...rec, gen: rec.gen ?? nextPendingGen(rec.scopeKey) };
+  // R6 P2-02 & R7 P1-10: Always keep the in-memory copy for the page session until explicitly cleared/retired!
+  pendingFallback.set(stamped.scopeKey, stamped);
   try {
     if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(storageKey(rec.scopeKey), JSON.stringify(rec));
-      storageWriteFailed.delete(rec.scopeKey);
+      sessionStorage.setItem(storageKey(stamped.scopeKey), JSON.stringify(stamped));
+      storageWriteFailed.delete(stamped.scopeKey);
       return;
     }
   } catch {
     // QuotaExceededError or disabled storage: mark write failure for this scope!
-    storageWriteFailed.add(rec.scopeKey);
+    storageWriteFailed.add(stamped.scopeKey);
     return;
   }
-  storageWriteFailed.add(rec.scopeKey);
+  storageWriteFailed.add(stamped.scopeKey);
 }
 
 function clearPending(scope: string): void {
+  const existing = pendingFallback.get(scope);
+  if (existing) retireRequest(scope, existing.request_id);
   pendingFallback.delete(scope);
   storageWriteFailed.delete(scope);
   try {
     if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(storageKey(scope));
+      if (raw) {
+        const parsed = JSON.parse(raw) as PendingConfirmRecord;
+        if (parsed?.request_id) retireRequest(scope, parsed.request_id);
+      }
       sessionStorage.removeItem(storageKey(scope));
     }
   } catch {
-    // Ignore storage errors.
+    // Ignore storage errors; tombstone remains active in memory for this page session!
   }
 }
 
 function clearPendingIfMatches(scope: string, quoteId: string, requestId: string): boolean {
-  // Always inspect the current authoritative record before removing!
+  // Always retire the resolved request ID so recovered stale storage can never resurrect it.
+  retireRequest(scope, requestId);
   const cur = readPending(scope);
   if (!cur) return false;
   if (cur.scopeKey !== scope || cur.quote_id !== quoteId || cur.request_id !== requestId) return false;
@@ -322,6 +381,23 @@ function schedulePollIfActive() {
   }
 }
 
+// R7 P2-03: Monotonic batch merge so a late queued/running confirm POST or stale cross-instance event
+// can NEVER regress an already-observed terminal/newer batch snapshot (e.g. completed -> queued)!
+const TERMINAL_BATCH_STATUSES = new Set(["completed", "partial_failed", "failed", "cancelled", "unverified", "expired"]);
+function batchSeq(b: BatchData): number {
+  return Number((b.outcome as { sequence?: number } | undefined)?.sequence ?? 0);
+}
+function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData, explicitNewAction = false): BatchData {
+  if (!existing || existing.id !== incoming.id || explicitNewAction) return incoming;
+  const exTerm = TERMINAL_BATCH_STATUSES.has(existing.status);
+  const inTerm = TERMINAL_BATCH_STATUSES.has(incoming.status);
+  const exSeq = batchSeq(existing);
+  const inSeq = batchSeq(incoming);
+  if (exTerm && !inTerm) return existing;
+  if (inSeq < exSeq) return existing;
+  return incoming;
+}
+
 async function loadBatches() {
   const scope = currentScopeKey();
   const epoch = scopeEpoch;
@@ -335,7 +411,8 @@ async function loadBatches() {
     if (batches.value.length > 0 && seq <= confirmedSeqFloor) {
       return;
     }
-    batches.value = incoming;
+    const existingMap = new Map(batches.value.map((b) => [b.id, b]));
+    batches.value = incoming.map((b) => mergeBatchSnapshot(existingMap.get(b.id), b));
     const pending = readPending(scope);
     if (pending && batches.value.some((b) => b.request_id === pending.request_id)) {
       const matched = batches.value.find((b) => b.request_id === pending.request_id);
@@ -445,8 +522,14 @@ async function confirmBatch() {
     quoting.value = false;
     // Advance floor so any in-flight pre-confirm GET or older resume response is strictly discarded!
     confirmedSeqFloor = ++loadSeq;
-    batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
-    notice.value = `已确认批次 ${data.id}（整组上限 ${fmtMoney(data.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
+    const prevMatch = batches.value.find((b) => b.id === data.id);
+    const mergedBatch = mergeBatchSnapshot(prevMatch, data as BatchData);
+    batches.value = [mergedBatch, ...batches.value.filter((b) => b.id !== data.id)];
+    if (mergedBatch === prevMatch && TERMINAL_BATCH_STATUSES.has(mergedBatch.status)) {
+      notice.value = `批次 ${mergedBatch.id} 已为最新状态（${statusLabel[mergedBatch.status] || mergedBatch.status}），已忽略迟到回包。`;
+    } else {
+      notice.value = `已确认批次 ${mergedBatch.id}（整组上限 ${fmtMoney(mergedBatch.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
+    }
     schedulePollIfActive();
   } catch (e: unknown) {
     const status = (e as { response?: { status?: number } })?.response?.status;
@@ -542,11 +625,13 @@ watch(
 const onOtherInstanceResolved: BatchResolvedListener = (scope, qid, rid, rawData) => {
   if (unmounted || scope !== currentScopeKey()) return;
   const data = rawData as unknown as BatchData;
+  const prevMatch = batches.value.find((b) => b.id === data.id);
+  const merged = mergeBatchSnapshot(prevMatch, data);
   const curPending = readPending(scope);
   // Never clear a newer R2 pending request when an older R1 resolves late!
   if (curPending && curPending.request_id !== rid) {
     confirmedSeqFloor = ++loadSeq;
-    batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
+    batches.value = [merged, ...batches.value.filter((b) => b.id !== data.id)];
     schedulePollIfActive();
     return;
   }
@@ -560,8 +645,12 @@ const onOtherInstanceResolved: BatchResolvedListener = (scope, qid, rid, rawData
     quoteSeq += 1;
     quoting.value = false;
     confirmedSeqFloor = ++loadSeq;
-    batches.value = [data, ...batches.value.filter((b) => b.id !== data.id)];
-    notice.value = `已确认批次 ${data.id}（整组上限 ${fmtMoney(data.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
+    batches.value = [merged, ...batches.value.filter((b) => b.id !== data.id)];
+    if (merged === prevMatch && TERMINAL_BATCH_STATUSES.has(merged.status)) {
+      notice.value = `批次 ${merged.id} 已为最新状态（${statusLabel[merged.status] || merged.status}），已忽略迟到回包。`;
+    } else {
+      notice.value = `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），正在顺序执行 A/B/C。`;
+    }
     schedulePollIfActive();
   }
 };
