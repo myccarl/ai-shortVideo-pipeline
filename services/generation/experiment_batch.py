@@ -1397,7 +1397,8 @@ async def list_batches(pid: str, exp_id: str) -> dict[str, Any]:
         # pre-refund parent balance with post-refund action receipts.
         a = ExperimentBatchAction
         pairs = await db.execute(
-            select(b, a).select_from(b).filter_by(**scope).where(
+            select(b, a).select_from(b).where(
+                b.workspace_id == owner.workspace_id, b.project_id == owner.id, b.experiment_id == exp.id,
                 b.id.in_(recent.correlate(None)) | b.id.in_(disputes) | b.id.in_(purchases.correlate(None))
                 | b.status.in_((*ACTIVE_STATUSES, "unverified", "completed"))
                 | (b.settled_cny > 0) | (b.unverified_cny > 0)

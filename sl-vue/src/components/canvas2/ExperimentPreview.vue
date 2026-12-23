@@ -190,6 +190,7 @@ const unresolvedNotice = ref("");
 const notice = ref("");
 
 const platforms = ref<OptionItem[]>([]);
+const importsEnabled = ref(false);
 const trafficTypes = ref<OptionItem[]>([]);
 const primaryMetrics = ref<OptionItem[]>([]);
 const bgmCatalog = ref<BgmTrack[]>([]);
@@ -702,6 +703,7 @@ async function init() {
     const { data } = await client.get(`${root}/experiments/options`);
     if (unmounted) return;
     platforms.value = data.platforms || [];
+    importsEnabled.value = data.import_enabled === true;
     trafficTypes.value = data.traffic_types || [];
     primaryMetrics.value = data.primary_metrics || [];
     bgmCatalog.value = data.bgm_catalog || [];
@@ -1212,7 +1214,7 @@ onBeforeUnmount(() => {
                 <p class="meta">
                   实验 ID <code>{{ selectedExp.id }}</code> · 选用修订 r{{ selectedExp.parent_revision }} · 来源修订
                   {{ selectedExp.source_revision ?? "未知" }} · 窗口 {{ selectedExp.window_hours }}h · 主指标
-                  {{ selectedExp.primary_metric }} · 实验导入（6d 前）关闭
+                  {{ selectedExp.primary_metric }} · 指标导入{{ importsEnabled ? "已开放" : "未开放" }}
                 </p>
                 <div class="tree-grid">
                   <article v-for="v in selectedExp.variants" :key="v.label" class="v-card">

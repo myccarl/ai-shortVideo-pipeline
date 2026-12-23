@@ -133,6 +133,7 @@ beforeEach(() => {
       return {
         data: {
           platforms: [{ value: "douyin", label: "抖音" }],
+          import_enabled: true,
           traffic_types: [{ value: "organic", label: "自然流量" }],
           primary_metrics: [{ value: "completion_rate", label: "完播率" }],
           bgm_catalog: [
@@ -1245,6 +1246,7 @@ it("isolates batch confirmations between two actors opening the same experiment"
     await flushPromises();
     expect(w.find("[data-testid='exp-batch-panel']").exists()).toBe(true);
     expect(w.get(".exp-bar").text()).toContain("离线渲染 · 模拟账单");
+    expect(w.text()).toContain("指标导入已开放");
     expect(w.get(".exp-bar").text()).not.toContain("不渲染");
     return w;
   };
