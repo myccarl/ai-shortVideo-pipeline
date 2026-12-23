@@ -25,6 +25,8 @@ const notice = ref("");
 const busy = ref(false);
 
 const budgets = reactive<Record<string, string>>({});
+const savingBudgetId = ref("");
+let pendingBudget: number | null | undefined;
 const openCharges = ref("");
 const charges = ref<UsageCharge[]>([]);
 
@@ -43,7 +45,11 @@ async function load(): Promise<void> {
     const data = await listWorkspaces();
     workspaces.value = data.workspaces;
     month.value = data.month;
-    for (const w of data.workspaces) budgets[w.id] = w.monthly_budget_cny === null ? "" : String(w.monthly_budget_cny);
+    for (const w of data.workspaces) {
+      if (w.id !== savingBudgetId.value) {
+        budgets[w.id] = w.monthly_budget_cny === null ? "" : String(w.monthly_budget_cny);
+      }
+    }
     accounts.value = await listAccounts();
     if (!newUser.workspace_id) newUser.workspace_id = data.workspaces.find((w) => !w.is_default)?.id ?? "default";
   } catch (err) {
@@ -87,8 +93,30 @@ function addWorkspace(): Promise<void> {
   }, "已新建客户，下一步给它开账号");
 }
 
-function saveBudget(w: Workspace): Promise<void> {
-  return run(() => updateWorkspace(w.id, { monthly_budget_cny: budgetValue(budgets[w.id]) }), `已保存「${w.name}」的每月额度`);
+async function saveBudget(w: Workspace): Promise<void> {
+  if (busy.value && savingBudgetId.value !== w.id) return;
+  // Enter can fire while PATCH or the following refresh is pending. Keep
+  // only the latest validated intent; null is an explicit clear, not idle.
+  try {
+    pendingBudget = budgetValue(budgets[w.id]);
+  } catch (err) {
+    notice.value = "";
+    error.value = extractApiError(err, "操作失败");
+    return;
+  }
+  if (savingBudgetId.value) return;
+  savingBudgetId.value = w.id;
+  try {
+    while (pendingBudget !== undefined) {
+      const amount: number | null = pendingBudget;
+      pendingBudget = undefined;
+      await run(() => updateWorkspace(w.id, { monthly_budget_cny: amount }), `已保存「${w.name}」的每月额度`);
+      if (!error.value && pendingBudget === amount) break;
+    }
+  } finally {
+    pendingBudget = undefined;
+    savingBudgetId.value = "";
+  }
 }
 
 function toggleWorkspace(w: Workspace): Promise<void> {
@@ -173,6 +201,7 @@ function toggleUser(a: Account): Promise<void> {
                   <input
                     v-model="budgets[w.id]"
                     :data-testid="`budget-${w.id}`"
+                    :disabled="busy && savingBudgetId !== w.id"
                     inputmode="decimal"
                     placeholder="不限额"
                     class="w-24 rounded border border-neutral-200 px-2 py-1 text-sm"

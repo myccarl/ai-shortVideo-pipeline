@@ -398,6 +398,11 @@ async def seed(project_id: str) -> dict:
                     await db.flush()
                 if workspace.disabled:
                     raise SystemExit(f"Workspace {ws!r} is disabled.")
+                if lock:
+                    try:
+                        await usage.require_projected_risk(db, ws)
+                    except usage.QuotaExceeded as exc:
+                        raise SystemExit(str(exc)) from exc
                 cap = workspace.monthly_budget_cny
                 if cap is not None and (not cap.is_finite() or await usage._spent(db, ws) + BASELINE_COST > cap):
                     raise SystemExit(f"Workspace {ws!r} has insufficient monthly budget.")

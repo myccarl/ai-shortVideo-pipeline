@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 import db.connection as db_connection
 from db.models import UsageCharge, Workspace
 from services.accounts.context import DEFAULT_WORKSPACE, current
+from services.accounts.purchase_risk import unprojected_batches
 
 log = logging.getLogger(__name__)
 
@@ -145,11 +146,30 @@ async def summaries() -> dict[str, dict[str, Any]]:
     return await _with_db(fn)
 
 
+async def require_projected_risk(sess, ws):
+    """Caller holds the workspace row; recovery may have skipped busy batches."""
+    try:
+        pending = await unprojected_batches(sess, ws)
+        if pending:
+            # Only load the generation service for a legacy ledger. Keep its
+            # repairs and the new hold in the caller's transaction.
+            from services.generation.experiment_batch import project_legacy_risk
+
+            await project_legacy_risk(sess, ws, pending)
+    except QuotaExceeded:
+        raise
+    except Exception as exc:
+        # Even default-workspace reservations must not fail open on this lock.
+        raise QuotaExceeded("无法核实历史计费争议，请稍后再试") from exc
+
+
 async def place_hold(sess, ws, kind, ref_id, amount_d, title, principal):
     """Caller commits the hold and its associated operation atomically."""
     w = (await sess.execute(select(Workspace).where(Workspace.id == ws).with_for_update())).scalar_one_or_none()
     if w is not None and w.disabled:
         raise QuotaExceeded("这个工作区已停用")
+    if amount_d > 0:
+        await require_projected_risk(sess, ws)
     budget = w.monthly_budget_cny if w is not None else None
     if budget is not None:
         spent = await _spent(sess, ws)

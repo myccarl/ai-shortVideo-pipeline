@@ -5,6 +5,7 @@ import client from "@/api/client";
 import AdminView from "@/views/AdminView.vue";
 
 const adapter = client.defaults.adapter;
+let holdFirstPatch: Promise<void> | undefined;
 const writes: { method: string; data: { monthly_budget_cny: number | null } }[] = [];
 
 beforeEach(() => {
@@ -16,6 +17,7 @@ beforeEach(() => {
     if (config.method === "patch" || config.method === "post") {
       const data = JSON.parse(config.data);
       writes.push({ method: config.method, data });
+      if (writes.length === 1 && holdFirstPatch) await holdFirstPatch;
       saved = data.monthly_budget_cny;
     }
     const data = config.url?.endsWith("workspaces")
@@ -26,10 +28,39 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  holdFirstPatch = undefined;
   client.defaults.adapter = adapter;
 });
 
 describe("workspace monthly limit", () => {
+  it.each([
+    ["", "3.69", null, 3.69],
+    ["7.40", "", 7.4, null],
+  ] as const)("serializes a delayed %s save before Enter submits %s", async (first, last, initial, final) => {
+    let release!: () => void;
+    holdFirstPatch = new Promise<void>((resolve) => { release = resolve; });
+    const w = mount(AdminView);
+    await flushPromises();
+    const input = w.get('[data-testid="budget-default"]');
+    const save = w.findAll("button").find((button) => button.text() === "保存")!;
+    await input.setValue(first);
+    await save.trigger("click");
+    await flushPromises();
+    expect(save.attributes("disabled")).toBeDefined();
+    for (const next of ["5", last, last]) {
+      await input.setValue(next);
+      await input.trigger("keyup.enter");
+    }
+    await flushPromises();
+    expect(writes.map((entry) => entry.data.monthly_budget_cny)).toEqual([initial]);
+    release();
+    await flushPromises();
+    expect(writes.map((entry) => entry.data.monthly_budget_cny)).toEqual([initial, final]);
+    expect((input.element as HTMLInputElement).value).toBe(last);
+    expect(save.attributes("disabled")).toBeUndefined();
+    w.unmount();
+  });
+
   it.each(["3,69", "1,000", "NaN", "1e400", "-1", "3.699", "3.694", "3.69999999999999999", "1000000.01", "0x10"])(
     "prevents nonempty %s from clearing or raising an existing limit or creating an uncapped workspace",
     async (value) => {
