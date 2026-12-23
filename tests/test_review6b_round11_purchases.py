@@ -101,7 +101,13 @@ async def test_old_charge_blocks_dispatch_until_exact_reversal(batch_env, monkey
     assert row.status == "unverified" and a.state in ("released", "failed")
     assert len(calls) == n and a.receipt["attempts"][0]["billing_proof"] == "conflict"
     assert child.actions[0]["receipt"]["attempts"][0]["provider_task_id"] == original
-    assert parent.amount_cny == Decimal("0.51") and spent == Decimal("0.78")
+    # A disputed archived purchase still consumes exactly one risk hold
+    # even after the attempted replacement has been released.
+    assert parent.status == "unverified"
+    assert parent.amount_cny == Decimal("2.93") and spent == Decimal("3.20")
+    assert row.unverified_cny == a.unverified_cny == Decimal("2.42")
+    assert child.outcome["billing_status"] == "unverified"
+    assert child.outcome["unverified_cny"] == 2.42
 
     async def reverse(self, tid, count):
         assert tid == original
@@ -176,11 +182,15 @@ async def test_free_delivery_survives_late_status_without_debit(batch_env, monke
         await asyncio.wait_for(started.wait(), 15)
         fast = await asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key)))
         assert fast["status"] == "completed" and fast["settled_cny"] == 1.01
-        await usage.reserve("independent", "r11", 2.42)
+        assert fast["unverified_cny"] == 2.42
+        with pytest.raises(usage.QuotaExceeded):
+            await usage.reserve("independent", "r11", 2.42)
     finally:
         release.set()
         result = (await asyncio.gather(slow, return_exceptions=True))[0]
     assert isinstance(result, eb.store.Conflict)
+    # Only after all readers have returned can another project use the release.
+    await usage.reserve("independent", "r11", 2.42)
     row, a, child, parent, spent = await ledger(batch_env, b["id"])
     assert spent == Decimal("3.70") and parent.amount_cny == Decimal("1.01")
     assert row.status == child.status == "completed" and a.state == "done"

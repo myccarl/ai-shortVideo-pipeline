@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
+from api.amounts import exact_json_amount
 import db.connection as db_connection
 from db.models import (
     Clip,
@@ -1189,7 +1190,11 @@ async def quote_experiment_batch(
     return await _scene_response(experiment_batch.quote_experiment(project_id, experiment_id, body))
 
 
-@router.post("/projects/{project_id}/experiments/{experiment_id}/confirm", dependencies=[Depends(require_web_auth)])
+@router.post(
+    "/projects/{project_id}/experiments/{experiment_id}/confirm",
+    dependencies=[Depends(require_web_auth),
+                  Depends(exact_json_amount("maximum_cny", experiment_batch.BatchConfirmRequest.checked_maximum))],
+)
 async def confirm_experiment_batch(
     project_id: str,
     experiment_id: str,

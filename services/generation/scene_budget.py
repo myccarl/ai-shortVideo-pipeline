@@ -17,6 +17,7 @@ from db.models import ExperimentBatch, SceneOrder, TakeBatch, Workspace
 from layers.L3_visual.scene_contract import fingerprint, Shot
 from layers.L3_visual.providers.kling_scene import encode_shots
 from services.accounts import context, usage
+from services.accounts.usage import spendable_cents
 from services.generation import scene_graph as sg, scene_store as store, subjects, take_budget
 from services.generation.fakes import is_fake_pipeline_enabled
 from services.generation.scene_composition import source
@@ -75,13 +76,6 @@ async def get(pid, oid):
         if not row:
             raise LookupError("场景订单不存在")
         return public(row)
-
-
-def spendable_cents(amount: Decimal | float) -> int:
-    """An integral-cent purchase must fit the *unrounded* available amount."""
-    # 4c histories and other workspace charges may carry fractions of a cent.
-    # Only project the final balance to whole spendable cents, never its debits.
-    return int(Decimal(str(amount)) * 100)
 
 
 async def funds(db, owner, exclude=None, exclude_batch=None):

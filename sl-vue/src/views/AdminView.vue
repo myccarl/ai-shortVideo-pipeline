@@ -68,8 +68,14 @@ async function run(fn: () => Promise<unknown>, done: string): Promise<void> {
   }
 }
 
-function budgetValue(raw: string): number | null {
-  return raw.trim() === "" ? null : Number(raw);
+function budgetValue(raw: string | undefined): number | null {
+  if (raw === "") return null;
+  // NaN and Infinity become JSON null, which explicitly removes a workspace cap.
+  const value = raw?.trim();
+  if (!value || !/^\d+(?:\.\d{1,2})?$/.test(value) || Number(value) > 1_000_000) {
+    throw new Error("每月额度请输入 0 到 1000000 之间的数字，最多两位小数。清空输入框表示不限额。");
+  }
+  return Number(value);
 }
 
 function addWorkspace(): Promise<void> {
@@ -82,7 +88,7 @@ function addWorkspace(): Promise<void> {
 }
 
 function saveBudget(w: Workspace): Promise<void> {
-  return run(() => updateWorkspace(w.id, { monthly_budget_cny: budgetValue(budgets[w.id] ?? "") }), `已保存「${w.name}」的每月额度`);
+  return run(() => updateWorkspace(w.id, { monthly_budget_cny: budgetValue(budgets[w.id]) }), `已保存「${w.name}」的每月额度`);
 }
 
 function toggleWorkspace(w: Workspace): Promise<void> {
@@ -129,7 +135,7 @@ function toggleUser(a: Account): Promise<void> {
     <div>
       <h1 class="text-2xl font-semibold">客户管理</h1>
       <p class="text-sm text-neutral-500 mt-1">
-        每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），留空表示不限额。
+        每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），最多两位小数，留空表示不限额。
       </p>
     </div>
     <p v-if="!auth.me?.is_admin" class="text-sm text-red-600">只有管理员能打开这个页面。</p>

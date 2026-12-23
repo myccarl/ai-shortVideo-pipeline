@@ -129,6 +129,8 @@ interface BatchData {
   request_id: string;
   quote_id: string;
   status: string;
+  execution_status?: string;
+  needs_reconciliation?: boolean;
   is_simulated: boolean;
   total_limit_cny: number;
   confirmed_cny: number;
@@ -140,6 +142,8 @@ interface BatchData {
   outcome: {
     sequence?: number;
     cancel_requested?: boolean;
+    additional_risk_cny?: number;
+    unattributed_actions?: string[];
     variants?: Record<
       string,
       {
@@ -147,6 +151,7 @@ interface BatchData {
         asset_id?: string;
         deliverable?: boolean;
         delivery_error?: string | null;
+        delivery_checked_at?: string;
         sha256?: string;
         measured_sec?: number;
         branch_id?: string;
@@ -304,6 +309,13 @@ const runningBatch = computed(() => batches.value.find(isExecuting));
 const activeBatch = computed(() => runningBatch.value
   ?? batches.value.find(b => b.id === selectedBatchId.value)
   ?? batches.value[0] ?? null);
+const reviewCompleted = computed(() => {
+  const b = activeBatch.value;
+  if (!b || !["completed", "delivery_unavailable"].includes(b.status)) return false;
+  // Older servers project the archived dispute on the action only.
+  return b.needs_reconciliation || b.actions.some(a =>
+    a.state === "unknown" || a.receipt?.history_billing_conflict === true);
+});
 const historyConflicts = computed(() => batches.value.flatMap(batch =>
   (batch.actions || []).filter(a => a.receipt?.history_billing_conflict === true)
     .map(action => ({ batchId: batch.id, action })),
@@ -331,6 +343,7 @@ let pendingRequestId: string | null = null;
 let unmounted = false;
 let scopeEpoch = 0;
 let loadSeq = 0;
+let acceptedListSeq = 0;
 let quoteSeq = 0;
 let confirmSeq = 0;
 let batchActionSeq = 0;
@@ -467,17 +480,16 @@ function batchSeq(b: BatchData): number {
 function batchLeaseToken(b: BatchData): number {
   return Number((b.outcome as { lease?: { token?: number } } | undefined)?.lease?.token ?? 0);
 }
-function updatedMicros(b: BatchData): number {
-  if (!b.updated_at) return 0;
+function timestampMicros(value?: string | null): number {
+  if (!value) return 0;
   // SQL timestamps can differ within a millisecond. Date.parse truncates
   // the final three fractional digits, so keep those for same-lease updates.
-  const time = Date.parse(b.updated_at);
-  const fraction = b.updated_at.match(/\.(\d+)/)?.[1] ?? "";
+  const time = Date.parse(value);
+  const fraction = value.match(/\.(\d+)/)?.[1] ?? "";
   return Number.isFinite(time) ? time * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6)) : 0;
 }
 
-function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData, atStart?: BatchData): BatchData {
-  if (!existing || existing.id !== incoming.id) return incoming;
+function selectLedger(existing: BatchData, incoming: BatchData, atStart: BatchData | undefined, superseded: boolean): BatchData {
   const exTok = batchLeaseToken(existing);
   const inTok = batchLeaseToken(incoming);
   const exTerm = TERMINAL_BATCH_STATUSES.has(existing.status);
@@ -492,8 +504,9 @@ function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData
   if (inSeq < exSeq) return existing;
   // Reconciliation can change accounting without scheduling a worker.
   if (exTok === inTok && exSeq === inSeq) {
-    const delta = updatedMicros(incoming) - updatedMicros(existing);
+    const delta = timestampMicros(incoming.updated_at) - timestampMicros(existing.updated_at);
     if (delta < 0) return existing;
+    if (delta === 0 && superseded && (!inTerm || exTerm)) return existing;
     // Legacy/SQLite rows can have no timestamp, or the same second. A reply
     // identical to the balance at request start must not undo a release
     // observed in the meantime (GET and POST can arrive in either order).
@@ -504,6 +517,45 @@ function mergeBatchSnapshot(existing: BatchData | undefined, incoming: BatchData
          existing.released_cny !== incoming.released_cny)) return existing;
   }
   return incoming;
+}
+
+// Ledger changes and file checks are independent. Take only delivery fields
+// from a newer observation of the exact same final, never its money or lease.
+function mergeBatchSnapshot(
+  existing: BatchData | undefined, incoming: BatchData, atStart?: BatchData,
+  source: "action" | "list" | "superseded" = "action",
+): BatchData {
+  if (!existing || existing.id !== incoming.id) return incoming;
+  const ledger = selectLedger(existing, incoming, atStart, source === "superseded");
+  const variants = { ...ledger.outcome.variants };
+  let changed = false;
+  for (const [label, variant] of Object.entries(variants)) {
+    const before = existing.outcome.variants?.[label];
+    const next = incoming.outcome.variants?.[label];
+    if (!before?.asset_id || !next || before.asset_id !== next.asset_id || before.sha256 !== next.sha256 ||
+        ![before, next].every(v => ["completed", "delivery_unavailable"].includes(v.status))) continue;
+    const delta = timestampMicros(next.delivery_checked_at) - timestampMicros(before.delivery_checked_at);
+    // For a legacy response with no observation timestamp, an overlapping
+    // action cannot undo the GET that arrived while the request was pending.
+    const preferNext = delta !== 0 ? delta > 0 :
+      source === "list" || (source === "action" && (!atStart || atStart === existing));
+    const check = preferNext ? next : before;
+    if (variant === check) continue;
+    variants[label] = {
+      ...variant, status: check.status, deliverable: check.deliverable,
+      delivery_error: check.delivery_error, delivery_checked_at: check.delivery_checked_at,
+    };
+    changed = true;
+  }
+  if (!changed) return ledger;
+  const execution = ledger.execution_status ?? (ledger.status === "delivery_unavailable" ? "completed" : ledger.status);
+  const unavailable = Object.values(variants).some(v => v.status === "delivery_unavailable" ||
+    (v.status === "completed" && v.deliverable === false));
+  return {
+    ...ledger,
+    status: execution === "completed" && unavailable ? "delivery_unavailable" : execution,
+    outcome: { ...ledger.outcome, variants },
+  };
 }
 
 // Whichever response first proves acceptance consumes this exact request once.
@@ -521,17 +573,27 @@ async function loadBatches() {
   const atStart = new Map(batches.value.map(b => [b.id, b]));
   try {
     const { data } = await client.get(`${base.value}/batches`);
-    if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
+    if (!isCurrent(scope, epoch)) return;
     const incoming: BatchData[] = data.batches || [];
-    // Never let an empty/older list response erase a batch already accepted in this epoch.
-    if (batches.value.length > 0 && seq <= confirmedSeqFloor) {
-      return;
+    // Request order only decides list membership. A GET may read the DB
+    // after a later POST, and a subsequent failed GET is not a snapshot.
+    const superseded = seq <= confirmedSeqFloor || seq < acceptedListSeq;
+    if (seq === loadSeq && !superseded) {
+      listError.value = "";
+      pollFailures = 0;
     }
-    listError.value = "";
-    pollFailures = 0;
     const existingMap = new Map(batches.value.map((b) => [b.id, b]));
     const previous = activeBatch.value;
-    batches.value = incoming.map(b => mergeBatchSnapshot(existingMap.get(b.id), b, atStart.get(b.id)));
+    if (superseded) {
+      const byId = new Map(incoming.map(b => [b.id, b]));
+      batches.value = batches.value.map(b => {
+        const row = byId.get(b.id);
+        return row ? mergeBatchSnapshot(b, row, atStart.get(b.id), "superseded") : b;
+      });
+    } else {
+      acceptedListSeq = seq;
+      batches.value = incoming.map(b => mergeBatchSnapshot(existingMap.get(b.id), b, atStart.get(b.id), "list"));
+    }
     if (runningBatch.value) selectedBatchId.value = runningBatch.value.id;
     const current = activeBatch.value;
     if (previous && (previous.id !== current?.id || (previous.id !== acknowledgedBatchId &&
@@ -550,7 +612,7 @@ async function loadBatches() {
     updateCancellationNotice();
     schedulePollIfActive();
   } catch (e) {
-    if (!isCurrent(scope, epoch) || seq < confirmedSeqFloor || seq !== loadSeq) return;
+    if (!isCurrent(scope, epoch) || seq <= confirmedSeqFloor || seq !== loadSeq) return;
     listError.value = `读取批次记录失败，${extractApiError(e)}`;
     syncPendingNotice(scope);
     const status = (e as { response?: { status?: number } })?.response?.status;
@@ -751,6 +813,7 @@ watch(
     confirmSeq += 1;
     batchActionSeq += 1;
     confirmedSeqFloor = 0;
+    acceptedListSeq = 0;
     stopPoll();
     quoting.value = false;
     confirming.value = false;
@@ -974,18 +1037,24 @@ onBeforeUnmount(() => {
           取消未开始动作
         </button>
         <button
-          v-if="['partial_failed', 'failed', 'unverified', 'cancelled'].includes(activeBatch.status)"
+          v-if="reviewCompleted || ['partial_failed', 'failed', 'unverified', 'cancelled'].includes(activeBatch.status)"
           class="outline"
           :disabled="acting || confirming"
           data-testid="batch-resume-btn"
           @click="resumeActiveBatch"
         >
-          续办/重试未完成动作
+          {{ reviewCompleted ? "核对原任务与账单" : "续办/重试未完成动作" }}
         </button>
       </div>
 
       <p v-for="{ batchId, action: a } in historyConflicts" :key="batchId + ':' + a.id" class="warn" role="alert" data-testid="batch-history-conflict">
         批次 {{ batchId }} 动作 #{{ a.seq + 1 }}（{{ a.owner_label }} · {{ kindLabel[a.kind] || a.kind }}）历史计费回执冲突，请核对原任务及账单。
+      </p>
+      <p v-if="activeBatch.outcome.unattributed_actions?.length" class="warn" role="alert" data-testid="batch-unattributed">
+        <strong>旧账归属待核，不能用动作释放额推断可用余额。</strong>
+      </p>
+      <p v-if="(activeBatch.outcome.additional_risk_cny ?? 0) > 0" class="warn" role="alert" data-testid="batch-additional-risk">
+        另有 {{ fmtMoney(activeBatch.outcome.additional_risk_cny) }} 历史尝试待核，已占用额度，未计入本次结算。
       </p>
       <div class="variant-outputs">
         <article v-for="lbl in ['A', 'B', 'C']" :key="lbl" class="out-card" :data-testid="`batch-out-${lbl}`">

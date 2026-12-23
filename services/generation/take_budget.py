@@ -100,6 +100,9 @@ async def experiment_batch_totals(db, project, exclude_batch=None):
     for eb in (await db.execute(query)).scalars():
         if eb.id == exclude_batch:
             continue
+        # A historical disputed purchase can coexist with another paid attempt.
+        # Only the portion outside the action limit is additional exposure.
+        reserved += Decimal(str((eb.outcome or {}).get("additional_risk_cny") or 0))
         if eb.status in ("queued", "running"):
             reserved += Decimal(str(eb.total_limit_cny or 0))
         else:

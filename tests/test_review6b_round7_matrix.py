@@ -6,7 +6,7 @@ batch_env (or fresh temporary PG DBs for real cross-process locking/serializatio
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from decimal import Decimal
 import errno
 import hashlib
@@ -63,64 +63,40 @@ async def test_r7_matrix_01_single_prior_charge_refuse_then_topup(batch_env, mon
     """
     pid, eid = ids(batch_env)
     sf = batch_env["sf"]
-    b = await missing_video_receipt(batch_env, monkeypatch)
+    # Stop A before its purchase. Rewriting a completed A order would leave
+    # the branch at r2, which must never be resumed against the original r1.
+    stopped = []
 
-    prev_dt = datetime.now(timezone.utc).replace(day=1) - timedelta(days=1)
+    def interrupt_a(stage, bid, key, meta):
+        if stage == "before_submit" and meta["owner"] == "A" and meta["kind"] == "voice":
+            stopped.append(bid)
+            raise RuntimeError("offline voice unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(eb, "_fault_hook", interrupt_a)
+        b = await missing_video_receipt(batch_env, m)
+    assert stopped == [b["id"]]
+    assert action(b, "voice", "A")["state"] == "failed"
+    assert action(b, "post", "A")["state"] == "released"
+    assert action(b, "post", "C")["state"] == "done"
+
     async with sf() as db:
         batch = await db.get(ExperimentBatch, b["id"])
         parent_id = batch.usage_charge_id
         parent = await db.get(UsageCharge, parent_id)
-        parent.created_at = prev_dt
-        parent.amount_cny = Decimal("2.67")
-        parent.status = "unverified"
+        parent.created_at = usage.month_start() - timedelta(hours=1)
+        assert parent.amount_cny == Decimal("2.67") and parent.status == "unverified"
+        assert (batch.settled_cny, batch.unverified_cny, batch.released_cny) == (
+            Decimal("0.25"), Decimal("2.42"), Decimal("0.76")
+        )
         acts = (
             await db.execute(select(ExperimentBatchAction).filter_by(batch_id=b["id"]))
         ).scalars().all()
+        # Only erase period metadata to represent a pre-upgrade single parent.
         for a in acts:
-            # Simulate legacy e428555 rows with NO charge_id pinned in receipt.
-            rec = {k: v for k, v in (a.receipt or {}).items() if k not in ("charge_id", "billing_charge_id", "billing_period")}
-            a.receipt = rec
-            if a.owner_label == "A" and a.kind == "voice":
-                # Remove the already-registered dry_voice asset/receipt so live quote matches legacy failed-voice state.
-                dv = rec.pop("dry_voice", None)
-                if dv and dv.get("asset_id"):
-                    va = await db.get(WebAsset, dv["asset_id"])
-                    if va is not None:
-                        await db.delete(va)
-                if a.order_id:
-                    co = await db.get(SceneOrder, a.order_id)
-                    if co is not None:
-                        co.status = "failed"
-                        co.outcome = {k: v for k, v in (co.outcome or {}).items() if k != "dry_voices"}
-                a.receipt = rec
-                a.state = "failed"
-                a.settled_cny = Decimal("0")
-                a.unverified_cny = Decimal("0")
-                a.released_cny = Decimal("0.01")
-            elif a.owner_label == "A" and a.kind == "post":
-                a.state = "released"
-                a.settled_cny = Decimal("0")
-                a.unverified_cny = Decimal("0")
-                a.released_cny = Decimal("0.25")
-            elif a.owner_label == "B" and a.kind == "video":
-                a.state = "unknown"
-                a.settled_cny = Decimal("0")
-                a.unverified_cny = Decimal("2.42")
-                a.released_cny = Decimal("0")
-            elif a.owner_label == "B" and a.kind in ("review", "post"):
-                a.state = "released"
-                a.settled_cny = Decimal("0")
-                a.unverified_cny = Decimal("0")
-                a.released_cny = Decimal("0.25")
-            elif a.owner_label == "C" and a.kind == "post":
-                a.state = "done"
-                a.settled_cny = Decimal("0.25")
-                a.unverified_cny = Decimal("0")
-                a.released_cny = Decimal("0")
+            a.receipt = {k: v for k, v in (a.receipt or {}).items()
+                         if k not in ("charge_id", "billing_charge_id", "billing_period")}
         batch.outcome = {k: v for k, v in (batch.outcome or {}).items() if k != "charge_ids"}
-        batch.settled_cny = Decimal("0.25")
-        batch.unverified_cny = Decimal("2.42")
-        batch.released_cny = Decimal("0.76")
         ws = await db.get(Workspace, "default")
         ws.monthly_budget_cny = Decimal("3.44")
         # Current month R charge already exists from demo.seed() (0.27); keep only one

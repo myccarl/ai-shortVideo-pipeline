@@ -80,7 +80,7 @@ async def test_independent_pollers_preserve_strong_evidence(batch_env, monkeypat
     key = (*ids(batch_env), b["id"])
     async with batch_env["sf"]() as db:
         ws = await db.get(Workspace, "default")
-        ws.monthly_budget_cny = Decimal("3.70")
+        ws.monthly_budget_cny = Decimal("6.12" if prior else "3.70")
         await db.commit()
 
     started, release = asyncio.Event(), asyncio.Event()
@@ -115,15 +115,18 @@ async def test_independent_pollers_preserve_strong_evidence(batch_env, monkeypat
         assert fast["status"] == "completed"
         if late not in ("prior", "reverse"):
             assert fast["settled_cny"] == 1.01
-            await usage.reserve("r10", late, 2.42)
-        assert (await ledger(batch_env, b["id"]))[4] == Decimal("3.70")
+            with pytest.raises(usage.QuotaExceeded):
+                await usage.reserve("r10", late, 2.42)
+        assert (await ledger(batch_env, b["id"]))[4] == Decimal("6.12" if prior else "3.70")
     finally:
         release.set()
         result = (await asyncio.gather(slow, return_exceptions=True))[0]
     assert isinstance(result, eb.store.Conflict)
     assert looked_up == [calls[0][1]] * 2
+    if late not in ("prior", "reverse"):
+        await usage.reserve("r10", late, 2.42)
     row, v, order, parent, spent = await ledger(batch_env, b["id"])
-    assert spent <= Decimal("3.70")
+    assert spent <= Decimal("6.12" if prior else "3.70")
     assert len(calls) == (2 if prior else 1)
     if prior:
         old = v.receipt["attempts"][0]
@@ -131,7 +134,9 @@ async def test_independent_pollers_preserve_strong_evidence(batch_env, monkeypat
         assert old["late_receipts"][0]["charged"] is True
         assert order.actions[0]["receipt"]["attempts"] == [old]
         assert v.receipt["provider_task_id"] == calls[1][1] and v.state == "done"
-        assert row.status == "unverified" and parent.amount_cny == Decimal("3.43")
+        assert row.status == "unverified" and parent.amount_cny == Decimal("5.85")
+        assert row.settled_cny == Decimal("3.43")
+        assert row.outcome["additional_risk_cny"] == 2.42 and spent == Decimal("6.12")
         assert not (await eb.quote_experiment(*ids(batch_env)))["can_confirm"]
         again = await eb.resume_batch(*key)
         assert again["status"] == "unverified" and len(calls) == 2

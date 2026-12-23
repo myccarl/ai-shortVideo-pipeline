@@ -77,6 +77,13 @@ def _money(value: Any) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
 
 
+def spendable_cents(amount: Decimal | float) -> int:
+    """An integral-cent purchase must fit the *unrounded* available amount."""
+    # 4c histories and other workspace charges may carry fractions of a cent.
+    # Only project the final balance to whole spendable cents, never its debits.
+    return int(Decimal(str(amount)) * 100)
+
+
 def _yuan(value: Decimal | float | None) -> float:
     return round(float(value or 0), 2)
 
@@ -120,7 +127,7 @@ async def summary(workspace_id: str | None = None) -> dict[str, Any]:
         "month": month_start().astimezone(CHINA_TZ).strftime("%Y-%m"),
         "spent_cny": _yuan(spent),
         "budget_cny": _yuan(budget) if budget is not None else None,
-        "remaining_cny": _yuan(max(Decimal(0), budget - spent)) if budget is not None else None,
+        "remaining_cny": spendable_cents(max(Decimal(0), budget - spent)) / 100 if budget is not None else None,
     }
 
 

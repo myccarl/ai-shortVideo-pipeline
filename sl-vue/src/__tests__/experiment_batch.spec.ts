@@ -1683,3 +1683,169 @@ it("keeps the verified request acknowledgement on completion only while its own 
     expect(w.find("[data-testid=batch-notice]").exists()).toBe(false);
   } finally { w.unmount(); }
 });
+
+describe("Batch reconciliation and independent delivery observations", () => {
+  const open = (experimentId: string) => mount(ExperimentBatch, { props: { experimentId, projectId: "UI12" } });
+  const click = async (w: ReturnType<typeof open>, action: string) => {
+    await w.get("[data-testid=batch-" + action + "-btn]").trigger("click");
+    await flushPromises();
+  };
+  const list = (...batches: unknown[]) => ({ data: { batches } });
+  const row = (w: ReturnType<typeof open>) => w.get(".batch-status-row").text();
+  const at = (tick: number) => "2026-12-23T00:00:00." + String(tick).padStart(6, "0") + "Z";
+  function deferred() {
+    let finish!: (value: unknown) => void;
+    const promise = new Promise(resolve => { finish = resolve; });
+    return { promise, finish };
+  }
+  const normal = sampleBatch();
+  const historic = {
+    ...normal, id: "PAID",
+    actions: [{ ...normal.actions[0], receipt: { history_billing_conflict: true } }],
+    outcome: { ...normal.outcome, additional_risk_cny: 2.45, sequence: 5, lease: { token: 2 } },
+  };
+  const newer = sampleBatch({ id: "RECENT", status: "cancelled" });
+
+  it("separates a released action from an unresolved historical parent balance", async () => {
+    const target = {
+      ...historic, status: "unverified", released_cny: 2.45, settled_cny: 1.01,
+      outcome: { ...historic.outcome, unattributed_actions: ["V1"] },
+    };
+    get.mockResolvedValueOnce(list(target));
+    const w = open("unassigned");
+    try {
+      await flushPromises();
+      expect(row(w)).toContain("已释放 ¥2.45");
+      expect(w.get("[data-testid=batch-unattributed][role=alert]").text())
+        .toContain("旧账归属待核，不能用动作释放额推断可用余额");
+      expect(w.get("[data-testid=batch-additional-risk]").text()).toContain("已占用额度");
+      get.mockResolvedValueOnce(list({ ...target, outcome: {
+        ...target.outcome, sequence: 6, unattributed_actions: [],
+      } }));
+      await click(w, "refresh");
+      expect(w.find("[data-testid=batch-unattributed]").exists()).toBe(false);
+      expect(w.find("[data-testid=batch-additional-risk]").exists()).toBe(true);
+    } finally { w.unmount(); }
+  });
+
+  it.each(["completed", "delivery_unavailable"])("allows checking a %s owner, keeping its disputed attempt separate", async status => {
+    const target = { ...historic, status, execution_status: "completed" };
+    get.mockResolvedValueOnce(list(newer, target));
+    const w = open("lookup-" + status);
+    try {
+      await flushPromises();
+      expect(w.get("[data-testid=batch-history-conflict]").text()).toContain("PAID");
+      await w.get("[data-testid=batch-select]").setValue("PAID");
+      expect(w.get("[data-testid=batch-additional-risk]").text()).toContain("¥2.45 历史尝试待核");
+      expect(row(w)).toContain("已结算 ¥3.46");
+      expect(w.get("[data-testid=batch-resume-btn]").text()).toContain("核对原任务");
+      post.mockResolvedValueOnce({ data: {
+        ...target, actions: normal.actions, needs_reconciliation: false,
+        outcome: { ...target.outcome, additional_risk_cny: 0, sequence: 6 },
+      } });
+      await click(w, "resume");
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/resume$/), { batch_id: "PAID" });
+      expect(row(w)).toContain("已结算 ¥3.46");
+      for (const key of ["resume-btn", "history-conflict", "additional-risk"]) {
+        expect(w.find("[data-testid=batch-" + key + "]").exists()).toBe(false);
+      }
+    } finally { w.unmount(); }
+  });
+
+  const ledger = (sequence: number, held: number, token = 2) => sampleBatch({
+    status: "unverified", settled_cny: 1.01, unverified_cny: held, released_cny: 2.45 - held,
+    outcome: { lease: { token }, sequence }, updated_at: at(sequence),
+    actions: [{ ...normal.actions[0], state: "unknown", settled_cny: null, unverified_cny: held }],
+  });
+
+  it.each(["resume", "successful GET", "failed GET"])("considers a later DB read from a GET started before a %s", async kind => {
+    get.mockResolvedValueOnce(list(ledger(4, 2.45)));
+    const w = open("ledger-" + kind);
+    try {
+      await flushPromises();
+      const pending = deferred();
+      get.mockReturnValueOnce(pending.promise);
+      await click(w, "refresh");
+      if (kind === "resume") {
+        post.mockResolvedValueOnce({ data: ledger(5, 2.45) });
+        await click(w, "resume");
+      } else {
+        if (kind === "failed GET") get.mockRejectedValueOnce(new Error("temporary"));
+        else get.mockResolvedValueOnce(list(ledger(5, 2.45)));
+        await click(w, "refresh");
+      }
+      pending.finish(list(ledger(6, 0)));
+      await flushPromises();
+      expect(row(w)).toContain("待核实 ¥0.00");
+      expect(row(w)).toContain("已释放 ¥2.45");
+      if (kind === "failed GET") expect(w.text()).toContain("读取批次记录失败");
+    } finally { w.unmount(); }
+  });
+
+  it.each(["older-token", "older-sequence", "empty"])("ignores %s late GET after a new lease and keeps newer history", async mode => {
+    get.mockResolvedValueOnce(list(ledger(5, 2.45)));
+    const w = open("stale-" + mode);
+    try {
+      await flushPromises();
+      const old = deferred();
+      get.mockReturnValueOnce(old.promise);
+      await click(w, "refresh");
+      get.mockResolvedValueOnce(list(ledger(6, 0, 3), newer));
+      await click(w, "refresh");
+      old.finish(mode === "empty" ? list() : list(mode === "older-token" ? ledger(7, 2.45) : ledger(5, 2.45, 3)));
+      await flushPromises();
+      expect(row(w)).toContain("已释放 ¥2.45");
+      expect(w.get("[data-testid=batch-select]").text()).toContain("RECENT");
+    } finally { w.unmount(); }
+  });
+
+  const delivery = (ready: boolean, time: number | undefined, sequence = 5, id = "ASSTA") => ({
+    ...ledger(sequence, sequence === 6 ? 0 : 2.45),
+    outcome: { lease: { token: 2 }, sequence, variants: {
+      A: {
+        ...normal.outcome.variants.A, asset_id: id, sha256: id,
+        status: ready ? "completed" : "delivery_unavailable",
+        deliverable: ready, delivery_error: ready ? null : "请恢复原文件",
+        delivery_checked_at: time === undefined ? undefined : at(time),
+      },
+    } },
+  });
+
+  it.each([
+    { ready: false, legacy: true }, { ready: true, legacy: true },
+    { ready: false, legacy: false }, { ready: true, legacy: false },
+  ])("preserves fresh media checks for the same receipt $ready/$legacy", async ({ ready, legacy }) => {
+    get.mockResolvedValueOnce(list(delivery(!ready, legacy ? undefined : 1, 4)));
+    const w = open("media-" + ready + legacy);
+    try {
+      await flushPromises();
+      const delayed = deferred();
+      post.mockReturnValueOnce(delayed.promise);
+      await click(w, "resume");
+      get.mockResolvedValueOnce(list(delivery(ready, legacy ? undefined : 3)));
+      await click(w, "refresh");
+      delayed.finish({ data: delivery(!ready, legacy ? undefined : 2) });
+      await flushPromises();
+      expect(w.find("[data-testid=batch-out-A] video").exists()).toBe(ready);
+      expect(w.text().includes("请恢复原文件")).toBe(!ready);
+    } finally { w.unmount(); }
+  });
+
+  it.each(["matching", "different"])("merges later file evidence only for a %s asset, separately from settlement", async which => {
+    get.mockResolvedValueOnce(list(delivery(true, 1, 4)));
+    const w = open("ids-" + which);
+    try {
+      await flushPromises();
+      const delayed = deferred();
+      get.mockReturnValueOnce(delayed.promise);
+      await click(w, "refresh");
+      post.mockResolvedValueOnce({ data: delivery(true, 2, 6) });
+      await click(w, "resume");
+      delayed.finish(list(delivery(false, 3, 5, which === "matching" ? "ASSTA" : "OTHER")));
+      await flushPromises();
+      expect(row(w)).toContain("待核实 ¥0.00");
+      expect(w.find("[data-testid=batch-out-A] video").exists()).toBe(which === "different");
+    } finally { w.unmount(); }
+  });
+});

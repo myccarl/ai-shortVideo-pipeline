@@ -30,7 +30,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
 from config.settings import get_settings
@@ -52,6 +52,7 @@ from layers.L3_visual.providers.fake_scene import FakeSceneProvider
 from layers.L3_visual.providers.kling_scene import encode_shots
 from layers.L3_visual.scene_contract import Shot, fingerprint
 from services.accounts import context, usage
+from services.accounts.store import lock_workspace_availability
 from services.generation import (
     experiments as exp_mod,
     graph,
@@ -322,8 +323,19 @@ class BatchConfirmRequest(BaseModel):
     input_hash: str = Field(min_length=64, max_length=64)
     rule_version: str = Field(min_length=1, max_length=32)
     rate_version: str = Field(min_length=1, max_length=32)
-    maximum_cny: float = Field(ge=0, allow_inf_nan=False)
+    maximum_cny: float = Field(ge=0, le=99_999_999.99, allow_inf_nan=False)
     transition: str | None = Field(default=None, pattern=r"^(cut|fade)$")
+
+    @field_validator("maximum_cny", mode="before")
+    @classmethod
+    def checked_maximum(cls, value: Any) -> Any:
+        # The persisted authorization is Numeric(12, 4), in whole spendable cents.
+        amount = _parse_finite_decimal(value, "确认额度")
+        if not 0 <= amount <= Decimal("99999999.99"):
+            raise ValueError("确认额度必须在 0 到 99999999.99 元之间")
+        if amount != amount.quantize(Decimal("0.0001")):
+            raise ValueError("确认额度最多保留四位小数")
+        return value
 
 
 class BatchCancelRequest(BaseModel):
@@ -623,19 +635,87 @@ async def _load_experiment_bundle(db, pid: str, exp_id: str, *, lock_project: bo
     return owner, exp, by_label
 
 
-def _cut_subject_ids(doc: dict) -> set[str]:
-    """Only subjects of the final cut and the upstream media it actually consumes."""
-    owners, deps, _ = sg.validate(doc)
+def _cut_visual_units(doc: dict):
+    """Yield whole scenes or individual shots in dependency order, even off the timeline."""
+    owners, deps, sequence = sg.validate(doc)
     needed = {owners[k] for scene in sg.included(doc) for k in scene["members"]}
     stack = list(needed)
     while stack:
         for parent in deps[stack.pop()] - needed:
             needed.add(parent)
             stack.append(parent)
+    units = {}
+    for scene in doc["scenes"]:
+        for k in scene["members"]:
+            units[owners[k]] = scene if scene["whole"] else {**scene, "members": [k]}
+    for node in sequence:
+        if node in needed:
+            yield node, units[node], deps[node]
+
+
+def _cut_subject_ids(doc: dict) -> set[str]:
+    """Only subjects of the final cut and the upstream media it actually consumes."""
     return {
-        pid for key, shot in doc["shots"].items() if owners[key] in needed
-        for pid in shot["refs"] if pid not in shot.get("detached", ())
+        pid for _, unit, _ in _cut_visual_units(doc) for k in unit["members"]
+        for pid in doc["shots"][k]["refs"] if pid not in doc["shots"][k].get("detached", ())
     }
+
+
+def _visual_plan(doc, latest, missing, label):
+    """Resolve fallbacks on a private draft before assigning any shared purchases."""
+    cleared = []
+    while True:
+        report = sg.analyze(doc, latest, missing)
+        planned = set(report["planned"])
+        units = list(_cut_visual_units(doc))
+        for node, scene, parents in units:
+            if parents & planned:
+                planned.add(node)
+            if not scene["whole"]:
+                take = sg._take(doc["shots"][scene["members"][0]])
+                media = (take or {}).get("media")
+                # Missing media is an error in analyze(), not necessarily a
+                # planned replacement. Its consumers still need a fresh take.
+                if not media or media["asset_id"] in missing:
+                    planned.add(node)
+                continue
+            if node not in planned:
+                continue
+            available = {"latest": latest, "unavailable_assets": sorted(missing)}
+            reason = budget.check_scene_material_availability(doc, scene, {**report, **available})
+            if not reason:
+                try:
+                    encode_shots(tuple(
+                        Shot(shot_id=k, seconds=doc["shots"][k]["seconds"], visual=doc["shots"][k]["visual"])
+                        for k in scene["members"]
+                    ))
+                    continue
+                except ValueError:
+                    pass
+            # Splitting a whole unit can change both the active members of an
+            # excluded scene and the graph edges. Recompute the closure.
+            scene["whole"] = None
+            if reason:
+                fallback = sg.analyze(doc, latest, missing)
+                error = budget.check_scene_material_availability(doc, scene, {**fallback, **available})
+                if error:
+                    raise ValueError(f"变体 {label} 场景「{scene['name']}」无可执行路径（整场：{reason}；逐镜：{error}）")
+            cleared.append(scene["id"])
+            break
+        else:
+            return units, planned, cleared, report
+
+
+def _tail_dependency(doc, shot_id, video_keys):
+    upstream = doc["shots"][shot_id]["source"].get("shot")
+    if not upstream:
+        return {}
+    if upstream in video_keys:
+        return {"shot": upstream, "action_key": video_keys[upstream]}
+    binding = sg.binding(doc, shot_id)
+    if not binding.get("asset_id") or not binding.get("sha256"):
+        raise ValueError(f"接续镜头 {shot_id} 缺少上游尾帧")
+    return binding
 
 
 async def build_batch_quote(
@@ -740,69 +820,41 @@ async def build_batch_quote(
             )
         v_rev = await store._revision(db, v_branch, v.branch_revision)
         v_report = await store._view(db, v_branch, v_rev)
-        v_doc = deepcopy(v_rev.snapshot)
+        v_doc = v_rev.snapshot
         v_missing = set(v_report.get("unavailable_assets") or ()) | missing_assets
-        v_analyze = sg.analyze(v_doc, latest_subjects, v_missing)
-        planned_map = v_analyze["planned"]
 
         v_reused: list[dict[str, Any]] = []
         v_actions: list[str] = []
         v_shared_refs: list[dict[str, Any]] = []
-        cleared_whole_scenes: list[str] = []
         v_new_video_count = 0
         v_new_image_count = 0
         v_new_voice_count = 0
         v_owned_cents = 0
         v_gross_cents = 0
-        v_total_seconds = 0.0
-
-        # Validate included scenes & plan visual actions (respecting whole_scene / per_shot fallback).
+        # Only included shots consume time, narration and captions. Off-cut
+        # ancestors contribute video actions, in graph order, to the same plan.
         eff_doc = deepcopy(v_doc)
-        eff_analyze = v_analyze
-        for s in sg.included(eff_doc):
-            snode = f"scene:{s['id']}"
-            needs_whole = bool(s["whole"] and snode in planned_map)
-            if needs_whole:
-                mat_err = budget.check_scene_material_availability(eff_doc, s, {**eff_analyze, "latest": latest_subjects, "unavailable_assets": sorted(v_missing)})
-                if mat_err:
-                    # Fall back to per-shot on a copy if whole is unavailable.
-                    ps_doc = deepcopy(eff_doc)
-                    ps_s = sg.find_scene(ps_doc, s["id"])
-                    ps_s["whole"] = None
-                    ps_rep = sg.analyze(ps_doc, latest_subjects, v_missing)
-                    ps_err = budget.check_scene_material_availability(ps_doc, ps_s, {**ps_rep, "latest": latest_subjects, "unavailable_assets": sorted(v_missing)})
-                    if ps_err:
-                        raise ValueError(f"变体 {label} 场景「{s['name']}」无可执行路径（整场：{mat_err}；逐镜：{ps_err}）")
-                    eff_doc = ps_doc
-                    eff_analyze = ps_rep
-                    planned_map = ps_rep["planned"]
-                    cleared_whole_scenes.append(s["id"])
-                    needs_whole = False
-                    s = ps_s
-            if needs_whole:
-                # Validate whole-scene encode constraints
-                try:
-                    parts = tuple(
-                        Shot(shot_id=k, seconds=eff_doc["shots"][k]["seconds"], visual=eff_doc["shots"][k]["visual"])
-                        for k in s["members"]
-                    )
-                    encode_shots(parts)
-                except Exception as exc:
-                    ps_doc = deepcopy(eff_doc)
-                    ps_s = sg.find_scene(ps_doc, s["id"])
-                    ps_s["whole"] = None
-                    ps_rep = sg.analyze(ps_doc, latest_subjects, v_missing)
-                    eff_doc = ps_doc
-                    eff_analyze = ps_rep
-                    planned_map = ps_rep["planned"]
-                    cleared_whole_scenes.append(s["id"])
-                    needs_whole = False
-                    s = ps_s
-            if needs_whole:
+        units, planned_map, cleared_whole_scenes, eff_analyze = _visual_plan(
+            eff_doc, latest_subjects, v_missing, label,
+        )
+        v_total_seconds = sum(
+            eff_doc["shots"][k]["seconds"] for s in sg.included(eff_doc) for k in s["members"]
+        )
+        video_keys: dict[str, str] = {}
+        legacy_video_keys: dict[str, str] = {}
+        for snode, s, _ in units:
+            if s["whole"] and snode in planned_map:
                 secs = sum(eff_doc["shots"][k]["seconds"] for k in s["members"])
-                v_total_seconds += secs
-                v_key = f"vid_whole:{s['id']}:{fingerprint({'members': s['members'], 'visuals': [eff_doc['shots'][k]['visual'] for k in s['members']], 'subjects': latest_subjects})[:16]}"
                 first_k = s["members"][0]
+                tail = _tail_dependency(eff_doc, first_k, video_keys)
+                identity = {"members": s["members"], "visuals": [eff_doc["shots"][k]["visual"] for k in s["members"]], "subjects": latest_subjects}
+                v_key = f"vid_whole:{s['id']}:{fingerprint(identity)[:16]}"
+                if tail:
+                    legacy_key = v_key
+                    identity["source_tail"] = tail
+                    v_key = f"vid_whole:{s['id']}:{fingerprint(identity)[:16]}"
+                    legacy_video_keys[v_key] = legacy_key
+                video_keys.update(dict.fromkeys(s["members"], v_key))
                 src = eff_doc["shots"][first_k]["source"]
                 if not src:
                     img_key = f"img:{fingerprint({'shot': first_k, 'visual': eff_doc['shots'][first_k]['visual'], 'subjects': latest_subjects})[:16]}"
@@ -826,11 +878,14 @@ async def build_batch_quote(
                         shared_savings_cents += amt_c
                         v_shared_refs.append({"action_key": chk_key, "owner_label": actions_by_key[chk_key]["owner_label"], "saved_cny": cents_yuan(amt_c)})
                     v_actions.append(chk_key)
-                else:
+                elif not tail.get("action_key"):
                     v_reused.append({"kind": "frame_or_tail", "shot_id": first_k, "source": src})
                 vc = _video_cost_cents(card, "whole_scene", secs)
                 rev_c = _verify_rate_cents(card["review"])
-                is_new_v, amt_v = register_action(v_key, label, "video", snode, vc, {"variant": label, "mode": "whole_scene", "scene_id": s["id"], "members": list(s["members"]), "seconds": secs})
+                payload = {"variant": label, "mode": "whole_scene", "scene_id": s["id"], "members": list(s["members"]), "seconds": secs}
+                if tail:
+                    payload["source_tail"] = tail
+                is_new_v, amt_v = register_action(v_key, label, "video", snode, vc, payload)
                 v_gross_cents += amt_v
                 if is_new_v:
                     v_owned_cents += amt_v
@@ -850,8 +905,6 @@ async def build_batch_quote(
                 v_actions.append(rv_key)
             elif s["whole"]:
                 # Reuse intact whole-scene video
-                secs = sum(eff_doc["shots"][k]["seconds"] for k in s["members"])
-                v_total_seconds += secs
                 media = s["whole"]["assets"][0]
                 if not media or media["asset_id"] in v_missing:
                     raise ValueError(f"变体 {label} 整场视频不可用：{s['name']}")
@@ -859,13 +912,10 @@ async def build_batch_quote(
             else:
                 for k in s["members"]:
                     sh = eff_doc["shots"][k]
-                    v_total_seconds += sh["seconds"]
                     knode = f"shot:{k}"
                     take = sg._take(sh)
                     take_media = (take or {}).get("media")
-                    take_ok = bool(take_media and take_media["asset_id"] not in v_missing)
-                    needs_shot_redo = (knode in planned_map) or (not take_ok)
-                    if not needs_shot_redo:
+                    if knode not in planned_map:
                         v_reused.append({"kind": "video", "shot_id": k, "clip_no": sh["clip_no"], "asset_id": take_media["asset_id"], "sha256": take_media["sha256"]})
                         if sh["source"].get("frame"):
                             fid = sh["source"]["frame"]
@@ -882,7 +932,8 @@ async def build_batch_quote(
                         fmedia = sh["frames"].get(fid)
                         v_reused.append({"kind": "frame", "shot_id": k, "asset_id": fid, "sha256": fmedia["sha256"] if fmedia else None})
                     elif "shot" in src:
-                        v_reused.append({"kind": "tail_source", "shot_id": k, "upstream_shot": src["shot"]})
+                        if src["shot"] not in video_keys:
+                            v_reused.append({"kind": "tail_source", "shot_id": k, "upstream_shot": src["shot"]})
                     else:
                         img_key = f"img:{fingerprint({'shot': k, 'visual': sh['visual'], 'subjects': {p: latest_subjects.get(p) for p in sh['refs']}})[:16]}"
                         ic = _verify_rate_cents(card["image"])
@@ -907,10 +958,22 @@ async def build_batch_quote(
                         v_actions.append(chk_key)
                     if type(sh["seconds"]) is not int or not 3 <= sh["seconds"] <= 15:
                         raise ValueError(f"变体 {label} 镜 {sh['clip_no']} 时长须为 3–15 整秒")
-                    v_key = f"vid:{k}:{fingerprint({'visual': sh['visual'], 'seconds': sh['seconds'], 'src': src, 'subjects': {p: latest_subjects.get(p) for p in sh['refs']}})[:16]}"
+                    tail = _tail_dependency(eff_doc, k, video_keys)
+                    identity = {"visual": sh["visual"], "seconds": sh["seconds"], "src": src,
+                                "subjects": {p: latest_subjects.get(p) for p in sh["refs"]}}
+                    v_key = f"vid:{k}:{fingerprint(identity)[:16]}"
+                    if tail:
+                        legacy_key = v_key
+                        identity["src"] = tail
+                        v_key = f"vid:{k}:{fingerprint(identity)[:16]}"
+                        legacy_video_keys[v_key] = legacy_key
+                    video_keys[k] = v_key
                     vc = _video_cost_cents(card, "per_shot", sh["seconds"])
                     rev_c = _verify_rate_cents(card["review"])
-                    is_new_v, amt_v = register_action(v_key, label, "video", knode, vc, {"variant": label, "mode": "per_shot", "scene_id": s["id"], "shot_id": k, "clip_no": sh["clip_no"], "seconds": sh["seconds"]})
+                    payload = {"variant": label, "mode": "per_shot", "scene_id": s["id"], "shot_id": k, "clip_no": sh["clip_no"], "seconds": sh["seconds"]}
+                    if tail:
+                        payload["source_tail"] = tail
+                    is_new_v, amt_v = register_action(v_key, label, "video", knode, vc, payload)
                     v_gross_cents += amt_v
                     if is_new_v:
                         v_owned_cents += amt_v
@@ -1029,6 +1092,7 @@ async def build_batch_quote(
             "reused_items": v_reused,
             "shared_refs": v_shared_refs,
             "action_keys": v_actions,
+            "legacy_video_keys": legacy_video_keys,
             "new_image_count": v_new_image_count,
             "new_video_count": v_new_video_count,
             "new_voice_count": v_new_voice_count,
@@ -1199,7 +1263,7 @@ def _serialize_batch(batch: ExperimentBatch, actions: list[ExperimentBatchAction
         "conservation_ok": (lim_c == set_c + unv_c + rel_c + frozen_c),
         "usage_charge_id": batch.usage_charge_id,
         "quote": batch.quote_snapshot,
-        "outcome": batch.outcome,
+        "outcome": {k: v for k, v in (batch.outcome or {}).items() if k != "billing_readers"},
         "actions": [_serialize_action(a) for a in ordered],
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
         "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
@@ -1225,6 +1289,9 @@ async def _present_batch(db, batch, actions, assets=None) -> dict[str, Any]:
     """Project current deliverability without changing paid actions or historical results."""
     result = _serialize_batch(batch, actions)
     result["execution_status"] = batch.status
+    # Legacy completed batches can still own a disputed, archived attempt.
+    result["needs_reconciliation"] = bool(_needs_reconciliation(actions)
+                                          or (batch.outcome or {}).get("billing_readers"))
     if assets is None:
         assets = await _delivery_assets(db, [batch])
     variants = {}
@@ -1232,6 +1299,8 @@ async def _present_batch(db, batch, actions, assets=None) -> dict[str, Any]:
         item = dict(recorded, deliverable=False, delivery_error=None)
         if recorded.get("status") == "completed":
             item["deliverable"] = await asyncio.to_thread(_verify_hydrated_media, recorded, assets)
+            # A file can disappear and return without any change to the DB row.
+            item["delivery_checked_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             if not item["deliverable"]:
                 item["status"] = "delivery_unavailable"
                 item["delivery_error"] = f"变体 {label} 已完成，但成片缺失或内容已变化，请恢复原文件。原结算保留。"
@@ -1254,17 +1323,23 @@ async def list_batches(pid: str, exp_id: str) -> dict[str, Any]:
     """Read-only batch listing (always available even when generation is disabled)."""
     async with connection.get_session_factory()() as db:
         owner, exp, _ = await _load_experiment_bundle(db, pid, exp_id)
-        # Retain the most recent history plus older live or disputed batches.
-        # Creation order alone does not reflect which batch was just resumed.
+        # Only truncate empty history. A resumed owner can fall outside the
+        # recent page as soon as it finishes, even if it is the only way to
+        # access a paid clip, finish its composition or view the final.
         b = ExperimentBatch
         scope = dict(workspace_id=owner.workspace_id, project_id=owner.id, experiment_id=exp.id)
         ordering = (b.created_at.desc(), b.id.desc())
         recent = select(b.id).filter_by(**scope).order_by(*ordering).limit(20)
+        purchases = select(ExperimentBatchAction.batch_id).filter_by(**scope, state="done").where(
+            ExperimentBatchAction.kind.in_(("video", "image", "voice", "review", "post"))
+        )
         disputes = {a.batch_id for a in await _unresolved_actions(db, owner)
                     if a.experiment_id == exp.id}
         rows = (await db.execute(
             select(b).filter_by(**scope).where(
-                b.id.in_(recent) | b.id.in_(disputes) | b.status.in_((*ACTIVE_STATUSES, "unverified"))
+                b.id.in_(recent) | b.id.in_(disputes) | b.id.in_(purchases)
+                | b.status.in_((*ACTIVE_STATUSES, "unverified", "completed"))
+                | (b.settled_cny > 0) | (b.unverified_cny > 0)
             ).order_by(*ordering)
         )).scalars().all()
         if not rows:
@@ -1306,239 +1381,140 @@ def _net_hold(a: ExperimentBatchAction) -> int:
     return to_cents(a.limit_cny)
 
 
-async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[ExperimentBatchAction], *, terminal: bool) -> None:
-    """Enforce exact integer-cent conservation: total_limit == settled + unverified + released + frozen."""
-    lim_c = to_cents(batch.total_limit_cny)
-    settled_c = 0
-    unverified_c = 0
-    released_c = 0
-    for a in actions:
-        al = to_cents(a.limit_cny)
-        if a.state == "done":
-            sc = to_cents(a.settled_cny if a.settled_cny is not None else al)
-            sc = min(al, max(0, sc))
-            a.settled_cny = cents_decimal(sc)
-            a.unverified_cny = Decimal("0")
-            a.released_cny = cents_decimal(al - sc)
-            settled_c += sc
-            released_c += (al - sc)
-        elif a.state in ("unknown", "submitting", "submitted") and terminal:
-            a.state = "unknown"
-            a.settled_cny = None
-            hold = _net_hold(a)
-            a.unverified_cny = cents_decimal(hold)
-            a.released_cny = cents_decimal(al - hold)
-            unverified_c += hold
-            released_c += al - hold
-        elif a.state in ("released", "cancelled", "failed") and terminal:
-            a.settled_cny = Decimal("0")
-            a.unverified_cny = Decimal("0")
-            a.released_cny = cents_decimal(al)
-            released_c += al
-        elif a.state == "ready" and terminal:
-            a.state = "released"
-            a.settled_cny = Decimal("0")
-            a.unverified_cny = Decimal("0")
-            a.released_cny = cents_decimal(al)
-            released_c += al
-        else:
-            # Active non-terminal action (ready/submitting/submitted) stays frozen inside parent hold
-            settled_c += to_cents(a.settled_cny or 0)
-            unverified_c += to_cents(a.unverified_cny or 0)
-            released_c += to_cents(a.released_cny or 0)
-    frozen_c = max(0, lim_c - settled_c - unverified_c - released_c)
-    batch.settled_cny = cents_decimal(settled_c)
-    batch.unverified_cny = cents_decimal(unverified_c)
-    batch.released_cny = cents_decimal(released_c)
-
-    # Period-accurate monthly accounting (P1-02): never move prior-month charges into current month!
-    charges = list(
-        (
-            await db.execute(
-                select(UsageCharge)
-                .filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
-                .order_by(UsageCharge.created_at.asc(), UsageCharge.id.asc())
-            )
-        ).scalars().all()
+def _pending_reads(batch, action, receipt):
+    """An outstanding query owns no money itself. Multiple readers share one risk per purchase."""
+    if receipt.get("billing_reversed") or receipt.get("billing_proof") == "refunded":
+        return False
+    return any(
+        r["action_id"] == action.id and r["attempt_no"] == int(receipt.get("attempt_no") or 1)
+        and r["provider_task_id"] == receipt.get("provider_task_id")
+        for r in (batch.outcome or {}).get("billing_readers", [])
     )
-    if not charges and batch.usage_charge_id is not None:
-        uc0 = await db.get(UsageCharge, batch.usage_charge_id)
-        if uc0 is not None:
-            charges = [uc0]
-    def _as_utc(dt: datetime | None) -> datetime | None:
-        if dt is None:
-            return None
-        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
-    m_start = usage.month_start()
+
+async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[ExperimentBatchAction], *, terminal: bool) -> None:
+    """Project each purchase onto its own parent, never onto a remainder for this month.
+
+    The quoted action still conserves its limit. If two distinct attempts overlap,
+    the earlier exposure in excess of that limit is a separate *risk*, never a
+    settlement or an increase of the user's authorization.
+    """
+    charges = list((await db.execute(
+        select(UsageCharge).filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
+        .order_by(UsageCharge.created_at, UsageCharge.id).execution_options(populate_existing=True)
+    )).scalars())
+    if not charges and batch.usage_charge_id:
+        original = await db.get(UsageCharge, batch.usage_charge_id)
+        if original and original.workspace_id == batch.workspace_id:
+            charges = [original]
+    by_id = {c.id: c for c in charges}
     now = datetime.now(timezone.utc)
-    prior_charges = [c for c in charges if c.created_at is not None and _as_utc(c.created_at) < m_start]
-    current_charges = [c for c in charges if c not in prior_charges]
-    total_effective_c = min(lim_c, settled_c + unverified_c + frozen_c)
-
-    # R6 P1-05: Strict multi-charge period attribution — never silently guess or mutate historical charges!
-    multi_charge = len(charges) > 1
-    if multi_charge:
-        unattributed = [
-            a.action_key
-            for a in actions
-            if a.state in ("ready", "submitting", "submitted", "done", "unknown")
-            and (a.receipt or {}).get("billing_charge_id") is None
-            and not (a.receipt or {}).get("pending_current_period")
-        ]
-        if unattributed:
-            log.warning(
-                "batch %s has %d charges and %d unattributed actions (preserving historical charges untouched): %s",
-                batch.id, len(charges), len(unattributed), unattributed,
-            )
-            return
-
-    def _charge_target_status(amt_c: int, *, has_unknown: bool, has_active: bool) -> str:
-        if not terminal or has_active:
-            return "reserved" if amt_c > 0 else "released"
-        if has_unknown and amt_c > 0:
-            return "unverified"
-        if amt_c > 0:
-            return "settled"
-        return "released"
-
-    # R7 P1-01: When upgrading a SINGLE prior-month charge (e.g. from e428555) before creating a new
-    # current-month charge, pin all already-settled/unknown historical actions to that sole prior charge!
-    # Only actions explicitly marked pending_current_period belong to the new current-month charge.
-    if len(charges) == 1 and len(prior_charges) == 1:
-        sole_prior = prior_charges[0]
-        for a in actions:
-            if a.state not in ("done", "unknown", "submitting", "submitted"):
-                continue
-            a_rec = dict(a.receipt or {})
-            if a_rec.get("billing_charge_id") is None and not a_rec.get("pending_current_period"):
-                a_rec["billing_charge_id"] = sole_prior.id
-                a.receipt = a_rec
-
-    # R5 P1-02 & R6 P2-01: Strict PER-ACTION billing_charge_id attribution & per-charge status!
-    # An action settled in the current month (under uc2) can NEVER be backdated into a prior charge (uc1),
-    # and a prior-month unverified action NEVER marks a purely settled current-month charge as unverified.
-    prior_ids = {c.id for c in prior_charges}
-    prior_sum_c = 0
-    for pc in prior_charges:
-        pc_amt = to_cents(pc.amount_cny)
-        pc_earned_c = 0
-        pc_has_action = False
-        pc_has_unknown = False
-        pc_has_active = False
-        for a in actions:
-            a_rec = a.receipt or {}
-            a_cid = a_rec.get("billing_charge_id")
-            if a_cid is None and not multi_charge:
-                if pc.id == batch.usage_charge_id and a.state in ("done", "unknown", "submitting", "submitted"):
-                    a_cid = pc.id
-            if a_cid != pc.id:
-                continue
-            pc_has_action = True
-            if a.state == "done":
-                pc_earned_c += to_cents(a.settled_cny if a.settled_cny is not None else a.limit_cny)
-            elif a.state == "unknown":
-                pc_earned_c += _net_hold(a)
-                pc_has_unknown |= bool(_net_hold(a))
-            elif a.state in ("submitting", "submitted"):
-                pc_earned_c += to_cents(a.limit_cny)
-                pc_has_unknown = True
-                pc_has_active = True
-            elif a.state == "ready" and not terminal:
-                pc_earned_c += to_cents(a.limit_cny)
-                pc_has_active = True
-        if pc.status == "settled":
-            keep_c = min(pc_amt, pc_earned_c) if pc_has_action else pc_amt
-            if keep_c < pc_amt:
-                pc.amount_cny = cents_decimal(keep_c)
-                pc.status = "settled" if keep_c > 0 else "released"
-                pc.updated_at = now
-            prior_sum_c += keep_c
-        elif pc.status in ("unverified", "reserved"):
-            keep_c = min(pc_amt, pc_earned_c) if pc_has_action else pc_amt
-            if keep_c != pc_amt or terminal or pc.status == "reserved":
-                pc.amount_cny = cents_decimal(keep_c)
-                pc.status = _charge_target_status(keep_c, has_unknown=pc_has_unknown, has_active=pc_has_active)
-                pc.updated_at = now
-            prior_sum_c += keep_c
-        else:
-            prior_sum_c += pc_amt
-
-    current_needed_c = max(0, total_effective_c - prior_sum_c)
-
-    # R6 P2-01: Derive current-month charge status ONLY from actions NOT attributed to prior charges.
-    cur_has_unknown = False
-    cur_has_active = False
-    for a in actions:
-        a_cid = (a.receipt or {}).get("billing_charge_id")
-        if a_cid in prior_ids:
-            continue
-        if a_cid is None and multi_charge:
-            # Unattributed legacy multi-charge action: treat conservatively.
-            if a.state in ("unknown", "submitting", "submitted"):
-                cur_has_unknown = True
-            continue
-        if a.state == "unknown":
-            cur_has_unknown |= bool(_net_hold(a))
-        elif a.state in ("submitting", "submitted"):
-            cur_has_unknown = True
-            cur_has_active = True
-        elif a.state == "ready" and not terminal:
-            cur_has_active = True
-
-    cur_status = _charge_target_status(current_needed_c, has_unknown=cur_has_unknown, has_active=cur_has_active)
-
-    primary_uc: UsageCharge | None = None
-    if current_charges:
-        primary_uc = current_charges[-1]
-        primary_uc.amount_cny = cents_decimal(current_needed_c)
-        primary_uc.status = cur_status
-        primary_uc.updated_at = now
-        for extra in current_charges[:-1]:
-            extra.amount_cny = Decimal("0")
-            extra.status = "released"
-            extra.updated_at = now
-    elif current_needed_c > 0:
-        # Cross-month resume/delta: create a NEW current-month charge while preserving prior-month charge untouched!
-        primary_uc = UsageCharge(
-            workspace_id=batch.workspace_id,
-            kind="experiment_batch",
-            ref_id=batch.id,
-            title=f"实验批量续办（跨月增量）",
-            amount_cny=cents_decimal(current_needed_c),
-            status=cur_status,
-            user_id=batch.actor,
-            created_at=now,
-            updated_at=now,
+    month = usage.month_start()
+    current = next((c for c in reversed(charges) if c.created_at and
+                    c.created_at.replace(tzinfo=c.created_at.tzinfo or timezone.utc) >= month), None)
+    if not current and any((a.receipt or {}).get("pending_current_period") for a in actions):
+        current = UsageCharge(
+            workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id,
+            title="实验批量续办（跨月增量）", amount_cny=Decimal(0), status="reserved",
+            user_id=batch.actor, created_at=now, updated_at=now,
         )
-        db.add(primary_uc)
+        db.add(current)
         await db.flush()
-    elif prior_charges and terminal:
-        # No current-month delta needed; keep prior-month amounts intact (do not inflate or shift created_at).
-        for pc in prior_charges:
-            pc.updated_at = now
 
-    if primary_uc is not None and not (multi_charge and any(
-        a.state in ("ready", "submitting", "submitted", "done", "unknown")
-        and (a.receipt or {}).get("billing_charge_id") is None
-        and not (a.receipt or {}).get("pending_current_period")
-        for a in actions
-    )):
-        # Stamp billing_charge_id onto every active/settled/unknown action not attributed to a prior charge!
-        for a in actions:
-            if a.state not in ("ready", "submitting", "submitted", "done", "unknown"):
+    # Pin legacy rows only when the original charge is unambiguous. The
+    # current-period marker belongs exclusively to newly authorized work.
+    sole = charges[0].id if len(charges) == 1 else None
+    if current:
+        by_id[current.id] = current
+    totals = {cid: [0, 0, 0] for cid in by_id}  # settled, unsettled, active
+    unresolved = set()
+    settled = pending = released = extra = 0
+    for a in actions:
+        rec = dict(a.receipt or {})
+        limit = to_cents(a.limit_cny)
+        if terminal:
+            if a.state in ("submitting", "submitted"):
+                a.state = "unknown"
+            elif a.state == "ready":
+                a.state = "released"
+        active = a.state in ("ready", "submitting", "submitted")
+        done = a.state == "done"
+        if rec.pop("pending_current_period", None):
+            rec["billing_charge_id"] = current.id
+        elif sole and rec.get("billing_charge_id") is None and (active or done or a.state == "unknown"):
+            rec["billing_charge_id"] = sole
+        cid = rec.get("billing_charge_id")
+        if cid not in by_id and (active or done or a.state == "unknown"):
+            unresolved.add(a.action_key)
+        paid = min(limit, max(0, to_cents(a.settled_cny) if a.settled_cny is not None else limit)) if done else 0
+        hold = _net_hold(a) if a.state == "unknown" else 0
+        if not active and not paid and _pending_reads(batch, a, rec):
+            hold = limit
+        if cid in totals:
+            totals[cid][0] += paid
+            totals[cid][1] += hold
+            totals[cid][2] += limit if active else 0
+
+        history = 0
+        if sole and rec.get("attempts"):
+            rec["attempts"] = [
+                prev if prev.get("billing_charge_id") else {**prev, "billing_charge_id": sole}
+                for prev in rec["attempts"]
+            ]
+        for previous in rec.get("attempts") or ():
+            if not (_disputed_attempt(previous) or _pending_reads(batch, a, previous)):
                 continue
-            a_rec = dict(a.receipt or {})
-            a_cid = a_rec.get("billing_charge_id")
-            changed = False
-            if a_cid is None or a_cid not in prior_ids:
-                if a_cid != primary_uc.id:
-                    a_rec["billing_charge_id"] = primary_uc.id
-                    changed = True
-            if a_rec.pop("pending_current_period", None) is not None:
-                changed = True
-            if changed:
-                a.receipt = a_rec
+            old_id = previous.get("billing_charge_id") or sole
+            if old_id not in totals:
+                unresolved.add(a.action_key)
+            else:
+                totals[old_id][1] += limit
+            history += limit
+
+        # Keep the in-limit balance visible even for a stopped or free action.
+        available = 0 if active else limit - paid
+        held = min(available, hold + history)
+        over = hold + history - held
+        release = available - held
+        previous_risk = rec.pop("additional_risk_cny", None)
+        if over:
+            rec["additional_risk_cny"] = cents_yuan(over)
+        if rec != a.receipt:
+            a.receipt = rec
+        old_held = to_cents(a.unverified_cny or 0)
+        a.settled_cny = None if active or a.state == "unknown" else cents_decimal(paid)
+        a.unverified_cny = cents_decimal(held)
+        a.released_cny = cents_decimal(release)
+        if a.order_id and (history or old_held != held or previous_risk or rec.get("attempts")
+                           or _pending_reads(batch, a, rec)):
+            child = await db.get(SceneOrder, a.order_id)
+            if child:
+                await _sync_child_order(db, a, status=child.status)
+        settled += paid
+        pending += held
+        released += release
+        extra += over
+
+    batch.settled_cny = cents_decimal(settled)
+    batch.unverified_cny = cents_decimal(pending)
+    batch.released_cny = cents_decimal(released)
+    # Ambiguous legacy parentage must not increase the project balance.
+    # Do not count those same amounts again if they already fit the quote.
+    projected = to_cents(batch.total_limit_cny) - released
+    if unresolved:
+        extra = max(extra, sum(to_cents(c.amount_cny) for c in charges) - projected)
+    batch.outcome = {**(batch.outcome or {}), "additional_risk_cny": cents_yuan(extra),
+                     "unattributed_actions": sorted(unresolved)}
+    if unresolved:
+        # Never redistribute a pre-upgrade ledger with ambiguous ownership.
+        log.warning("batch %s preserving unattributed parent charges: %s", batch.id, sorted(unresolved))
+        return
+    for cid, (paid, held, active) in totals.items():
+        charge = by_id[cid]
+        amount = paid + held + active
+        charge.amount_cny = cents_decimal(amount)
+        charge.status = ("unverified" if held else "reserved" if active else "settled" if paid else "released")
+        charge.updated_at = now
 
 
 def _historical_dispute(receipt: dict | None) -> bool:
@@ -1550,7 +1526,12 @@ def _historical_dispute(receipt: dict | None) -> bool:
 
 
 def _disputed_attempt(prev: dict) -> bool:
-    return bool(prev.get("billing_conflict") or prev.get("billing_proof") == "conflict")
+    if prev.get("billing_reversed") is True or prev.get("billing_proof") == "refunded":
+        return False
+    return bool(prev.get("billing_conflict") or prev.get("billing_proof") == "conflict"
+                or prev.get("billing_confirmed_charged") is True
+                or any(r.get("id") == prev.get("provider_task_id") and _billing_flags(r)[0]
+                       for r in prev.get("late_receipts") or () if isinstance(r, dict)))
 
 
 def _project_scope(owner: WebProject | ExperimentBatch) -> dict[str, str]:
@@ -1579,6 +1560,20 @@ async def _unresolved_actions(db, owner, keys: set[str] | None = None, *, dispat
             or (a.state in unresolved and a.id != dispatching_id)]
 
 
+def _purchase_keys(variants, keys):
+    """Legacy tail keys are ambiguous. Match them only to prevent a second charge,
+    never as authorization to reuse media or merge two new upstream identities.
+    """
+    expanded = set(keys)
+    for spec in variants.values():
+        for key, old in spec.get("legacy_video_keys", {}).items():
+            if key in keys:
+                expanded.add(old)
+            if f"rev:{key}" in keys:
+                expanded.add(f"rev:{old}")
+    return expanded
+
+
 async def _completed_purchases(db, owner, experiment_id, variants, keys, *, exclude_batch=None):
     """A paid clip may not yet appear in the branch graph if composition failed.
 
@@ -1591,8 +1586,8 @@ async def _completed_purchases(db, owner, experiment_id, variants, keys, *, excl
         ExperimentBatch, ExperimentBatch.id == a.batch_id
     ).where(
         a.workspace_id == scope["workspace_id"], a.project_id == scope["project_id"],
-        a.experiment_id == experiment_id, a.kind.in_(("video", "image", "voice", "review")),
-        a.state == "done", a.action_key.in_(keys),
+        a.experiment_id == experiment_id, a.kind.in_(("video", "image", "voice", "review", "post")),
+        a.state == "done", a.action_key.in_(_purchase_keys(variants, keys)),
     ).order_by(a.batch_id, a.seq)
     if exclude_batch:
         query = query.where(a.batch_id != exclude_batch)
@@ -1601,7 +1596,7 @@ async def _completed_purchases(db, owner, experiment_id, variants, keys, *, excl
         for label in action.consumers or [action.owner_label]:
             prev = (original.get("variants") or {}).get(label) or {}
             cur = variants.get(label) or {}
-            if action.action_key not in cur.get("action_keys", ()):
+            if action.action_key not in _purchase_keys({label: cur}, set(cur.get("action_keys", ()))):
                 continue
             if prev.get("branch_id") and prev.get("branch_revision") and (
                 prev["branch_id"] != cur.get("branch_id")
@@ -1621,7 +1616,8 @@ def _duplicate_reason(duplicates) -> str:
 async def _guard_purchase(db, batch, action_id, key):
     # The caller holds the batch lock through the provider call. Late writeback
     # needs that same lock, so no earlier receipt can slip past this last check.
-    if await _unresolved_actions(db, batch, {key}, dispatching_id=action_id):
+    keys = _purchase_keys(batch.quote_snapshot["variants"], {key})
+    if await _unresolved_actions(db, batch, keys, dispatching_id=action_id):
         raise _BatchInputChanged("购买前发现同一动作存在待核实的任务或历史计费争议，禁止重买")
     duplicates = await _completed_purchases(
         db, batch, batch.experiment_id, batch.quote_snapshot["variants"], {key}, exclude_batch=batch.id,
@@ -2031,6 +2027,9 @@ async def _sync_child_order(
         outcome["timeline"] = rec["timeline"]
     if error is not None:
         outcome["error"] = error
+    if arow.unverified_cny or rec.get("additional_risk_cny"):
+        outcome["billing_status"] = "unverified"
+    outcome["additional_risk_cny"] = rec.get("additional_risk_cny", 0)
     ord_row.outcome = outcome
     ord_row.actions = [{
         "action_key": arow.action_key,
@@ -2058,6 +2057,30 @@ class _BatchInputChanged(ValueError):
     """No external dispatch or revision publication occurred for this action."""
 
 
+def _checked_video_tail(docs, consumers, payload, produced):
+    """A shared action must see the same proven upstream media in every branch."""
+    sid = (payload.get("members") or [payload["shot_id"]])[0]
+    expected = payload.get("source_tail") or {}
+    parent_key = expected.get("action_key")
+    identity = None
+    for label in consumers:
+        doc = docs[label]
+        upstream = doc["shots"][sid]["source"].get("shot")
+        if not (upstream or expected):
+            continue
+        actual = sg.binding(doc, sid)
+        if not upstream or expected.get("shot") != upstream or not actual.get("sha256"):
+            raise _BatchInputChanged(f"变体 {label} 缺少已确认的上游接续证据")
+        if parent_key:
+            media = produced.get(parent_key) or {}
+            if media.get("asset_id") != actual.get("asset_id") or media.get("tail") != actual["sha256"]:
+                raise _BatchInputChanged(f"变体 {label} 上游视频未交付或尾帧不一致")
+        elif actual != expected:
+            raise _BatchInputChanged(f"变体 {label} 接续来源已变化")
+        identity = {k: actual[k] for k in ("shot", "asset_id", "sha256")}
+    return identity
+
+
 def _check_frozen_inputs(quote, docs, labels, assets, produced) -> None:
     """Check exact confirmed dependencies, never a newly selected cheaper substitute."""
     if not render_enabled():
@@ -2073,17 +2096,6 @@ def _check_frozen_inputs(quote, docs, labels, assets, produced) -> None:
             if not _verify_hydrated_media(media, assets):
                 errors.append(f"{description}（{identity[0]}）缺失或内容已变化")
 
-    # Check the same versions before spending and just before publication.
-    # Older batches without evidence remain usable only for subject-free cuts.
-    expected = {label: quote["variants"][label].get("subject_versions", {}) for label in sorted(labels)}
-    ids = {pid for versions in expected.values() for pid in versions}
-    current = subjects.latest_versions([{"id": pid} for pid in ids])
-    for label, versions in expected.items():
-        if versions.keys() != _cut_subject_ids(docs[label]) or any(
-            current.get(pid) != version for pid, version in versions.items()
-        ):
-            errors.append(f"变体 {label} 商品版本已变更或缺少原始版本证据")
-
     verify("基准成片 R", {"asset_id": control["final_asset_id"], "sha256": control["final_sha256"]})
     kinds = {"video": "视频", "whole_scene_video": "整场视频", "frame": "首帧", "dry_voice": "干声"}
     for label in sorted(labels):
@@ -2094,29 +2106,22 @@ def _check_frozen_inputs(quote, docs, labels, assets, produced) -> None:
                 verify(f"变体 {label} 复用的{kinds[item['kind']]}", item)
         # Whole-scene reuse and frame_or_tail do not carry the frame hash in the
         # summary. Follow the frozen document, including a consumed upstream scene.
-        required = {k for scene in sg.included(doc) for k in scene["members"]}
+        required = {k for _, unit, _ in _cut_visual_units(doc) for k in unit["members"]}
         whole = {k: sc for sc in doc["scenes"] if sc["whole"] for k in sc["members"]}
         replacements = {
             k for a in quote["actions"] if a["kind"] == "video" and label in a["consumers"]
             for k in (a["payload"].get("members") or [a["payload"].get("shot_id")])
         }
-        seen = set()
-        while required:
-            sid = required.pop()
-            if sid in seen:
-                continue
-            seen.add(sid)
+        for sid in sorted(required):
             shot = doc["shots"][sid]
             scene = whole.get(sid)
             if scene and sid != scene["members"][0]:
-                required.add(scene["members"][0])
                 continue
             source = shot["source"]
             if source.get("frame"):
                 verify(f"变体 {label} 首帧", shot["frames"].get(source["frame"]) or {})
             elif source.get("shot"):
                 upstream = source["shot"]
-                required.add(upstream)
                 if upstream not in replacements:
                     unit = whole.get(upstream)
                     take = sg._take(doc["shots"][upstream]) or {}
@@ -2131,6 +2136,17 @@ def _check_frozen_inputs(quote, docs, labels, assets, produced) -> None:
                     errors.append(f"变体 {label} 背景音乐参数或授权已变化")
             except (OSError, ValueError) as exc:
                 errors.append(f"变体 {label} 背景音乐不可用（{exc}）")
+    # Read the catalogue after long video hash checks, just before dispatch or
+    # publication. Historical quotes without evidence are safe only if no
+    # product is consumed by the cut or its visual dependencies.
+    expected = {label: quote["variants"][label].get("subject_versions", {}) for label in sorted(labels)}
+    ids = {pid for versions in expected.values() for pid in versions}
+    current = subjects.latest_versions([{"id": pid} for pid in ids])
+    for label, versions in expected.items():
+        if versions.keys() != _cut_subject_ids(docs[label]) or any(
+            current.get(pid) != version for pid, version in versions.items()
+        ):
+            errors.append(f"变体 {label} 商品版本已变更或缺少原始版本证据")
     if errors:
         raise _BatchInputChanged("、".join(errors) + "，请恢复原素材或重新报价确认")
 
@@ -2204,16 +2220,27 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
     pending_labels = {label for a in action_rows if a.state == "ready" for label in a.consumers}
     checked_plan = False
 
-    async def check_inputs(db, labels):
-        # Refresh membership as well as bytes. An asset can be removed from the
-        # project without removing its file. Do not cache a license across actions.
-        live = {row.id: row for row in await store._assets(db, batch.project_id)}
-        await asyncio.to_thread(_check_frozen_inputs, batch.quote_snapshot, docs, labels, live, produced_by_key)
-        # Read the column, not the session identity map. Do not lock the
-        # workspace after the batch or hold a workspace lock during dispatch.
+    async def check_inputs(db, labels, *, dispatch=False):
+        if dispatch:
+            # The locked batch fences cancellation and takeover. Serialize only
+            # suspension with dispatch, without taking the budget row lock.
+            if not await lock_workspace_availability(db, batch.workspace_id):
+                raise _BatchInputChanged("工作区状态正在变更，已暂停未执行的动作")
         disabled = (await db.execute(select(Workspace.disabled).where(Workspace.id == batch.workspace_id))).scalar_one_or_none()
         if disabled is not False:
             raise _BatchInputChanged("工作区已停用或不存在，已暂停未执行的动作")
+        # Refresh membership as well as bytes. An asset can be removed from the
+        # project without removing its file. Do not cache a license across actions.
+        rows = (await db.execute(select(WebAsset).where(WebAsset.project_id == batch.project_id)
+                                 .execution_options(populate_existing=True))).scalars()
+        live = {row.id: row for row in rows}
+        args = (batch.quote_snapshot, docs, labels, live, produced_by_key)
+        if dispatch:
+            # No coroutine handoff between the last version/file check and
+            # calling the provider. All purchase queries must precede this.
+            _check_frozen_inputs(*args)
+        else:
+            await asyncio.to_thread(_check_frozen_inputs, *args)
         assets.clear()
         assets.update(live)
 
@@ -2238,6 +2265,13 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         had_failure = True
                         for lbl in arow.consumers:
                             variant_errors[lbl] = f"已结算视频素材校验失败：{rec['media'].get('asset_id')}"
+                        continue
+                    try:
+                        _checked_video_tail(docs, arow.consumers, payload, produced_by_key)
+                    except _BatchInputChanged as exc:
+                        had_failure = True
+                        for lbl in arow.consumers:
+                            variant_errors[lbl] = str(exc)
                         continue
                     produced_by_key[arow.action_key] = rec["media"]
                     _apply_video_media_to_docs(
@@ -2401,9 +2435,13 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         cancelled = True
                         break
                     # R6 P1-06: Pass the per-attempt idempotency key `a_task_id` (NOT shared `a_key`)!
-                    await check_inputs(db, a_consumers)
                     await _guard_purchase(db, bcheck, aid, a_key)
-                    sub_resp = provider.submit({"action_key": a_key, "seconds": secs}, a_task_id)
+                    await check_inputs(db, a_consumers, dispatch=True)
+                    provider_input = {"action_key": a_key, "seconds": secs}
+                    tail = _checked_video_tail(docs, a_consumers, a_payload, produced_by_key)
+                    if tail:
+                        provider_input["source_tail"] = receipt_extra["used_tail"] = tail
+                    sub_resp = provider.submit(provider_input, a_task_id)
                     # R7 P1-07: Strict numeric 0 check (rejects JSON boolean False == 0!).
                     sub_code = sub_resp.get("code") if isinstance(sub_resp, dict) else None
                     sub_data = sub_resp.get("data") if isinstance(sub_resp, dict) else None
@@ -2502,7 +2540,7 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                             .execution_options(populate_existing=True)
                         )
                     ).scalar_one()
-                    arow.receipt = {**(arow.receipt or {}), "media": media}
+                    arow.receipt = {**(arow.receipt or {}), **receipt_extra, "media": media}
                     await _sync_child_order(db, arow, status="running", receipt_extra={"media": media})
                     await db.commit()
                     assets[new_asset.id] = new_asset
@@ -2559,6 +2597,12 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                             .execution_options(populate_existing=True)
                         )
                     ).scalar_one()
+                    if a_kind == "post":
+                        await _guard_purchase(db, bcheck, aid, a_key)
+                        target = bcheck.quote_snapshot["variants"][a_owner]
+                        branch = await store._branch(db, batch.project_id, target["branch_id"])
+                        if branch.archived or branch.head != target["branch_revision"]:
+                            raise _BatchInputChanged(f"变体 {a_owner} 已偏离报价修订，禁止合成")
                     arow.task_id = a_task_id
                     arow.state = "submitted"
                     arow.receipt = {**(arow.receipt or {}), "phase": "submitted", "local_task_id": a_task_id}
@@ -2606,8 +2650,8 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         await db.commit()
                         cancelled = True
                         break
-                    await check_inputs(db, a_consumers)
                     await _guard_purchase(db, bcheck, aid, a_key)
+                    await check_inputs(db, a_consumers, dispatch=True)
                     new_asset = await _register_asset(db, batch.project_id, path, "scene_image", "image/png")
                     media = {"asset_id": new_asset.id, "sha256": sha}
                     arow = (
@@ -2677,8 +2721,8 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         await db.commit()
                         cancelled = True
                         break
-                    await check_inputs(db, a_consumers)
                     await _guard_purchase(db, bcheck, aid, a_key)
+                    await check_inputs(db, a_consumers, dispatch=True)
                     _tts_call_log.append({"batch_id": batch_id, "variant": a_owner, "shot_id": sid, "text": text})
                     _, words = await asyncio.to_thread(_synthesize_speech_like_tts, text, str(mp3_path), target_duration_sec=secs)
                     if words and words[-1].end_ms > secs * 1000:
@@ -2845,8 +2889,9 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         raise LookupError(f"变体 {lbl} 分支不存在")
                     if vb.archived:
                         raise store.Conflict(f"变体 {lbl} 分支已归档，暂停写入以保护历史")
-                    expected_rev = variants[lbl].branch_revision
-                    if vb.head != expected_rev:
+                    target = bcheck.quote_snapshot["variants"][lbl]
+                    expected_rev = target["branch_revision"]
+                    if vb.id != target["branch_id"] or vb.head != expected_rev:
                         raise store.Conflict(
                             f"变体 {lbl} 分支在执行期间已被修改（当前 r{vb.head}，预期 r{expected_rev}），拒绝覆盖用户编辑"
                         )
@@ -3247,6 +3292,13 @@ def _billing_flags(item: dict) -> tuple[bool, bool, bool]:
     )
 
 
+def _append_proof(receipts: list, proof: dict) -> list:
+    key = json.dumps(proof, sort_keys=True)
+    if any(json.dumps(old, sort_keys=True) == key for old in receipts):
+        return receipts
+    return [*receipts, proof]
+
+
 def _remember_archived_poll(rec: dict, result: dict) -> dict:
     """Merge proof only into the matching historical purchase, never into current totals."""
     item, invalid = _poll_item(result.get("polled"), result["provider_task_id"])
@@ -3262,9 +3314,9 @@ def _remember_archived_poll(rec: dict, result: dict) -> dict:
     old = dict(attempts[index])
     proof = {k: item[k] for k in ("id", "status", "charged", "refunded", "billing_status") if k in item}
     receipts = list(old.get("late_receipts") or [])
-    if proof in receipts:
-        return rec
-    old["late_receipts"] = [*receipts, proof]
+    # JSON types are evidence: Python considers 1 == True and 0 == False.
+    # Re-apply facts even on a replay to repair pre-upgrade partial writes.
+    old["late_receipts"] = _append_proof(receipts, proof)
     charged, refunded, _ = _billing_flags(item)
     if charged:
         old["billing_ever_charged"] = True
@@ -3274,6 +3326,7 @@ def _remember_archived_poll(rec: dict, result: dict) -> dict:
     elif charged and not old.get("billing_reversed") and old.get("billing_proof") != "refunded":
         # This attempt was closed as not submitted. Do not backdate the new
         # purchase, lose the exposure, or deduct the old amount a second time.
+        old.pop("billing_resolution", None)
         old.update(billing_conflict=True, billing_proof="conflict", billing_confirmed_charged=True)
     attempts[index] = old
     return {**rec, "attempts": attempts,
@@ -3298,8 +3351,7 @@ def _late_free_delivery(rec: dict, pr: dict) -> dict | None:
     proof = {k: item[k] for k in ("id", "status", "charged", "refunded", "billing_status") if k in item}
     prior = rec.get("late_receipts") or []
     updated = dict(rec)
-    if proof not in prior:
-        updated["late_receipts"] = [*prior, proof]
+    updated["late_receipts"] = _append_proof(prior, proof)
     if charged:
         updated["billing_ever_charged"] = True
     if refunded:
@@ -3397,6 +3449,8 @@ def _reconcile_provider_poll_response(
         new_rec["billing_conflict"] = True
         new_rec["billing_proof"] = "conflict"
     effective_proof = new_rec.get("billing_proof") or prior_proof
+    if effective_proof == "conflict":
+        new_rec.pop("billing_resolution", None)
     if st_l == "not_submitted":
         has_media = bool(new_rec.get("media"))
         # R5 P1-07: `not_submitted` MUST NEVER erase current or historical charged evidence unless explicitly reversed!
@@ -3494,7 +3548,18 @@ async def recover() -> dict[str, int]:
                 )
             ).scalars().all()
         )
-    for bid in scan_ids:
+        # Before this version a completed/released batch could contain a
+        # charged archived purchase with no corresponding hold. Rebuild that
+        # risk once under the same locks, including rows with no summary flag.
+        old = await db.execute(
+            select(ExperimentBatchAction.batch_id, ExperimentBatchAction.receipt)
+            .join(ExperimentBatch, ExperimentBatchAction.batch_id == ExperimentBatch.id)
+            .where(ExperimentBatch.outcome["additional_risk_cny"].as_float().is_(None),
+                   ExperimentBatchAction.kind == "video",
+                   ExperimentBatchAction.receipt["attempts"][0].as_string().is_not(None))
+        )
+        upgrade = {bid for bid, rec in old if _historical_dispute(rec)}
+    for bid in dict.fromkeys([*scan_ids, *upgrade]):
         if bid in _batch_workers and not _batch_workers[bid].done():
             continue
         # R8 P2-01: Acquire ExperimentBatch with NOWAIT inside retry loop so recover() NEVER holds
@@ -3511,7 +3576,7 @@ async def recover() -> dict[str, int]:
                         .where(ExperimentBatch.id == bid)
                     )
                 ).one_or_none()
-                if not meta_row or meta_row[2] not in (ACTIVE_STATUSES + ("unverified",)):
+                if not meta_row or (bid not in upgrade and meta_row[2] not in (*ACTIVE_STATUSES, "unverified")):
                     break
                 ws_id, proj_id, _ = meta_row
                 # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
@@ -3539,7 +3604,7 @@ async def recover() -> dict[str, int]:
                         break
                     retry_lock = True
                 if not retry_lock:
-                    if not batch or batch.status not in (ACTIVE_STATUSES + ("unverified",)):
+                    if not batch or (bid not in upgrade and batch.status not in (*ACTIVE_STATUSES, "unverified")):
                         break
                     # Recompute eligibility strictly from the FRESH locked row (NEVER from pre-lock state)!
                     was_unverified = batch.status == "unverified"
@@ -3558,6 +3623,16 @@ async def recover() -> dict[str, int]:
                             )
                         ).scalars().all()
                     )
+                    if bid in upgrade and batch.status not in ACTIVE_STATUSES:
+                        if ("additional_risk_cny" not in (batch.outcome or {})
+                                and any(_historical_dispute(a.receipt) for a in acts)):
+                            await _reconcile_batch_financials(db, batch, acts, terminal=True)
+                            batch.status = "unverified"
+                            batch.outcome = {**batch.outcome, "sequence": batch.outcome.get("sequence", 0) + 1}
+                            await db.commit()
+                            summary["scanned"] += 1
+                            summary["recovered_unverified"] += 1
+                        break
                     assets = {a.id: a for a in await store._assets(db, batch.project_id)}
                     variants_by_lbl = {
                         v.label: v
@@ -3754,12 +3829,18 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
     ticket = None
     ws = context.current_workspace()
     sf = connection.get_session_factory()
-    # R7 P2-01: Step A — Short read (NO workspace lock / NO reservation_lock held across external poll()!)
+    # Register the exact readers under a short batch lock. Never keep locks
+    # across provider I/O. A second process can finish delivery, but cannot
+    # lend this purchase's risk allowance to another project in the meantime.
+    reader_id = uuid4().hex
     poll_targets: list[dict[str, Any]] = []
     async with sf() as db:
         owner_pre, exp_pre, _ = await _load_experiment_bundle(db, pid, exp_id, lock_project=False)
         ws = owner_pre.workspace_id
-        batch_pre = await db.get(ExperimentBatch, batch_id)
+        batch_pre = (await db.execute(
+            select(ExperimentBatch).filter_by(id=batch_id, workspace_id=ws, project_id=pid, experiment_id=exp_id)
+            .with_for_update()
+        )).scalar_one_or_none()
         if not batch_pre or batch_pre.workspace_id != owner_pre.workspace_id or batch_pre.project_id != owner_pre.id or batch_pre.experiment_id != exp_pre.id:
             raise LookupError("批次不存在")
         if _is_lease_alive(batch_pre.id, batch_pre.outcome):
@@ -3772,14 +3853,16 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         acts_pre = list(
             (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_pre.id).order_by(ExperimentBatchAction.seq))).scalars().all()
         )
-        if batch_pre.status == "completed" and not _needs_reconciliation(acts_pre):
+        readers = (batch_pre.outcome or {}).get("billing_readers", [])
+        if batch_pre.status == "completed" and not readers and not _needs_reconciliation(acts_pre):
             return await _present_batch(db, batch_pre, acts_pre)
         for a in acts_pre:
             rec = a.receipt or {}
             # An explicit reconciliation may close a historical dispute only
             # with evidence for that exact purchase. Never reuse its ID for a retry.
             for prev in rec.get("attempts") or ():
-                if (a.kind == "video" and _disputed_attempt(prev) and prev.get("attempt_no")
+                if (a.kind == "video" and (_disputed_attempt(prev) or _pending_reads(batch_pre, a, prev))
+                        and prev.get("attempt_no")
                         and prev.get("provider_task_id") and prev.get("local_task_id")):
                     poll_targets.append({
                         "historical": True, "action_id": a.id, "action_key": a.action_key,
@@ -3787,7 +3870,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         "provider_task_id": prev["provider_task_id"], "attempt_no": prev["attempt_no"],
                         "expected_count": len((rec.get("payload") or {}).get("shot_ids") or ()) or 1,
                     })
-            if a.state in ("unknown", "submitting", "submitted") and not _is_proven_pre_submit(a):
+            if (a.state in ("unknown", "submitting", "submitted") or _pending_reads(batch_pre, a, rec)) and not _is_proven_pre_submit(a):
                 rec = dict(a.receipt or {})
                 prov_tid = rec.get("provider_task_id") or (a.task_id if a.task_id and a.task_id.startswith("mock-vid:") else None)
                 if a.kind == "video" and not prov_tid:
@@ -3804,6 +3887,19 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         "attempt_no": int(rec.get("attempt_no") or 1),
                         "expected_count": len(payload.get("shot_ids") or ()) or 1,
                     })
+
+        if poll_targets:
+            now = time.time()
+            # A crashed reader is replaced only during explicit rechecking of
+            # the same purchase. Merely expiring a timer never frees money.
+            targets = {(pt["action_id"], pt["attempt_no"], pt["provider_task_id"]) for pt in poll_targets}
+            readers = [r for r in readers if r["until"] > now or
+                       (r["action_id"], r["attempt_no"], r["provider_task_id"]) not in targets]
+            for aid, number, tid in targets:
+                readers.append(dict(reader=reader_id, action_id=aid, attempt_no=number,
+                                    provider_task_id=tid, until=now + 180))
+            batch_pre.outcome = {**(batch_pre.outcome or {}), "billing_readers": readers}
+            await db.commit()
 
     # R7 P2-01: Step B — Execute slow external provider.poll() with ZERO DB locks and ZERO reservation_lock!
     poll_results: dict[str, dict[str, Any]] = {}
@@ -3832,7 +3928,9 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                 provider = FakeSceneProvider(b_folder_pre / "provider")
                 _polling.add(poll_key)
                 try:
-                    polled = await provider.poll(pt["provider_task_id"], pt["expected_count"])
+                    polled = await asyncio.wait_for(
+                        provider.poll(pt["provider_task_id"], pt["expected_count"]), timeout=90,
+                    )
                 finally:
                     _polling.discard(poll_key)
                 res_entry["polled"] = polled
@@ -3861,9 +3959,15 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         if not batch:
             raise LookupError("批次不存在")
         live = _is_lease_alive(batch.id, batch.outcome)
-        if live and not poll_results:
+        if poll_targets:
+            batch.outcome = {**batch.outcome, "billing_readers": [
+                r for r in batch.outcome.get("billing_readers", ()) if r["reader"] != reader_id
+            ]}
+        if live and not poll_results and not archived_results:
             raise store.Conflict("批次仍有活跃执行者正在运行，请稍后再续办")
         if batch.status == "completed" and not poll_results and not archived_results:
+            if poll_targets:
+                await db.commit()
             acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
             return await _present_batch(db, batch, acts)
         if not live and batch.status not in ("partial_failed", "failed", "unverified", "cancelled", "completed"):
@@ -3988,6 +4092,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         "billing_reversed": old_rec.get("billing_reversed"),
                         "billing_conflict": old_rec.get("billing_conflict"),
                         "billing_charge_id": old_rec.get("billing_charge_id"),
+                        "late_receipts": old_rec.get("late_receipts", []),
                         "provider_media_invalid": old_rec.get("provider_media_invalid"),
                         "media": old_rec.get("media"),
                         "error": old_rec.get("error"),
@@ -4087,7 +4192,8 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             return await _present_batch(db, batch, acts)
 
         await _check_project_dispatch(
-            db, owner, resume_id=batch.id, keys={a.action_key for a in pending_actions},
+            db, owner, resume_id=batch.id,
+            keys=_purchase_keys(batch.quote_snapshot["variants"], {a.action_key for a in pending_actions}),
         )
 
         duplicates = await _completed_purchases(
@@ -4108,6 +4214,8 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
             ).scalars().all()
         )
         pending_ids_pre = {a.id for a in pending_actions}
+        if batch.outcome.get("unattributed_actions"):
+            raise store.Conflict("历史购买缺少账期归属（billing_charge_id），请先核对原账，禁止新增消费")
         if len(all_charges_check) > 1:
             unattributed_keys = [
                 a.action_key
@@ -4157,7 +4265,13 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         # A pending post:<label> has no product dependency in its action key.
         # Check the frozen dependency set even if its video is already paid.
         for lbl in pending_consumers:
-            original = orig_quote["variants"][lbl].get("subject_versions", {})
+            target = orig_quote["variants"][lbl]
+            fresh = fresh_q["variants"][lbl]
+            if (target.get("branch_id"), target.get("branch_revision")) != (
+                fresh["branch_id"], fresh["branch_revision"]
+            ):
+                raise store.Conflict(f"变体 {lbl} 已不在原报价修订，禁止沿用旧批次合成，请重新报价")
+            original = target.get("subject_versions", {})
             if original != fresh_q["variants"][lbl]["subject_versions"]:
                 raise store.Conflict(f"变体 {lbl} 商品版本已变化或缺少原始证据，请恢复原版本或重新报价确认")
         fresh_by_key = {a["action_key"]: a for a in fresh_q["actions"]}
@@ -4187,54 +4301,10 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                         if not fmedia or not _verify_hydrated_media(fmedia, assets):
                             raise store.Conflict(f"镜 {sh.get('clip_no', sid)} 首帧素材已缺失或损坏，无法续办")
 
-        # P1-02: Compute EXACT current-month incremental workspace quota required AFTER releasing any
-        # prior-month `not_submitted` unverified/reserved holds — never let prior holds subsidize new purchases!
-        def _as_utc(dt: datetime | None) -> datetime | None:
-            if dt is None:
-                return None
-            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-
-        m_start = usage.month_start()
-        charges = list(
-            (
-                await db.execute(
-                    select(UsageCharge)
-                    .filter_by(workspace_id=batch.workspace_id, kind="experiment_batch", ref_id=batch.id)
-                    .order_by(UsageCharge.created_at.asc(), UsageCharge.id.asc())
-                )
-            ).scalars().all()
-        )
-        if not charges and batch.usage_charge_id is not None:
-            uc0 = await db.get(UsageCharge, batch.usage_charge_id)
-            if uc0 is not None:
-                charges = [uc0]
-        prior_charges = [c for c in charges if c.created_at is not None and _as_utc(c.created_at) < m_start]
-        prior_ids = {c.id for c in prior_charges}
-        current_charges = [c for c in charges if c not in prior_charges]
-        existing_current_held_c = sum(to_cents(c.amount_cny) for c in current_charges)
-        pending_ids = {a.id for a in pending_actions}
-        # R5 P1-02: Compute current-month quota STRICTLY from per-action billing_charge_id attribution!
-        # Actions already settled in the CURRENT month (under current_charges) stay in current month and
-        # MUST NEVER be backdated to reduce new current-month delta!
-        prior_retained_c = 0
-        for a in acts:
-            if a.id in pending_ids:
-                continue
-            a_cid = (a.receipt or {}).get("billing_charge_id")
-            if a_cid is None and a.state in ("done", "unknown"):
-                a_cid = batch.usage_charge_id
-            if a_cid in prior_ids:
-                if a.state == "done":
-                    prior_retained_c += to_cents(a.settled_cny if a.settled_cny is not None else a.limit_cny)
-                elif a.state == "unknown":
-                    prior_retained_c += _net_hold(a)
-        done_c = sum(to_cents(a.settled_cny if a.settled_cny is not None else a.limit_cny) for a in acts if a.id not in pending_ids and a.state == "done")
-        still_unv_c = sum(_net_hold(a) for a in acts if a.id not in pending_ids and a.state == "unknown")
-        pending_new_c = sum(to_cents(a.limit_cny) for a in pending_actions)
-        total_after_c = done_c + still_unv_c + pending_new_c
-        new_current_needed_c = max(0, total_after_c - prior_retained_c)
-        ws_delta_cents = max(0, new_current_needed_c - existing_current_held_c)
-        proj_delta_cents = sum(to_cents(a.limit_cny) for a in pending_actions if a.state != "ready")
+        # Phase 1 has already reconciled every existing purchase in its own
+        # period. Released work is newly reserved in full. In particular an
+        # older disputed attempt can never subsidize a retry in any month.
+        ws_delta_cents = proj_delta_cents = sum(to_cents(a.limit_cny) for a in pending_actions)
 
         balances = await budget.funds(db, owner, exclude_batch=None)
         if balances["disabled"]:
