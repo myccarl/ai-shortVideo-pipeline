@@ -292,7 +292,8 @@ async def test_failed_journal_sync_still_stages_debit(batch_env, monkeypatch):
     assert failures and result["settled_cny"] == 3.43
 
 
-async def test_damaged_poll_journal_cannot_release_hold(batch_env, monkeypatch):
+@pytest.mark.parametrize("damage", [b"{", b"", b'{"id":"wrong"}'])
+async def test_damaged_poll_journal_cannot_release_hold(batch_env, monkeypatch, damage):
     b = await with_registered_video(batch_env, monkeypatch)
     await set_cap(batch_env)
     key = (*ids(batch_env), b["id"])
@@ -316,7 +317,7 @@ async def test_damaged_poll_journal_cannot_release_hold(batch_env, monkeypatch):
         row.outcome = {**row.outcome, "billing_readers": [{**reader, "until": 0}]}
         await db.commit()
     path, = batch_env["out_dir"].rglob("poll-*.json")
-    path.write_bytes(b"{")
+    path.write_bytes(damage)
     with pytest.raises(eb.store.Conflict, match="核对凭据"):
         await eb.resume_batch(*key)
     assert len(looked_up) == 1

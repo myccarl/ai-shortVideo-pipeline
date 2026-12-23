@@ -529,6 +529,9 @@ def _baseline_history_info(
     if r_doc:
         for sc in sg.included(r_doc):
             if sc.get("whole"):
+                frame = (sc["whole"].get("source") or {}).get("frame") or {}
+                if frame.get("asset_id"):
+                    r_asset_ids.add(frame["asset_id"])
                 for m in (sc["whole"].get("assets") or []):
                     if m and m.get("asset_id"):
                         r_asset_ids.add(m["asset_id"])
@@ -536,6 +539,9 @@ def _baseline_history_info(
                 for k in sc["members"]:
                     take = sg._take(r_doc["shots"][k])
                     media = (take or {}).get("media")
+                    frame = ((take or {}).get("used_source") or {}).get("frame") or {}
+                    if frame.get("asset_id"):
+                        r_asset_ids.add(frame["asset_id"])
                     if media and media.get("asset_id"):
                         r_asset_ids.add(media["asset_id"])
 
@@ -611,7 +617,11 @@ def _baseline_history_info(
             unknowns.append({"scope": f"order:{o.id}", "field": "settled_cny", "reason": "历史订单缺少结算金额回执"})
         else:
             known_cents += to_cents(outcome["settled_cny"])
-        if to_cents(outcome.get("unverified_cny") or 0) > 0:
+        if to_cents(outcome.get("additional_risk_cny") or 0) > 0:
+            has_missing = True
+            unknowns.append({"scope": f"order:{o.id}", "field": "additional_risk_cny",
+                             "reason": f"历史尝试额外风险 ¥{outcome['additional_risk_cny']:.2f} 待核实"})
+        elif to_cents(outcome.get("unverified_cny") or 0) > 0 or outcome.get("billing_status") == "unverified":
             has_missing = True
             unknowns.append({"scope": f"order:{o.id}", "field": "unverified_cny", "reason": "历史订单仍有待核实金额"})
     return (None if has_missing else known_cents), known_cents, unknowns
@@ -1312,6 +1322,13 @@ async def _delivery_assets(db, batches: list[ExperimentBatch]) -> dict[str, WebA
     return {asset.id: asset for asset in rows}
 
 
+def _inspect_delivery(recorded, assets):
+    # Timestamp the observation in the verifier, not when the event loop
+    # happens to collect its result (another request may already be newer).
+    available = _verify_hydrated_media(recorded, assets)
+    return available, datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
 async def _present_batch(db, batch, actions, assets=None) -> dict[str, Any]:
     """Project current deliverability without changing paid actions or historical results."""
     result = _serialize_batch(batch, actions)
@@ -1325,9 +1342,9 @@ async def _present_batch(db, batch, actions, assets=None) -> dict[str, Any]:
     for label, recorded in ((batch.outcome or {}).get("variants") or {}).items():
         item = dict(recorded, deliverable=False, delivery_error=None)
         if recorded.get("status") == "completed":
-            item["deliverable"] = await asyncio.to_thread(_verify_hydrated_media, recorded, assets)
-            # A file can disappear and return without any change to the DB row.
-            item["delivery_checked_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            item["deliverable"], item["delivery_checked_at"] = await asyncio.to_thread(
+                _inspect_delivery, recorded, assets
+            )
             if not item["deliverable"]:
                 item["status"] = "delivery_unavailable"
                 item["delivery_error"] = f"变体 {label} 已完成，但成片缺失或内容已变化，请恢复原文件。原结算保留。"
@@ -1362,28 +1379,28 @@ async def list_batches(pid: str, exp_id: str) -> dict[str, Any]:
         )
         disputes = {a.batch_id for a in await _unresolved_actions(db, owner)
                     if a.experiment_id == exp.id}
-        rows = (await db.execute(
-            select(b).filter_by(**scope).where(
-                b.id.in_(recent) | b.id.in_(disputes) | b.id.in_(purchases)
+        # One statement snapshot even under READ COMMITTED: never pair a
+        # pre-refund parent balance with post-refund action receipts.
+        a = ExperimentBatchAction
+        pairs = await db.execute(
+            select(b, a).select_from(b).filter_by(**scope).where(
+                b.id.in_(recent.correlate(None)) | b.id.in_(disputes) | b.id.in_(purchases.correlate(None))
                 | b.status.in_((*ACTIVE_STATUSES, "unverified", "completed"))
                 | (b.settled_cny > 0) | (b.unverified_cny > 0)
-            ).order_by(*ordering)
-        )).scalars().all()
+            ).outerjoin(a, (a.batch_id == b.id) & (a.workspace_id == b.workspace_id)
+                        & (a.project_id == b.project_id) & (a.experiment_id == b.experiment_id))
+            .order_by(*ordering, a.seq)
+        )
+        rows = []
+        by_batch: dict[str, list[ExperimentBatchAction]] = {}
+        for batch, action in pairs:
+            if batch.id not in by_batch:
+                rows.append(batch)
+                by_batch[batch.id] = []
+            if action is not None:
+                by_batch[batch.id].append(action)
         if not rows:
             return {"batches": []}
-        bids = [r.id for r in rows]
-        acts = (
-            await db.execute(
-                select(ExperimentBatchAction).where(
-                    ExperimentBatchAction.workspace_id == owner.workspace_id,
-                    ExperimentBatchAction.project_id == owner.id,
-                    ExperimentBatchAction.batch_id.in_(bids),
-                )
-            )
-        ).scalars().all()
-        by_batch: dict[str, list[ExperimentBatchAction]] = {}
-        for a in acts:
-            by_batch.setdefault(a.batch_id, []).append(a)
         assets = await _delivery_assets(db, rows)
         return {"batches": [await _present_batch(db, b, by_batch.get(b.id, []), assets) for b in rows]}
 
@@ -1416,12 +1433,30 @@ def _pending_reads(batch, action, receipt):
 def _has_reader(readers, action, receipt):
     if receipt.get("billing_reversed") or receipt.get("billing_proof") == "refunded":
         return False
-    return any(
-        r["action_id"] == action.id and r["attempt_no"] == int(receipt.get("attempt_no") or 1)
-        and r["provider_task_id"] == receipt.get("provider_task_id")
-        and ("local_task_id" not in r or r["local_task_id"] == (receipt.get("local_task_id") or action.task_id))
-        for r in readers
-    )
+    return any(_same_purchase(r, action, receipt) for r in readers)
+
+
+def _same_purchase(r, action, receipt):
+    return (r["action_id"] == action.id and r["attempt_no"] == int(receipt.get("attempt_no") or 1)
+            and r["provider_task_id"] == receipt.get("provider_task_id")
+            and ("local_task_id" not in r or r["local_task_id"] == (receipt.get("local_task_id") or action.task_id)))
+
+
+def _retire_refunded_readers(batch, actions):
+    """Only an explicit reversal is final even against a delayed debit."""
+    readers = (batch.outcome or {}).get("billing_readers") or []
+    if not readers:
+        return False
+    refunds = [(a, proof) for a in actions
+               for proof in [a.receipt or {}, *((a.receipt or {}).get("attempts") or ())]
+               if _net_zero_proof(proof) == "refunded" and proof.get("provider_task_id")]
+    now = time.time()
+    keep = [r for r in readers if r["until"] > now
+            or not any(_same_purchase(r, a, proof) for a, proof in refunds)]
+    if len(keep) == len(readers):
+        return False
+    batch.outcome = {**batch.outcome, "billing_readers": keep}
+    return True
 
 
 async def _reconcile_batch_financials(db, batch: ExperimentBatch, actions: list[ExperimentBatchAction], *, terminal: bool) -> None:
@@ -1984,6 +2019,24 @@ async def _run_batch(batch_id: str, workspace_id: str, ticket, lease_token: int 
         _batch_workers.pop(batch_id, None)
 
 
+def _apply_purchased_frame(docs, consumers, payload, media):
+    for label in consumers:
+        shot = docs[label]["shots"][payload["shot_id"]]
+        source = {"frame": media["asset_id"]}
+        if shot["source"] and shot["source"] != source:
+            raise _BatchInputChanged(f"变体 {label} 已指定其他首帧")
+        shot["frames"][media["asset_id"]] = media
+        shot["source"] = source
+
+
+def _checked_video_frame(docs, consumers, payload):
+    sid = (payload.get("members") or [payload.get("shot_id")])[0]
+    frames = [sg.binding(docs[label], sid).get("frame") for label in consumers]
+    if any(f != frames[0] for f in frames):
+        raise _BatchInputChanged("共享视频的首帧不一致")
+    return frames[0]
+
+
 def _apply_video_media_to_docs(
     docs: dict[str, dict[str, Any]],
     variants: dict[str, ExperimentVariant],
@@ -2076,6 +2129,8 @@ async def _sync_child_order(
         outcome["timeline"] = rec["timeline"]
     if error is not None:
         outcome["error"] = error
+    elif status in ("running", "completed", "queued"):
+        outcome.pop("error", None)
     if arow.unverified_cny or rec.get("additional_risk_cny"):
         outcome["billing_status"] = "unverified"
     outcome["additional_risk_cny"] = rec.get("additional_risk_cny", 0)
@@ -2334,6 +2389,7 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                             variant_errors[lbl] = f"已结算首帧素材校验失败：{rec['media'].get('asset_id')}"
                         continue
                     produced_by_key[arow.action_key] = rec["media"]
+                    _apply_purchased_frame(docs, arow.consumers, payload, rec["media"])
                 elif arow.kind == "voice" and rec.get("dry_voice"):
                     dv = rec["dry_voice"]
                     if not _verify_hydrated_media(dv, assets):
@@ -2490,6 +2546,9 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                     tail = _checked_video_tail(docs, a_consumers, a_payload, produced_by_key)
                     if tail:
                         provider_input["source_tail"] = receipt_extra["used_tail"] = tail
+                    frame = _checked_video_frame(docs, a_consumers, a_payload)
+                    if frame:
+                        provider_input["source_frame"] = receipt_extra["used_frame"] = frame
                     sub_resp = provider.submit(provider_input, a_task_id)
                     # R7 P1-07: Strict numeric 0 check (rejects JSON boolean False == 0!).
                     sub_code = sub_resp.get("code") if isinstance(sub_resp, dict) else None
@@ -2538,6 +2597,8 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                         arow.task_id = provider_task_id
                         cur_rec["local_task_id"] = a_task_id
                         cur_rec["provider_task_id"] = provider_task_id
+                        if frame:
+                            cur_rec["used_frame"] = frame
                         if receipt_extra.get("sidecar_failed"):
                             cur_rec["sidecar_failed"] = True
                         arow.receipt = cur_rec
@@ -2720,6 +2781,7 @@ async def _execute_batch_actions(batch_id: str, *, lease_token: int | None = Non
                     await db.commit()
                     assets[new_asset.id] = new_asset
                 produced_by_key[a_key] = media
+                _apply_purchased_frame(docs, a_consumers, a_payload, media)
                 receipt_extra["media"] = media
 
             elif a_kind == "review":
@@ -3633,7 +3695,10 @@ async def recover() -> dict[str, int]:
         # charged archived purchase with no corresponding hold. Rebuild that
         # risk once under the same locks, including rows with no summary flag.
         upgrade = await unprojected_batches(db)
-    for bid in dict.fromkeys([*scan_ids, *upgrade]):
+        reading = set((await db.execute(select(ExperimentBatch.id).where(
+            ExperimentBatch.outcome["billing_readers"][0]["reader"].as_string().is_not(None)
+        ))).scalars())
+    for bid in dict.fromkeys([*scan_ids, *upgrade, *reading]):
         if bid in _batch_workers and not _batch_workers[bid].done():
             continue
         # R8 P2-01: Acquire ExperimentBatch with NOWAIT inside retry loop so recover() NEVER holds
@@ -3650,7 +3715,7 @@ async def recover() -> dict[str, int]:
                         .where(ExperimentBatch.id == bid)
                     )
                 ).one_or_none()
-                if not meta_row or (bid not in upgrade and meta_row[2] not in (*ACTIVE_STATUSES, "unverified")):
+                if not meta_row or (bid not in upgrade and bid not in reading and meta_row[2] not in (*ACTIVE_STATUSES, "unverified")):
                     break
                 ws_id, proj_id, _ = meta_row
                 # Global lock order (P1-02): Workspace -> WebProject -> ExperimentBatch -> ExperimentBatchAction.
@@ -3678,7 +3743,7 @@ async def recover() -> dict[str, int]:
                         break
                     retry_lock = True
                 if not retry_lock:
-                    if not batch or (bid not in upgrade and batch.status not in (*ACTIVE_STATUSES, "unverified")):
+                    if not batch or (bid not in upgrade and bid not in reading and batch.status not in (*ACTIVE_STATUSES, "unverified")):
                         break
                     # Recompute eligibility strictly from the FRESH locked row (NEVER from pre-lock state)!
                     was_unverified = batch.status == "unverified"
@@ -3697,8 +3762,10 @@ async def recover() -> dict[str, int]:
                             )
                         ).scalars().all()
                     )
-                    if bid in upgrade and batch.status not in ACTIVE_STATUSES:
-                        if await _project_disputes(db, batch, acts):
+                    retired = _retire_refunded_readers(batch, acts)
+                    if batch.status not in ACTIVE_STATUSES and (bid in upgrade or not was_unverified):
+                        projected = bid in upgrade and await _project_disputes(db, batch, acts)
+                        if projected or retired:
                             await db.commit()
                             summary["scanned"] += 1
                             summary["recovered_unverified"] += 1
@@ -3938,7 +4005,9 @@ def _write_poll_journal(stream, proof):
     # Do this before the next await. If the disk is full, still try DB staging.
     # Missing/corrupt journals fail closed if neither storage path succeeds.
     try:
+        stream.seek(0)
         stream.write(json.dumps(proof).encode())
+        stream.truncate()
         stream.flush()
         os.fsync(stream.fileno())
     except OSError:
@@ -3975,7 +4044,7 @@ def _register_readers(readers, targets, reader_id, now, folder, journals):
                             if stream is None:
                                 continue  # Still polling or persisting: keep its registration.
                             raw = stream.read()
-                        if raw:
+                        if raw != b"pending":
                             proof = json.loads(raw)
                             if not isinstance(proof, dict) or proof.get("id") != pt["provider_task_id"]:
                                 raise ValueError("invalid task")
@@ -3988,6 +4057,11 @@ def _register_readers(readers, targets, reader_id, now, folder, journals):
         if "replay" not in pt:
             path = _poll_journal_path(folder, reader_id, pt)
             pt["journal"] = journals.enter_context(_poll_journal(path, create=True))
+            # An empty file can also be a truncated debit, never proof of
+            # a crash before the provider responded.
+            pt["journal"].write(b"pending")
+            pt["journal"].flush()
+            os.fsync(pt["journal"].fileno())
             new["journal"] = True
         keep.append(new)
     return keep
@@ -4073,8 +4147,11 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
             (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch_pre.id)
                               .order_by(ExperimentBatchAction.seq).with_for_update())).scalars().all()
         )
+        retired = _retire_refunded_readers(batch_pre, acts_pre)
         readers = (batch_pre.outcome or {}).get("billing_readers", [])
         if batch_pre.status == "completed" and not readers and not _needs_reconciliation(acts_pre):
+            if retired:
+                await db.commit()
             return await _present_batch(db, batch_pre, acts_pre)
         for a in acts_pre:
             rec = a.receipt or {}
@@ -4203,6 +4280,10 @@ async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
         if not batch:
             raise LookupError("批次不存在")
         live = _is_lease_alive(batch.id, batch.outcome)
+        if retired:
+            _retire_refunded_readers(batch, list((await db.execute(
+                select(ExperimentBatchAction).filter_by(batch_id=batch.id)
+            )).scalars()))
         if poll_targets:
             owned = [r for r in batch.outcome.get("billing_readers", ()) if r["reader"] == reader_id]
             if len(owned) != len(poll_targets):

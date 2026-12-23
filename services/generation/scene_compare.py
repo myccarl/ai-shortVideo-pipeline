@@ -167,6 +167,7 @@ def _cost_summary(
     settled_total = Decimal("0")
     released_total = Decimal("0")
     unverified_order_total = Decimal("0")
+    additional_risk = Decimal("0")
     max_total = Decimal("0")
     has_any_order = bool(matched_orders)
     any_offline = False
@@ -186,6 +187,13 @@ def _cost_summary(
         settled_total += Decimal(str(outcome.get("settled_cny", 0) or 0))
         released_total += Decimal(str(outcome.get("released_cny", 0) or 0))
         unverified_order_total += Decimal(str(outcome.get("unverified_cny", 0) or 0))
+        risk = Decimal(str(outcome.get("additional_risk_cny") or 0))
+        additional_risk += risk
+        if risk:
+            matched_unverified_order = True
+            unverified_items.append({"order_id": row.id, "asset_id": None, "kind": q.get("mode"),
+                                     "state": "unverified", "limit_cny": _money(risk),
+                                     "reason": "历史尝试存在额外计费风险，待核实"})
         if not q.get("offline") and outcome.get("billing_status") == "settled":
             any_real_measured = True
         if row.status == "unverified" or outcome.get("billing_status") == "unverified":
@@ -230,11 +238,13 @@ def _cost_summary(
     # Branch-wide totals kept separate from this side's asset provenance
     branch_settled = Decimal("0")
     branch_unverified = Decimal("0")
+    branch_risk = Decimal("0")
     branch_reserved = Decimal("0")
     branch_any_unverified = False
     for row in branch_orders:
         q = row.quote or {}
         outcome = row.outcome or {}
+        branch_risk += Decimal(str(outcome.get("additional_risk_cny") or 0))
         if row.status in budget.ACTIVE:
             branch_reserved += Decimal(str(q.get("total_cny", 0)))
         else:
@@ -308,6 +318,8 @@ def _cost_summary(
         "settled_cny": settled_display,
         "released_cny": _money(released_total) if has_any_order else None,
         "unverified_cny": unverified_display,
+        "additional_risk_cny": _money(additional_risk),
+        "branch_additional_risk_cny": _money(branch_risk),
         "measured_coverage": measured_coverage,
         "simulated_coverage": simulated_coverage,
         "unverified_items": unverified_items,
