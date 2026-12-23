@@ -24,6 +24,9 @@ from fastapi import (
     Request,
 )
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+from services.generation import experiment_delivery
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
@@ -1139,6 +1142,37 @@ async def get_scene_comparisons(
 @router.post("/projects/{project_id}/comparisons/decisions", dependencies=[Depends(require_web_auth)])
 async def create_scene_comparison_decision(project_id: str, body: scene_compare.Decision):
     return await _scene_response(scene_compare.record_decision(project_id, body))
+
+
+_experiment_root = "/projects/{project_id}/experiments/{experiment_id}"
+
+
+@router.get(_experiment_root + "/variants/{variant_id}/delivery", dependencies=[Depends(require_web_auth)])
+async def experiment_delivery_manifest(project_id: str, experiment_id: str, variant_id: str, download: bool = False):
+    manifest, stream = await _scene_response(experiment_delivery.delivery(
+        project_id, experiment_id, variant_id, download=download
+    ))
+    if not download:
+        return manifest
+    return StreamingResponse(iter(lambda: stream.read(256 * 1024), b""), media_type="video/mp4",
+                             headers={"Content-Disposition": f'attachment; filename="{manifest["code"]}.mp4"',
+                                      "Cache-Control": "private, no-store"},
+                             background=BackgroundTask(stream.close))
+
+
+@router.get(_experiment_root + "/publications", dependencies=[Depends(require_web_auth)])
+async def experiment_publications(project_id: str, experiment_id: str):
+    return await _scene_response(experiment_delivery.list_publications(project_id, experiment_id))
+
+
+@router.post(_experiment_root + "/publications", dependencies=[Depends(require_web_auth)])
+async def register_publication(project_id: str, experiment_id: str, body: experiment_delivery.Registration):
+    return await _scene_response(experiment_delivery.register(project_id, experiment_id, body))
+
+
+@router.post(_experiment_root + "/publications/withdraw", dependencies=[Depends(require_web_auth)])
+async def withdraw_publication(project_id: str, experiment_id: str, body: experiment_delivery.Withdrawal):
+    return await _scene_response(experiment_delivery.register(project_id, experiment_id, body))
 
 
 # ── Stage 6a: Publish experiments (definition, preview & draft creation) ──────

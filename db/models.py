@@ -1182,3 +1182,42 @@ class ExperimentBatchAction(Base):
     receipt: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ExperimentPublication(Base):
+    """Manual registration, bound to immutable delivery bytes, never to the branch head."""
+    __tablename__ = "experiment_publications"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "platform", "account", "item_id", name="uq_publication_item"),
+        Index("ix_publications_experiment", "experiment_id", "label"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    label: Mapped[str] = mapped_column(String(4))
+    platform: Mapped[str] = mapped_column(String(32))
+    account: Mapped[str] = mapped_column(String(80))
+    item_id: Mapped[Optional[str]] = mapped_column(String(160))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column(Integer)
+    binding_version: Mapped[int] = mapped_column(Integer)
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class ExperimentAudit(Base):
+    """Replayable command receipt and immutable record of publication and evidence changes."""
+    __tablename__ = "experiment_audit"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "request_id", name="uq_experiment_audit_request"),
+        Index("ix_experiment_audit_scope", "experiment_id", "operation", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=_short_id)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    operation: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

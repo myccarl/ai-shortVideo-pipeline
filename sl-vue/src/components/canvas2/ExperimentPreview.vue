@@ -19,6 +19,7 @@ import {
   type PendingExperimentConfirm,
 } from "./experimentPending";
 import ExperimentBatch from "./ExperimentBatch.vue";
+import ExperimentPublish from "./ExperimentPublish.vue";
 import type { Branch } from "./sceneStudio";
 
 interface BgmTrack {
@@ -1232,6 +1233,11 @@ onBeforeUnmount(() => {
                   :workspace-id="resolvedWorkspaceId"
                   :user-id="resolvedActorId"
                   :demo="demo"
+                />
+                <ExperimentPublish
+                  v-if="selectedExp.id && !demo"
+                  :key="[resolvedWorkspaceId, resolvedActorId, projectId, selectedExp.id].join(':')"
+                  :project-id="projectId" :experiment-id="selectedExp.id"
                 />
               </div>
             </div>
