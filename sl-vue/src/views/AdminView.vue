@@ -95,7 +95,7 @@ function addWorkspace(): Promise<void> {
 
 async function saveBudget(w: Workspace): Promise<void> {
   if (busy.value && savingBudgetId.value !== w.id) return;
-  // Enter can fire while PATCH or the following refresh is pending. Keep
+  // Enter can fire while PATCH is pending. Keep
   // only the latest validated intent; null is an explicit clear, not idle.
   try {
     pendingBudget = budgetValue(budgets[w.id]);
@@ -106,16 +106,31 @@ async function saveBudget(w: Workspace): Promise<void> {
   }
   if (savingBudgetId.value) return;
   savingBudgetId.value = w.id;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
   try {
     while (pendingBudget !== undefined) {
       const amount: number | null = pendingBudget;
       pendingBudget = undefined;
-      await run(() => updateWorkspace(w.id, { monthly_budget_cny: amount }), `已保存「${w.name}」的每月额度`);
-      if (!error.value && pendingBudget === amount) break;
+      // Only our own successful PATCH can advance queued edits. A list refresh
+      // could silently rebase an old clear onto a different admin's new cap.
+      const saved = await updateWorkspace(w.id, { monthly_budget_cny: amount, budget_version: w.budget_version });
+      w.monthly_budget_cny = saved.monthly_budget_cny;
+      w.budget_version = saved.budget_version;
+      if (pendingBudget === amount) break;
     }
+    if (!error.value) flash(`已保存「${w.name}」的每月额度`);
+  } catch (err) {
+    if ((err as { response?: { status?: number } })?.response?.status === 409) {
+      savingBudgetId.value = "";
+      await load();
+    }
+    error.value = extractApiError(err, "保存失败，请刷新后核对额度");
   } finally {
     pendingBudget = undefined;
     savingBudgetId.value = "";
+    busy.value = false;
   }
 }
 

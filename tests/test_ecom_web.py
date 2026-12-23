@@ -17,6 +17,7 @@ import api.ecom_api as ecom_api
 from config.settings import get_settings
 from services.ecom import web_jobs
 from services.ecom.web_jobs import EcomJobError, validate_request
+from tests.test_web_api import quota_db  # noqa: F401
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
@@ -46,7 +47,7 @@ def env(tmp_path, monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def client(env):
+async def client(env, quota_db):
     app = FastAPI()
     app.include_router(ecom_api.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:

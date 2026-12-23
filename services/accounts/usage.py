@@ -5,8 +5,7 @@ Before a paid run starts, its estimate is *reserved* (a ``usage_charges`` row wi
 the workspace's monthly limit. Runs that know their real cost afterwards (e-commerce jobs)
 *settle* the charge to that amount. Months follow China time (UTC+8).
 
-The ``default`` workspace (the system as it was before workspaces) is never blocked when
-the database is unreachable; any other workspace is, because its limit cannot be checked.
+A positive reservation must commit before paid work starts, even in the default workspace.
 """
 from __future__ import annotations
 
@@ -215,8 +214,8 @@ async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", wor
         except QuotaExceeded:
             raise
         except Exception as exc:
-            if ws == DEFAULT_WORKSPACE:
-                log.warning("[额度] 记账失败（默认工作区照常放行）：%s", exc)
+            if ws == DEFAULT_WORKSPACE and amount_d == 0:
+                log.warning("[额度] 默认工作区零成本操作未记账：%s", exc)
                 return
             log.error("[额度] 无法核对额度，拒绝本次生成：%s", exc)
             raise QuotaExceeded("暂时无法核对本月额度，请稍后再试") from exc

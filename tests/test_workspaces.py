@@ -216,9 +216,8 @@ async def test_monthly_limit_blocks_paid_runs_and_settles_real_cost(env):
     assert admin_view[ws]["spent_cny"] == round(spent, 2) and admin_view[ws]["monthly_budget_cny"] == 10
 
     # raising the limit lets the next run through; "no limit" (null) too
-    assert (await client.patch(f"{W}/admin/workspaces/{ws}", json={"monthly_budget_cny": None})).json()[
-        "monthly_budget_cny"
-    ] is None
+    clear = {"monthly_budget_cny": None, "budget_version": admin_view[ws]["budget_version"]}
+    assert (await client.patch(f"{W}/admin/workspaces/{ws}", json=clear)).json()["monthly_budget_cny"] is None
     me = (await client.get(f"{W}/auth/me", headers=alice)).json()
     assert me["usage"]["budget_cny"] is None and me["usage"]["remaining_cny"] is None
 
@@ -312,7 +311,8 @@ async def test_legacy_storyboard_clip_and_job_routes_need_sign_in_and_stay_in_wo
     r = await client.post("/api/v1/clips/CA/regenerate", headers=alice, json={"new_prompt": "x"})
     assert r.status_code == 402 and "本月额度不够" in r.json()["detail"]
     assert enqueued == []
-    await client.patch(f"{W}/admin/workspaces/{ws}", json={"monthly_budget_cny": None})
+    clear = await client.patch(f"{W}/admin/workspaces/{ws}", json={"monthly_budget_cny": None, "budget_version": 0})
+    assert clear.status_code == 200
     r = await client.post("/api/v1/clips/CA/regenerate", headers=alice, json={"new_prompt": "x"})
     assert r.status_code == 202 and len(enqueued) == 1
     assert (await client.get("/api/v1/jobs/job-new", headers=alice)).status_code == 200

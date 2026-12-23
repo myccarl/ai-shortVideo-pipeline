@@ -46,6 +46,7 @@ class WorkspaceBody(BaseModel):
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     monthly_budget_cny: float | None = None
+    budget_version: int | None = Field(default=None, strict=True, ge=0, lt=2**31 - 1)
     disabled: bool | None = None
 
 
@@ -164,8 +165,12 @@ async def create_workspace(body: WorkspaceBody) -> dict[str, Any]:
 @router.patch("/admin/workspaces/{workspace_id}", dependencies=[Depends(require_admin), _monthly_limit])
 async def update_workspace(workspace_id: str, body: WorkspacePatch) -> dict[str, Any]:
     fields = body.model_dump(exclude_unset=True)
+    if "monthly_budget_cny" in fields and body.budget_version is None:
+        raise HTTPException(status_code=428, detail="修改月额度需要预算版本，请刷新后再试")
     try:
         return await store.update_workspace(workspace_id, fields)
+    except store.BudgetConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except store.AccountError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except store.AccountNotFound:

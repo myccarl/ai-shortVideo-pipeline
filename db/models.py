@@ -690,6 +690,7 @@ class Workspace(Base):
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     # None = no monthly limit
     monthly_budget_cny: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    budget_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

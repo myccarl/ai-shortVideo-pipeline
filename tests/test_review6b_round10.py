@@ -1,5 +1,6 @@
 """Purchase identity, billing evidence and UI quote contracts for stage 6b."""
 import asyncio
+from contextlib import asynccontextmanager
 from decimal import Decimal
 
 import pytest
@@ -29,6 +30,30 @@ def record_dispatches(monkeypatch):
 
     monkeypatch.setattr(eb.FakeSceneProvider, "submit", capture)
     return calls
+
+
+@asynccontextmanager
+async def legacy_retry_window(env, bid):
+    """Seed a legacy overlap: the replacement predates registration of the old reader.
+
+    New reservations are now fenced while a reader is registered (round 13).
+    Restore its exact identity and liability before delivering the late proof.
+    """
+    async with env["sf"]() as db:
+        row = await db.get(ExperimentBatch, bid)
+        reader, = row.outcome["billing_readers"]
+        row.outcome = {**row.outcome, "billing_readers": []}
+        await db.commit()
+    try:
+        yield
+    finally:
+        async with env["sf"]() as db:
+            row = await db.get(ExperimentBatch, bid)
+            assert not row.outcome["billing_readers"]
+            row.outcome = {**row.outcome, "billing_readers": [reader]}
+            actions = (await db.execute(select(ExperimentBatchAction).filter_by(batch_id=bid))).scalars().all()
+            await eb._reconcile_batch_financials(db, row, actions, terminal=False)
+            await db.commit()
 
 
 async def ledger(env, bid):
@@ -111,7 +136,11 @@ async def test_independent_pollers_preserve_strong_evidence(batch_env, monkeypat
     try:
         await asyncio.wait_for(started.wait(), 10)
         # Two event loops model independent workers. No concurrent SQLite writes.
-        fast = await asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key)))
+        if prior:
+            async with legacy_retry_window(batch_env, b["id"]):
+                fast = await asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key)))
+        else:
+            fast = await asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key)))
         assert fast["status"] == "completed"
         if late not in ("prior", "reverse"):
             assert fast["settled_cny"] == 1.01

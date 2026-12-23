@@ -29,6 +29,7 @@ export interface Workspace {
   id: string;
   name: string;
   monthly_budget_cny: number | null;
+  budget_version: number;
   disabled: boolean;
   is_default: boolean;
   members: number;

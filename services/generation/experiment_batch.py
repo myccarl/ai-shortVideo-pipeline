@@ -22,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import time
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -54,6 +55,7 @@ from layers.L3_visual.scene_contract import Shot, fingerprint
 from services.accounts import context, usage
 from services.accounts.purchase_risk import (
     billing_flags as _billing_flags,
+    closed_without_delivery,
     contradicts_closure,
     disputed_attempt as _disputed_attempt,
     historical_dispute as _historical_dispute,
@@ -1579,7 +1581,7 @@ async def _unresolved_actions(db, owner, keys: set[str] | None = None, *, dispat
     # The current durable intent is expected. Its earlier attempts are not exempt.
     return [a for a, readers in rows if _historical_dispute(a.receipt)
             or (a.state in unresolved and a.id != dispatching_id)
-            or any(prev.get("provider_poll_status") == "not_submitted"
+            or any(closed_without_delivery(prev)
                    and _has_reader(readers or (), a, prev) for prev in (a.receipt or {}).get("attempts", ()))]
 
 
@@ -3890,7 +3892,65 @@ async def cancel_batch(pid: str, exp_id: str, batch_id: str) -> dict[str, Any]:
             await asyncio.sleep(0.05)
 
 
-def _register_readers(readers, targets, reader_id, now):
+_POLL_ID = ("action_id", "attempt_no", "provider_task_id", "local_task_id")
+
+
+def _poll_journal_path(folder, reader, target):
+    # The shared batch folder already holds the durable submission receipts.
+    key = json.dumps([reader, *(target[k] for k in _POLL_ID)])
+    return folder / f"poll-{_text_sha(key)}.json"
+
+
+def _remove_journal(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.warning("Could not clean up poll journal %s", path, exc_info=True)
+
+
+@contextmanager
+def _poll_journal(path, *, create):
+    """OS releases ownership on process death, not on a wall-clock deadline."""
+    with path.open("x+b" if create else "r+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            if create:
+                raise
+            yield None
+            return
+        yield stream
+
+
+def _poll_proof(pt, polled):
+    item, invalid = _poll_item(polled, pt["provider_task_id"])
+    if invalid:
+        return None
+    return {k: item[k] for k in ("id", "status", "charged", "refunded", "billing_status") if k in item}
+
+
+def _write_poll_journal(stream, proof):
+    # Do this before the next await. If the disk is full, still try DB staging.
+    # Missing/corrupt journals fail closed if neither storage path succeeds.
+    try:
+        stream.write(json.dumps(proof).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    except OSError:
+        log.exception("Could not persist poll journal %s; retaining DB hold", stream.name)
+        try:
+            stream.close()
+        except OSError:
+            log.warning("Failed to close poll journal %s", stream.name, exc_info=True)
+        _remove_journal(Path(stream.name))
+
+
+def _register_readers(readers, targets, reader_id, now, folder, journals):
     """Transfer a crashed reader's evidence, never its authority to write.
 
     A lease only covers the lookup. After the provider replies the next owner
@@ -3898,34 +3958,51 @@ def _register_readers(readers, targets, reader_id, now):
     """
     keep = list(readers)
     for pt in targets:
-        identity = {k: pt[k] for k in ("action_id", "attempt_no", "provider_task_id", "local_task_id")}
+        identity = {k: pt[k] for k in _POLL_ID}
         new = dict(identity, reader=reader_id, until=now + 180)
         for old in readers:
             if old["until"] > now or any(old.get(k) != v for k, v in identity.items()
                                          if k != "local_task_id" or k in old):
                 continue
-            if old.get("proof"):
-                if "proof" in new:
-                    continue  # Another distinct receipt still owns a hold.
-                new["proof"] = pt["replay"] = old["proof"]
+            if "proof" in new:
+                continue  # Another distinct reader still owns a hold.
+            proof = old.get("proof")
+            if old.get("journal"):
+                path = _poll_journal_path(folder, old["reader"], pt)
+                if not proof:
+                    try:
+                        with _poll_journal(path, create=False) as stream:
+                            if stream is None:
+                                continue  # Still polling or persisting: keep its registration.
+                            raw = stream.read()
+                        if raw:
+                            proof = json.loads(raw)
+                            if not isinstance(proof, dict) or proof.get("id") != pt["provider_task_id"]:
+                                raise ValueError("invalid task")
+                    except (OSError, ValueError) as exc:
+                        raise store.Conflict("核对凭据无法验证，保留原任务额度") from exc
+                pt.setdefault("retired", []).append(path)
+            if proof:
+                new["proof"] = pt["replay"] = proof
             keep.remove(old)
+        if "replay" not in pt:
+            path = _poll_journal_path(folder, reader_id, pt)
+            pt["journal"] = journals.enter_context(_poll_journal(path, create=True))
+            new["journal"] = True
         keep.append(new)
     return keep
 
 
 async def _stage_poll_proof(sf, batch_id, reader_id, pt, polled):
     """Persist the exact provider facts before waiting on any reservation lock."""
-    item, invalid = _poll_item(polled, pt["provider_task_id"])
-    if invalid:
+    proof = _poll_proof(pt, polled)
+    if not proof:
         return
-    proof = {k: item[k] for k in ("id", "status", "charged", "refunded", "billing_status") if k in item}
     async with sf() as db:
         batch = (await db.execute(select(ExperimentBatch).filter_by(id=batch_id).with_for_update())).scalar_one()
         readers = list(batch.outcome.get("billing_readers", ()))
         for i, r in enumerate(readers):
-            if r["reader"] == reader_id and all(r[k] == pt[k] for k in (
-                "action_id", "attempt_no", "provider_task_id", "local_task_id",
-            )):
+            if r["reader"] == reader_id and all(r[k] == pt[k] for k in _POLL_ID):
                 readers[i] = {**r, "proof": proof}
                 batch.outcome = {**batch.outcome, "billing_readers": readers}
                 await db.commit()
@@ -3960,6 +4037,11 @@ async def _reserve_recheck(db, workspace, owner, batch, actions):
 
 async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: bool = True) -> dict[str, Any]:
     """Recover unknown actions (never blind re-submit), re-validate remaining inputs/rates/budget, & resume net delta."""
+    with ExitStack() as journals:
+        return await _resume_batch(pid, exp_id, batch_id, execute_inline, journals)
+
+
+async def _resume_batch(pid, exp_id, batch_id, execute_inline, journals):
     if not render_enabled():
         raise LookupError("当前工作区未开放离线批量渲染或创作模式")
     ticket = None
@@ -4027,10 +4109,20 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                     })
 
         if poll_targets:
-            readers = _register_readers(readers, poll_targets, reader_id, time.time())
-            batch_pre.outcome = {**(batch_pre.outcome or {}), "billing_readers": readers}
-            await _reserve_recheck(db, workspace, owner_pre, batch_pre, acts_pre)
+            try:
+                readers = _register_readers(readers, poll_targets, reader_id, time.time(), b_folder_pre, journals)
+                batch_pre.outcome = {**(batch_pre.outcome or {}), "billing_readers": readers}
+                await _reserve_recheck(db, workspace, owner_pre, batch_pre, acts_pre)
+            except BaseException:
+                journals.close()
+                for pt in poll_targets:
+                    if "journal" in pt:
+                        _remove_journal(Path(pt["journal"].name))
+                raise
             await db.commit()
+            for pt in poll_targets:
+                for path in pt.get("retired", ()):
+                    _remove_journal(path)
 
     # R7 P2-01: Step B — Execute slow external provider.poll() with ZERO DB locks and ZERO reservation_lock!
     poll_results: dict[str, dict[str, Any]] = {}
@@ -4061,20 +4153,37 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
                 provider = FakeSceneProvider(b_folder_pre / "provider")
                 _polling.add(poll_key)
                 try:
-                    polled = await asyncio.wait_for(
-                        provider.poll(pt["provider_task_id"], pt["expected_count"]), timeout=90,
-                    )
+                    # Keep the reply in this task: no cancellable handoff from
+                    # a wait_for child task before the receipt reaches disk.
+                    async with asyncio.timeout(90):
+                        polled = await provider.poll(pt["provider_task_id"], pt["expected_count"])
                 finally:
                     _polling.discard(poll_key)
                 res_entry["polled"] = polled
             except Exception as exc:
                 res_entry["poll_error"] = (type(exc).__name__, str(exc) or type(exc).__name__)
             else:
+                # No await between receiving the reply and journaling the facts.
+                # A crash before DB staging must not turn charged into unbilled.
+                proof = _poll_proof(pt, polled)
+                if proof:
+                    stream = pt["journal"]
+                    _write_poll_journal(stream, proof)
                 await _stage_poll_proof(sf, batch_id, reader_id, pt, polled)
+                if proof:
+                    stream.close()
+                    _remove_journal(Path(stream.name))
         if pt.get("historical"):
             archived_results.setdefault(pt["action_id"], []).append(res_entry)
         else:
             poll_results[pt["action_id"]] = res_entry
+
+    journals.close()
+
+    def cleanup_readers():
+        for target in poll_targets:
+            if "journal" in target:
+                _remove_journal(Path(target["journal"].name))
 
     # R7 P1-02 & P2-02: Step C — Phase-1 writeback tx (lock order: Workspace -> Project -> Batch -> Action).
     # Only applies poll evidence if (attempt_no, provider_task_id) still matches; immediately syncs child orders!
@@ -4106,6 +4215,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         if batch.status == "completed" and not poll_results and not archived_results:
             if poll_targets:
                 await db.commit()
+                cleanup_readers()
             acts = list((await db.execute(select(ExperimentBatchAction).filter_by(batch_id=batch.id))).scalars().all())
             return await _present_batch(db, batch, acts)
         if not live and batch.status not in ("partial_failed", "failed", "unverified", "cancelled", "completed"):
@@ -4269,6 +4379,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         if live:
             await _reconcile_batch_financials(db, batch, acts, terminal=False)
             await db.commit()
+            cleanup_readers()
             raise store.Conflict("已核对原任务回执，批次由其他执行者续办中")
         await _reconcile_batch_financials(db, batch, acts, terminal=True)
         batch.outcome = {**(batch.outcome or {}), "variants": v_out_resume}
@@ -4281,6 +4392,7 @@ async def resume_batch(pid: str, exp_id: str, batch_id: str, *, execute_inline: 
         phase1_token = int(((batch.outcome or {}).get("lease") or {}).get("token") or 0)
         phase1_cancel = bool((batch.outcome or {}).get("cancel_requested"))
         await db.commit()
+        cleanup_readers()
         if phase1_token != phase0_token or (not phase0_cancel and phase1_cancel):
             raise store.Conflict("批次在核对期间已被其他进程取消或接管，请刷新后再续办")
 

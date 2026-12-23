@@ -84,11 +84,21 @@ async def test_account_edits_keep_exact_limits_until_explicit_clear(batch_env, w
     c, sf, base = batch_env["client"], batch_env["sf"], batch_env["base"]
     web_env["app"].include_router(account_api.router)
     url = ADMIN + "/default"
-    patch = await c.patch(url, json={"monthly_budget_cny": 3.69})
-    assert patch.status_code == 200
+    patch = await c.patch(url, json={"monthly_budget_cny": 3.69, "budget_version": 0})
+    assert patch.status_code == 200 and patch.json()["budget_version"] == 1
+    # A clear sent before navigation/timeout must not undo a subsequently
+    # confirmed cap, even when the admin re-saved exactly the same amount.
+    confirmed = await c.patch(url, json={"monthly_budget_cny": 3.69, "budget_version": 1})
+    assert confirmed.json()["budget_version"] == 2
+    for version in (0, 1):
+        late = await c.patch(url, json={"monthly_budget_cny": None, "budget_version": version})
+        assert late.status_code == 409
+    assert (await c.patch(url, json={"monthly_budget_cny": None})).status_code == 428
+    for invalid in (-1, True, "2", 2.0):
+        assert (await c.patch(url, json={"monthly_budget_cny": None, "budget_version": invalid})).status_code == 422
     for i, amount in enumerate(("3.699", "3.694", "3.69999999999999999", "true", '"3,69"', "1e400",
                                 "1000000.01", '3.69,"monthly_budget_cny":null')):
-        payload = '{"name":"test' + str(i) + '","monthly_budget_cny":' + amount + '}'
+        payload = '{"name":"test' + str(i) + '","budget_version":2,"monthly_budget_cny":' + amount + '}'
         patch = await c.patch(url, headers=HEADERS, content=payload)
         assert patch.status_code == 422, (amount, patch.status_code)
         create = await c.post(ADMIN, headers=HEADERS, content=payload)
@@ -100,10 +110,10 @@ async def test_account_edits_keep_exact_limits_until_explicit_clear(batch_env, w
     assert blocked.status_code == 402 and await _counts(sf) == (0, 0, Decimal("0.27"))
     # Unrelated updates leave the original limit untouched, whereas JSON null clears it.
     assert (await c.patch(url, json={"name": "renamed"})).json()["monthly_budget_cny"] == 3.69
-    assert (await c.patch(url, json={"monthly_budget_cny": None})).json()["monthly_budget_cny"] is None
+    assert (await c.patch(url, json={"monthly_budget_cny": None, "budget_version": 2})).json()["monthly_budget_cny"] is None
     assert (await c.post(base + "/quote", json={})).json()["workspace_remaining_cny"] is None
-    for amount in (0, 0.01, 1000000):
-        assert (await c.patch(url, json={"monthly_budget_cny": amount})).json()["monthly_budget_cny"] == amount
+    for version, amount in enumerate((0, 0.01, 1000000), start=3):
+        assert (await c.patch(url, json={"monthly_budget_cny": amount, "budget_version": version})).json()["monthly_budget_cny"] == amount
     assert (await c.post(ADMIN, json={"name": "bounded", "monthly_budget_cny": 12.34})).status_code == 201
 
 
@@ -111,7 +121,7 @@ async def test_account_edits_keep_exact_limits_until_explicit_clear(batch_env, w
 async def test_fractional_account_snapshot_matches_quote_and_admin(batch_env, web_env):
     c, base = batch_env["client"], batch_env["base"]
     web_env["app"].include_router(account_api.router)
-    await store.update_workspace("default", {"monthly_budget_cny": 3.71})
+    await store.update_workspace("default", {"monthly_budget_cny": 3.71, "budget_version": 0})
     await usage.reserve("ecom", "r12", 0.02)
     for spent, expected in ((0.0141, 3.42), (0.0101, 3.42), (0.01, 3.43)):
         await usage.settle("ecom", "r12", spent)

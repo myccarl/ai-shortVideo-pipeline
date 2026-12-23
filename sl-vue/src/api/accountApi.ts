@@ -40,7 +40,8 @@ export async function createWorkspace(name: string, monthlyBudget: number | null
 
 export async function updateWorkspace(
   id: string,
-  fields: Partial<Pick<Workspace, "name" | "monthly_budget_cny" | "disabled">>,
+  fields: Partial<Pick<Workspace, "name" | "disabled">> &
+    (Pick<Workspace, "monthly_budget_cny" | "budget_version"> | { monthly_budget_cny?: never; budget_version?: never }),
 ): Promise<Workspace> {
   return (await client.patch(`${W}/admin/workspaces/${encodeURIComponent(id)}`, fields, { headers: authHeaders() }))
     .data;

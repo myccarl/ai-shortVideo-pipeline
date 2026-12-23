@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 import db.connection as db_connection
 from db.models import AuthSession, UserAccount, Workspace
@@ -48,6 +48,10 @@ class AccountError(ValueError):
 
 class AccountNotFound(LookupError):
     pass
+
+
+class BudgetConflict(AccountError):
+    """A different monthly limit was saved since this edit started."""
 
 
 class LoginRejected(PermissionError):
@@ -138,6 +142,7 @@ def _workspace_dict(w: Workspace, members: int = 0) -> dict[str, Any]:
         "id": w.id,
         "name": w.name,
         "monthly_budget_cny": float(w.monthly_budget_cny) if w.monthly_budget_cny is not None else None,
+        "budget_version": w.budget_version,
         "disabled": bool(w.disabled),
         "is_default": w.id == DEFAULT_WORKSPACE,
         "members": members,
@@ -220,12 +225,15 @@ async def lock_workspace_availability(db, workspace_id: str, *, writing: bool = 
 
 
 async def update_workspace(workspace_id: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """``fields`` may hold name, monthly_budget_cny (None = no limit) and disabled."""
+    """Only budget writes (including explicit clears) require a matching version."""
     updates: dict[str, Any] = {}
     if "name" in fields:
         updates["name"] = _clean_name(fields["name"], "客户名称")
     if "monthly_budget_cny" in fields:
         updates["monthly_budget_cny"] = clean_budget(fields["monthly_budget_cny"])
+        version = fields.get("budget_version")
+        if type(version) is not int or not 0 <= version < 2**31 - 1:
+            raise AccountError("修改月额度需要有效的预算版本，请刷新后再试")
     if "disabled" in fields:
         updates["disabled"] = bool(fields["disabled"])
         if updates["disabled"] and workspace_id == DEFAULT_WORKSPACE:
@@ -242,11 +250,25 @@ async def update_workspace(workspace_id: str, fields: dict[str, Any]) -> dict[st
             taken = (await sess.execute(select(Workspace.id).where(Workspace.name == updates["name"]))).first()
             if taken:
                 raise AccountError(f"已经有叫「{updates['name']}」的工作区了")
-        for k, v in updates.items():
-            setattr(w, k, v)
+        if "monthly_budget_cny" in updates:
+            # Compare and advance in one UPDATE, including same-value writes
+            # so a delayed clear cannot succeed after an intervening edit.
+            result = await sess.execute(
+                update(Workspace)
+                .where(Workspace.id == workspace_id, Workspace.budget_version == version)
+                .values(**updates, budget_version=version + 1)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise BudgetConflict("月额度已被其他请求修改，请刷新后核对再保存")
+            await sess.refresh(w)
+        else:
+            for k, v in updates.items():
+                setattr(w, k, v)
+        # Return our own committed version, never a subsequent writer's version.
+        snapshot = _workspace_dict(w)
         await sess.commit()
-        await sess.refresh(w)
-        return _workspace_dict(w)
+        return snapshot
 
     return await _with_db(fn)
 

@@ -6,14 +6,16 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from db import connection
 from db.models import Base, ExperimentBatch, ExperimentBatchAction, SceneBranch, SceneRevision, WebAsset, Workspace
 from scripts import experiment_batch_demo, scene_compare_demo
-from services.accounts import usage
+from services.accounts import store as accounts, usage
 from services.ecom import library
 from services.generation import experiment_batch as eb, subjects
 from tests.test_experiment_budget import batch_env  # noqa: F401
@@ -34,10 +36,23 @@ async def set_cap(env, amount="3.70"):
         await db.commit()
 
 
-@pytest.mark.parametrize("status,cap", [
-    ("succeeded", "3.70"), ("completed", "3.70"), ("succeeded", "100"), ("not_submitted", "3.70"),
+@pytest.mark.parametrize("first,status,cap", [
+    ("not_submitted", "succeeded", "3.70"), ("not_submitted", "completed", "3.70"),
+    ("not_submitted", "succeeded", "100"), ("not_submitted", "not_submitted", "3.70"),
+    ("failed", "succeeded", "100"), ("cancelled", "completed", "100"),
+    ("failed", "failed", "100"), ("cancelled", "cancelled", "100"),
 ])
-async def test_late_delivery_without_price_cannot_authorize_retry(batch_env, monkeypatch, status, cap):
+async def test_late_delivery_without_price_cannot_authorize_retry(batch_env, monkeypatch, first, status, cap):
+    await check_late_delivery(batch_env, monkeypatch, first, status, cap)
+
+
+@pytest.mark.pg
+@pytest.mark.parametrize("first", ["failed", "cancelled"])
+async def test_pg_late_delivery_cannot_authorize_retry(pg_batch_env, monkeypatch, first):
+    await check_late_delivery(pg_batch_env, monkeypatch, first, "succeeded", "100")
+
+
+async def check_late_delivery(batch_env, monkeypatch, first, status, cap):
     calls = record_dispatches(monkeypatch)
     b = await missing_video_receipt(batch_env, monkeypatch)
     await set_cap(batch_env, cap)
@@ -49,7 +64,8 @@ async def test_late_delivery_without_price_cannot_authorize_retry(batch_env, mon
             started.set()
             await release.wait()
             return dict(code=0, data=[dict(id=tid, status=status)])
-        return dict(code=0, data=[dict(id=tid, status="not_submitted")])
+        facts = {} if first == "not_submitted" else {"charged": False}
+        return dict(code=0, data=[dict(id=tid, status=first, **facts)])
 
     monkeypatch.setattr(eb.FakeSceneProvider, "poll", poll)
     slow = asyncio.create_task(eb.resume_batch(*key))
@@ -61,7 +77,7 @@ async def test_late_delivery_without_price_cannot_authorize_retry(batch_env, mon
     finally:
         release.set()
         result = (await asyncio.gather(slow, return_exceptions=True))[0]
-    if status == "not_submitted":
+    if status == first:
         assert result["status"] == "completed" and len(calls) == 2
         return
     assert isinstance(result, eb.store.Conflict)
@@ -180,6 +196,134 @@ async def test_durable_receipt_outlives_reader_and_fences_late_writer(batch_env,
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("crash", [False, True])
+async def test_debit_before_staging_survives_expiry(batch_env, monkeypatch, crash):
+    await check_debit_before_staging(batch_env, monkeypatch, crash)
+
+
+@pytest.mark.pg
+@pytest.mark.parametrize("crash", [False, True])
+async def test_pg_debit_before_staging_survives_expiry(pg_batch_env, monkeypatch, crash):
+    await check_debit_before_staging(pg_batch_env, monkeypatch, crash)
+
+
+async def check_debit_before_staging(batch_env, monkeypatch, crash):
+    calls = record_dispatches(monkeypatch)
+    b = await with_registered_video(batch_env, monkeypatch)
+    await set_cap(batch_env)
+    key = (*ids(batch_env), b["id"])
+    received, release = asyncio.Event(), asyncio.Event()
+    original = eb._stage_poll_proof
+    answers = [{"charged": True}, {"charged": False}]
+
+    async def poll(self, tid, count):
+        return dict(code=0, data=[dict(id=tid, status="succeeded", **answers.pop(0))])
+
+    async def pause(*args):
+        if not received.is_set():
+            assert args[-1]["data"][0]["charged"]
+            received.set()
+            await release.wait()
+        await original(*args)
+
+    monkeypatch.setattr(eb.FakeSceneProvider, "poll", poll)
+    monkeypatch.setattr(eb, "_stage_poll_proof", pause)
+    slow = asyncio.create_task(eb.resume_batch(*key))
+    try:
+        await asyncio.wait_for(received.wait(), 10)
+        if crash:
+            slow.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
+        async with batch_env["sf"]() as db:
+            row = await db.get(ExperimentBatch, b["id"])
+            reader, = row.outcome["billing_readers"]
+            assert "proof" not in reader
+            row.outcome = {**row.outcome, "billing_readers": [{**reader, "until": 0}]}
+            await db.commit()
+        fast = await asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key)))
+        if crash:
+            assert len(answers) == 1 and fast["settled_cny"] == 3.43
+        else:
+            assert not answers and fast["unverified_cny"] == 2.42
+        with pytest.raises(usage.QuotaExceeded):
+            await usage.reserve("other", "parallel", 2.42)
+    finally:
+        release.set()
+        result, = await asyncio.gather(slow, return_exceptions=True)
+    if not crash:
+        assert isinstance(result, eb.store.Conflict)
+    row, video, _, _, spent = await ledger(batch_env, b["id"])
+    assert video.receipt["billing_ever_charged"] and video.receipt["billing_proof"] == ("charged" if crash else "conflict")
+    assert not row.outcome["billing_readers"] and spent == Decimal("3.70")
+    assert len(calls) == 1 and not list(batch_env["out_dir"].rglob("poll-*.json"))
+
+
+async def test_failed_journal_sync_still_stages_debit(batch_env, monkeypatch):
+    b = await with_registered_video(batch_env, monkeypatch)
+    key = (*ids(batch_env), b["id"])
+    staged = eb._stage_poll_proof
+    failures = []
+
+    async def poll(self, tid, count):
+        return dict(code=0, data=[dict(id=tid, status="succeeded", charged=True)])
+
+    def no_sync(fd):
+        failures.append(fd)
+        raise OSError("failed to sync receipt")
+
+    async def verify_stage(*args):
+        await staged(*args)
+        row, *_ = await ledger(batch_env, b["id"])
+        reader, = row.outcome["billing_readers"]
+        assert reader["proof"]["charged"] is True
+
+    original = eb._write_poll_journal
+
+    def fail_sync(stream, proof):
+        with monkeypatch.context() as m:
+            m.setattr(eb.os, "fsync", no_sync)
+            original(stream, proof)
+
+    monkeypatch.setattr(eb.FakeSceneProvider, "poll", poll)
+    monkeypatch.setattr(eb, "_write_poll_journal", fail_sync)
+    monkeypatch.setattr(eb, "_stage_poll_proof", verify_stage)
+    result = await eb.resume_batch(*key)
+    assert failures and result["settled_cny"] == 3.43
+
+
+async def test_damaged_poll_journal_cannot_release_hold(batch_env, monkeypatch):
+    b = await with_registered_video(batch_env, monkeypatch)
+    await set_cap(batch_env)
+    key = (*ids(batch_env), b["id"])
+    looked_up = []
+
+    async def poll(self, tid, count):
+        looked_up.append(tid)
+        return dict(code=0, data=[dict(id=tid, status="succeeded", charged=True)])
+
+    async def crash(*args):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(eb.FakeSceneProvider, "poll", poll)
+    with monkeypatch.context() as m:
+        m.setattr(eb, "_stage_poll_proof", crash)
+        with pytest.raises(asyncio.CancelledError):
+            await eb.resume_batch(*key)
+    async with batch_env["sf"]() as db:
+        row = await db.get(ExperimentBatch, b["id"])
+        reader, = row.outcome["billing_readers"]
+        row.outcome = {**row.outcome, "billing_readers": [{**reader, "until": 0}]}
+        await db.commit()
+    path, = batch_env["out_dir"].rglob("poll-*.json")
+    path.write_bytes(b"{")
+    with pytest.raises(eb.store.Conflict, match="核对凭据"):
+        await eb.resume_batch(*key)
+    assert len(looked_up) == 1
+    with pytest.raises(usage.QuotaExceeded):
+        await usage.reserve("other", "parallel", 2.42)
+
+
 async def legacy_dispute(env):
     b = await submit(env)
     async with env["sf"]() as db:
@@ -280,16 +424,29 @@ async def test_whole_scene_purchase_ignores_unrelated_catalogue_changes(batch_en
     assert len(calls) == 1
 
 
-@pytest.mark.pg
-async def test_pg_busy_upgrade_fails_closed(web_env, monkeypatch, tmp_path):
+async def test_paid_default_hold_cannot_bypass_timeout(monkeypatch):
+    async def timeout(_):
+        raise TimeoutError("workspace row busy")
+
+    monkeypatch.setattr(usage, "_with_db", timeout)
+    with pytest.raises(usage.QuotaExceeded) as denied:
+        await usage.reserve("other", "timeout", 3.43, workspace_id="default")
+    assert isinstance(denied.value.__cause__, TimeoutError)
+    await usage.reserve("other", "free", 0, workspace_id="default")
+
+
+@pytest_asyncio.fixture
+async def pg_batch_env(web_env, monkeypatch, tmp_path):
     url = os.getenv("DATABASE_URL", "")
     if not url.startswith("postgresql+asyncpg://"):
         pytest.skip("needs PostgreSQL")
     schema = f"review_{uuid4().hex}"
-    engine = create_async_engine(url, execution_options={"schema_translate_map": {None: schema}})
+    # The other poller uses a separate event loop; never share loop-bound connections.
+    engine = create_async_engine(url, poolclass=NullPool, execution_options={"schema_translate_map": {None: schema}})
     sf = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(connection, "get_session_factory", lambda: sf)
     monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(eb.get_settings(), "output_dir", tmp_path)
     monkeypatch.setenv("WEB_FAKE_PIPELINE", "1")
     monkeypatch.setenv("DEMO_WORKSPACE_ID", "default")
     for field in ("experiment_workspaces", "scene_graph_workspaces", "scene_studio_workspaces", "scene_render_workspaces"):
@@ -300,16 +457,50 @@ async def test_pg_busy_upgrade_fails_closed(web_env, monkeypatch, tmp_path):
             await conn.run_sync(Base.metadata.create_all)
         pid = "CUP6BR13"
         seed = await experiment_batch_demo.seed(pid)
-        env = dict(project_id=pid, exp_id=seed["experiment_id"], sf=sf)
-        bid = await legacy_dispute(env)
-        await set_cap(env, "7.40")
-        async with sf() as blocker:
-            await blocker.execute(select(ExperimentBatch).filter_by(id=bid).with_for_update())
-            await asyncio.wait_for(eb.recover(), timeout=5)
-            with pytest.raises(usage.QuotaExceeded, match="历史计费争议"):
-                await asyncio.wait_for(usage.reserve("other", "busy", 3.43), timeout=3)
-        await assert_recovery_guard(env, bid)
+        yield dict(project_id=pid, exp_id=seed["experiment_id"], sf=sf, out_dir=tmp_path)
     finally:
         async with engine.begin() as conn:
             await conn.execute(DropSchema(schema, cascade=True, if_exists=True))
         await engine.dispose()
+
+
+@pytest.mark.pg
+async def test_pg_busy_upgrade_fails_closed(pg_batch_env, monkeypatch):
+    env = pg_batch_env
+    bid = await legacy_dispute(env)
+    await set_cap(env, "7.40")
+    async with env["sf"]() as blocker:
+        await blocker.execute(select(ExperimentBatch).filter_by(id=bid).with_for_update())
+        await asyncio.wait_for(eb.recover(), timeout=5)
+        with pytest.raises(usage.QuotaExceeded, match="历史计费争议"):
+            await asyncio.wait_for(usage.reserve("other", "busy", 3.43), timeout=3)
+        # The workspace row itself may block before require_projected_risk.
+        await blocker.execute(select(Workspace).filter_by(id="default").with_for_update())
+        monkeypatch.setattr(usage, "DB_TIMEOUT_SEC", 0.4)
+        with pytest.raises(usage.QuotaExceeded) as denied:
+            await asyncio.wait_for(usage.reserve("other", "timeout", 3.43), timeout=3)
+        assert isinstance(denied.value.__cause__, TimeoutError)
+        assert (await ledger(env, bid))[4] == Decimal("3.70")
+    await assert_recovery_guard(env, bid)
+
+
+@pytest.mark.pg
+async def test_pg_budget_edit_competes_with_delayed_clear(pg_batch_env):
+    await set_cap(pg_batch_env, "3.70")
+    version = (await accounts.get_workspace("default"))["budget_version"]
+    stale = {"monthly_budget_cny": None, "budget_version": version}
+    await accounts.update_workspace("default", {**stale, "monthly_budget_cny": 3.69})
+    with pytest.raises(accounts.BudgetConflict):
+        await accounts.update_workspace("default", stale)
+    with pytest.raises(usage.QuotaExceeded):
+        await usage.reserve("other", "limited", 3.43)
+    # Two simultaneous writers starting from the same snapshot get just one success.
+    results = await asyncio.gather(*(
+        accounts.update_workspace("default", {"budget_version": version + 1, "monthly_budget_cny": limit})
+        for limit in (None, 7.40)
+    ), return_exceptions=True)
+    assert sum(isinstance(r, accounts.BudgetConflict) for r in results) == 1
+    winner, = (r for r in results if isinstance(r, dict))
+    final = await accounts.get_workspace("default")
+    assert final["budget_version"] == winner["budget_version"] == version + 2
+    assert final["monthly_budget_cny"] == winner["monthly_budget_cny"]

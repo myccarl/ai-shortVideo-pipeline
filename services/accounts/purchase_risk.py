@@ -15,10 +15,15 @@ def billing_flags(item: dict) -> tuple[bool, bool, bool]:
     )
 
 
+def closed_without_delivery(previous: dict) -> bool:
+    # Older attempts may only carry the provider status, not closed_reason.
+    return (previous.get("closed_reason") == "not_submitted"
+            or previous.get("provider_poll_status") in ("not_submitted", "failed", "cancelled"))
+
+
 def contradicts_closure(previous: dict, item: dict) -> bool:
     """A completed task contradicts non-acceptance even without a debit flag."""
-    return (previous.get("closed_reason") == "not_submitted"
-            or previous.get("provider_poll_status") == "not_submitted") and (
+    return closed_without_delivery(previous) and (
         str(item.get("status") or "").strip().lower() in ("succeeded", "completed")
     )
 

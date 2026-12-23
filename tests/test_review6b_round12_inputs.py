@@ -271,7 +271,7 @@ async def test_pg_suspension_waits_for_dispatch_without_locking_budget(monkeypat
             assert await eb.lock_workspace_availability(db, ws)
             task = asyncio.create_task(accounts.update_workspace(ws, {"disabled": True}))
             await asyncio.wait_for(writer_started.wait(), timeout=2)
-            changed = await accounts.update_workspace(ws, {"monthly_budget_cny": "15.35"})
+            changed = await accounts.update_workspace(ws, {"monthly_budget_cny": "15.35", "budget_version": 0})
             assert changed["monthly_budget_cny"] == 15.35 and not changed["disabled"]
             assert not task.done()
             await db.commit()

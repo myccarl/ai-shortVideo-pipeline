@@ -13,7 +13,7 @@ from tests.test_experiment_budget import batch_env  # noqa: F401
 from tests.test_review6b_independent import action, fail_at, ids, submit
 from tests.test_review6b_round3 import missing_video_receipt
 from tests.test_review6b_round5 import with_registered_video
-from tests.test_review6b_round10 import ledger, record_dispatches
+from tests.test_review6b_round10 import ledger, legacy_retry_window, record_dispatches
 from tests.test_web_api import web_env  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
@@ -62,11 +62,12 @@ async def test_old_charge_blocks_dispatch_until_exact_reversal(batch_env, monkey
             if gate == "lost_second":
                 m.setattr(eb, "_register_asset", interrupt)
             m.setattr(eb, "_fault_hook", pause)
-            fast = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key))))
-            if gate == "lost_second":
-                assert (await fast)["status"] == "unverified"
-            else:
-                assert await asyncio.to_thread(at_gate.wait, 25)
+            async with legacy_retry_window(batch_env, bid):
+                fast = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(eb.resume_batch(*key))))
+                if gate == "lost_second":
+                    assert (await fast)["status"] == "unverified"
+                else:
+                    assert await asyncio.to_thread(at_gate.wait, 25)
             unblock.set()
             with pytest.raises(eb.store.Conflict):
                 await slow

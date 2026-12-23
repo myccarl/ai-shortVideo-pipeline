@@ -85,12 +85,12 @@ describe("AdminView", () => {
     vi.mocked(api.listWorkspaces).mockResolvedValue({
       month: "2026-12",
       workspaces: [
-        { id: "default", name: "默认工作区", monthly_budget_cny: null, disabled: false, is_default: true, members: 0, spent_cny: 0, created_at: null },
-        { id: "w_1", name: "满杯奶茶", monthly_budget_cny: 100, disabled: false, is_default: false, members: 1, spent_cny: 12.5, created_at: null },
+        { id: "default", name: "默认工作区", monthly_budget_cny: null, budget_version: 0, disabled: false, is_default: true, members: 0, spent_cny: 0, created_at: null },
+        { id: "w_1", name: "满杯奶茶", monthly_budget_cny: 100, budget_version: 0, disabled: false, is_default: false, members: 1, spent_cny: 12.5, created_at: null },
       ],
     });
     vi.mocked(api.listAccounts).mockResolvedValue([]);
-    vi.mocked(api.updateWorkspace).mockResolvedValue({} as never);
+    vi.mocked(api.updateWorkspace).mockResolvedValue({ monthly_budget_cny: null, budget_version: 1 } as never);
     vi.mocked(api.createAccount).mockResolvedValue({} as never);
 
     const w = mount(AdminView);
@@ -100,7 +100,7 @@ describe("AdminView", () => {
     await w.get("[data-testid=budget-w_1]").setValue("");
     await w.get("[data-testid=budget-w_1]").trigger("keyup.enter");
     await flushPromises();
-    expect(api.updateWorkspace).toHaveBeenCalledWith("w_1", { monthly_budget_cny: null });
+    expect(api.updateWorkspace).toHaveBeenCalledWith("w_1", { monthly_budget_cny: null, budget_version: 0 });
 
     expect((w.get("[data-testid=user-workspace]").element as HTMLSelectElement).value).toBe("w_1");
     await w.get("[data-testid=user-username]").setValue("bob");
