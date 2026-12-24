@@ -154,16 +154,16 @@ async function run(action:"read"|"freeze"|"approve"|"revoke") {
 
 <style scoped>
 .tools,.metrics {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
-.lead {padding:16px;border-radius:10px;background:#164e52;color:white}
+.lead {padding:16px;border-radius: 2px;background:#102449;color:white}
 .lead h4 {font-size:20px}
 h4 {font-weight:650; margin:6px 0}
-article {background:white;padding:14px;margin:10px 0;border:1px solid #dce3ec;border-radius:10px;overflow-wrap:anywhere}
-input,button,select {max-width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;background:white}
-button:enabled:hover {background:#334155;color:white}
+article {background:white;padding:14px;margin:10px 0;border:1px solid #e2e1e5;border-radius: 2px;overflow-wrap:anywhere}
+input,button,select {max-width:100%;padding:8px;border:1px solid #c8c9d1;border-radius: 2px;background:white}
+button:enabled:hover {background:#2f394e;color:white}
 button:disabled {opacity:.55}
 summary {cursor:pointer; padding:6px 0}
-a,summary {color:#176057}
+a,summary {color:#1e4b3e}
 a {text-decoration:underline}
 code {display:block; font-size:11px}
-.muted,[role=alert] {color:#92400e}
+.muted,[role=alert] {color:#633814}
 </style>

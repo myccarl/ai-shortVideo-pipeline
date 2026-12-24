@@ -194,19 +194,23 @@ function save(): void {
 
 watch(
   () => [props.shot.index, props.shot.currentVersion, reviewing.value, cost.value, candidates.value,
-    props.shot.raw.subject_stale?.join(), props.subjects?.map((p) => p.latest_version).join()].join("|"),
+    props.shot.raw.subject_stale?.join(), props.shot.raw.character_stale, props.subjects?.map((p) => p.latest_version).join()].join("|"),
   () => { confirmingProduct.value = false; },
 );
 
+const staleAsset = computed(() =>
+  [props.shot.raw.subject_stale?.length && "商品图", props.shot.raw.character_stale && "定妆照"].filter(Boolean).join("和"));
+
 function replaceProduct(): void {
-  if (openQuote("换成商品的新图")) return;
+  // 重拍时商品和角色都会取最新的图，这里只是记录原因
+  const reason = props.shot.raw.subject_stale?.length ? "换成商品的新图" : "换成角色的新定妆照";
+  if (openQuote(reason)) return;
   if (!confirmingProduct.value) {
     confirming.value = confirmingRechain.value = false;
     confirmingProduct.value = true;
     return;
   }
   confirmingProduct.value = false;
-  const reason = "换成商品的新图";
   if (reviewing.value) emit("regenerate", reason, candidates.value);
   else emit("reshoot", reason, candidates.value);
 }
@@ -227,24 +231,24 @@ function regenerate(): void {
 
 <template>
   <div
-    class="pointer-events-auto w-full max-w-[680px] max-h-[60vh] overflow-y-auto rounded-2xl bg-white/95 backdrop-blur border border-black/10 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-3.5 space-y-2.5"
+    class="cv-panel w-full max-w-[680px] max-h-[60vh] overflow-y-auto p-3.5 space-y-2.5"
     data-testid="cv-panel"
     @keydown.stop
   >
     <div class="flex items-center gap-2 text-xs text-neutral-500">
-      <span class="text-sm font-semibold text-neutral-800">镜头 {{ shot.no }}</span>
+      <span class="font-serif text-xl text-neutral-900">镜头 {{ shot.no }}</span>
       <span>{{ formatClipStatus(shot.status) }}</span>
       <span v-if="viewedVersion">· 查看 v{{ viewedVersion.n }}<template v-if="viewedVersion.n === shot.currentVersion">（当前）</template></span>
       <button
         v-if="shot.versions.length > 1"
         type="button"
-        class="ml-auto px-3 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
+        class="ml-auto px-3 py-1 rounded-sm bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
         data-testid="cv-compare-open"
         @click="emit('compare')"
       >
         ▦ 并排对比 {{ shot.versions.length }} 版
       </button>
-      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-black/5', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
+      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-neutral-100', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
     </div>
 
     <p v-if="inputSummary" class="text-xs text-neutral-500" data-testid="cv-inputs">{{ inputSummary }}</p>
@@ -254,17 +258,17 @@ function regenerate(): void {
       <div class="grid grid-cols-2 gap-3">
         <label class="block">
           <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
-          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-narration" />
+          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-narration" />
         </label>
         <label class="block">
           <span class="text-[11px] text-neutral-500">画面描述</span>
-          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-visual" />
+          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-visual" />
         </label>
       </div>
       <fieldset v-if="subjects?.length" class="flex flex-wrap items-center gap-2 text-xs">
         <legend class="mb-1.5 text-neutral-500">用到的商品 · 也可以在画面描述里写 @商品标题</legend>
-        <label v-for="p in subjects" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-500 bg-blue-50' : 'border-neutral-200']">
-          <input v-model="draft.refs" type="checkbox" class="accent-[#0b57d0]" :value="p.id" :data-testid="`cv-ref-${p.id}`" />
+        <label v-for="p in subjects" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-600 bg-blue-50' : 'border-neutral-200']">
+          <input v-model="draft.refs" type="checkbox" class="accent-blue-600" :value="p.id" :data-testid="`cv-ref-${p.id}`" />
           <img :src="productImageUrl(p.id, p.latest_version)" class="h-7 w-7 rounded object-cover" alt="" />
           <span class="max-w-32 truncate" :title="p.title">{{ p.title }}</span>
         </label>
@@ -274,7 +278,7 @@ function regenerate(): void {
           {{ p.label }}
           <select
             v-model="draft.params[p.key]"
-            :class="['rounded-full border px-2.5 py-1 text-xs bg-white', draft.params[p.key] ? 'border-[#0b57d0] text-[#0b57d0]' : 'border-neutral-200 text-neutral-700']"
+            :class="['rounded-sm border px-2.5 py-1 text-xs bg-white', draft.params[p.key] ? 'border-blue-600 text-blue-600' : 'border-neutral-200 text-neutral-700']"
             :data-testid="`cv-param-${p.key}`"
           >
             <option :value="undefined">自动</option>
@@ -289,20 +293,20 @@ function regenerate(): void {
       <div class="grid grid-cols-2 gap-3" data-testid="cv-script-form">
         <label class="block">
           <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
-          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-script-narration" />
+          <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-script-narration" />
         </label>
         <label class="block">
           <span class="text-[11px] text-neutral-500">画面描述</span>
-          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]" data-testid="cv-script-visual" />
+          <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-script-visual" />
         </label>
       </div>
       <p class="text-[11px] text-neutral-500 leading-4">只改旁白：重新配音、出字幕、合成，不重拍画面。改画面描述：重拍这一镜，以及接它结尾拍的后续镜头。保存不花钱，在顶部的更新清单里确认价格后才会执行。</p>
       <div class="flex justify-end gap-2">
-        <button type="button" class="px-3 py-1.5 rounded-full text-xs hover:bg-neutral-100" @click="cancelScript">取消</button>
+        <button type="button" class="px-3 py-1.5 rounded-sm text-xs hover:bg-neutral-100" @click="cancelScript">取消</button>
         <button
           type="button"
           :disabled="submitting || !scriptDirty || narrationLen > limit || !draft.visual.trim()"
-          class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-40"
+          class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs disabled:opacity-40"
           data-testid="cv-script-save"
           @click="saveScript"
         >保存改动</button>
@@ -315,7 +319,7 @@ function regenerate(): void {
         v-model="note"
         rows="2"
         :placeholder="reviewing ? '想怎么改？例如：人物近一点，光线暖一点' : '这个镜头已通过。想怎么重拍？新版本出来后挑一个换上，原版本一直保留'"
-        class="w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-[#0b57d0]"
+        class="w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600"
         data-testid="cv-note"
       />
       <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
@@ -335,36 +339,36 @@ function regenerate(): void {
       :action="reviewing ? 'regenerate' : 'reshoot'" :candidates="candidates" :note="purchase.note"
       :policy="shot.raw.approval?.video" :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
 
-    <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-script-stale">
+    <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" data-testid="cv-script-stale">
       画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。
     </div>
 
-    <div v-if="canShoot && shot.raw.subject_stale?.length" class="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="cv-subject-stale">
+    <div v-if="canShoot && staleAsset" class="flex items-center gap-2 rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" :data-testid="shot.raw.subject_stale?.length ? 'cv-subject-stale' : 'cv-character-stale'">
       <div class="flex-1 leading-5">
-        <p>这个镜头用的是旧的商品图，可以按新图重拍。</p>
+        <p>这个镜头用的是旧的{{ staleAsset }}，可以按新图重拍。</p>
         <p v-if="reshootable" class="text-[11px]">重拍后选用新版本，才会替换当前镜头。</p>
       </div>
       <button
         type="button" :disabled="submitting"
-        :class="['shrink-0 rounded-full px-3 py-1.5 text-white disabled:opacity-40', confirmingProduct ? 'bg-orange-600' : 'bg-amber-700']"
+        :class="['shrink-0 rounded-sm px-3 py-1.5 text-white disabled:opacity-40', confirmingProduct ? 'bg-rose-600' : 'bg-amber-700']"
         data-testid="cv-subject-reshoot" @click="replaceProduct"
       >{{ confirmingProduct ? `确认重拍 ${candidates} 版 · 约 ¥${cost.toFixed(2)}` : "按新图重拍" }}</button>
       <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">取消</button>
     </div>
 
     <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
-    <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
+    <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-100 border border-rose-100 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
       <span class="flex-1 leading-4">这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。</span>
       <button
         type="button"
         :disabled="submitting"
-        :class="['shrink-0 px-3 py-1.5 rounded-full text-xs text-white disabled:opacity-40', confirmingRechain ? 'bg-orange-500' : 'bg-rose-600']"
+        :class="['shrink-0 px-3 py-1.5 rounded-sm text-xs text-white disabled:opacity-40', confirmingRechain ? 'bg-neutral-900' : 'bg-rose-600']"
         data-testid="cv-rechain"
         @click="rechain"
       >
         {{ confirmingRechain ? `确认${candidates > 1 ? `出 ${candidates} 版` : ""} · 约 ¥${cost.toFixed(2)}` : "按新结尾重拍" }}
       </button>
-      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-500" @click="confirmingRechain = false">取消</button>
+      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-600" @click="confirmingRechain = false">取消</button>
     </div>
 
     <div v-if="editable || canShoot" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
@@ -372,7 +376,7 @@ function regenerate(): void {
         v-for="h in QUICK_HINTS"
         :key="h"
         type="button"
-        class="shrink-0 px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-[12px] text-neutral-700"
+        class="shrink-0 px-2.5 py-1 rounded-sm bg-neutral-100 hover:bg-neutral-200 text-[12px] text-neutral-700"
         @click="applyHint(h)"
       >
         {{ h }}
@@ -381,14 +385,14 @@ function regenerate(): void {
 
     <div class="flex items-center gap-2 pt-1">
       <template v-if="editable">
-        <select v-model.number="draft.duration" class="rounded-full border border-neutral-200 px-3 py-1.5 text-xs bg-white" data-testid="cv-duration">
+        <select v-model.number="draft.duration" class="rounded-sm border border-neutral-200 px-3 py-1.5 text-xs bg-white" data-testid="cv-duration">
           <option v-for="d in durations" :key="d" :value="d">{{ d }} 秒</option>
         </select>
-        <span class="text-[11px] text-neutral-400">改文案不花钱，生成时才用上</span>
+        <span class="text-[11px] text-neutral-500">改文案不花钱，生成时才用上</span>
         <button
           type="button"
           :disabled="submitting || !dirty || narrationLen > limit"
-          class="ml-auto px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-40"
+          class="ml-auto px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs disabled:opacity-40"
           data-testid="cv-save"
           @click="save"
         >
@@ -401,7 +405,7 @@ function regenerate(): void {
           v-if="scriptEditable"
           type="button"
           :disabled="submitting"
-          class="px-3 py-1.5 rounded-full border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
+          class="px-3 py-1.5 rounded-sm border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
           data-testid="cv-script-edit"
           @click="editingScript = true; confirming = false"
         >
@@ -411,13 +415,13 @@ function regenerate(): void {
           v-if="canUseVersion && viewedVersion"
           type="button"
           :disabled="submitting"
-          class="px-3 py-1.5 rounded-full border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
+          class="px-3 py-1.5 rounded-sm border border-neutral-300 text-xs hover:bg-neutral-50 disabled:opacity-40"
           data-testid="cv-use-version"
           @click="emit('use-version', viewedVersion.n)"
         >
           改用 v{{ viewedVersion.n }}
         </button>
-        <div class="flex items-center rounded-full bg-neutral-100 p-0.5 text-xs" title="一次出几版，出完并排挑；每版单独计费" data-testid="cv-candidates">
+        <div class="flex items-center rounded-sm bg-neutral-100 p-0.5 text-xs" title="一次出几版，出完并排挑；每版单独计费" data-testid="cv-candidates">
           <span class="pl-2 pr-1 text-neutral-500">出</span>
           <button
             v-for="c in CANDIDATE_CHOICES"
@@ -433,7 +437,7 @@ function regenerate(): void {
         <button
           type="button"
           :disabled="submitting || !note.trim()"
-          :class="['px-4 py-1.5 rounded-full text-xs disabled:opacity-40', confirming ? 'bg-orange-500 text-white' : 'bg-neutral-900 text-white']"
+          :class="['px-4 py-1.5 rounded-sm text-xs disabled:opacity-40', confirming ? 'bg-rose-600 text-white' : 'bg-neutral-900 text-white']"
           data-testid="cv-regenerate"
           @click="regenerate"
         >
@@ -444,7 +448,7 @@ function regenerate(): void {
           v-if="reviewing"
           type="button"
           :disabled="submitting"
-          class="ml-auto px-4 py-1.5 rounded-full bg-emerald-600 text-white text-xs disabled:opacity-40"
+          class="ml-auto px-4 py-1.5 rounded-sm bg-emerald-600 text-white text-xs disabled:opacity-40"
           data-testid="cv-continue"
           @click="emit('continue')"
         >

@@ -142,8 +142,8 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
-/** 为什么要重做：接不上上一镜 / 旧商品图 / 画面描述改了 / 成片 / 配音 / 字幕 */
-export type RefreshReason = "chain" | "subject" | "script" | "final" | "voice" | "captions";
+/** 为什么要重做：接不上上一镜 / 旧商品图 / 旧定妆照 / 画面描述改了 / 成片 / 配音 / 字幕 */
+export type RefreshReason = "chain" | "subject" | "character" | "script" | "final" | "voice" | "captions";
 
 /** 成片之后改文案（不花钱）；更新清单报出要重做的部分 */
 export interface EditScriptPayload {
@@ -289,6 +289,19 @@ export interface ProductSubject {
   stale: boolean;
 }
 
+/** 本片主角：项目冻结了选用时的定妆照，角色库里换了图就提示更新 */
+export interface ProjectCharacter {
+  key: string;
+  title: string;
+  description: string;
+  /** 只为这条视频设计的角色，不在角色库里 */
+  one_off: boolean;
+  has_image: boolean;
+  version: string;
+  latest_version: string;
+  stale: boolean;
+}
+
 export interface ShotApproval {
   mode: "off" | "observe" | "auto" | "paused";
   extra: number;
@@ -305,6 +318,8 @@ export interface WebShot {
   take_ranking?: { recommended?: number | null; order?: number[]; tied?: number[] };
   subject_refs?: string[];
   subject_stale?: string[];
+  /** 在用的这一版是按角色的旧定妆照拍的 */
+  character_stale?: boolean;
   /** Round W2：每次生成都保留的版本（v1 = 初版） */
   versions?: WebShotVersion[];
   current_version?: number;
@@ -403,6 +418,7 @@ export interface WebProjectDetail extends WebProjectSummary {
   experiments_enabled?: boolean;
   studio_selection?: {branch_id:string;revision:number;name:string;asset_id:string|null;whole:boolean} | null;
   subjects?: ProductSubject[];
+  character?: ProjectCharacter | null;
   preferences: {
     style_name: string;
     character_key: string;

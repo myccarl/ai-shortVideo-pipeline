@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import ipaddress
 import json
 import logging
@@ -10,6 +11,7 @@ import os
 import re
 import secrets
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from urllib.parse import quote
@@ -22,6 +24,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
 )
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
@@ -60,7 +63,7 @@ from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_genera
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
-from services.generation import frame_batches, frame_review, graph, graph_store, selections, subjects, take_budget, take_review
+from services.generation import frame_batches, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -446,15 +449,19 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     )
     products = (review or payload).get("subjects") or []
     latest = subjects.latest_versions(products)
+    person = await roles.latest(review)
     is_active_review = bool(payload.get("pending_visual_clip_review"))
     # after the final video: clips and their takes are kept so single shots can still change
     is_completed_snapshot = not is_active_review and not payload.get("prepared_storyboard") and bool(
         payload.get("completed_review")
     )
-    script_stale = (
-        {key for key, reasons in graph.stale(graph.build(review, latest)).items() if any(r.kind == "script" for r in reasons)}
-        if is_completed_snapshot else set()
-    )
+    stale_inputs = graph.stale(graph.build(review or {}, latest, person["version"] if person else None))
+
+    def stale_by(kind: str) -> set[str]:
+        return {key for key, reasons in stale_inputs.items() if any(r.kind == kind for r in reasons)}
+
+    script_stale = stale_by("script") if is_completed_snapshot else set()
+    character_stale = stale_by("character")
     current_index = review.get("current_index") if (review and is_active_review) else None
 
     clip_db_by_seq = {c.seq: c for c in clips_db}
@@ -629,6 +636,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "subject_refs": list(clip.get("subject_refs") or []),
                     "subject_stale": GenerationOrchestrator.subject_stale(review, idx, latest)
                     if clip.get("versions") else [],
+                    "character_stale": f"shot:{idx}" in character_stale,
                     "frame_unit_cost_cny": GenerationOrchestrator.frame_options_cost(1),
                     # options can still be made / picked: not shot yet, or the shot under review
                     "frame_pickable": (
@@ -708,7 +716,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "quality_report": _public_quality_report(quality_report),
         }
 
-    final_reasons = graph.stale(graph.build(review or {}, latest)).get("final", []) if is_completed_snapshot else []
+    final_reasons = stale_inputs.get("final", []) if is_completed_snapshot else []
     base = _project_summary_dict(proj, cover_asset_id=cover_asset_id)
     base.update(
         {
@@ -726,6 +734,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "selected_choice": int(review["choice_idx"]) if review and review.get("choice_idx") else None,
             "shots": shots,
             "subjects": subjects.public(products, latest),
+            "character": roles.public(review, person),
             "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,
             "final_video": final_video,
             # a shot of the finished video was switched to another take: the final video is old
@@ -1381,6 +1390,41 @@ async def refresh_project_products(project_id: str) -> dict[str, Any]:
             patch[key] = review
         await store.save(proj.conversation_id, **patch)
     return await _build_project_detail(proj)
+
+
+@router.post("/projects/{project_id}/character/refresh", dependencies=[Depends(require_web_auth)])
+async def refresh_project_character(project_id: str) -> dict[str, Any]:
+    """Use the lead's current portraits from now on. Free: shots already made are not re-shot."""
+    proj = await _load_project_or_404(project_id)
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        store = _get_state_store()
+        payload = (await store.get(proj.conversation_id)).payload
+        key, review = _open_review(payload)
+        if review and await roles.refresh(review):
+            await store.save(proj.conversation_id, **{key: review})
+    return await _build_project_detail(proj)
+
+
+def _open_review(payload: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    for key in ("pending_visual_clip_review", "prepared_storyboard", "completed_review"):
+        if payload.get(key):
+            return key, payload[key]
+    return "", None
+
+
+@router.get("/projects/{project_id}/character/image", dependencies=[Depends(require_web_auth_with_query)])
+async def project_character_image(project_id: str, look: Literal["used", "latest"] = "used"):
+    """The lead's portrait: the one this project shoots with, or the library's current one."""
+    proj = await _load_project_or_404(project_id)
+    _, review = _open_review((await _get_state_store().get(proj.conversation_id)).payload)
+    if look == "latest":
+        now = await roles.latest(review)
+        path = roles.image_path({"character_ref_path": now["ref_path"], **now}) if now else None
+    else:
+        path = roles.image_path(review or {})
+    if not path:
+        raise HTTPException(status_code=404, detail="这个角色还没有定妆照")
+    return _safe_image_response(Path(path))
 
 
 @router.patch("/projects/{project_id}/shots/{index}", dependencies=[Depends(require_web_auth)])
@@ -2134,8 +2178,21 @@ def _safe_image_response(path: Path):
     return FileResponse(path, headers={"Cache-Control": "private, max-age=600"})
 
 
+@lru_cache(maxsize=64)
+def _portrait_thumb(path: str, mtime_ns: int) -> bytes:
+    """列表里用的小图；原图一张就有一两 MB。mtime 进缓存键，换图后自动重做。"""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+    image.thumbnail((640, 860))
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=84, optimize=True)
+    return buffer.getvalue()
+
+
 @router.get("/character-assets/{asset_id}/file", dependencies=[Depends(require_web_auth_with_query)])
-async def get_character_asset_file(asset_id: str):
+async def get_character_asset_file(asset_id: str, thumb: bool = False):
     if not asset_id.isalnum():
         raise HTTPException(status_code=400, detail="非法资产标识")
     asset = await char_assets.get_asset(asset_id)
@@ -2143,7 +2200,15 @@ async def get_character_asset_file(asset_id: str):
         raise HTTPException(status_code=404, detail="参考图不存在")
     await _character_or_404(asset["character_key"])
     # only files registered in the table are served (no user-supplied paths)
-    return _safe_image_response(char_assets.resolve_path(asset["path"]))
+    path = char_assets.resolve_path(asset["path"])
+    original = _safe_image_response(path)
+    if not thumb:
+        return original
+    try:
+        data = await asyncio.to_thread(_portrait_thumb, str(path), path.stat().st_mtime_ns)
+    except (OSError, ValueError):
+        return original
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
 
 _TURNAROUND_PROMPTS = {
@@ -2242,8 +2307,16 @@ class RefreshRequest(BaseModel):
 _PLAN_CHANGED = "情况有变化，请重新确认价格"
 
 
-def _refresh_plan(review: dict, provider: str, latest: dict[str, str]) -> dict[str, Any]:
-    projection = graph.build(review, latest)
+async def _current_plan(review: dict, provider: str) -> dict[str, Any]:
+    person = await roles.latest(review)
+    return _refresh_plan(review, provider, subjects.latest_versions(review.get("subjects") or []),
+                         person["version"] if person else None)
+
+
+def _refresh_plan(
+    review: dict, provider: str, latest: dict[str, str], character: str | None = None,
+) -> dict[str, Any]:
+    projection = graph.build(review, latest, character)
     changes = graph.planned_changes(projection)
     items = []
     for i, clip in enumerate(review.get("enriched_clips") or []):
@@ -2283,7 +2356,7 @@ async def _completed_review(proj: WebProject) -> tuple[dict, str]:
 async def quote_refresh(project_id: str) -> dict[str, Any]:
     proj = await _load_project_or_404(project_id)
     review, provider = await _completed_review(proj)
-    return _refresh_plan(review, provider, subjects.latest_versions(review.get("subjects") or []))
+    return await _current_plan(review, provider)
 
 
 async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, provider: str, charge: str) -> None:
@@ -2295,17 +2368,23 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
         # Products may change while this project waits for a slot.
         review = (await orch.state_store.get(cid)).payload["completed_review"]
         quoted_subjects = subjects.latest_versions(review.get("subjects") or [])
-        if _refresh_plan(review, provider, quoted_subjects)["plan_id"] != plan["plan_id"]:
+        quoted_character = await roles.latest(review)
+        if (await _current_plan(review, provider))["plan_id"] != plan["plan_id"]:
             raise ValueError(_PLAN_CHANGED)
         for item in items:
             if completed and subjects.latest_versions(review.get("subjects") or []) != quoted_subjects:
                 step = "核对商品"
                 raise ValueError(_PLAN_CHANGED)
+            if completed and await roles.latest(review) != quoted_character:
+                step = "核对角色"
+                raise ValueError(_PLAN_CHANGED)
             if item["kind"] == "reshoot":
                 i = item["index"]
                 step = f"重拍镜头 {i + 1}"
                 reasons = item["reasons"]
-                note = "换成商品的新图" if "subject" in reasons else ("按新的画面描述重拍" if "script" in reasons else "")
+                note = next((text for kind, text in (
+                    ("subject", "换成商品的新图"), ("character", "换成角色的新定妆照"), ("script", "按新的画面描述重拍"),
+                ) if kind in reasons), "")
                 made = await orch.reshoot_clip(
                     cid, i, note, rechain="chain" in reasons, batch_refresh=True,
                 )
@@ -2345,7 +2424,7 @@ async def refresh_project(project_id: str, body: RefreshRequest, bg: BackgroundT
     reserved = False
     try:
         review, provider = await _completed_review(proj)
-        plan = _refresh_plan(review, provider, subjects.latest_versions(review.get("subjects") or []))
+        plan = await _current_plan(review, provider)
         if body.plan_id != plan["plan_id"]:
             raise HTTPException(status_code=409, detail=_PLAN_CHANGED)
         if not plan["items"]:

@@ -120,13 +120,13 @@ function draw() {
     lines.push({ id: from + ":" + to, path, color });
   }
   for (const scene of props.doc.scenes) {
-    if (scene.included !== false) line("out" + scene.id, "final", "#2563eb");
+    if (scene.included !== false) line("out" + scene.id, "final", "#ae8a4c");
     for (const k of scene.members) {
       const item = props.doc.shots[k];
-      for (const id of item.refs) line("product" + id, "target" + k, "#0d9488");
+      for (const id of item.refs) line("product" + id, "target" + k, "#3d5c8f");
       if (scene.whole && k !== scene.members[0]) continue;
-      if (item.source.shot) line("tail" + item.source.shot, "target" + k, "#c07a13");
-      if (item.source.frame) line("frame" + item.source.frame, "target" + k, "#7c3aed");
+      if (item.source.shot) line("tail" + item.source.shot, "target" + k, "#b8722e");
+      if (item.source.frame) line("frame" + item.source.frame, "target" + k, "#a96a7c");
     }
   }
   paths.value = lines;
@@ -182,7 +182,7 @@ defineExpose({ clear, focus, reset });
       :style="{ transform: 'scale(' + scale + ')' }"
     >
       <svg aria-hidden="true" class="wires">
-        <path v-for="p in paths" :key="p.id" :d="p.path" :stroke="p.color" stroke-width="2" fill="none" />
+        <path v-for="p in paths" :key="p.id" :d="p.path" :stroke="p.color" stroke-width="1.5" fill="none" />
       </svg>
       <div v-if="hasProducts" class="catalog">
         <button
@@ -335,7 +335,7 @@ defineExpose({ clear, focus, reset });
 
 <style scoped>
 .viewport {
-  background: radial-gradient(#d4d9e1 0.9px, transparent 1px) 0 0/18px 18px #f4f6fa;
+  background: #f5f4f5;
   overflow: auto;
   min-height: 0;
   position: relative;
@@ -359,13 +359,13 @@ footer,
   justify-content: space-between;
   padding: 10px 16px;
   background: #ffffffef;
-  color: #475569;
+  color: #434c60;
   font-size: 12px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e1e5;
 }
 .tools button,
 .cut button {
-  color: #1d4ed8;
+  color: #16305f;
   padding: 4px;
 }
 .board {
@@ -404,17 +404,17 @@ footer,
 article,
 .cut,
 .product {
-  border-radius: 16px;
+  border-radius: 2px;
   background: white;
   box-shadow: 0 3px 12px #0f172a09;
-  border: 1px solid #d7dee9;
+  border: 1px solid #e2e1e5;
   position: relative;
 }
 article {
   transform: translate(var(--x), var(--y));
 }
 .picked {
-  border-color: #2563eb;
+  border-color: #24427a;
   box-shadow: 0 0 0 3px #2563eb16;
 }
 header,
@@ -431,13 +431,13 @@ footer,
 small,
 .frames {
   font-size: 12px;
-  color: #64748b;
+  color: #596274;
 }
 .name,
 .plus {
   font-size: 15px;
   font-weight: 650;
-  color: #172554;
+  color: #070e20;
 }
 .name,
 footer span {
@@ -451,10 +451,10 @@ footer span {
   padding: 5px 8px;
 }
 .plus {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: #f2f5f9;
+  color: #16305f;
   padding: 3px 8px;
-  border-radius: 8px;
+  border-radius: 2px;
 }
 .status {
   padding-top: 0;
@@ -462,7 +462,7 @@ footer span {
 }
 .shot,
 footer {
-  border-top: 1px solid #eef2f7;
+  border-top: 1px solid #f0eff1;
 }
 .body {
   flex: 1;
@@ -481,13 +481,13 @@ small {
   display: flex;
   align-items: center;
   gap: 4px;
-  border-radius: 6px;
+  border-radius: 2px;
   padding: 2px;
 }
 .frames img {
   height: 28px;
   width: 22px;
-  border-radius: 4px;
+  border-radius: 2px;
   object-fit: cover;
 }
 .product img {
@@ -497,34 +497,34 @@ small {
 }
 .chosen,
 .port {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: #f2f5f9;
+  color: #16305f;
 }
 .port {
   font-size: 12px;
-  border-radius: 8px;
+  border-radius: 2px;
   padding: 6px;
 }
 .tail {
-  color: #92400e;
-  background: #fff7ed;
+  color: #633814;
+  background: #fcf5ed;
 }
 .aim {
-  outline: 2px solid #2563eb;
+  outline: 2px solid #24427a;
 }
 .warn {
-  color: #b45309;
+  color: #7d4818;
 }
 .good {
-  color: #047857;
+  color: #1e4b3e;
 }
 .cut {
   text-align: center;
-  color: #475569;
+  color: #434c60;
   font-size: 13px;
 }
 a {
-  color: #1d4ed8;
+  color: #16305f;
 }
 button:disabled {
   opacity: 0.55;

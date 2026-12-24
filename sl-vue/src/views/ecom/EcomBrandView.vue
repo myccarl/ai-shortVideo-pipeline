@@ -126,14 +126,14 @@ const previewSrc = computed(() =>
   active.value ? buildAuthorizedAssetUrl(`${active.value.preview_url}?v=${active.value.updated_at}-${previewBust.value}`) : "",
 );
 const inputCls =
-  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]";
+  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-blue-700";
 </script>
 
 <template>
   <div class="max-w-7xl mx-auto space-y-6">
     <EcomTabs active="/ecom/brand" />
     <div>
-      <h1 class="text-2xl font-bold text-neutral-900">品牌包</h1>
+      <h1 class="font-serif text-[34px] leading-tight text-neutral-900">品牌包</h1>
       <p class="text-sm text-neutral-500 mt-1">
         logo、品牌色和片尾。新建带货视频时选一个品牌包，成片会自动加上 logo 和片尾；默认品牌包会被预先选中。套用在本机完成，不花钱，原片也会保留。
       </p>
@@ -149,7 +149,7 @@ const inputCls =
           data-testid="brand-new"
           :class="[
             'w-full text-left px-3 py-2 rounded-lg text-sm font-medium',
-            isNew ? 'bg-[#0b57d0] text-white' : 'bg-[#0b57d0]/10 text-[#0b57d0] hover:bg-[#0b57d0]/20',
+            isNew ? 'bg-neutral-900 text-white' : 'bg-blue-700/10 text-blue-700 hover:bg-blue-700/20',
           ]"
           @click="select('__new__')"
         >
@@ -161,7 +161,7 @@ const inputCls =
           type="button"
           :class="[
             'w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2',
-            activeId === k.id ? 'bg-[#0b57d0]/25 text-[#0b57d0]' : 'text-neutral-700 hover:bg-neutral-100',
+            activeId === k.id ? 'bg-blue-700/25 text-blue-700' : 'text-neutral-700 hover:bg-neutral-100',
           ]"
           @click="select(k.id)"
         >
@@ -175,7 +175,7 @@ const inputCls =
       <section class="lg:col-span-9 grid grid-cols-1 xl:grid-cols-2 gap-5">
         <div class="bg-white border border-neutral-200 rounded-xl p-5 space-y-3" data-testid="brand-form">
           <div class="flex items-center justify-between">
-            <h2 class="text-base font-semibold text-neutral-900">{{ isNew ? "新建品牌包" : active?.name }}</h2>
+            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? "新建品牌包" : active?.name }}</h2>
             <button
               v-if="active"
               type="button"
@@ -246,7 +246,7 @@ const inputCls =
               type="button"
               :disabled="busy !== '' || !form.name.trim()"
               data-testid="brand-save"
-              class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm disabled:opacity-50"
+              class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               @click="save"
             >
               {{ busy === "save" ? "保存中..." : isNew ? "创建品牌包" : "保存修改" }}
@@ -255,7 +255,7 @@ const inputCls =
         </div>
 
         <div v-if="active" class="bg-white border border-neutral-200 rounded-xl p-5 space-y-2">
-          <h3 class="text-sm font-semibold text-neutral-900">效果预览</h3>
+          <h3 class="font-serif text-sm text-neutral-900">效果预览</h3>
           <p class="text-xs text-neutral-500">左：logo 在画面里的位置；右：片尾。保存后刷新。</p>
           <img :src="previewSrc" alt="品牌包预览" class="w-full rounded-lg border border-neutral-200" data-testid="brand-preview" />
         </div>

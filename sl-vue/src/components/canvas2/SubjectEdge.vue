@@ -11,7 +11,7 @@ const route = computed(() => {
   const above = ty - 28 - 21 * lane;
   const dy = Math.sign(above - y);
   const dx = Math.sign(tx - gutter);
-  const r = Math.min(7, Math.abs(above - y) / 2, Math.abs(tx - gutter) / 2);
+  const r = Math.min(10, Math.abs(above - y) / 2, Math.abs(tx - gutter) / 2);
   return {
     path: [
       `M ${x} ${y} H ${gutter - r} Q ${gutter} ${y} ${gutter} ${y + dy * r}`,
@@ -27,8 +27,8 @@ const route = computed(() => {
 <template>
   <BaseEdge
     :id="id" v-bind="route" :label="label"
-    :label-show-bg="true" :label-bg-style="{ fill: '#fef3c7' }"
+    :label-show-bg="true" :label-bg-style="{ fill: '#f7e9d8' }"
     :label-bg-padding="[6, 3]" :label-bg-border-radius="6"
-    :label-style="{ fontSize: '13px', fontWeight: 600 }"
+    :label-style="{ fontSize: '13px', fontWeight: 500, fill: '#7d4818' }"
   />
 </template>

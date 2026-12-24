@@ -11,6 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/bodoni-moda": "^5.3.1",
+    "@fontsource-variable/noto-serif-sc": "^5.3.2",
     "@vue-flow/core": "^1.41.6",
     "axios": "^1.7.7",
     "pinia": "^2.2.4",

@@ -57,11 +57,15 @@ async function useToken(): Promise<void> {
 </script>
 
 <template>
-  <div class="min-h-[70vh] flex items-center justify-center">
-    <div class="w-full max-w-sm rounded-2xl bg-white border border-neutral-200 shadow-sm p-6 space-y-4">
+  <div class="-m-5 grid min-h-[calc(100vh-4rem)] md:-m-8 lg:grid-cols-2">
+    <div class="satin-navy hidden items-end p-14 lg:flex">
+      <p class="font-serif text-[52px] leading-[1.3] tracking-[0.06em] text-white">从一个选题，<br />到一支成片。</p>
+    </div>
+    <div class="flex items-center justify-center bg-white p-6">
+    <div class="w-full max-w-sm space-y-8">
       <div>
-        <h1 class="text-xl font-semibold">登录</h1>
-        <p class="text-sm text-neutral-500 mt-1">账号由管理员开通。忘记密码请联系管理员重置。</p>
+        <h1 class="font-serif text-[34px] leading-tight">登录</h1>
+        <p class="text-sm text-neutral-500 mt-2">账号由管理员开通。忘记密码请联系管理员重置。</p>
       </div>
       <form class="space-y-3" @submit.prevent="submit">
         <input
@@ -69,7 +73,7 @@ async function useToken(): Promise<void> {
           data-testid="login-username"
           autocomplete="username"
           placeholder="账号"
-          class="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm focus:outline-none focus:border-[#0b57d0]"
+          class="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm focus:outline-none focus:border-blue-700"
         />
         <input
           v-model="password"
@@ -77,14 +81,14 @@ async function useToken(): Promise<void> {
           type="password"
           autocomplete="current-password"
           placeholder="密码"
-          class="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm focus:outline-none focus:border-[#0b57d0]"
+          class="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm focus:outline-none focus:border-blue-700"
         />
         <p v-if="error" data-testid="login-error" class="text-sm text-red-600">{{ error }}</p>
         <button
           type="submit"
           data-testid="login-submit"
           :disabled="busy"
-          class="w-full rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:opacity-60 text-white text-sm font-medium py-2"
+          class="w-full rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium py-2"
         >
           {{ busy ? "登录中…" : "登录" }}
         </button>
@@ -99,7 +103,7 @@ async function useToken(): Promise<void> {
             data-testid="login-token"
             type="password"
             placeholder="WEB_ACCESS_TOKEN"
-            class="flex-1 rounded-lg border border-neutral-200 px-3 py-1.5 text-xs focus:outline-none focus:border-[#0b57d0]"
+            class="flex-1 rounded-lg border border-neutral-200 px-3 py-1.5 text-xs focus:outline-none focus:border-blue-700"
             @keyup.enter="useToken"
           />
           <button type="button" class="px-3 rounded-lg bg-neutral-100 text-xs" :disabled="busy || !token.trim()" @click="useToken">
@@ -108,5 +112,6 @@ async function useToken(): Promise<void> {
         </div>
       </div>
     </div>
+  </div>
   </div>
 </template>

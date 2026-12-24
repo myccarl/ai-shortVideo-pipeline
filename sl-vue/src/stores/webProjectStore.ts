@@ -3,6 +3,7 @@ import { ref } from "vue";
 import {
   createProject,
   setProjectProducts,
+  refreshProjectCharacter,
   refreshProjectProducts,
   extractApiError,
   fetchProject,
@@ -171,6 +172,25 @@ export const useWebProjectStore = defineStore("webProject", () => {
       return true;
     } catch (err) {
       error.value = extractApiError(err, "更新项目商品失败");
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function syncCharacter(): Promise<boolean> {
+    const id = currentProject.value?.id;
+    if (!id || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = await refreshProjectCharacter(id);
+      if (currentProject.value?.id !== id) return false;
+      currentProject.value = detail;
+      notice.value = "接下来的镜头会用新定妆照，已拍好的镜头不会自动重拍";
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, "更新角色失败");
       return false;
     } finally {
       submitting.value = false;
@@ -515,6 +535,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     createNewProject,
     selectPlan,
     saveProducts,
+    syncCharacter,
     saveShot,
     editScript,
     startGenerate,

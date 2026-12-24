@@ -975,7 +975,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="tab === 'new' && !demo">
           <section class="card">
-            <h3>1. 选择基准原片 R 与观察条件</h3>
+            <h3 class="font-serif">1. 选择基准原片 R 与观察条件</h3>
             <div class="grid">
               <label>
                 实验名称
@@ -1029,7 +1029,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="card">
-            <h3>2. 配置平行三版 A / B / C</h3>
+            <h3 class="font-serif">2. 配置平行三版 A / B / C</h3>
             <div class="variant-grid">
               <div class="vbox">
                 <h4>A · 钩子旁白</h4>
@@ -1106,7 +1106,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-if="previewData" class="card" data-testid="exp-preview-result">
-            <h3>3. 预览差异与冻结证据（¥0.00）</h3>
+            <h3 class="font-serif">3. 预览差异与冻结证据（¥0.00）</h3>
             <div class="baseline-box">
               <div>
                 <b>R 基准对照</b> · {{ previewData.baseline.branch_name }}（选用修订 r{{
@@ -1207,7 +1207,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div v-if="selectedExp" class="exp-detail">
-                <h3>
+                <h3 class="font-serif">
                   {{ selectedExp.name }}
                   <span v-if="selectedExp.is_simulated" class="tag sim">模拟</span>
                 </h3>
@@ -1258,8 +1258,8 @@ onBeforeUnmount(() => {
   max-height: none;
   border: 0;
   padding: 0;
-  background: #f8fafc;
-  color: #172033;
+  background: #f8f7f8;
+  color: #0c1730;
   font-size: 14px;
   box-sizing: border-box;
 }
@@ -1276,16 +1276,16 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   padding: 12px 16px;
   background: #ffffff;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e1e5;
 }
 .exp-tabs {
   display: flex;
   gap: 6px;
 }
 .exp-tabs button.active {
-  background: #1d4ed8;
+  background: #16305f;
   color: #ffffff;
-  border-color: #1d4ed8;
+  border-color: #16305f;
 }
 .ml-auto {
   margin-left: auto;
@@ -1301,8 +1301,8 @@ onBeforeUnmount(() => {
 }
 .card {
   background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
+  border: 1px solid #e2e1e5;
+  border-radius: 2px;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1332,8 +1332,8 @@ onBeforeUnmount(() => {
 }
 .vbox,
 .v-card {
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -1342,12 +1342,12 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 .v-card.control {
-  background: #f1f5f9;
+  background: #f0eff1;
 }
 .baseline-box {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 8px;
+  background: #f2f5f9;
+  border: 1px solid #c6d1e3;
+  border-radius: 2px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
@@ -1359,9 +1359,9 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .warn-block {
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  border-radius: 6px;
+  background: #fcf5ed;
+  border: 1px solid #ecd0b0;
+  border-radius: 2px;
   padding: 6px 8px;
 }
 label {
@@ -1369,15 +1369,15 @@ label {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #334155;
+  color: #2f394e;
   min-width: 0;
 }
 input,
 select,
 textarea {
   font: inherit;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
   padding: 6px 8px;
   width: 100%;
   box-sizing: border-box;
@@ -1385,11 +1385,11 @@ textarea {
 }
 button {
   font: inherit;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
   padding: 6px 12px;
   background: #ffffff;
-  color: #172033;
+  color: #0c1730;
   cursor: pointer;
 }
 button:disabled {
@@ -1397,13 +1397,13 @@ button:disabled {
   cursor: not-allowed;
 }
 button.primary {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
+  background: #16305f;
+  border-color: #16305f;
   color: #ffffff;
 }
 button.confirm {
-  background: #047857;
-  border-color: #047857;
+  background: #1e4b3e;
+  border-color: #1e4b3e;
   color: #ffffff;
 }
 .actions {
@@ -1415,51 +1415,51 @@ button.confirm {
 .tag {
   font-size: 11px;
   padding: 2px 6px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  color: #334155;
+  border-radius: 2px;
+  background: #e2e1e5;
+  color: #2f394e;
 }
 .tag.sim {
-  background: #fef3c7;
-  color: #92400e;
+  background: #f7e9d8;
+  color: #633814;
 }
 .tag.warn-tag {
-  background: #fed7aa;
-  color: #9a3412;
+  background: #ecd0b0;
+  color: #633814;
   margin-left: 4px;
 }
 .err {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #991b1b;
+  background: #fbf1f3;
+  border: 1px solid #e9c0c9;
+  color: #5f172a;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 2px;
   margin: 0;
 }
 .ok {
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  color: #065f46;
+  background: #eff5f2;
+  border: 1px solid #bed6cb;
+  color: #173b31;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 2px;
   margin: 0;
 }
 .warn {
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
+  background: #fcf5ed;
+  border: 1px solid #ecd0b0;
+  color: #633814;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: 2px;
   margin: 0;
 }
 .warn-inline {
-  color: #92400e;
+  color: #633814;
   font-size: 12px;
 }
 .muted,
 .meta,
 .small {
-  color: #475569;
+  color: #434c60;
   font-size: 12px;
   margin: 0;
 }
@@ -1483,8 +1483,8 @@ button.confirm {
   min-width: 0;
 }
 .exp-item.active {
-  border-color: #1d4ed8;
-  background: #eff6ff;
+  border-color: #16305f;
+  background: #f2f5f9;
 }
 @media (max-width: 640px) {
   .list-layout {

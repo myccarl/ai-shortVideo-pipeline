@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-Kind = Literal["subject", "chain", "final", "script", "voice", "captions"]
+Kind = Literal["subject", "character", "chain", "final", "script", "voice", "captions"]
 # Inputs of the final cut besides the shots: made once per composition, from the narration.
 SOUNDTRACK: tuple[Kind, ...] = ("voice", "captions")
 
@@ -31,6 +31,8 @@ class Reason:
             return "接不上上一镜"
         if self.kind == "subject":
             return "用的是旧商品图"
+        if self.kind == "character":
+            return "用的是旧定妆照"
         if self.kind == "script":
             return "画面描述改了"
         if self.kind == "voice":
@@ -83,8 +85,12 @@ def composition(review: dict) -> dict[str, int]:
     }
 
 
-def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
+def build(review: dict[str, Any], latest_subjects: dict[str, str], latest_character: str | None = None) -> Graph:
+    """``latest_character``: version of the lead's portraits in the library (roles.latest).
+    Without it the character is left out, so nothing is ever flagged by guesswork."""
     g = Graph()
+    if latest_character:
+        g.nodes["character"] = latest_character
     for item in review.get("subjects") or []:
         pid = item["id"]
         g.nodes[f"subject:{pid}"] = latest_subjects.get(pid)
@@ -107,6 +113,8 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str]) -> Graph:
             g.edges.append(Edge(source, key, "script", take["script"]))
         if i and clip.get("current_version") and take.get("first_frame_source") == "chain":
             g.edges.append(Edge(f"shot:{i - 1}", key, "chain", int(take.get("chained_from") or 0) or None))
+        if latest_character and take.get("character_version"):
+            g.edges.append(Edge("character", key, "character", take["character_version"]))
         used = take.get("subject_versions") or {}
         for pid in clip.get("subject_refs", used) or []:
             source = f"subject:{pid}"

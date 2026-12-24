@@ -1,5 +1,7 @@
 @import "@vue-flow/core/dist/style.css";
 @import "@vue-flow/core/dist/theme-default.css";
+@import "@fontsource-variable/bodoni-moda/wght.css";
+@import "@fontsource-variable/noto-serif-sc/wght.css";
 
 @tailwind base;
 @tailwind components;
@@ -10,4 +12,62 @@ body,
 #app {
   height: 100%;
   margin: 0;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 1px solid theme("colors.gold.600");
+    outline-offset: 3px;
+  }
+  ::selection {
+    background: theme("colors.gold.200");
+  }
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"] {
+    accent-color: theme("colors.neutral.900");
+  }
+}
+
+@layer components {
+  .satin-pearl { background: theme("colors.pearl") url("@/assets/satin-pearl.webp") center / cover no-repeat; }
+  /* 会流动的午夜蓝绸缎：只移动位图层，不重算模糊 */
+  .satin-flow { position: relative; isolation: isolate; overflow: hidden; background: theme("colors.neutral.900"); }
+  .satin-flow::before {
+    content: ""; position: absolute; inset: -14%; z-index: -1; will-change: transform;
+    background: url("@/assets/satin-navy.webp") center / cover no-repeat;
+    animation: satin-drift 22s ease-in-out infinite alternate;
+  }
+  /* 跟着指针走的一点暖光 */
+  .satin-flow::after {
+    content: ""; position: absolute; left: 0; top: 0; z-index: -1; width: 560px; height: 560px; margin: -280px 0 0 -280px; pointer-events: none;
+    background: radial-gradient(circle, rgba(214, 189, 136, 0.2), transparent 68%);
+    transform: translate(var(--light-x, 30%), var(--light-y, 40%)); transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* 悬停时掠过一道光 */
+  .sheen { position: relative; overflow: hidden; }
+  .sheen::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; transform: translateX(-110%);
+    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.38) 50%, transparent 65%);
+  }
+  .sheen:hover::after, .group:hover .sheen::after { transform: translateX(110%); transition: transform 1.1s ease-out; }
+  /* 依次浮现 */
+  .rise > * { animation: rise 0.9s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  .rise > :nth-child(2) { animation-delay: 0.12s; }
+  .rise > :nth-child(3) { animation-delay: 0.22s; }
+  .rise > :nth-child(4) { animation-delay: 0.32s; }
+  .satin-navy { background: theme("colors.neutral.900") url("@/assets/satin-navy.webp") center / cover no-repeat; }
+}
+
+@keyframes satin-drift {
+  from { transform: translate3d(-5%, 3%, 0) scale(1); }
+  to { transform: translate3d(5%, -4%, 0) scale(1.12); }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(18px); } }
+@keyframes appear { from { opacity: 0; } }
+@keyframes light-run { to { stroke-dashoffset: -240; } }
+@keyframes develop { from { transform: translateY(-100%); } to { transform: translateY(100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

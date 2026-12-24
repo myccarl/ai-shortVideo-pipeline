@@ -148,7 +148,7 @@ async function submit(): Promise<void> {
       <button type="button" class="text-sm text-neutral-500 hover:text-neutral-800" @click="router.push({ name: 'ecom' })">
         ← 带货视频
       </button>
-      <h1 class="text-2xl font-bold text-neutral-900 mt-2">新建带货视频</h1>
+      <h1 class="font-serif text-[34px] leading-tight text-neutral-900 mt-2">新建带货视频</h1>
     </div>
 
     <div
@@ -182,7 +182,7 @@ async function submit(): Promise<void> {
           data-testid="ecom-title"
           maxlength="80"
           placeholder="例：冲锋裤男秋冬加绒加厚直筒休闲运动裤"
-          class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-[#0b57d0] focus:outline-none"
+          class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
         />
       </label>
 
@@ -193,7 +193,7 @@ async function submit(): Promise<void> {
           rows="4"
           maxlength="2000"
           placeholder="材质、功能、规格、适用人群……只写真实的，脚本不会编造这里没有的卖点"
-          class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-[#0b57d0] focus:outline-none"
+          class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-blue-700 focus:outline-none"
         />
       </label>
 
@@ -224,7 +224,7 @@ async function submit(): Promise<void> {
           </div>
           <label
             v-if="files.length < maxImages"
-            class="aspect-square rounded-lg border-2 border-dashed border-neutral-300 hover:border-[#0b57d0] flex items-center justify-center text-sm text-neutral-500 cursor-pointer"
+            class="aspect-square rounded-lg border-2 border-dashed border-neutral-300 hover:border-blue-700 flex items-center justify-center text-sm text-neutral-500 cursor-pointer"
           >
             + 添加
             <input
@@ -291,7 +291,7 @@ async function submit(): Promise<void> {
             <option v-for="k in brandKits" :key="k.id" :value="k.id">{{ k.name }}{{ k.is_default ? "（默认）" : "" }}</option>
           </select>
           <span class="text-xs text-neutral-500">
-            成片后自动加 logo 和片尾（本机处理，不额外花钱）。<RouterLink to="/ecom/brand" class="text-[#0b57d0] hover:underline">管理品牌包</RouterLink>
+            成片后自动加 logo 和片尾（本机处理，不额外花钱）。<RouterLink to="/ecom/brand" class="text-blue-700 hover:underline">管理品牌包</RouterLink>
           </span>
         </label>
       </div>
@@ -301,7 +301,7 @@ async function submit(): Promise<void> {
           type="submit"
           data-testid="ecom-submit"
           :disabled="!canSubmit"
-          class="px-5 py-2.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-neutral-300 text-white text-sm font-medium"
+          class="px-5 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:bg-neutral-300 text-white text-sm font-medium"
         >
           {{ submitting ? "提交中..." : "开始生成" }}
         </button>

@@ -12,6 +12,8 @@ import { DEMO_MODE } from "@/demo/mode";
 import SceneArrangement from "@/components/canvas2/SceneArrangement.vue";
 import SubjectEdge from "@/components/canvas2/SubjectEdge.vue";
 import SubjectNode from "@/components/canvas2/SubjectNode.vue";
+import CharacterNode from "@/components/canvas2/CharacterNode.vue";
+import CharacterPanel from "@/components/canvas2/CharacterPanel.vue";
 import TextNode from "@/components/canvas2/TextNode.vue";
 import FrameNode from "@/components/canvas2/FrameNode.vue";
 import VideoNode from "@/components/canvas2/VideoNode.vue";
@@ -23,6 +25,7 @@ import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import { statusDotClass } from "@/components/canvas2/shotStatus";
 import {
   buildCanvasGraph,
+  CHARACTER_ID,
   clearPositions,
   isVertical,
   loadPositions,
@@ -36,7 +39,7 @@ import {
 import { toStudioShots } from "@/components/studio/studioTypes";
 import { setVeto, type Stage } from "@/api/approval";
 import type { TakeConfirmation } from "@/types/web";
-import { buildAuthorizedAssetUrl, cancelTakes, extractApiError } from "@/api/webApi";
+import { buildAuthorizedAssetUrl, cancelTakes, extractApiError, projectCharacterUrl } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
 import type { UpdateShotPayload } from "@/types/web";
 
@@ -110,6 +113,19 @@ const aspectRatio = computed(() => {
   return style?.aspect_ratio || "9:16";
 });
 const products = computed(() => project.value?.subjects ?? []);
+const character = computed(() => project.value?.character ?? null);
+const characterImage = computed(() => {
+  const c = character.value;
+  return c?.has_image ? projectCharacterUrl(props.id, "used", c.version) : "";
+});
+const characterSelected = computed(() => !!character.value && selectedNodeId.value === CHARACTER_ID);
+/** 图例只列画布上真的有的线 */
+const legend = computed(() => [
+  character.value && { color: "bg-blush-300", text: "人物" },
+  products.value.length && { color: "bg-blue-300", text: "商品" },
+  shots.value.some((s) => s.raw.first_frame_source === "chain") && { color: "bg-slate-500", text: "接上一镜" },
+  shots.value.some((s) => s.raw.character_stale || s.raw.subject_stale?.length) && { color: "bg-amber-400", text: "待更新" },
+].filter((x): x is { color: string; text: string } => !!x));
 const selectedProduct = computed(() => products.value.find((p) => subjectId(p.id) === selectedNodeId.value));
 const productShots = computed(() => {
   const product = selectedProduct.value;
@@ -123,11 +139,11 @@ async function saveProducts(): Promise<void> {
   }
 }
 function checkProducts(): void {
-  if (products.value.length && !busy.value && !store.submitting) void store.loadProject(props.id, true);
+  if ((products.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
 }
 
 const graph = computed(() =>
-  buildCanvasGraph({ subjects: products.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
+  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: products.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
 );
 const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId.value })));
 
@@ -368,50 +384,54 @@ async function startGeneration(): Promise<void> {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 flex flex-col bg-[#f4f4f5] text-neutral-900 outline-none">
+  <div class="fixed inset-0 z-40 flex flex-col bg-pearl text-neutral-900 outline-none">
     <SceneStudio v-if="creating && project && (project.scene_studio_enabled || DEMO_MODE)" :key="project.id"
       :project="project" :demo="DEMO_MODE" :event="sceneEvent" :connection="connectionState" :initial-branch="entryBranch" @close="exitStudio" />
     <!-- 顶栏 -->
-    <div class="h-12 shrink-0 flex items-center gap-1 md:gap-3 px-2 md:px-4 border-b border-black/[0.06] bg-white">
-      <button type="button" class="w-8 h-8 rounded-full hover:bg-black/5 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
+    <div class="h-12 shrink-0 flex items-center gap-1 md:gap-3 px-2 md:px-4 border-b border-neutral-200 bg-white">
+      <button type="button" class="w-8 h-8 rounded-full hover:bg-neutral-100 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
       <template v-if="project">
-        <h1 class="hidden md:block text-[14px] font-semibold truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
+        <h1 class="hidden md:block font-serif text-[18px] tracking-wide truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
         <div class="hidden md:block"><ProjectStatusBadge :status="project.status" :queue="project.queue" /></div>
-        <span class="text-[11px] text-neutral-400 hidden md:inline">{{ shots.length }} 个镜头 · {{ shots.reduce((a, s) => a + s.duration, 0) }}s</span>
+        <span class="text-[11px] text-neutral-500 hidden md:inline">{{ shots.length }} 个镜头 · {{ shots.reduce((a, s) => a + s.duration, 0) }} 秒</span>
       </template>
       <div class="ml-auto flex items-center gap-1 md:gap-2 text-xs whitespace-nowrap">
         <span class="hidden lg:flex items-center gap-1 text-neutral-500">
-          <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ CONNECTION_LABELS[connectionState] ?? "连接中" }}
+          <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-600' : 'bg-amber-500']" />{{ CONNECTION_LABELS[connectionState] ?? "连接中" }}
         </span>
-        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" :class="['rounded-full border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50', confirmStart && 'hidden md:block']" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">项目商品 · {{ products.length }}</button>
+        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" :class="['rounded-sm border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50', confirmStart && 'hidden md:block']" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">项目商品 · {{ products.length }}</button>
         <template v-if="status === 'storyboard_ready'">
           <template v-if="confirmStart">
             <div class="absolute top-14 right-3 z-30 bg-white rounded-xl shadow-lg p-3 max-h-[45vh] overflow-auto max-w-[90vw]" data-testid="cv-frame-summary">
               <strong>本次拍摄 · 约 ¥{{ estimate.toFixed(2) }}</strong>
+              <p v-if="character?.stale" class="mt-2 max-w-[260px] whitespace-normal rounded bg-amber-100 p-2 leading-5 text-amber-700">
+                {{ character.title }}有新定妆照，现在拍用的还是旧图。
+                <button type="button" class="font-medium underline underline-offset-2" :disabled="store.submitting" @click="store.syncCharacter()">改用新图</button>
+              </p>
               <div v-for="s in shots" :key="s.index" class="flex items-center gap-2 mt-2">
                 <img v-if="s.raw.frame_pick && s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" alt="" class="w-10 h-12 object-contain rounded" />
                 镜头 {{ s.no }} · {{ s.raw.frame_pick_stale ? "首帧已过期，请取消或重选" : s.raw.frame_pick ? "手选 #" + s.raw.frame_pick : "自动首帧" }}
               </div>
             </div>
-            <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
-            <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmStart = false">取消</button>
+            <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
+            <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmStart = false">取消</button>
           </template>
-          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
+          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
         </template>
-        <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-full bg-blue-700 text-white px-3 py-1.5" @click="creating = true">创作模式</button>
+        <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-sm bg-blue-700 text-white px-3 py-1.5" @click="creating = true">创作模式</button>
         <SceneArrangement v-if="project?.scene_graph_enabled && !DEMO_MODE" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">
-              <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-[#0b57d0] text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
-              <button type="button" class="px-2 py-1.5 rounded-full text-neutral-600 hover:bg-black/5" @click="confirmRecompose = false">取消</button>
+              <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
+              <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmRecompose = false">取消</button>
             </template>
-            <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-full bg-orange-500 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
+            <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-sm bg-rose-600 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
           </template>
         </RefreshMenu>
         <button v-if="queuedBatch && busy" type="button" class="text-rose-700" @click="cancelBatch">取消排队</button>
-        <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-full bg-orange-500 text-white" @click="store.resume()">从中断处续跑</button>
-        <button type="button" class="hidden sm:block px-3 py-1.5 rounded-full hover:bg-black/5 text-neutral-600" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
+        <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-rose-600 text-white" @click="store.resume()">从中断处续跑</button>
+        <button type="button" class="hidden sm:block px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-700" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
       </div>
     </div>
     <div v-if="productDraft" class="absolute inset-0 z-30 flex items-center justify-center bg-black/25 p-4" @click.self="productDraft = null">
@@ -421,19 +441,19 @@ async function startGeneration(): Promise<void> {
         <p v-if="store.error" class="mt-2 text-sm text-rose-700">{{ store.error }}</p>
         <div class="mt-4 flex justify-end gap-3 text-sm">
           <button type="button" @click="productDraft = null">取消</button>
-          <button type="button" class="rounded-full bg-[#0b57d0] px-4 py-2 text-white disabled:opacity-40" :disabled="store.submitting" @click="saveProducts">保存商品</button>
+          <button type="button" class="rounded-sm bg-neutral-900 px-4 py-2 text-white disabled:opacity-40" :disabled="store.submitting" @click="saveProducts">保存商品</button>
         </div>
       </section>
     </div>
     <div v-if="busy" class="h-0.5 bg-neutral-200 shrink-0">
-      <div class="h-full bg-[#0b57d0] transition-all duration-500" :style="{ width: `${Math.max(4, store.progressPercent)}%` }" />
+      <div class="h-full bg-gold-500 transition-all duration-500" :style="{ width: `${Math.max(4, store.progressPercent)}%` }" />
     </div>
-    <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-4 py-1.5 text-xs text-rose-700 flex items-center justify-between">
+    <div v-if="store.error" class="shrink-0 bg-rose-100 border-b border-rose-100 px-4 py-1.5 text-xs text-rose-700 flex items-center justify-between">
       <span>{{ store.error }}</span>
       <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
     </div>
-    <div v-else-if="project?.error && status === 'completed'" role="alert" class="bg-rose-50 px-4 py-2 text-xs text-rose-700">{{ project.error }}</div>
-    <div v-else-if="store.notice" class="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 py-1.5 text-xs text-emerald-700 flex items-center justify-between">
+    <div v-else-if="project?.error && status === 'completed'" role="alert" class="bg-rose-100 px-4 py-2 text-xs text-rose-700">{{ project.error }}</div>
+    <div v-else-if="store.notice" class="shrink-0 bg-emerald-100 border-b border-emerald-100 px-4 py-1.5 text-xs text-emerald-700 flex items-center justify-between">
       <span>{{ store.notice }}</span>
       <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
     </div>
@@ -442,34 +462,35 @@ async function startGeneration(): Promise<void> {
 
     <div v-else-if="project && beforeStoryboard" class="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-neutral-500">
       <div>{{ status === "scripting" ? store.progressMessage || "正在写稿…" : "先在工作台选一个方案，分镜出来后就能在画布上编辑。" }}</div>
-      <button type="button" class="px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs" @click="router.push({ name: 'workbench', params: { id } })">去工作台</button>
+      <button type="button" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs" @click="router.push({ name: 'workbench', params: { id } })">去工作台</button>
     </div>
 
     <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
       <!-- 左侧镜头列表（独立一栏，不压住节点） -->
-      <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-black/[0.06] bg-white flex flex-col min-h-0" data-testid="cv-list">
-        <div class="flex items-center px-3 pt-3 pb-2 text-xs font-medium text-neutral-700">
+      <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-neutral-200 bg-white flex flex-col min-h-0" data-testid="cv-list">
+        <div class="flex items-center px-3 pt-3 pb-2 font-serif text-lg text-neutral-900">
           镜头
-          <button type="button" class="ml-auto text-neutral-400 hover:text-neutral-700" title="收起" @click="showList = false">⟨</button>
+          <button type="button" class="ml-auto text-neutral-500 hover:text-neutral-700" title="收起" @click="showList = false">⟨</button>
         </div>
         <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
           <button
             v-for="s in shots"
             :key="s.index"
             type="button"
-            :class="['w-full flex items-center gap-2 rounded-xl p-1.5 text-left hover:bg-neutral-100', selectedShot?.index === s.index ? 'bg-[#0b57d0]/10' : '']"
+            :class="['w-full flex items-center gap-2.5 border-l-[3px] p-1.5 text-left hover:bg-neutral-100', selectedShot?.index === s.index ? 'border-neutral-900 bg-neutral-100' : 'border-transparent']"
             @click="focusShot(s.index)"
           >
-            <div class="w-9 h-9 shrink-0 rounded-lg overflow-hidden bg-neutral-200">
+            <div class="w-9 h-12 shrink-0 overflow-hidden bg-neutral-200">
               <video v-if="s.thumbUrl" :src="s.thumbUrl" class="w-full h-full object-cover" muted preload="metadata" />
               <img v-else-if="s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" class="w-full h-full object-cover" alt="" />
             </div>
             <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-800">
+              <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-900">
                 <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />镜头 {{ s.no }}
-                <span class="text-neutral-400">· {{ s.versions.length }} 版</span>
-                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-800 text-[10px]">商品旧图</span>
-                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-50 text-rose-600 text-[10px]" title="上一镜换了版本，这一镜接的还是旧结尾">接不上</span>
+                <span class="text-neutral-500">· {{ s.versions.length }} 版</span>
+                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">商品旧图</span>
+                <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">旧定妆照</span>
+                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" title="上一镜换了版本，这一镜接的还是旧结尾">接不上</span>
               </div>
               <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
             </div>
@@ -487,7 +508,7 @@ async function startGeneration(): Promise<void> {
         :elements-selectable="false"
         :delete-key-code="null"
         :zoom-on-double-click="false"
-        class="cv-flow"
+        class="cv-flow satin-flow"
         @node-click="onNodeClick"
         @node-drag-stop="onNodeDragStop"
         @pane-click="selectedNodeId = null"
@@ -495,40 +516,53 @@ async function startGeneration(): Promise<void> {
       >
         <template #edge-subject="p"><SubjectEdge v-bind="p" /></template>
         <template #node-subject="p"><SubjectNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-character="p"><CharacterNode :data="p.data" :selected="p.selected" /></template>
         <template #node-text="p"><TextNode :data="p.data" :selected="p.selected" /></template>
         <template #node-frame="p"><FrameNode :data="p.data" :selected="p.selected" /></template>
         <template #node-video="p"><VideoNode :data="p.data" :selected="p.selected" /></template>
         <template #node-final="p"><FinalNode :data="p.data" :selected="p.selected" /></template>
       </VueFlow>
 
-      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-full bg-white border border-black/10 text-xs shadow-sm" @click="showList = true">☰ 镜头</button>
+      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm" @click="showList = true">☰ 镜头</button>
 
-      <!-- 左下：视图控制 -->
-      <div class="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-white border border-black/10 shadow-sm px-1.5 py-1 text-xs text-neutral-600">
+      <!-- 右上：视图控制 -->
+      <div class="absolute right-3 top-3 flex items-center gap-1 rounded-sm bg-white border border-neutral-200 shadow-sm px-1.5 py-1 text-xs text-neutral-700">
         <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="缩小" @click="zoomOut()">−</button>
         <span class="w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
         <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="放大" @click="zoomIn()">＋</button>
-        <button type="button" class="px-2 h-7 rounded-full hover:bg-neutral-100" title="全部显示（F）" @click="fitAll">全部</button>
-        <button type="button" class="px-2 h-7 rounded-full hover:bg-neutral-100" title="恢复默认排列" data-testid="cv-reset-layout" @click="resetLayout">整理</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" title="全部显示（F）" @click="fitAll">全部</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" title="恢复默认排列" data-testid="cv-reset-layout" @click="resetLayout">整理</button>
       </div>
-      <div v-if="!selectedShot && !selectedProduct" class="absolute left-1/2 -translate-x-1/2 bottom-3 text-[11px] text-neutral-400 hidden md:block">拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示 · Esc 取消选中</div>
+      <div v-if="!selectedShot && !selectedProduct && !characterSelected" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+        <ul class="flex gap-4" data-testid="cv-legend">
+          <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
+        </ul>
+        <span>拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示</span>
+      </div>
 
       <!-- 底部：选中镜头的生成面板 -->
-      <div v-if="selectedProduct" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
-        <section class="pointer-events-auto w-full max-w-lg rounded-2xl border border-black/10 bg-white p-4 text-sm shadow-lg space-y-3" data-testid="cv-subject-panel">
+      <div v-if="characterSelected && character" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+        <CharacterPanel
+          :project-id="id" :character="character" :shots="shots"
+          :completed="status === 'completed'" :submitting="store.submitting || busy"
+          @sync="store.syncCharacter()" @focus="focusShot" @close="selectedNodeId = null"
+        />
+      </div>
+      <div v-else-if="selectedProduct" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+        <section class="cv-panel w-full max-w-lg p-4 text-sm space-y-3" data-testid="cv-subject-panel">
           <div class="flex items-center gap-3">
-            <h2 class="truncate font-semibold">{{ selectedProduct.title }}</h2>
-            <RouterLink class="ml-auto shrink-0 text-xs text-[#0b57d0]" to="/ecom/products">查看商品库</RouterLink>
+            <h2 class="truncate font-serif text-xl">{{ selectedProduct.title }}</h2>
+            <RouterLink class="ml-auto shrink-0 text-xs text-blue-600" to="/ecom/products">查看商品库</RouterLink>
             <button type="button" class="text-neutral-500" aria-label="关闭" @click="selectedNodeId = null">✕</button>
           </div>
           <p v-if="selectedProduct.appearance" class="text-xs text-neutral-500 line-clamp-2">{{ selectedProduct.appearance }}</p>
-          <div v-if="selectedProduct.stale" class="flex items-center gap-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+          <div v-if="selectedProduct.stale" class="flex items-center gap-3 rounded-xl bg-amber-100 p-3 text-xs text-amber-700">
             <span>商品有更新。同步会更新项目里的商品资料，不会自动重拍。</span>
-            <button type="button" class="shrink-0 rounded-full bg-amber-700 text-white px-3 py-1.5" :disabled="store.submitting || busy" data-testid="cv-sync" @click="store.saveProducts()">同步到项目</button>
+            <button type="button" class="shrink-0 rounded-sm bg-amber-700 text-white px-3 py-1.5" :disabled="store.submitting || busy" data-testid="cv-sync" @click="store.saveProducts()">同步到项目</button>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
             <span class="text-neutral-500">{{ productShots.length ? "用到这个商品的镜头" : "还没有镜头使用，点文案节点可以勾选商品。" }}</span>
-            <button v-for="s in productShots" :key="s.index" type="button" class="rounded-full bg-neutral-100 px-3 py-1.5 hover:bg-blue-50" @click="focusShot(s.index)">镜头 {{ s.no }}</button>
+            <button v-for="s in productShots" :key="s.index" type="button" class="rounded-sm bg-neutral-100 px-3 py-1.5 hover:bg-blue-50" @click="focusShot(s.index)">镜头 {{ s.no }}</button>
           </div>
         </section>
       </div>
@@ -589,56 +623,58 @@ async function startGeneration(): Promise<void> {
 </template>
 
 <style>
-.cv-flow {
-  background-color: #f4f4f5;
-  background-image: radial-gradient(circle, rgba(0, 0, 0, 0.09) 1px, transparent 1px);
-  background-size: 20px 20px;
-}
-.cv-flow .vue-flow__node {
-  cursor: grab;
-}
+.cv-flow .vue-flow__node { cursor: grab; }
 .cv-flow .vue-flow__handle {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   background: #fff;
-  border: 1.5px solid #a3a3a3;
+  border: 1px solid theme("colors.neutral.400");
 }
-.cv-flow .vue-flow__edge-path {
-  stroke: #b5b5b5;
-  stroke-width: 1.5;
+.cv-flow .cv-handle-character { border-color: theme("colors.blush.600"); }
+.cv-flow .cv-handle-product { border-color: theme("colors.blue.600"); }
+
+.cv-panel {
+  pointer-events: auto;
+  border-top: 1px solid theme("colors.gold.500");
+  background: #fff;
+  box-shadow: theme("boxShadow.2xl");
 }
-.cv-flow .edge-current .vue-flow__edge-path {
-  stroke: #10b981;
-  stroke-width: 2;
+
+/* 细线：浅色是制作顺序，金色汇入成片，人物和商品各有自己的颜色 */
+.cv-flow .vue-flow__edge-path { stroke: theme("colors.slate.600"); stroke-width: 1.1; }
+.cv-flow .edge-current .vue-flow__edge-path { stroke: theme("colors.slate.300"); stroke-width: 1.4; }
+.cv-flow .edge-final .vue-flow__edge-path { stroke: theme("colors.gold.500"); stroke-width: 1.4; }
+.cv-flow .edge-pending .vue-flow__edge-path { stroke: theme("colors.slate.600"); stroke-dasharray: 3 5; }
+.cv-flow .edge-character .vue-flow__edge-path { stroke: theme("colors.blush.300"); stroke-width: 1.3; }
+.cv-flow .edge-subject .vue-flow__edge-path { stroke: theme("colors.blue.300"); stroke-width: 1.3; }
+.cv-flow .edge-asset-stale .vue-flow__edge-path { stroke: theme("colors.amber.400"); stroke-width: 1.8; stroke-dasharray: 6 5; }
+.cv-flow .edge-chain .vue-flow__edge-path { stroke: theme("colors.slate.500"); stroke-width: 1.2; stroke-dasharray: 5 5; }
+.cv-flow .edge-chain .vue-flow__edge-text { fill: theme("colors.slate.200"); }
+.cv-flow .edge-chain-stale .vue-flow__edge-path { stroke: theme("colors.rose.400"); stroke-width: 1.8; }
+.cv-flow .edge-chain-stale .vue-flow__edge-text { fill: theme("colors.rose.300"); }
+.cv-flow .vue-flow__edge-textbg { fill: theme("colors.neutral.900"); }
+
+/* 流光：借用连线自带的那条透明感应线，素材沿线流向镜头，镜头流向成片 */
+.cv-flow :is(.edge-final, .edge-current, .edge-character, .edge-subject):not(.edge-pending) .vue-flow__edge-interaction {
+  stroke: theme("colors.gold.200");
+  stroke-opacity: 0.95;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 14 226;
+  animation: light-run 4.5s linear infinite;
 }
-.cv-flow .edge-final .vue-flow__edge-path {
-  stroke: #0b57d0;
+.cv-flow .edge-character .vue-flow__edge-interaction { stroke: theme("colors.blush.100") !important; }
+.cv-flow .edge-subject .vue-flow__edge-interaction { stroke: theme("colors.blue.100") !important; }
+.cv-flow .cv-node { animation: appear 0.7s ease-out backwards; }
+
+/* 正在拍的镜头：像显影一样有光扫过 */
+.cv-developing {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to bottom, transparent, rgba(231, 215, 179, 0.28), transparent);
+  animation: develop 2.4s ease-in-out infinite;
 }
-.cv-flow .edge-pending .vue-flow__edge-path {
-  stroke: #d4d4d4;
-  stroke-dasharray: 4 4;
-}
-.cv-flow .edge-subject .vue-flow__edge-path {
-  stroke: #088675;
-  stroke-width: 1.8;
-  stroke-dasharray: 6 5;
-}
-.cv-flow .edge-subject-stale .vue-flow__edge-path {
-  stroke: #d97706;
-  stroke-width: 2.5;
-}
-.cv-flow .edge-subject-stale .vue-flow__edge-text {
-  fill: #92400e;
-}
-.cv-flow .edge-chain .vue-flow__edge-path {
-  stroke: #f59e0b;
-  stroke-dasharray: 6 4;
-}
-.cv-flow .edge-chain-stale .vue-flow__edge-path {
-  stroke: #e11d48;
-  stroke-width: 2;
-}
-.cv-flow .edge-chain-stale .vue-flow__edge-text {
-  fill: #e11d48;
+@media (prefers-reduced-motion: reduce) {
+  .cv-flow .vue-flow__edge-interaction { stroke-opacity: 0 !important; }
+  .cv-developing { display: none; }
 }
 </style>

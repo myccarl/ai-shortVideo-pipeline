@@ -82,7 +82,7 @@ function openLegacy(name: "canvas" | "grid"): void {
 </script>
 
 <template>
-  <div class="h-[calc(100vh-3.5rem)] -m-5 md:-m-6 flex flex-col">
+  <div class="h-[calc(100vh-4rem)] -m-5 md:-m-8 flex flex-col">
     <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-5 py-2 text-sm text-rose-700 flex items-center justify-between">
       <span>{{ store.error }}</span>
       <button type="button" class="text-xs underline" @click="store.clearFeedback()">关闭</button>

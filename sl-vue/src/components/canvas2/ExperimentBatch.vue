@@ -1128,7 +1128,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-panel {
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid #e2e1e5;
   padding-top: 12px;
   display: flex;
   flex-direction: column;
@@ -1163,9 +1163,9 @@ onBeforeUnmount(() => {
 }
 .quote-box,
 .active-batch {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
+  background: #f8f7f8;
+  border: 1px solid #e2e1e5;
+  border-radius: 2px;
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -1190,7 +1190,7 @@ onBeforeUnmount(() => {
 }
 .mini-table th,
 .mini-table td {
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e1e5;
   padding: 5px 6px;
   text-align: left;
   white-space: nowrap;
@@ -1202,8 +1202,8 @@ onBeforeUnmount(() => {
 }
 .out-card {
   background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -1218,17 +1218,17 @@ onBeforeUnmount(() => {
 .preview-video {
   width: 100%;
   max-height: 220px;
-  border-radius: 6px;
-  background: #0f172a;
+  border-radius: 2px;
+  background: #0c1730;
 }
 .tiny {
   font-size: 11px;
 }
 .ok-inline {
-  color: #15803d;
+  color: #1e4b3e;
 }
 .muted {
-  color: #475569;
+  color: #434c60;
   font-size: 12px;
 }
 .badge {
@@ -1236,20 +1236,20 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  color: #0f172a;
+  border-radius: 2px;
+  background: #e2e1e5;
+  color: #0c1730;
 }
 .badge.sim {
-  background: #fef3c7;
-  color: #92400e;
-  border: 1px solid #fcd34d;
+  background: #f7e9d8;
+  color: #633814;
+  border: 1px solid #dcae7e;
 }
 .primary {
-  background: #1d4ed8;
+  background: #16305f;
   color: #ffffff;
-  border: 1px solid #1d4ed8;
-  border-radius: 6px;
+  border: 1px solid #16305f;
+  border-radius: 2px;
   padding: 7px 14px;
   font-size: 13px;
   font-weight: 500;
@@ -1261,9 +1261,9 @@ onBeforeUnmount(() => {
 }
 .outline {
   background: #ffffff;
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
+  color: #0c1730;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
   padding: 6px 12px;
   font-size: 13px;
   cursor: pointer;
@@ -1273,28 +1273,28 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .err {
-  color: #b91c1c;
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  border-radius: 6px;
+  color: #781f36;
+  background: #fbf1f3;
+  border: 1px solid #e9c0c9;
+  border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;
   margin: 0;
 }
 .warn {
-  color: #92400e;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  border-radius: 6px;
+  color: #633814;
+  background: #fcf5ed;
+  border: 1px solid #ecd0b0;
+  border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;
   margin: 0;
 }
 .ok {
-  color: #166534;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 6px;
+  color: #173b31;
+  background: #eff5f2;
+  border: 1px solid #bed6cb;
+  border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;
   margin: 0;

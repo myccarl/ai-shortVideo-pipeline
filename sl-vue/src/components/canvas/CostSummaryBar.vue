@@ -7,7 +7,7 @@ defineProps<{ summary: CostSummary | null; storyboardTitle?: string }>();
 <template>
   <div class="bg-slate-900 border-b border-slate-800 px-6 py-3 flex items-center justify-between text-slate-100">
     <div>
-      <h2 class="text-base font-semibold text-slate-100">{{ storyboardTitle || "（无标题）" }}</h2>
+      <h2 class="font-serif text-base text-slate-100">{{ storyboardTitle || "（无标题）" }}</h2>
       <p v-if="summary" class="text-xs text-slate-400 mt-0.5">
         {{ summary.clip_count }} 段 · 平均 ¥{{ summary.cost_per_clip_avg.toFixed(2) }}/段
       </p>

@@ -103,7 +103,7 @@ function inspect(id: number, result: Verdict) {
 <template>
   <section class="rounded-2xl bg-white border border-neutral-200 p-4 sm:p-5 space-y-4 text-sm" data-testid="approval">
     <header class="flex gap-2 items-center flex-wrap">
-      <h2 class="font-semibold text-base mr-auto">自动通过与抽检</h2>
+      <h2 class="font-serif text-base mr-auto">自动通过与抽检</h2>
       <select v-model="ws" aria-label="策略工作区" :disabled="saving" class="max-w-full">
         <option v-for="w in workspaces" :key="w.id" :value="w.id">{{ w.name }}</option>
       </select>
@@ -196,8 +196,8 @@ function inspect(id: number, result: Verdict) {
 </template>
 
 <style scoped>
-select, button, input[type=number] { border: 1px solid #d4d4d4; border-radius: .55rem; padding: .38rem .65rem; }
+select, button, input[type=number] { border: 1px solid #c8c9d1; border-radius: 2px; padding: .38rem .65rem; }
 input[type=number] { width: 100%; display:block; margin-top:.25rem; }
 button:disabled { opacity:.48; cursor:not-allowed; }
-button:not(:disabled):hover { border-color:#1d4ed8; }
+button:not(:disabled):hover { border-color:#16305f; }
 </style>

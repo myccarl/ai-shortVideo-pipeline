@@ -92,10 +92,10 @@ function rename(s: Scene, event: Event) {
 </script>
 
 <template>
-  <button type="button" class="rounded-full border px-3 py-1.5" @click="open">场景编排</button>
+  <button type="button" class="rounded-sm border px-3 py-1.5" @click="open">场景编排</button>
   <dialog ref="dialog" aria-label="场景编排" class="m-auto max-h-[85vh] w-[min(94vw,600px)] rounded-2xl p-5 text-sm text-neutral-800 backdrop:bg-black/30 whitespace-normal">
     <header class="flex items-center justify-between gap-3">
-      <h2 class="font-semibold text-lg">场景编排</h2>
+      <h2 class="font-serif text-lg">场景编排</h2>
       <button class="px-2 py-1" @click="dialog?.close()">关闭</button>
     </header>
     <p class="my-2 text-neutral-500">单独保存编排，原项目和成片不变。<span v-if="!renderEnabled">此处不生成视频，不扣费。</span></p>

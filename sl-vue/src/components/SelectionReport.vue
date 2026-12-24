@@ -95,7 +95,7 @@ watch([workspace, filters, firstOnly], () => void load(), { immediate: true, dee
 <template>
   <section class="min-w-0 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5 space-y-4" data-testid="selection-report">
     <div class="flex flex-wrap items-center gap-3">
-      <h2 class="font-semibold">选择记录与一致率</h2>
+      <h2 class="font-serif ">选择记录与一致率</h2>
       <select v-model="workspace" aria-label="报表工作区" class="max-w-full font-medium">
         <option v-for="w in workspaces" :key="w.id" :value="w.id">{{ w.name }}</option>
       </select>
@@ -175,7 +175,7 @@ watch([workspace, filters, firstOnly], () => void load(), { immediate: true, dee
 </template>
 
 <style scoped>
-select, input { padding: 7px; border: 1px solid #ddd; border-radius: 8px; background: white; }
+select, input { padding: 7px; border: 1px solid #e2e1e5; border-radius: 2px; background: white; }
 label > * { display: block; width: 100%; min-width: 0; margin-top: 4px; }
 th, td { padding: 9px 8px 9px 0; }
 button:disabled { opacity: .45; }

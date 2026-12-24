@@ -25,43 +25,39 @@ async function signOut(): Promise<void> {
 </script>
 
 <template>
-  <header class="bg-white border-b border-neutral-200 px-5 py-3 flex items-center justify-between text-neutral-900 shrink-0 relative">
+  <header class="bg-neutral-950 border-b border-white/10 px-5 md:px-8 py-2 min-h-16 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-white shrink-0 relative">
     <div class="flex items-center gap-4">
-      <RouterLink to="/" class="flex items-center gap-2 text-lg font-bold tracking-tight text-neutral-900">
-        <span class="w-7 h-7 rounded-lg bg-[#0b57d0] flex items-center justify-center text-xs font-mono">AI</span>
-        <span>短视频工作台</span>
-      </RouterLink>
-      <span class="hidden sm:inline text-xs text-neutral-500">写稿 · 分镜 · 逐段审核 · 成片交付</span>
+      <RouterLink to="/" class="font-serif text-[22px] tracking-[0.12em] text-white">短视频工作台</RouterLink>
     </div>
 
-    <nav v-if="auth.me" class="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-sm whitespace-nowrap">
-      <RouterLink to="/" class="text-neutral-700 hover:text-neutral-900 transition-colors">项目列表</RouterLink>
-      <RouterLink to="/projects/new" class="text-[#0b57d0] hover:text-[#0b57d0] font-medium transition-colors">
+    <nav v-if="auth.me" class="flex flex-wrap items-center gap-x-6 md:justify-end gap-y-1 text-[13px] whitespace-nowrap">
+      <RouterLink to="/" class="nav-link text-slate-300 hover:text-white">首页</RouterLink>
+      <RouterLink to="/projects/new" class="nav-link text-slate-300 hover:text-white">
         新建项目
       </RouterLink>
-      <RouterLink to="/characters" class="text-neutral-700 hover:text-neutral-900 transition-colors">角色库</RouterLink>
-      <RouterLink to="/ecom" class="text-neutral-700 hover:text-neutral-900 transition-colors">带货视频</RouterLink>
-      <RouterLink to="/tools" class="text-neutral-500 hover:text-neutral-800 transition-colors">画布入口</RouterLink>
-      <RouterLink to="/sessions" class="text-neutral-500 hover:text-neutral-800 transition-colors">会话历史</RouterLink>
-      <RouterLink v-if="auth.me.is_admin" to="/admin" class="text-neutral-700 hover:text-neutral-900 transition-colors">
+      <RouterLink to="/characters" class="nav-link text-slate-300 hover:text-white">角色库</RouterLink>
+      <RouterLink to="/ecom" class="nav-link text-slate-300 hover:text-white">带货视频</RouterLink>
+      <RouterLink to="/tools" class="nav-link text-slate-300 hover:text-white">画布入口</RouterLink>
+      <RouterLink to="/sessions" class="nav-link text-slate-300 hover:text-white">会话历史</RouterLink>
+      <RouterLink v-if="auth.me.is_admin" to="/admin" class="nav-link text-slate-300 hover:text-white">
         客户管理
       </RouterLink>
 
       <button
         type="button"
         data-testid="user-menu"
-        class="flex items-center gap-2 whitespace-nowrap px-2.5 py-1 rounded-lg text-xs border border-neutral-200 bg-neutral-50 hover:border-neutral-300"
+        class="flex items-center gap-2 whitespace-nowrap border-l border-white/20 py-1 pl-6 text-xs hover:text-white"
         @click="menuOpen = !menuOpen"
       >
         <span class="font-medium">{{ auth.me.display_name }}</span>
-        <span class="text-neutral-500">{{ auth.me.workspace.name }}</span>
-        <span v-if="usageText" data-testid="usage-badge" :class="nearLimit ? 'text-red-600' : 'text-neutral-500'">· {{ usageText }}</span>
+        <span class="text-slate-400">{{ auth.me.workspace.name }}</span>
+        <span v-if="usageText" data-testid="usage-badge" :class="nearLimit ? 'text-rose-300' : 'text-slate-400'">· {{ usageText }}</span>
       </button>
     </nav>
 
     <div
       v-if="menuOpen && auth.me"
-      class="absolute right-5 top-14 z-50 w-48 rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-sm"
+      class="absolute right-5 top-14 z-50 w-48 rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-sm text-neutral-900"
     >
       <RouterLink to="/account" class="block px-4 py-2 hover:bg-neutral-50" @click="menuOpen = false">我的账号与用量</RouterLink>
       <button type="button" data-testid="logout" class="block w-full text-left px-4 py-2 hover:bg-neutral-50" @click="signOut">
@@ -70,3 +66,13 @@ async function signOut(): Promise<void> {
     </div>
   </header>
 </template>
+
+<style scoped>
+.nav-link {
+  padding: 4px 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.2s, color 0.2s;
+}
+.nav-link:hover { border-color: theme("colors.slate.500"); }
+.nav-link.router-link-exact-active { border-color: theme("colors.gold.300"); color: #fff; }
+</style>

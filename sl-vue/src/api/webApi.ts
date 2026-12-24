@@ -98,6 +98,18 @@ export async function refreshProjectProducts(id: string): Promise<WebProjectDeta
   return (await client.post<WebProjectDetail>(url, null, { headers: authHeaders() })).data;
 }
 
+export function projectCharacterUrl(id: string, look: "used" | "latest", version: string): string {
+  return buildAuthorizedAssetUrl(
+    `/api/v1/web/projects/${encodeURIComponent(id)}/character/image?look=${look}&v=${encodeURIComponent(version)}`,
+  );
+}
+
+/** 之后的拍摄改用角色库里的新定妆照；不花钱，也不重拍已有镜头 */
+export async function refreshProjectCharacter(id: string): Promise<WebProjectDetail> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/character/refresh`;
+  return (await client.post<WebProjectDetail>(url, null, { headers: authHeaders() })).data;
+}
+
 export async function createProject(payload: CreateProjectPayload): Promise<WebProjectDetail> {
   const resp = await client.post<WebProjectDetail>("/api/v1/web/projects", payload, {
     headers: authHeaders(),

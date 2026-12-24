@@ -112,7 +112,7 @@ async function download(m: Manifest, video: boolean) {
 <template>
   <section class="publish" aria-label="发布与复盘">
     <header>
-      <h3>交付与复盘</h3>
+      <h3 class="font-serif">交付与复盘</h3>
       <button :disabled="busy" data-testid="delivery-open" @click="load">{{ busy ? "正在核对" : book ? "刷新交付" : "核对四版成片" }}</button>
     </header>
     <p>下载和并排对比都不会发布。请在平台手动发布后，再登记作品。</p>
@@ -185,18 +185,18 @@ async function download(m: Manifest, video: boolean) {
 </template>
 
 <style scoped>
-.publish { margin:20px 0; padding:16px; background:#f8fafc; border:1px solid #dce3ec; border-radius:12px; color:#1e293b; font-size:13px; overflow-wrap:anywhere; }
+.publish { margin:20px 0; padding:16px; background:#f8f7f8; border:1px solid #e2e1e5; border-radius: 2px; color:#1b2540; font-size:13px; overflow-wrap:anywhere; }
 header,.pair { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
 header {justify-content:space-between}
 h3,h4 {font-weight:650; margin:12px 0}
 h3 {font-size:17px}
 .versions,.fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); gap:10px; margin:12px 0}
-article,form {padding:12px; background:white; border:1px solid #dce3ec; border-radius:8px}
-input,button,select {background:white; padding:7px; border:1px solid #cbd5e1; border-radius:6px; max-width:100%}
+article,form {padding:12px; background:white; border:1px solid #e2e1e5; border-radius: 2px}
+input,button,select {background:white; padding:7px; border:1px solid #c8c9d1; border-radius: 2px; max-width:100%}
 .fields label {display:grid; gap:4px; min-width:0}
-button:not(:disabled):hover,header button,button:not([type]):last-child {color:white; background:#334155}
+button:not(:disabled):hover,header button,button:not([type]):last-child {color:white; background:#2f394e}
 button:disabled {opacity:.55; cursor:not-allowed}
 summary {cursor:pointer; margin:12px 0}
-p {color:#526276; margin:6px 0}
-[role=alert] {color:#b91c1c}
+p {color:#596274; margin:6px 0}
+[role=alert] {color:#781f36}
 </style>

@@ -106,17 +106,17 @@ function make(): void {
 
 <template>
   <div
-    class="pointer-events-auto w-full max-w-[760px] max-h-[70vh] overflow-y-auto rounded-2xl bg-white/95 backdrop-blur border border-black/10 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-3.5 space-y-2.5"
+    class="cv-panel w-full max-w-[760px] max-h-[70vh] overflow-y-auto p-3.5 space-y-2.5"
     data-testid="cv-frame-panel"
     @keydown.stop
   >
     <div class="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
-      <span class="text-sm font-semibold text-neutral-800">镜头 {{ shot.no }} · 首帧</span>
+      <span class="font-serif text-xl text-neutral-900">镜头 {{ shot.no }} · 首帧</span>
       <span v-if="shot.raw.frame_pick_stale" class="text-rose-700">#{{ picked }} 已失效</span>
       <span v-else-if="picked">用第 {{ picked }} 张拍</span>
       <span v-else>自动出图</span>
       <button v-if="picked && pickable" type="button" class="text-blue-700" :disabled="submitting" @click="emit('pick', 0)">取消选择</button>
-      <button type="button" class="ml-auto w-6 h-6 rounded-full hover:bg-black/5" title="关闭" @click="emit('close')">✕</button>
+      <button type="button" class="ml-auto w-6 h-6 rounded-full hover:bg-neutral-100" title="关闭" @click="emit('close')">✕</button>
     </div>
 
     <p class="text-[12px] text-neutral-500 leading-relaxed">
@@ -133,14 +133,14 @@ function make(): void {
       <p v-if="batch?.status === 'scoring'" role="status">首帧评分中，结果仅供参考…</p>
       <p v-if="batch?.status === 'failed'" class="text-rose-700">本批生成失败，请检查参考图或稍后重试。</p>
       <p v-if="batch?.failed?.length" class="text-rose-700">未生成图片 · #{{ batch.failed.join("、#") }}，编号保留</p>
-      <p v-if="shot.raw.frame_inputs_stale" class="text-amber-800">商品参考已变化，请先同步项目商品。历史图片仍可查看。</p>
+      <p v-if="shot.raw.frame_inputs_stale" class="text-amber-700">商品参考已变化，请先同步项目商品。历史图片仍可查看。</p>
       <p v-if="pickable && shot.raw.frame_suggestion === 2" class="text-blue-700">试点建议选 2 张作对比，可自行调整。</p>
       <label v-if="pickable && !options.length && shot.raw.selection_tracking && rank" class="flex gap-2 items-center text-neutral-700">
         <input v-model="blind" type="checkbox" data-testid="cv-blind" />
         本镜盲选 · 按编号展示，隐藏推荐和分数。首次出图后固定。
       </label>
-      <p v-if="shot.raw.frame_blind" class="text-indigo-800 font-medium">盲选中 · 请根据画面自行判断，分数和推荐已隐藏</p>
-      <div v-if="modern && rank && !shot.raw.frame_blind" class="flex flex-wrap gap-2 items-center rounded-lg px-2.5 py-2 bg-emerald-50 text-emerald-900">
+      <p v-if="shot.raw.frame_blind" class="text-blush-700 font-medium">盲选中 · 请根据画面自行判断，分数和推荐已隐藏</p>
+      <div v-if="modern && rank && !shot.raw.frame_blind" class="flex flex-wrap gap-2 items-center rounded-lg px-2.5 py-2 bg-emerald-100 text-emerald-700">
         <strong v-if="bestN">推荐 #{{ bestN }} · 合格候选中综合分最高</strong>
         <strong v-else-if="rank.tied.length">#{{ rank.tied.join("、#") }} 并列，请手动选择</strong>
         <strong v-else>暂无可推荐图片，请人工确认</strong>
@@ -158,21 +158,21 @@ function make(): void {
         :aria-pressed="o.n === picked"
         :class="[
           'relative min-w-0 flex flex-col rounded-xl overflow-hidden border-2 bg-neutral-50 text-left disabled:cursor-default focus-visible:outline-blue-600',
-          o.n === picked ? 'border-[#0b57d0] ring-2 ring-[#0b57d0]/20' : 'border-transparent hover:border-black/20',
+          o.n === picked ? 'border-blue-600 ring-2 ring-blue-600/20' : 'border-transparent hover:border-black/20',
         ]"
         :title="o.note ? `补充：${o.note}` : ''"
         :data-testid="`cv-frame-option-${o.n}`"
         @click="emit('pick', o.n === picked ? 0 : o.n)"
       >
         <img :src="buildAuthorizedAssetUrl(o.url)" :alt="'首帧 #' + o.n" class="w-full aspect-square object-contain block bg-neutral-100" draggable="false" />
-        <span class="absolute left-1 top-1 px-1.5 rounded-full bg-black/55 text-white text-[10px]">#{{ o.n }}</span>
-        <span v-if="o.n === picked" class="absolute right-1 top-1 px-1.5 rounded-full bg-[#0b57d0] text-white text-[10px]">已挑</span>
-        <span v-else-if="o.n === bestN" class="absolute right-1 top-1 px-1.5 rounded-full bg-emerald-700 text-white text-[10px]">{{ modern ? "推荐" : "旧版推荐" }}</span>
-        <span class="w-full px-2 py-1.5 text-[11px] leading-relaxed text-neutral-600 break-words">
-          <strong v-if="o.stale" class="block text-amber-800">历史图片 · 输入已过期</strong>
+        <span class="absolute left-1 top-1 px-1.5 rounded-sm bg-black/55 text-white text-[10px]">#{{ o.n }}</span>
+        <span v-if="o.n === picked" class="absolute right-1 top-1 px-1.5 rounded-sm bg-neutral-900 text-white text-[10px]">已挑</span>
+        <span v-else-if="o.n === bestN" class="absolute right-1 top-1 px-1.5 rounded-sm bg-emerald-700 text-white text-[10px]">{{ modern ? "推荐" : "旧版推荐" }}</span>
+        <span class="w-full px-2 py-1.5 text-[11px] leading-relaxed text-neutral-700 break-words">
+          <strong v-if="o.stale" class="block text-amber-700">历史图片 · 输入已过期</strong>
           <span v-if="shot.raw.frame_blind">盲选候选 #{{ o.n }}</span>
           <template v-else-if="o.evaluation">
-            <strong v-if="o.evaluation.status === 'manual'" class="block text-amber-800">待人工确认</strong>
+            <strong v-if="o.evaluation.status === 'manual'" class="block text-amber-700">待人工确认</strong>
             <strong v-else-if="o.evaluation.status === 'blocked'" class="block text-rose-700">不推荐</strong>
             <strong v-if="o.evaluation.total != null" class="block text-neutral-900">综合 {{ o.evaluation.total }} / 100</strong>
             <span v-for="p in o.evaluation.products" :key="p.id" class="block">{{ p.title }} · {{ p.score ?? "未核实" }}</span>
@@ -187,7 +187,7 @@ function make(): void {
         </span>
       </button>
     </div>
-    <details v-if="modern && rank && !shot.raw.frame_blind" class="text-[11px] text-neutral-600">
+    <details v-if="modern && rank && !shot.raw.frame_blind" class="text-[11px] text-neutral-700">
       <summary class="cursor-pointer">评分规则和评审费用</summary>
       <p>逐件核对商品，全部达标后按商品还原 50%、图文 30%、质量 20% 排序。无商品时按图文 60%、质量 40% 排序。</p>
       <p v-for="o in options.filter(o => o.evaluation)" :key="o.n">
@@ -195,7 +195,7 @@ function make(): void {
         · {{ o.evaluation?.actual_cny == null ? "暂无可核实账单" : "本次评审 ¥" + o.evaluation.actual_cny }}
       </p>
     </details>
-    <div v-if="options.length && pickable" class="text-[11px] text-neutral-400">
+    <div v-if="options.length && pickable" class="text-[11px] text-neutral-500">
       点一张就用它拍。再点一次取消，回到自动出图。挑选不花钱。
     </div>
 
@@ -205,27 +205,27 @@ function make(): void {
         type="text"
         maxlength="300"
         placeholder="补充画面要求（可不填），比如：暖色、近景、商品放正中"
-        class="flex-1 min-w-[200px] rounded-full border border-black/10 px-3 py-1.5 text-xs outline-none focus:border-[#0b57d0]"
+        class="flex-1 min-w-[200px] rounded-sm border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-blue-600"
         data-testid="cv-frame-note"
       />
-      <div class="flex items-center rounded-full bg-neutral-100 p-0.5 text-xs">
+      <div class="flex items-center rounded-sm bg-neutral-100 p-0.5 text-xs">
         <button
           v-for="c in COUNTS"
           :key="c"
           type="button"
-          :class="['px-2.5 py-1 rounded-full', c === count ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500']"
+          :class="['px-2.5 py-1 rounded-sm', c === count ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500']"
           @click="count = c; confirming = false"
         >{{ c }} 张</button>
       </div>
       <button
         type="button"
         :disabled="submitting || shot.raw.frame_inputs_stale"
-        :class="['px-3 py-1.5 rounded-full text-xs text-white disabled:opacity-40', confirming ? 'bg-orange-500' : 'bg-[#0b57d0]']"
+        :class="['px-3 py-1.5 rounded-sm text-xs text-white disabled:opacity-40', confirming ? 'bg-rose-600' : 'bg-neutral-900']"
         data-testid="cv-frame-make"
         @click="make"
       >{{ confirming ? `确认出 ${count} 张 · 约 ¥${cost.toFixed(2)}` : `${options.length ? "再出" : "出"} ${count} 张 · 约 ¥${cost.toFixed(2)}` }}</button>
-      <button v-if="confirming" type="button" class="px-2 py-1.5 rounded-full text-xs text-neutral-600 hover:bg-black/5" @click="confirming = false">取消</button>
+      <button v-if="confirming" type="button" class="px-2 py-1.5 rounded-sm text-xs text-neutral-700 hover:bg-neutral-100" @click="confirming = false">取消</button>
     </div>
-    <div v-else class="text-[11px] text-neutral-400">这一镜已经通过，要换画面请选中它的视频节点重拍。</div>
+    <div v-else class="text-[11px] text-neutral-500">这一镜已经通过，要换画面请选中它的视频节点重拍。</div>
   </div>
 </template>

@@ -29,9 +29,9 @@ const shot = computed(() => (typeof props.selected === "number" ? props.shots.fi
 const status = computed(() => props.project.status);
 const report = computed(() => props.project.final_video?.quality_report ?? null);
 const tabs = computed(() => [
-  { k: "chat" as Tab, l: "✦ 对话" },
-  { k: "history" as Tab, l: "⧉ 版本历史" },
-  ...(report.value || props.project.final_video ? [{ k: "report" as Tab, l: "▤ 报告" }] : []),
+  { k: "chat" as Tab, l: "对话" },
+  { k: "history" as Tab, l: "版本历史" },
+  ...(report.value || props.project.final_video ? [{ k: "report" as Tab, l: "报告" }] : []),
 ]);
 
 // ── 对话：后端事件 + 本地提示 / 报价卡 ──
@@ -199,7 +199,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
         v-for="t in tabs"
         :key="t.k"
         type="button"
-        :class="['px-3 py-1.5 rounded-full text-xs', tab === t.k ? 'bg-black/[0.05] font-medium text-neutral-900' : 'text-neutral-500 hover:text-neutral-800']"
+        :class="['px-3 py-1.5 rounded-sm text-xs', tab === t.k ? 'bg-black/[0.05] font-medium text-neutral-900' : 'text-neutral-500 hover:text-neutral-800']"
         @click="tab = t.k"
       >
         {{ t.l }}
@@ -213,20 +213,20 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
           <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-[#e9eef6]">{{ m.text }}</div>
         </div>
         <div v-else-if="m.kind === 'system'" class="flex justify-center">
-          <span class="px-2.5 py-0.5 rounded-full bg-neutral-100 text-[11px] text-neutral-500">{{ m.text }}</span>
+          <span class="px-2.5 py-0.5 rounded-sm bg-neutral-100 text-[11px] text-neutral-500">{{ m.text }}</span>
         </div>
-        <div v-else-if="m.kind === 'media'" class="rounded-xl border border-neutral-200 p-2 text-xs text-neutral-600">🎬 {{ m.text }}</div>
+        <div v-else-if="m.kind === 'media'" class="rounded-xl border border-neutral-200 p-2 text-xs text-neutral-600">{{ m.text }}</div>
         <div v-else-if="m.kind === 'confirm'" class="rounded-xl border border-neutral-200 px-3 py-2.5 shadow-sm" data-testid="confirm-card">
           <div class="text-xs font-medium">重拍镜头 {{ shots.find((s) => s.index === m.shotIndex)?.no }}：「{{ m.text }}」</div>
           <div class="text-[11px] text-neutral-500 mt-0.5">{{ project.video?.label || "当前模型" }} · 约 ¥{{ (m.cost ?? 0).toFixed(2) }} · 旧版本会保留</div>
           <div class="flex gap-2 mt-2">
-            <button type="button" :disabled="submitting" class="px-3 py-1 rounded-full bg-[#0b57d0] text-white text-xs" @click="confirm(m)">生成</button>
-            <button type="button" class="px-2.5 py-1 rounded-full text-xs hover:bg-black/5" @click="cancel(m)">取消</button>
+            <button type="button" :disabled="submitting" class="px-3 py-1 rounded-sm bg-neutral-900 text-white text-xs" @click="confirm(m)">生成</button>
+            <button type="button" class="px-2.5 py-1 rounded-sm text-xs hover:bg-black/5" @click="cancel(m)">取消</button>
           </div>
         </div>
         <div v-else class="text-[13px] leading-6 text-neutral-800 whitespace-pre-line">
           <span class="text-[11px] mr-1 text-neutral-400">✦</span>{{ shown(m) }}
-          <button v-if="m.text.length > LONG" type="button" class="text-[11px] text-[#0b57d0] ml-1" @click="toggle(m.key)">
+          <button v-if="m.text.length > LONG" type="button" class="text-[11px] text-blue-700 ml-1" @click="toggle(m.key)">
             {{ expanded.has(m.key) ? "收起" : "展开" }}
           </button>
         </div>
@@ -242,12 +242,12 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
           v-for="v in [...shot.versions].reverse()"
           :key="v.n"
           type="button"
-          :class="['w-full text-left rounded-xl border p-3 transition-colors', (previewVersion[shot.index] ?? shot.currentVersion) === v.n ? 'border-[#0b57d0] bg-blue-50/40' : 'border-neutral-200 hover:bg-neutral-50']"
+          :class="['w-full text-left rounded-xl border p-3 transition-colors', (previewVersion[shot.index] ?? shot.currentVersion) === v.n ? 'border-blue-700 bg-blue-50/40' : 'border-neutral-200 hover:bg-neutral-50']"
           @click="emit('pick-version', shot.index, v.n)"
         >
           <div class="text-xs flex justify-between">
             <span class="font-medium">v{{ v.n }}</span>
-            <span v-if="v.n === shot.currentVersion" class="text-[#0b57d0]">{{ shot.status === "locked" ? "已锁定" : "当前" }}</span>
+            <span v-if="v.n === shot.currentVersion" class="text-blue-700">{{ shot.status === "locked" ? "已锁定" : "当前" }}</span>
           </div>
           <div class="text-[12px] text-neutral-700 mt-0.5">「{{ v.note }}」</div>
           <div class="text-[11px] text-neutral-400 mt-0.5">{{ v.createdAt.replace("T", " ") }}<span v-if="v.costCny"> · ¥{{ v.costCny.toFixed(2) }}</span></div>
@@ -256,7 +256,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
         <div v-if="shot.isReviewing" class="pt-2">
           <div class="text-[11px] text-neutral-500 mb-1.5">快速修改（点一下加进输入框）</div>
           <div class="flex flex-wrap gap-1.5">
-            <button v-for="h in QUICK_HINTS" :key="h" type="button" class="px-2.5 py-1 rounded-full border border-neutral-200 text-[11px] hover:bg-neutral-50" @click="addHint(h)">{{ h }}</button>
+            <button v-for="h in QUICK_HINTS" :key="h" type="button" class="px-2.5 py-1 rounded-sm border border-neutral-200 text-[11px] hover:bg-neutral-50" @click="addHint(h)">{{ h }}</button>
           </div>
         </div>
       </template>
@@ -268,7 +268,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
       <template v-if="report">
         <div class="flex items-center gap-2 text-xs">
           <span class="font-medium">质量报告</span>
-          <span :class="['px-2 py-0.5 rounded-full', report.warnings.length ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700']">
+          <span :class="['px-2 py-0.5 rounded-sm', report.warnings.length ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700']">
             {{ report.warnings.length ? `${report.warnings.length} 项降级` : "无降级项" }}
           </span>
         </div>
@@ -298,18 +298,18 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
       <div v-if="project.final_video" class="pt-2 border-t border-neutral-100">
         <div class="text-xs font-medium mb-2">给这条成片打分</div>
         <div class="flex flex-wrap gap-1">
-          <button v-for="n in 10" :key="n" type="button" :class="['w-7 h-7 rounded-full text-xs', score === n ? 'bg-[#0b57d0] text-white' : 'bg-neutral-100 hover:bg-neutral-200']" @click="score = n">{{ n }}</button>
+          <button v-for="n in 10" :key="n" type="button" :class="['w-7 h-7 rounded-full text-xs', score === n ? 'bg-neutral-900 text-white' : 'bg-neutral-100 hover:bg-neutral-200']" @click="score = n">{{ n }}</button>
         </div>
-        <button type="button" :disabled="submitting" class="mt-2 px-4 py-1.5 rounded-full bg-[#0b57d0] text-white text-xs disabled:opacity-50" @click="emit('score', score)">
+        <button type="button" :disabled="submitting" class="mt-2 px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs disabled:opacity-50" @click="emit('score', score)">
           {{ project.final_video.final_score ? `已评 ${project.final_video.final_score} 分，重新提交` : `提交 ${score} 分` }}
         </button>
       </div>
     </div>
 
     <!-- 输入框 -->
-    <form class="m-3 rounded-[22px] border border-neutral-200 p-2.5 shadow-[0_4px_24px_rgba(0,0,0,0.06)]" data-testid="studio-composer" @submit.prevent="submit">
+    <form class="m-3 rounded-sm border border-neutral-200 p-2.5 shadow-[0_4px_24px_rgba(0,0,0,0.06)]" data-testid="studio-composer" @submit.prevent="submit">
       <div class="flex gap-1 mb-1">
-        <span class="px-2 py-0.5 rounded-full text-[11px] bg-blue-50 text-[#0b57d0]">{{ target ? `@镜头${target.no}` : "@整片" }}</span>
+        <span class="px-2 py-0.5 rounded-sm text-[11px] bg-blue-50 text-blue-700">{{ target ? `@镜头${target.no}` : "@整片" }}</span>
       </div>
       <textarea
         v-model="draft"
@@ -320,9 +320,9 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
         @keydown.enter.exact.prevent="submit"
       />
       <div class="flex items-center gap-1.5 text-[11px] text-neutral-600">
-        <span class="rounded-full px-2 py-1 bg-black/[0.04]">{{ project.video?.label || "默认模型" }}</span>
-        <span v-if="target" class="rounded-full px-2 py-1 bg-black/[0.04]">{{ target.duration }}s</span>
-        <button type="submit" :disabled="!canType || !draft.trim()" class="ml-auto w-8 h-8 rounded-full bg-[#0b57d0] text-white font-bold disabled:opacity-30">↑</button>
+        <span class="rounded-sm px-2 py-1 bg-black/[0.04]">{{ project.video?.label || "默认模型" }}</span>
+        <span v-if="target" class="rounded-sm px-2 py-1 bg-black/[0.04]">{{ target.duration }}s</span>
+        <button type="submit" :disabled="!canType || !draft.trim()" class="ml-auto w-8 h-8 rounded-sm bg-neutral-900 text-white font-bold disabled:opacity-30">↑</button>
       </div>
     </form>
   </aside>

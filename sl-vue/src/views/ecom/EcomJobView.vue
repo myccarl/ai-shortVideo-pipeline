@@ -127,7 +127,7 @@ onBeforeUnmount(() => {
         ← 带货视频
       </button>
       <div class="flex flex-wrap items-center gap-3 mt-2">
-        <h1 class="text-2xl font-bold text-neutral-900">{{ job?.title || id }}</h1>
+        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ job?.title || id }}</h1>
         <span
           v-if="job"
           data-testid="ecom-status"
@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
           <a
             v-if="job.download_url"
             :href="buildAuthorizedAssetUrl(withVersion(job.download_url))"
-            class="block text-center px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
+            class="block text-center px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
           >
             下载成片{{ job.branded ? "（带品牌）" : "" }}
           </a>
@@ -236,11 +236,11 @@ onBeforeUnmount(() => {
         <div class="space-y-6">
           <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <div class="flex items-center justify-between">
-              <h2 class="font-semibold text-neutral-900">进度</h2>
+              <h2 class="font-serif text-neutral-900">进度</h2>
               <span class="text-sm text-neutral-500">{{ job.progress.percent }}%</span>
             </div>
             <div class="h-2 rounded-full bg-neutral-100 overflow-hidden">
-              <div class="h-full bg-[#0b57d0] transition-all" :style="{ width: `${job.progress.percent}%` }" />
+              <div class="h-full bg-gold-500 transition-all" :style="{ width: `${job.progress.percent}%` }" />
             </div>
             <ol class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
               <li
@@ -255,7 +255,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-if="warnings.length" class="bg-amber-50 border border-amber-200 rounded-2xl p-5 space-y-2">
-            <h2 class="font-semibold text-amber-900">需要注意</h2>
+            <h2 class="font-serif text-amber-900">需要注意</h2>
             <ul class="list-disc pl-5 text-sm text-amber-900 space-y-1">
               <li v-for="w in warnings" :key="w">{{ w }}</li>
             </ul>
@@ -263,7 +263,7 @@ onBeforeUnmount(() => {
 
           <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <div class="flex items-center justify-between">
-              <h2 class="font-semibold text-neutral-900">费用</h2>
+              <h2 class="font-serif text-neutral-900">费用</h2>
               <span class="text-sm text-neutral-700">
                 ¥{{ Number(job.cost?.total ?? 0).toFixed(2) }}
                 <span class="text-neutral-400">/ 预算 ¥{{ budget.toFixed(2) }}</span>
@@ -281,7 +281,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-if="job.shots.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
-            <h2 class="font-semibold text-neutral-900">分镜（{{ job.shots.length }} 镜）</h2>
+            <h2 class="font-serif text-neutral-900">分镜（{{ job.shots.length }} 镜）</h2>
             <ol class="space-y-2 text-sm">
               <li v-for="s in job.shots" :key="s.index" class="flex gap-3">
                 <span class="shrink-0 w-20 text-neutral-500">{{ SHOT_ROLE_LABELS[s.role] || s.role }}</span>
@@ -291,7 +291,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-if="job.image_urls.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
-            <h2 class="font-semibold text-neutral-900">商品图</h2>
+            <h2 class="font-serif text-neutral-900">商品图</h2>
             <div class="grid grid-cols-4 sm:grid-cols-6 gap-2">
               <img
                 v-for="u in job.image_urls"

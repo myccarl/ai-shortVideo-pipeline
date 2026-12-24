@@ -73,7 +73,7 @@ function submitRegen(): void {
     ]"
   >
     <div class="flex items-center justify-between mb-3">
-      <h3 :class="['text-sm font-semibold', isDark ? 'text-slate-100' : 'text-stone-800']">审核操作</h3>
+      <h3 :class="['text-sm ', isDark ? 'text-slate-100' : 'text-stone-800']">审核操作</h3>
       <span :class="['text-xs', isDark ? 'text-slate-400' : 'text-stone-400']">
         镜头 {{ props.clip.seq }} · {{ formatClipStatus(props.clip.review.status) }}
       </span>

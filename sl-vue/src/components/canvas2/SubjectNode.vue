@@ -1,4 +1,5 @@
 <script setup lang="ts">
+// 画布节点：商品，像专柜里单独打光的一件陈列
 import { Handle, Position } from "@vue-flow/core";
 import { productImageUrl } from "@/api/webApi";
 import type { SubjectNodeData } from "./canvasGraph";
@@ -7,18 +8,13 @@ defineProps<{ data: SubjectNodeData; selected?: boolean }>();
 </script>
 
 <template>
-  <div class="cv-node w-[210px]" :data-testid="`cv-subject-${data.subject.id}`">
-    <div class="mb-1.5 flex items-center justify-between text-[11px] text-neutral-500">
-      <span>商品</span>
-      <span v-if="data.subject.stale" class="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800">商品有更新</span>
+  <div class="cv-node w-[210px] text-center" :data-testid="`cv-subject-${data.subject.id}`">
+    <div :class="['relative bg-gradient-to-b from-white to-neutral-100 p-4 shadow-lg', selected ? 'outline outline-1 outline-offset-[5px] outline-gold-500' : '']">
+      <img :src="productImageUrl(data.subject.id, data.subject.latest_version)" :alt="data.subject.title" class="h-[118px] w-full object-contain mix-blend-multiply" draggable="false" />
+      <Handle type="source" :position="Position.Right" class="cv-handle-product" />
     </div>
-    <div :class="['rounded-2xl overflow-hidden border bg-white', selected ? 'ring-2 ring-blue-100 border-[#0b57d0]' : 'border-black/10']">
-      <img :src="productImageUrl(data.subject.id, data.subject.latest_version)" :alt="data.subject.title" class="h-[126px] w-full bg-neutral-50 object-contain" draggable="false" />
-      <div class="p-3">
-        <p class="truncate text-[13px] font-semibold" :title="data.subject.title">{{ data.subject.title }}</p>
-        <p class="mt-1 text-[11px] text-neutral-500">{{ data.count }} 个镜头在用</p>
-      </div>
-    </div>
-    <Handle type="source" :position="Position.Right" />
+    <p class="mt-3 truncate font-serif text-[17px] leading-6 tracking-[0.06em] text-white" :title="data.subject.title">{{ data.subject.title }}</p>
+    <p v-if="data.subject.stale" class="text-[12px] font-medium text-amber-300">商品有更新</p>
+    <p v-else class="text-[12px] text-slate-300">商品 · {{ data.count }} 个镜头在用</p>
   </div>
 </template>

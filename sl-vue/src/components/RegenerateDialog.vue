@@ -173,7 +173,7 @@ function extractError(err: unknown, fallback: string): string {
   <div v-if="props.open && props.clip" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
     <div class="w-full max-w-xl rounded-lg bg-white shadow-2xl">
       <div class="flex items-center justify-between border-b border-stone-200 px-5 py-4">
-        <h2 class="text-base font-semibold text-stone-900">重新生成 Clip #{{ props.clip.seq }}</h2>
+        <h2 class="font-serif text-base text-stone-900">重新生成 Clip #{{ props.clip.seq }}</h2>
         <button class="text-2xl leading-none text-stone-400 hover:text-stone-700" type="button" @click="cancel">
           x
         </button>

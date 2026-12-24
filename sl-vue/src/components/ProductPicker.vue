@@ -28,7 +28,7 @@ onMounted(load);
     <div class="flex items-center gap-2">
       <span class="text-sm font-medium text-neutral-800">带上商品（可选）</span>
       <span class="text-xs text-neutral-500">{{ ids.length }} / 3</span>
-      <RouterLink class="ml-auto text-xs text-[#0b57d0] hover:underline" to="/ecom/products">管理商品库</RouterLink>
+      <RouterLink class="ml-auto text-xs text-blue-700 hover:underline" to="/ecom/products">管理商品库</RouterLink>
     </div>
     <p v-if="loading" class="text-xs text-neutral-500">正在读取商品库…</p>
     <button v-else-if="failed" type="button" class="text-xs text-amber-700" @click="load">没能读到商品，点此重试</button>
@@ -39,7 +39,7 @@ onMounted(load);
           v-for="p in products" :key="p.id"
           :class="['flex items-center gap-2 rounded-xl border p-2 min-w-0 text-xs', ids.includes(p.id) ? 'border-blue-600 bg-blue-50' : 'border-neutral-200', ids.length >= 3 && !ids.includes(p.id) ? 'opacity-50' : 'cursor-pointer']"
         >
-          <input v-model="ids" :value="p.id" type="checkbox" class="accent-[#0b57d0]" :disabled="ids.length >= 3 && !ids.includes(p.id)" />
+          <input v-model="ids" :value="p.id" type="checkbox" class="accent-blue-700" :disabled="ids.length >= 3 && !ids.includes(p.id)" />
           <img class="w-10 h-10 rounded-lg object-cover" :src="productImageUrl(p.id, p.updated_at)" alt="" />
           <span class="truncate" :title="p.title">{{ p.title }}</span>
         </label>

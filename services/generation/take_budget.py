@@ -14,7 +14,7 @@ from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch,
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
-from services.generation import cost, frame_review, subjects
+from services.generation import cost, frame_review, roles, subjects
 
 ACTIVE = ("queued", "running")
 
@@ -129,6 +129,9 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     pick = int(clip.get("frame_pick") or 0)
     if latest_versions != subjects.versions(products):
         pick = 0  # subjects.refresh clears the old pick before shooting
+    person = await roles.latest(review)
+    if roles.changed(review, person):
+        pick = 0  # so does roles.refresh
     if pick:
         frame_review.validate_pick(project, index, review, clip, pick)
     chain = bool(index and (rechain or clip.get("first_frame_source") == "chain") and not pick)
@@ -171,6 +174,7 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
         clip.get("kling_prompt"), clip.get("current_version"), len(clip.get("versions", [])),
         previous_n, previous.get("clip_id"), rechain, clip.get("quality"), cfg.glm_vision_model,
         review.get("current_index"), review.get("final_version"), clip.get("duration_sec"),
+        person["version"] if person else None,
     ])
     data = dict(
         action=action, rechain=rechain, index=index, candidates=count, retries_per_take=retries, max_video_calls=count*(1+retries),
@@ -416,6 +420,7 @@ async def shoot(orch, cid, batch, review, key, note, hints):
                 hints=hints, event_metadata={"regen_count": original.get("regen_count", 0), "batch_id": batch.id})
     baseline = deepcopy(review)
     subjects.refresh(baseline, original.get("subject_refs") or [])
+    await roles.refresh(baseline)
     template = baseline["enriched_clips"][index]
     if plan["source"] == "chain":
         baseline["prev_tail_frame"] = orch._refresh_tail(baseline, index - 1)
@@ -468,6 +473,9 @@ async def shoot(orch, cid, batch, review, key, note, hints):
             made.append(dict(slot=slot, n=take["n"], candidate_id=take["candidate_id"]))
             clip.pop("version_batch", None)
             review["subjects"] = baseline.get("subjects", [])
+            for field in ("character_ref_path", "ref_image_paths", "character_name", "character_description"):
+                if field in baseline:
+                    review[field] = baseline[field]
             if locked:
                 original.update(versions=clip["versions"], regen_count=clip["regen_count"])
                 if template.get("frame_pick") is None:

@@ -11,7 +11,7 @@ defineEmits<{ (e: "veto", value: boolean): void }>();
     <span v-else-if="policy.mode === 'paused'">策略已暂停 · 人工审核</span>
     <template v-else-if="policy.mode === 'auto'">
       <span>{{ policy.veto ? '本镜仅人工审核' : '符合条件时自动选用，保留人工改选' }}</span>
-      <button type="button" class="ml-auto underline text-blue-800" @click="$emit('veto', !policy.veto)">
+      <button type="button" class="ml-auto underline text-blue-700" @click="$emit('veto', !policy.veto)">
         {{ policy.veto ? '允许自动选择' : '本镜改为人工' }}
       </button>
     </template>

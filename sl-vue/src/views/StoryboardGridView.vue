@@ -25,7 +25,7 @@ function openClip(clipId: string): void {
   <div class="max-w-7xl mx-auto">
     <div class="flex items-center justify-between mb-6">
       <div>
-        <h2 class="text-xl font-semibold text-slate-100">{{ store.title || storyboardId }}</h2>
+        <h2 class="font-serif text-xl text-slate-100">{{ store.title || storyboardId }}</h2>
         <p class="text-sm text-slate-400 mt-1">{{ store.clipNodes.length }} 段</p>
         <div class="flex items-center gap-2 mt-3 mb-4 text-sm">
           <span class="px-3 py-1 rounded bg-indigo-600/20 border border-indigo-500/50 text-indigo-200 font-medium">

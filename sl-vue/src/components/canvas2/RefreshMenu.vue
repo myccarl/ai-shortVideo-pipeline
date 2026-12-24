@@ -15,6 +15,7 @@ const warning = ref("");
 const labels: Record<RefreshReason, string> = {
   chain: "接不上上一镜",
   subject: "用的是旧商品图",
+  character: "用的是旧定妆照",
   script: "画面描述改了",
   final: "成片要重新合成",
   voice: "旁白改了，重新配音",
@@ -74,15 +75,15 @@ async function confirm() {
 
 <template>
   <div v-if="plan?.items.length" class="relative" @keydown.esc="open = false">
-    <button type="button" class="rounded-full bg-amber-500 px-4 py-1.5 font-medium text-neutral-950 disabled:opacity-50"
+    <button type="button" class="rounded-sm bg-amber-500 px-4 py-1.5 font-medium text-neutral-900 disabled:opacity-50"
             :disabled="store.submitting" :aria-expanded="open" data-testid="cv-refresh"
             @click="open = !open; warning = ''">
       更新过期的 {{ plan.items.length }} 项
     </button>
     <template v-if="open">
       <div class="fixed inset-0 z-30" @click="open = false" />
-      <section role="dialog" aria-label="更新清单" class="absolute right-0 top-full z-40 mt-2 w-[360px] max-w-[90vw] rounded-2xl border border-neutral-200 bg-white p-4 text-neutral-800 shadow-xl">
-        <h2 class="text-sm font-semibold">更新清单</h2>
+      <section role="dialog" aria-label="更新清单" class="absolute right-0 top-full z-40 mt-2 w-[360px] max-w-[90vw] rounded-2xl border border-neutral-200 bg-white p-4 text-neutral-900 shadow-xl">
+        <h2 class="font-serif text-sm ">更新清单</h2>
         <p v-if="plan.items.some(i => i.kind === 'reshoot')" class="mt-1 leading-5 text-neutral-500">重拍后自动选用新版，再合成成片。原版本会保留。</p>
         <ul class="my-2 max-h-[45vh] divide-y divide-neutral-100 overflow-auto">
           <li v-for="item in plan.items" :key="item.index ?? 'final'" class="flex items-center justify-between gap-3 py-3">
@@ -98,10 +99,10 @@ async function confirm() {
         <div class="flex justify-between border-t border-neutral-200 pt-3 text-sm font-semibold">
           <span>合计</span><span class="tabular-nums">约 ¥{{ plan.total_cny.toFixed(2) }}</span>
         </div>
-        <p v-if="warning" role="alert" class="mt-3 text-amber-800">{{ warning }}</p>
+        <p v-if="warning" role="alert" class="mt-3 text-amber-700">{{ warning }}</p>
         <div class="mt-4 flex justify-end gap-3">
-          <button type="button" class="rounded-full px-3 py-2 hover:bg-neutral-100" @click="open = false">取消</button>
-          <button type="button" class="rounded-full bg-[#0b57d0] px-4 py-2 text-white disabled:opacity-50"
+          <button type="button" class="rounded-sm px-3 py-2 hover:bg-neutral-100" @click="open = false">取消</button>
+          <button type="button" class="rounded-sm bg-neutral-900 px-4 py-2 text-white disabled:opacity-50"
                   data-testid="cv-refresh-confirm" :disabled="loading || store.submitting" @click="confirm">
             确认更新 · 约 ¥{{ plan.total_cny.toFixed(2) }}
           </button>

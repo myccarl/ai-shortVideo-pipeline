@@ -55,7 +55,7 @@ const money = (v: number | null) => v == null ? "不限" : "¥" + v.toFixed(2);
 </script>
 
 <template>
-  <section class="rounded-xl bg-blue-50 p-3 text-xs text-blue-950 space-y-2" data-testid="take-quote" @keydown.esc.stop="emit('cancel')">
+  <section class="rounded-xl bg-blue-50 p-3 text-xs text-blue-700 space-y-2" data-testid="take-quote" @keydown.esc.stop="emit('cancel')">
     <div class="flex items-center gap-3">
       <strong class="text-sm">镜头 {{ index+1 }} · 重拍 {{ candidates }} 版</strong>
       <button type="button" class="ml-auto underline" :disabled="submitting" @click="emit('cancel')">取消</button>
@@ -84,7 +84,7 @@ const money = (v: number | null) => v == null ? "不限" : "¥" + v.toFixed(2);
         <input v-model="extra" type="checkbox" :disabled="submitting" />
         低分时最多再拍一轮，另计上限 {{ money(quote.total_cny) }}，两轮最多 {{ candidates * 2 }} 次视频
       </label>
-      <button type="button" :disabled="submitting || !quote.affordable" @click="buy" class="px-4 py-2 bg-blue-700 text-white font-medium rounded-full disabled:opacity-40" data-testid="take-buy">确认重拍 {{ candidates }} 版 · 上限 {{ money(quote.total_cny * (extra && allowExtra ? 2 : 1)) }}</button>
+      <button type="button" :disabled="submitting || !quote.affordable" @click="buy" class="px-4 py-2 bg-blue-700 text-white font-medium rounded-sm disabled:opacity-40" data-testid="take-buy">确认重拍 {{ candidates }} 版 · 上限 {{ money(quote.total_cny * (extra && allowExtra ? 2 : 1)) }}</button>
     </template>
   </section>
 </template>

@@ -48,7 +48,7 @@ async function savePassword(): Promise<void> {
 
 <template>
   <div class="max-w-3xl mx-auto space-y-5">
-    <h1 class="text-2xl font-semibold">我的账号</h1>
+    <h1 class="font-serif text-[34px] leading-tight ">我的账号</h1>
     <section v-if="auth.me" class="rounded-2xl bg-white border border-neutral-200 p-5 text-sm space-y-1">
       <div>
         <span class="text-neutral-500">账号：</span>{{ auth.me.username }}
@@ -60,7 +60,7 @@ async function savePassword(): Promise<void> {
 
     <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3" data-testid="account-usage">
       <div class="flex items-baseline justify-between">
-        <h2 class="font-semibold">本月用量</h2>
+        <h2 class="font-serif ">本月用量</h2>
         <span v-if="usage" class="text-sm">
           已用 <b>¥{{ usage.spent_cny.toFixed(2) }}</b>
           <template v-if="usage.budget_cny !== null"> / 上限 ¥{{ usage.budget_cny.toFixed(2) }}（剩 ¥{{ (usage.remaining_cny ?? 0).toFixed(2) }}）</template>
@@ -74,12 +74,12 @@ async function savePassword(): Promise<void> {
     </section>
 
     <section v-if="auth.me && !auth.me.via_token" class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
-      <h2 class="font-semibold">修改密码</h2>
+      <h2 class="font-serif ">修改密码</h2>
       <div class="grid gap-2 max-w-sm">
         <input v-model="oldPw" type="password" autocomplete="current-password" placeholder="原密码" class="rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
         <input v-model="newPw" type="password" autocomplete="new-password" placeholder="新密码（至少 8 位，字母加数字）" class="rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
         <input v-model="newPw2" type="password" autocomplete="new-password" placeholder="再输一遍新密码" class="rounded-lg border border-neutral-200 px-3 py-2 text-sm" />
-        <button type="button" :disabled="busy || !oldPw || !newPw" class="justify-self-start px-4 py-1.5 rounded-lg bg-[#0b57d0] text-white text-sm disabled:opacity-60" @click="savePassword">
+        <button type="button" :disabled="busy || !oldPw || !newPw" class="justify-self-start px-4 py-1.5 rounded-lg bg-neutral-900 text-white text-sm disabled:opacity-60" @click="savePassword">
           修改密码
         </button>
       </div>

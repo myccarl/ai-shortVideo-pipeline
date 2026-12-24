@@ -176,7 +176,7 @@ function toggleUser(a: Account): Promise<void> {
 <template>
   <div class="max-w-5xl mx-auto space-y-5">
     <div>
-      <h1 class="text-2xl font-semibold">客户管理</h1>
+      <h1 class="font-serif text-[34px] leading-tight ">客户管理</h1>
       <p class="text-sm text-neutral-500 mt-1">
         每个客户一个工作区，数据互相看不到。每月额度按实际调用花费计算（{{ month }}），最多两位小数，留空表示不限额。
       </p>
@@ -188,7 +188,7 @@ function toggleUser(a: Account): Promise<void> {
     <SelectionReport v-if="auth.me?.is_admin && workspaces.length" :workspaces="workspaces" />
 
     <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
-      <h2 class="font-semibold">客户（工作区）</h2>
+      <h2 class="font-serif ">客户（工作区）</h2>
       <table class="w-full text-sm" data-testid="admin-workspaces">
         <thead>
           <tr class="text-left text-xs text-neutral-500 border-b border-neutral-100">
@@ -222,7 +222,7 @@ function toggleUser(a: Account): Promise<void> {
                     class="w-24 rounded border border-neutral-200 px-2 py-1 text-sm"
                     @keyup.enter="saveBudget(w)"
                   />
-                  <button type="button" class="text-xs text-[#0b57d0]" :disabled="busy" @click="saveBudget(w)">保存</button>
+                  <button type="button" class="text-xs text-blue-700" :disabled="busy" @click="saveBudget(w)">保存</button>
                 </div>
               </td>
               <td class="py-2 text-right">
@@ -240,12 +240,12 @@ function toggleUser(a: Account): Promise<void> {
       <form class="flex flex-wrap items-center gap-2 pt-2" @submit.prevent="addWorkspace">
         <input v-model="newWs.name" data-testid="ws-name" placeholder="客户名称，例如：满杯奶茶" class="rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
         <input v-model="newWs.budget" data-testid="ws-budget" inputmode="decimal" placeholder="每月额度（元，可留空）" class="w-44 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm" />
-        <button type="submit" data-testid="ws-create" :disabled="busy || !newWs.name.trim()" class="px-3 py-1.5 rounded-lg bg-[#0b57d0] text-white text-sm disabled:opacity-60">新建客户</button>
+        <button type="submit" data-testid="ws-create" :disabled="busy || !newWs.name.trim()" class="px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-sm disabled:opacity-60">新建客户</button>
       </form>
     </section>
 
     <section class="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
-      <h2 class="font-semibold">账号</h2>
+      <h2 class="font-serif ">账号</h2>
       <table class="w-full text-sm" data-testid="admin-accounts">
         <thead>
           <tr class="text-left text-xs text-neutral-500 border-b border-neutral-100">
@@ -265,7 +265,7 @@ function toggleUser(a: Account): Promise<void> {
             <td class="py-2">{{ wsName[a.workspace_id] ?? a.workspace_name }}</td>
             <td class="py-2 text-neutral-500">{{ a.last_login_at ? a.last_login_at.slice(0, 16).replace("T", " ") : "从未" }}</td>
             <td class="py-2 text-right space-x-3">
-              <button type="button" class="text-xs text-[#0b57d0]" :disabled="busy" @click="resetPassword(a)">重置密码</button>
+              <button type="button" class="text-xs text-blue-700" :disabled="busy" @click="resetPassword(a)">重置密码</button>
               <button v-if="a.id !== auth.me?.user_id" type="button" class="text-xs text-neutral-500 hover:text-red-600" :disabled="busy" @click="toggleUser(a)">
                 {{ a.disabled ? "启用" : "停用" }}
               </button>
@@ -283,7 +283,7 @@ function toggleUser(a: Account): Promise<void> {
         <select v-model="newUser.workspace_id" data-testid="user-workspace" class="rounded-lg border border-neutral-200 px-2 py-1.5 text-sm">
           <option v-for="w in workspaces" :key="w.id" :value="w.id">{{ w.name }}</option>
         </select>
-        <button type="submit" data-testid="user-create" :disabled="busy || !newUser.username || !newUser.password" class="px-3 py-1.5 rounded-lg bg-[#0b57d0] text-white text-sm disabled:opacity-60">开通账号</button>
+        <button type="submit" data-testid="user-create" :disabled="busy || !newUser.username || !newUser.password" class="px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-sm disabled:opacity-60">开通账号</button>
         <label class="sm:col-span-6 flex items-center gap-2 text-xs text-neutral-600">
           <input v-model="newUser.is_admin" type="checkbox" /> 设为管理员（能管理所有客户、账号和额度，只给自己人）
         </label>

@@ -17,7 +17,7 @@ defineProps<{ active: string }>();
       :to="t.to"
       :class="[
         'px-3 py-2 -mb-px border-b-2 transition-colors',
-        active === t.to ? 'border-[#0b57d0] text-[#0b57d0] font-medium' : 'border-transparent text-neutral-600 hover:text-neutral-900',
+        active === t.to ? 'border-gold-500 text-neutral-900' : 'border-transparent text-neutral-600 hover:text-neutral-900',
       ]"
     >
       {{ t.label }}

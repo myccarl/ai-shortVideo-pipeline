@@ -103,14 +103,14 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
 </script>
 
 <template>
-  <div class="absolute inset-0 z-30 bg-neutral-950/85 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
+  <div class="absolute inset-0 z-30 bg-neutral-900/85 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
     <div class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-3 text-white">
       <div class="text-sm font-semibold">镜头 {{ shot.no }} · 并排对比</div>
-      <div class="flex rounded-full bg-white/10 p-0.5 text-xs">
+      <div class="flex rounded-sm bg-white/10 p-0.5 text-xs">
         <button
           v-if="batch.length"
           type="button"
-          :class="['px-3 py-1 rounded-full', scope === 'batch' ? 'bg-white text-neutral-900' : 'text-white/70']"
+          :class="['px-3 py-1 rounded-sm', scope === 'batch' ? 'bg-white text-neutral-900' : 'text-white/70']"
           data-testid="cv-compare-batch"
           @click="scope = 'batch'"
         >
@@ -118,7 +118,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
         </button>
         <button
           type="button"
-          :class="['px-3 py-1 rounded-full', scope === 'all' ? 'bg-white text-neutral-900' : 'text-white/70']"
+          :class="['px-3 py-1 rounded-sm', scope === 'all' ? 'bg-white text-neutral-900' : 'text-white/70']"
           data-testid="cv-compare-all"
           @click="scope = 'all'"
         >
@@ -127,8 +127,8 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
       </div>
       <span v-if="scope === 'all' && shot.raw.take_budget_enabled" class="text-xs text-white/80">历史版本 · 单独播放，跨批不排名</span>
       <template v-else>
-      <button type="button" class="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs" @click="togglePlay">{{ playing ? "暂停" : "播放" }}（空格）</button>
-      <button type="button" class="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs" @click="restart">一起从头</button>
+      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="togglePlay">{{ playing ? "暂停" : "播放" }}（空格）</button>
+      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="restart">一起从头</button>
       </template>
       <span class="text-[11px] text-white/50 hidden md:inline">{{ canPick ? "点画面或按数字键挑一个" : "这个镜头不在审核中，只能看" }}</span>
       <button type="button" class="ml-auto w-8 h-8 rounded-full hover:bg-white/10 text-white" title="关闭（Esc）" @click="emit('close')">✕</button>
@@ -147,7 +147,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
           :class="[
             'relative rounded-2xl overflow-hidden bg-black border-2 transition-colors max-h-[calc(100vh-12rem)] mx-auto',
             vertical ? 'aspect-[9/16]' : 'aspect-video w-full',
-            v.n === shot.currentVersion ? 'border-emerald-500' : 'border-transparent hover:border-white/60',
+            v.n === shot.currentVersion ? 'border-emerald-600' : 'border-transparent hover:border-white/60',
             canPick && !submitting ? 'cursor-pointer' : 'cursor-default',
           ]"
           @click="pick(v.n)"

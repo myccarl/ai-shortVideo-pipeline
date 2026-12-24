@@ -10,18 +10,18 @@ defineProps<{ data: TextNodeData; selected?: boolean }>();
 
 <template>
   <div
-    :class="['cv-node w-[260px] rounded-2xl bg-white border p-3 text-left', selected ? 'border-[#0b57d0] ring-2 ring-[#0b57d0]/20' : 'border-black/10']"
+    :class="['cv-node w-[260px] bg-white px-5 pb-5 pt-4 text-left shadow-lg', selected ? 'outline outline-1 outline-offset-[5px] outline-gold-500' : '']"
     :data-testid="`cv-text-${data.shot.index}`"
   >
-    <div class="flex items-center gap-2 text-[11px] text-neutral-500">
-      <span class="font-semibold text-neutral-800 text-[13px]">镜头 {{ data.shot.no }}</span>
-      <span class="flex items-center gap-1"><span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(data.shot.status)]" />{{ formatClipStatus(data.shot.status) }}</span>
-      <span v-if="data.shot.isReviewing" class="px-1.5 rounded bg-amber-100 text-amber-700">审核中</span>
-      <span class="ml-auto">{{ data.shot.duration }}s</span>
+    <div class="flex items-baseline gap-2 border-b border-gold-300 pb-2 text-[12px] text-neutral-500">
+      <span>镜头</span>
+      <span class="font-serif text-[34px] leading-8 text-neutral-900">{{ data.shot.no }}</span>
+      <span class="ml-auto flex items-center gap-1.5"><span :class="['h-1.5 w-1.5 rounded-full', statusDotClass(data.shot.status)]" />{{ formatClipStatus(data.shot.status) }}</span>
+      <span>{{ data.shot.duration }} 秒</span>
     </div>
-    <p class="mt-2 text-[13px] leading-5 text-neutral-800 line-clamp-3">{{ data.shot.narration || "（无旁白）" }}</p>
-    <p class="mt-1.5 text-[11px] leading-4 text-neutral-500 line-clamp-2">{{ visualOf(data.shot) }}</p>
-    <Handle v-if="data.productTarget" id="product" type="target" :position="Position.Top" />
+    <p class="mt-3 font-serif text-[16px] leading-[27px] text-neutral-900 line-clamp-4">{{ data.shot.narration || "（无旁白）" }}</p>
+    <p class="mt-2 text-[12px] leading-[18px] text-neutral-500 line-clamp-2">{{ visualOf(data.shot) }}</p>
+    <Handle v-if="data.assetTarget" id="asset" type="target" :position="Position.Top" />
     <Handle type="source" :position="Position.Right" />
   </div>
 </template>

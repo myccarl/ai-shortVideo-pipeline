@@ -85,7 +85,7 @@ function clickEvent(event: ClipReviewEvent): void {
     class="w-full lg:w-72 shrink-0 bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col max-h-72 lg:max-h-none lg:h-full text-slate-200"
   >
     <div class="px-4 py-3 border-b border-slate-800">
-      <h3 class="text-sm font-semibold text-slate-100">审核轨迹</h3>
+      <h3 class="font-serif text-sm text-slate-100">审核轨迹</h3>
       <p class="text-xs text-slate-400 mt-0.5">{{ sorted.length }} 条事件</p>
     </div>
 

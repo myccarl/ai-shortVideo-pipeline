@@ -125,14 +125,14 @@ async function undo(id:string) {
 </template>
 
 <style scoped>
-details {border-top:1px solid #dce3ec;padding:12px 0}
+details {border-top:1px solid #e2e1e5;padding:12px 0}
 summary {cursor:pointer;font-weight:650}
 fieldset,.row {display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 0;min-width:0}
 fieldset>* {max-width:100%}
-input,button,select {border:1px solid #cbd5e1; padding:7px; border-radius:6px; max-width:100%;background:white}
+input,button,select {border:1px solid #c8c9d1; padding:7px; border-radius: 2px; max-width:100%;background:white}
 button:disabled {opacity:.55;cursor:not-allowed}
-button:enabled:hover {background:#334155;color:white}
+button:enabled:hover {background:#2f394e;color:white}
 .preview-table {width:100%;max-height:320px;overflow:auto;background:white;padding:0 10px}
-.row {border-bottom:1px solid #e2e8f0}
-p {color:#526276}
+.row {border-bottom:1px solid #e2e1e5}
+p {color:#596274}
 </style>

@@ -10,7 +10,7 @@ const labels: Record<string, string> = { image: "首帧", video: "视频", revie
 </script>
 
 <template>
-  <details class="rounded-xl border border-neutral-200 p-2.5 text-xs text-neutral-600" data-testid="take-receipt">
+  <details class="rounded-xl border border-neutral-200 p-2.5 text-xs text-neutral-700" data-testid="take-receipt">
     <summary class="cursor-pointer">
       上次重拍 · {{ states[batch.status] }} · {{ batch.versions?.length ?? 0 }}/{{ batch.quote.candidates }} 版
       <span v-if="batch.settled_cny != null"> · {{ batch.billing_status === "unverified" ? "待核实" : "结算" }} ¥{{ batch.settled_cny.toFixed(2) }} · 释放 ¥{{ batch.released_cny?.toFixed(2) }}</span>

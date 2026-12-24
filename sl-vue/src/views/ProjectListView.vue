@@ -1,13 +1,38 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
-import { useRouter } from "vue-router";
+import { onMounted, ref } from "vue";
+import { RouterLink, useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
+import CharacterCast from "@/components/home/CharacterCast.vue";
+import ShowcaseReel from "@/components/home/ShowcaseReel.vue";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import { formatTime } from "@/utils/time";
 
 const router = useRouter();
 const store = useWebProjectStore();
+const idea = ref("");
+const ideaInput = ref<HTMLTextAreaElement>();
+
+/** 带着想法（和主角）去新建页，费用相关的选项仍在那里确认。 */
+function start(character = ""): void {
+  const theme = idea.value.trim();
+  void router.push({ name: "project-new", query: { ...(theme ? { theme } : {}), ...(character ? { character } : {}) } });
+}
+function onEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return; // 中文输入法选词时的回车
+  event.preventDefault();
+  start();
+}
+function useIdea(theme: string): void {
+  idea.value = theme;
+  ideaInput.value?.focus();
+}
+function followLight(event: PointerEvent): void {
+  const el = event.currentTarget as HTMLElement;
+  const box = el.getBoundingClientRect();
+  el.style.setProperty("--light-x", `${event.clientX - box.left}px`);
+  el.style.setProperty("--light-y", `${event.clientY - box.top}px`);
+}
 
 onMounted(() => {
   void store.loadProjects();
@@ -27,139 +52,83 @@ const MODE_LABELS: Record<string, string> = {
 </script>
 
 <template>
-  <div class="max-w-7xl mx-auto space-y-6">
-    <!-- Top header -->
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <h1 class="text-2xl font-bold text-neutral-900">视频创作项目</h1>
-        <p class="text-sm text-neutral-500 mt-1">
-          新建选题、编辑分镜、逐段审核与下载成片，一站式完成短视频生产。
-        </p>
-      </div>
-      <div class="flex items-center gap-2.5">
-        <button
-          type="button"
-          :disabled="store.loading"
-          class="px-3.5 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm border border-neutral-200 transition-colors"
-          @click="store.loadProjects()"
-        >
-          {{ store.loading ? "刷新中..." : "刷新列表" }}
-        </button>
-        <button
-          type="button"
-          class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium shadow-lg shadow-blue-100 transition-colors"
-          @click="router.push({ name: 'project-new' })"
-        >
-          + 新建项目
-        </button>
-      </div>
-    </div>
+  <div class="space-y-10 pb-10">
+    <section class="satin-flow -mx-5 -mt-5 grid text-white md:-mx-8 md:-mt-8 lg:min-h-[min(760px,calc(100vh-150px))] lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" @pointermove="followLight">
+      <form class="rise flex flex-col justify-center px-5 py-12 md:px-12 lg:py-16 lg:pl-[max(3rem,calc((100vw-80rem)/2))]" @submit.prevent="start()">
+        <h1 class="font-serif text-[44px] leading-[1.2] tracking-[0.04em] md:text-[68px]">今天，<br />拍点什么？</h1>
+        <label for="idea" class="mt-6 text-sm leading-6 text-slate-300">写下一个想法，剧本、分镜、画面和配音都会为你备好。</label>
+        <textarea
+          id="idea" ref="ideaInput" v-model="idea" rows="2" maxlength="2000" placeholder="一家开在海边的旧书店…" data-testid="home-idea"
+          class="mt-5 w-full resize-none border-0 border-b border-gold-300/70 bg-transparent px-0 py-3 font-serif text-[22px] leading-9 text-white placeholder:text-slate-400 focus:border-gold-200 focus:outline-none"
+          @keydown.enter.exact="onEnter"
+        />
+        <div class="mt-7 flex flex-wrap items-center gap-x-7 gap-y-4 text-sm">
+          <button type="submit" class="sheen bg-gold-300 px-9 py-3.5 text-[15px] font-medium text-neutral-950 transition-colors hover:bg-gold-200">开始创作</button>
+          <RouterLink to="/ecom/new" class="border-b border-white/30 pb-0.5 text-slate-200 hover:border-white hover:text-white">用商品图做带货视频</RouterLink>
+        </div>
+      </form>
+      <ShowcaseReel class="h-[440px] lg:h-auto" @use="useIdea" />
+    </section>
 
-    <!-- Error banner -->
-    <div
-      v-if="store.error"
-      class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700"
-    >
-      {{ store.error }}
-    </div>
-
-    <!-- Loading skeleton -->
-    <div v-if="store.loading && store.projects.length === 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      <div
-        v-for="i in 3"
-        :key="i"
-        class="h-48 rounded-xl bg-white border border-neutral-200 animate-pulse"
-      />
-    </div>
-
-    <!-- Empty state -->
-    <div
-      v-else-if="store.projects.length === 0"
-      class="rounded-2xl bg-white border border-dashed border-neutral-200 p-12 text-center space-y-4"
-    >
-      <div class="text-4xl">🎬</div>
-      <div class="space-y-1">
-        <h2 class="text-lg font-semibold text-neutral-900">还没有创作项目</h2>
-        <p class="text-sm text-neutral-500">输入一个选题，系统会自动完成写稿、多方案规划、分镜与逐段视频生成。</p>
-      </div>
+    <div class="mx-auto flex max-w-7xl flex-wrap items-end justify-between gap-4">
+      <h2 class="font-serif text-[32px] leading-tight text-neutral-900">我的作品</h2>
       <button
-        type="button"
-        class="px-5 py-2.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium transition-colors"
-        @click="router.push({ name: 'project-new' })"
-      >
-        创建第一个视频项目
-      </button>
+        type="button" :disabled="store.loading"
+        class="border-b border-neutral-300 pb-0.5 text-sm text-neutral-600 transition-colors hover:border-neutral-900 hover:text-neutral-900"
+        @click="store.loadProjects()"
+      >{{ store.loading ? "刷新中..." : "刷新列表" }}</button>
     </div>
 
-    <!-- Project cards -->
-    <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-      <div
-        v-for="proj in store.projects"
-        :key="proj.id"
-        class="group bg-white hover:bg-white border border-neutral-200 hover:border-[#0b57d0] rounded-xl overflow-hidden transition-all flex flex-col cursor-pointer"
+    <div v-if="store.error" class="mx-auto max-w-7xl border-l-2 border-rose-600 bg-rose-50 px-4 py-3 text-sm text-rose-700">{{ store.error }}</div>
+
+    <div v-if="store.loading && store.projects.length === 0" class="mx-auto grid max-w-7xl grid-cols-2 gap-x-6 gap-y-10 lg:grid-cols-4">
+      <div v-for="i in 4" :key="i" class="aspect-[3/4] animate-pulse bg-neutral-100" />
+    </div>
+
+    <p v-else-if="store.projects.length === 0" class="mx-auto max-w-7xl border-t border-neutral-300 pt-6 text-neutral-600">第一支作品会出现在这里。在上面写下想法，或者选一支样片拍同款。</p>
+
+    <div v-else class="mx-auto grid max-w-7xl grid-cols-2 gap-x-6 gap-y-12 lg:grid-cols-4">
+      <article
+        v-for="proj in store.projects" :key="proj.id"
+        class="group flex cursor-pointer flex-col"
         @click="router.push({ name: 'workbench', params: { id: proj.id } })"
       >
-        <!-- Cover / Banner -->
-        <div class="relative h-36 bg-gradient-to-br from-neutral-100 via-blue-50 to-neutral-200 overflow-hidden">
+        <div class="sheen satin-pearl relative aspect-[3/4] overflow-hidden shadow-md transition-shadow duration-300 group-hover:shadow-xl">
           <img
-            v-if="proj.cover_url"
-            :src="buildAuthorizedAssetUrl(proj.cover_url)"
-            :alt="proj.title"
-            class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            v-if="proj.cover_url" :src="buildAuthorizedAssetUrl(proj.cover_url)" :alt="proj.title"
+            class="h-full w-full object-cover transition-transform duration-700 motion-safe:group-hover:scale-[1.03]"
           />
-          <div v-else class="w-full h-full flex items-center justify-center px-5 text-center">
-            <span class="text-sm font-medium text-neutral-700/80 line-clamp-2">{{ proj.title }}</span>
-          </div>
-          <div class="absolute top-3 left-3">
-            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" />
-          </div>
-          <div class="absolute top-3 right-3">
-            <span class="px-2 py-0.5 rounded bg-white text-neutral-700 text-[11px] border border-neutral-200">
-              {{ MODE_LABELS[proj.mode] || proj.mode }}
-            </span>
+          <div v-else class="flex h-full items-center justify-center px-6 text-center">
+            <span class="line-clamp-4 font-serif text-[22px] leading-9 text-neutral-700">{{ proj.theme || proj.title }}</span>
           </div>
         </div>
-
-        <!-- Card body -->
-        <div class="p-4 flex-1 flex flex-col justify-between gap-3">
-          <div>
-            <h3 class="text-base font-semibold text-neutral-900 line-clamp-1 group-hover:text-[#0b57d0] transition-colors">
-              {{ proj.title }}
-            </h3>
-            <p class="text-xs text-neutral-500 mt-1 line-clamp-2">{{ proj.theme }}</p>
-            <p v-if="proj.error" class="text-xs text-rose-600 mt-1.5 line-clamp-1">
-              {{ proj.error }}
-            </p>
+        <div class="mt-4 flex flex-1 flex-col">
+          <div class="flex items-center gap-2 text-xs text-neutral-500">
+            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" />
+            <span class="truncate">{{ MODE_LABELS[proj.mode] || proj.mode }}</span>
           </div>
-
-          <div class="flex items-center justify-between pt-2 border-t border-neutral-200 text-xs text-neutral-500">
+          <h3 class="mt-2 line-clamp-2 font-serif text-[18px] leading-7 text-neutral-900">{{ proj.title }}</h3>
+          <p v-if="proj.error" class="mt-1 line-clamp-1 text-xs text-rose-600">{{ proj.error }}</p>
+          <div class="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 whitespace-nowrap pt-3 text-xs text-neutral-500">
             <span>{{ formatDate(proj.created_at) }}</span>
-            <div class="flex items-center gap-2" @click.stop>
-              <span
-                v-if="proj.status === 'interrupted'"
-                class="px-2 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/30 text-[11px]"
-              >
-                可续跑
-              </span>
+            <div class="flex items-center gap-4" @click.stop>
+              <span v-if="proj.status === 'interrupted'" class="text-amber-700">可续跑</span>
               <button
-                v-if="proj.storyboard_id"
-                type="button"
-                class="px-2 py-0.5 rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-700 border border-neutral-200 text-[11px]"
+                v-if="proj.storyboard_id" type="button" class="border-b border-neutral-300 hover:border-neutral-900 hover:text-neutral-900"
                 @click="router.push({ name: 'project-canvas', params: { id: proj.id } })"
-              >
-                画布
-              </button>
+              >画布</button>
               <button
-                type="button"
-                class="px-2.5 py-0.5 rounded bg-blue-50 hover:bg-[#0b57d0] text-[#0b57d0] hover:text-neutral-900 border border-[#0b57d0] text-[11px] transition-colors"
+                type="button" class="border-b border-gold-500 text-neutral-900"
                 @click="router.push({ name: 'workbench', params: { id: proj.id } })"
-              >
-                打开
-              </button>
+              >打开</button>
             </div>
           </div>
         </div>
-      </div>
+      </article>
     </div>
+
+    <CharacterCast class="mx-auto max-w-7xl pt-8" @update:model-value="start($event)">
+      <h2 class="mb-6 font-serif text-[32px] leading-tight text-neutral-900">选一位主角开拍</h2>
+    </CharacterCast>
   </div>
 </template>

@@ -4,7 +4,7 @@
 import type { Edge, Node } from "@vue-flow/core";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot, StudioVersion } from "@/components/studio/studioTypes";
-import type { ProductSubject } from "@/types/web";
+import type { ProductSubject, ProjectCharacter } from "@/types/web";
 
 export interface SubjectNodeData {
   kind: "subject";
@@ -12,7 +12,14 @@ export interface SubjectNodeData {
   count: number;
 }
 
-export type CanvasNodeKind = "subject" | "text" | "frame" | "video" | "final";
+export interface CharacterNodeData {
+  kind: "character";
+  character: ProjectCharacter;
+  imageUrl: string;
+  count: number;
+}
+
+export type CanvasNodeKind = "character" | "subject" | "text" | "frame" | "video" | "final";
 
 // Use the same authored text for a finished shot's node and its edit/undo baseline.
 export function visualOf(shot: StudioShot): string {
@@ -22,7 +29,8 @@ export function visualOf(shot: StudioShot): string {
 export interface TextNodeData {
   kind: "text";
   shot: StudioShot;
-  productTarget?: boolean;
+  /** 角色 / 商品的线直接连到文案（这一镜没有首帧节点） */
+  assetTarget?: boolean;
 }
 
 export interface FrameNodeData {
@@ -38,6 +46,7 @@ export interface FrameNodeData {
   picked: number;
   /** 还能出图 / 挑图 */
   pickable: boolean;
+  assetTarget?: boolean;
 }
 
 export interface VideoNodeData {
@@ -57,13 +66,15 @@ export interface FinalNodeData {
   vertical: boolean;
 }
 
-export type CanvasNodeData = SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
+export type CanvasNodeData = CharacterNodeData | SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
 
 export type SavedPositions = Record<string, { x: number; y: number }>;
 
 export interface GraphInput {
   shots: StudioShot[];
   subjects?: ProductSubject[];
+  character?: ProjectCharacter | null;
+  characterImage?: string;
   finalUrl: string;
   aspectRatio: string;
   positions?: SavedPositions;
@@ -85,6 +96,9 @@ export const textId = (index: number): string => `text-${index}`;
 export const frameId = (index: number): string => `frame-${index}`;
 export const videoId = (index: number, n: number | null): string => `video-${index}-${n ?? "pending"}`;
 export const FINAL_ID = "final";
+export const CHARACTER_ID = "character";
+const ASSET_X = -320;
+const CHARACTER_H = 410;
 
 /** 节点 id → 镜头下标（成片返回 null） */
 export function shotIndexOf(nodeId: string): number | null {
@@ -96,7 +110,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
   const vertical = isVertical(input.aspectRatio);
   const videoW = vertical ? VIDEO_W_VERTICAL : VIDEO_W_LANDSCAPE;
   const products = input.subjects ?? [];
-  const rowH = (vertical ? 360 : 230) + (products.length ? 94 : 0);
+  const rowH = (vertical ? 360 : 230) + (products.length || input.character ? 94 : 0);
   const saved = input.positions ?? {};
   const nodes: Node<CanvasNodeData>[] = [];
   const edges: Edge[] = [];
@@ -109,11 +123,19 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
   let maxVersions = 1;
   const currentNodeByShot = new Map<number, string>();
 
+  // 角色的参考图会用在每一个镜头上
+  if (input.character) {
+    nodes.push({
+      id: CHARACTER_ID, type: "character", position: place(CHARACTER_ID, ASSET_X, 0),
+      data: { kind: "character", character: input.character, imageUrl: input.characterImage ?? "", count: input.shots.length },
+    });
+  }
+  const lane0 = input.character ? 1 : 0;
   products.forEach((subject, i) => {
     const id = subjectId(subject.id);
     const count = input.shots.filter((s) => s.raw.subject_refs?.includes(subject.id)).length;
     nodes.push({
-      id, type: "subject", position: place(id, -300, i * 246),
+      id, type: "subject", position: place(id, ASSET_X, lane0 * CHARACTER_H + i * 246),
       data: { kind: "subject", subject, count },
     });
   });
@@ -122,7 +144,8 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     const y = row * rowH;
     const tId = textId(shot.index);
     const text: TextNodeData = { kind: "text", shot };
-    if (!showsFrame(shot) && shot.raw.subject_refs?.length) text.productTarget = true;
+    const hasAssets = !!input.character || !!shot.raw.subject_refs?.length;
+    if (!showsFrame(shot) && hasAssets) text.assetTarget = true;
     nodes.push({ id: tId, type: "text", position: place(tId, 0, y), data: text });
 
     let source = tId;
@@ -140,12 +163,26 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
           optionUrls: (shot.raw.frame_options ?? []).slice(-4).map((o) => buildAuthorizedAssetUrl(o.url)),
           picked: shot.raw.frame_pick ?? 0,
           pickable: !!shot.raw.frame_pickable,
+          assetTarget: hasAssets,
         },
       });
-      edges.push({ id: `e-${tId}-${fId}`, source: tId, target: fId, type: "smoothstep" });
+      edges.push({ id: `e-${tId}-${fId}`, source: tId, target: fId, type: "default" });
       source = fId;
     }
 
+    if (input.character) {
+      const stale = !!shot.raw.character_stale;
+      edges.push({
+        id: `character-${shot.index}`,
+        source: CHARACTER_ID,
+        target: source,
+        targetHandle: "asset",
+        type: "subject",
+        data: { lane: 0 },
+        class: stale ? "edge-character edge-asset-stale" : "edge-character",
+        label: stale ? "定妆照换了" : undefined,
+      });
+    }
     for (const [lane, product] of products.entries()) {
       if (!shot.raw.subject_refs?.includes(product.id)) continue;
       const stale = shot.raw.subject_stale?.includes(product.id);
@@ -153,10 +190,10 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         id: `product-${product.id}-${shot.index}`,
         source: subjectId(product.id),
         target: source,
-        targetHandle: "product",
+        targetHandle: "asset",
         type: "subject",
-        data: { lane },
-        class: stale ? "edge-subject edge-subject-stale" : "edge-subject",
+        data: { lane: lane + lane0 },
+        class: stale ? "edge-subject edge-subject-stale edge-asset-stale" : "edge-subject",
         label: stale ? "商品换了图" : undefined,
       });
     }

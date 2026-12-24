@@ -13,20 +13,23 @@ defineProps<{ data: VideoNodeData; selected?: boolean }>();
     :class="['cv-node', data.vertical ? 'w-[160px]' : 'w-[240px]']"
     :data-testid="data.version ? `cv-video-${data.shot.index}-${data.version.n}` : `cv-video-${data.shot.index}-pending`"
   >
-    <div class="flex items-center gap-1 text-[11px] text-neutral-500 mb-1 min-w-0">
-      <span class="shrink-0">▶ 镜头 {{ data.shot.no }}</span>
+    <div class="flex items-center gap-1 text-[11px] text-slate-300 mb-1.5 min-w-0">
+      <span v-if="!data.version" class="shrink-0">视频</span>
       <template v-if="data.version">
-        <span class="shrink-0 font-medium text-neutral-700">v{{ data.version.n }}</span>
-        <span v-if="data.version.batch" class="shrink-0 px-1 rounded bg-violet-100 text-violet-700 text-[10px]">候选</span>
+        <span class="shrink-0 font-serif text-[15px] text-white">第 {{ data.version.n }} 版</span>
+        <span v-if="data.version.batch" class="shrink-0 px-1 rounded bg-blush-100 text-blush-700 text-[10px]">候选</span>
         <span class="truncate" :title="data.version.note">{{ data.version.note }}</span>
       </template>
     </div>
     <div
       :class="[
-        'relative rounded-xl overflow-hidden border',
+        'relative overflow-hidden border',
         data.vertical ? 'aspect-[9/16]' : 'aspect-video',
-        data.version ? 'bg-black' : 'bg-neutral-50 border-dashed',
-        selected ? 'border-[#0b57d0] ring-2 ring-[#0b57d0]/25' : data.isCurrent && data.version ? 'border-emerald-500' : 'border-black/10',
+        data.version ? 'bg-neutral-900' : 'bg-white/[0.06] border-dashed',
+        data.version ? 'border-transparent' : 'border-slate-500',
+        data.isCurrent && data.version ? 'shadow-xl' : '',
+        selected ? 'outline outline-1 outline-offset-[5px] outline-gold-500' : '',
+        data.version && !data.isCurrent && !selected ? 'opacity-60 hover:opacity-100' : '',
       ]"
     >
       <video
@@ -40,13 +43,14 @@ defineProps<{ data: VideoNodeData; selected?: boolean }>();
         @mouseenter="playOnHover"
         @mouseleave="pauseOnLeave"
       />
-      <div v-else class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-neutral-400">
-        <div v-if="data.shot.status === 'in_progress'" class="w-6 h-6 rounded-full border-2 border-neutral-200 border-t-[#0b57d0] animate-spin" />
+      <div v-else class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-slate-300">
+        <span v-if="data.shot.status === 'in_progress'" class="cv-developing" />
+        <div v-if="data.shot.status === 'in_progress'" class="w-6 h-6 rounded-full border-2 border-white/20 border-t-gold-300 animate-spin" />
         {{ formatClipStatus(data.shot.status) }}
       </div>
-      <span v-if="data.version && data.isCurrent" class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">
-        {{ data.shot.status === "locked" ? "已锁定" : "当前" }}
-      </span>
+      <!-- 通过的版本标为定稿 -->
+      <span v-if="data.version && data.isCurrent && data.shot.status === 'locked'" class="absolute left-0 top-3 bg-gold-300 px-2.5 py-1 font-serif text-[12px] tracking-[0.2em] text-neutral-950" title="已锁定">定稿</span>
+      <span v-else-if="data.version && data.isCurrent" class="absolute left-2 top-2 rounded-sm bg-white/90 px-1.5 py-0.5 text-[11px] text-neutral-900">当前</span>
       <span v-if="data.version && data.version.costCny > 0" class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/55 text-white text-[10px]">¥{{ data.version.costCny.toFixed(2) }}</span>
     </div>
     <Handle type="target" :position="Position.Left" />

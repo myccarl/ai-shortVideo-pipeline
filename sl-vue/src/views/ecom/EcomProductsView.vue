@@ -91,7 +91,7 @@ const canSave = computed(
   () => !!form.title.trim() && (editingId.value !== "" || files.value.length > 0) && busy.value === "",
 );
 const inputCls =
-  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0]";
+  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-blue-700";
 </script>
 
 <template>
@@ -99,13 +99,13 @@ const inputCls =
     <EcomTabs active="/ecom/products" />
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 class="text-2xl font-bold text-neutral-900">商品库</h1>
+        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">商品库</h1>
         <p class="text-sm text-neutral-500 mt-1">商品图和卖点存一次，以后做视频直接选，不用每次重新上传。做好的带货视频也可以一键存进来。</p>
       </div>
       <button
         type="button"
         data-testid="product-new"
-        class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
+        class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
         @click="open(null)"
       >
         + 添加商品
@@ -116,7 +116,7 @@ const inputCls =
     <div v-if="notice" class="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2 text-xs text-emerald-700">{{ notice }}</div>
 
     <div v-if="editingId !== null" class="bg-white border border-neutral-200 rounded-xl p-5 space-y-3" data-testid="product-form">
-      <h2 class="text-base font-semibold text-neutral-900">{{ editing ? `编辑：${editing.title}` : "添加商品" }}</h2>
+      <h2 class="font-serif text-base text-neutral-900">{{ editing ? `编辑：${editing.title}` : "添加商品" }}</h2>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <input v-model="form.title" maxlength="80" :class="inputCls" placeholder="商品标题 *" data-testid="product-title" />
         <div class="grid grid-cols-2 gap-3">
@@ -148,7 +148,7 @@ const inputCls =
           type="button"
           :disabled="!canSave"
           data-testid="product-save"
-          class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm disabled:opacity-50"
+          class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
           @click="save"
         >
           {{ busy === "save" ? "保存中..." : "保存" }}
@@ -168,7 +168,7 @@ const inputCls =
         </div>
         <div class="p-4 space-y-2 flex-1 flex flex-col">
           <div class="flex items-start justify-between gap-2">
-            <h3 class="font-medium text-neutral-900 leading-snug">{{ p.title }}</h3>
+            <h3 class="font-serif text-neutral-900 leading-snug">{{ p.title }}</h3>
             <span v-if="p.price" class="text-sm text-rose-600 whitespace-nowrap">{{ p.price }}</span>
           </div>
           <p class="text-xs text-neutral-500 line-clamp-2">{{ p.details }}</p>
@@ -179,7 +179,7 @@ const inputCls =
           <div class="flex gap-2 pt-1 mt-auto text-xs">
             <button
               type="button"
-              class="flex-1 px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white"
+              class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white"
               data-testid="product-make-video"
               @click="router.push({ name: 'ecom-new', query: { product: p.id } })"
             >

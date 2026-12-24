@@ -230,6 +230,8 @@ async def test_character_library_upload_toggle_and_serve(web_env):
     asset = up.json()
     img = await client.get(asset["url"])
     assert img.status_code == 200 and img.content.startswith(b"\x89PNG")
+    small = await client.get(asset["url"] + "?thumb=1")
+    assert small.status_code == 200 and small.headers["content-type"] == "image/jpeg"
 
     off = await client.patch(f"/api/v1/web/character-assets/{asset['id']}", json={"enabled": False})
     assert off.status_code == 200 and off.json()["enabled"] is False

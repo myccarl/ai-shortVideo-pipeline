@@ -20,7 +20,7 @@ const classes = computed(() =>
 </script>
 
 <template>
-  <span :data-queued="queued ? 'true' : undefined" :class="['inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-full border', classes]">
+  <span :data-queued="queued ? 'true' : undefined" :class="['inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-sm border', classes]">
     <span
       v-if="status === 'scripting' || status === 'generating' || status === 'postprod'"
       class="w-1.5 h-1.5 rounded-full bg-current animate-pulse"

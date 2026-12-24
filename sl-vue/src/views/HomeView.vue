@@ -19,7 +19,7 @@ function openMock(): void {
 
 <template>
   <div class="max-w-xl bg-slate-900 border border-slate-800 rounded-2xl p-6">
-    <h1 class="text-xl font-semibold text-slate-100 mb-2">按 ID 打开分镜画布</h1>
+    <h1 class="font-serif text-xl text-slate-100 mb-2">按 ID 打开分镜画布</h1>
     <p class="text-sm text-slate-400 mb-5">输入 storyboard_id 或 plan_id 打开对应的网格 / 画布视图。</p>
     <div class="flex gap-2 mb-4">
       <input

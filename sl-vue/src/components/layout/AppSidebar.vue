@@ -6,7 +6,7 @@ import { useWebProjectStore } from "@/stores/webProjectStore";
 const route = useRoute();
 const store = useWebProjectStore();
 
-const isWorkbenchRoute = computed(() => Boolean(route.meta.workbench));
+const isWorkbenchRoute = computed(() => Boolean(route.meta.workbench) || route.matched?.length === 0);
 const currentStoryboardId = computed(() => store.currentProject?.storyboard_id || "");
 const collapsed = ref(false);
 </script>

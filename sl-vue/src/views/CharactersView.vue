@@ -24,6 +24,11 @@ import type {
 
 const NEW = "__new__";
 
+function portrait(c: CharacterLibraryItem): string {
+  const url = c.assets.find((a) => a.enabled && a.url)?.url;
+  return url ? buildAuthorizedAssetUrl(`${url}?thumb=1`) : "";
+}
+
 const lib = ref<CharacterLibraryResponse | null>(null);
 const loading = ref(false);
 const busy = ref("");
@@ -274,13 +279,13 @@ function toggleView(key: string, v: string): void {
 }
 
 const inputCls =
-  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-[#0b57d0] disabled:bg-neutral-50 disabled:text-neutral-500";
+  "w-full rounded-lg bg-white border border-neutral-200 px-3 py-2 text-sm text-neutral-900 focus:outline-none focus:border-blue-700 disabled:bg-neutral-50 disabled:text-neutral-500";
 </script>
 
 <template>
   <div class="max-w-6xl mx-auto space-y-5">
     <div>
-      <h1 class="text-2xl font-bold text-neutral-900">角色库</h1>
+      <h1 class="font-serif text-[34px] leading-tight text-neutral-900">角色库</h1>
       <p class="text-sm text-neutral-500 mt-1">
         建立你自己的角色：品牌 IP、店主、短剧演员都可以。新建项目时选它作为固定主角，跨镜头保持长相一致。示例角色只读，可以复制一份再改。
       </p>
@@ -298,7 +303,7 @@ const inputCls =
           data-testid="new-character"
           :class="[
             'w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors',
-            isNew ? 'bg-[#0b57d0] text-white' : 'bg-[#0b57d0]/10 text-[#0b57d0] hover:bg-[#0b57d0]/20',
+            isNew ? 'bg-neutral-900 text-white' : 'border border-neutral-900 text-neutral-900 hover:bg-neutral-900 hover:text-white',
           ]"
           @click="select(NEW)"
         >
@@ -312,17 +317,21 @@ const inputCls =
           :key="c.key"
           type="button"
           :class="[
-            'w-full text-left px-3 py-2 rounded-lg text-sm transition-colors',
-            activeKey === c.key ? 'bg-[#0b57d0]/25 text-[#0b57d0]' : 'text-neutral-700 hover:bg-neutral-100',
+            'flex w-full items-center gap-3 p-2 text-left text-sm transition-colors',
+            activeKey === c.key ? 'border-l-2 border-gold-500 bg-neutral-100 text-neutral-900' : 'text-neutral-700 hover:bg-neutral-100',
           ]"
           @click="select(c.key)"
         >
+          <img v-if="portrait(c)" :src="portrait(c)" alt="" class="h-16 w-12 shrink-0 object-cover object-top" />
+          <div v-else class="h-16 w-12 shrink-0 bg-neutral-200" />
+          <div class="min-w-0">
           <div class="font-medium flex items-center gap-1.5">
             {{ c.display_name }}
             <span v-if="c.kind === 'real_person'" class="text-[10px] px-1 rounded bg-neutral-100 text-neutral-600">真人</span>
             <span v-if="!c.usable" class="text-[10px] px-1 rounded bg-amber-100 text-amber-700">待授权</span>
           </div>
           <div class="text-[11px] text-neutral-500">已启用 {{ c.enabled_count }} 张参考图</div>
+          </div>
         </button>
 
         <div class="px-3 pt-2 pb-1 text-[11px] font-medium text-neutral-400">示例角色（只读）</div>
@@ -331,13 +340,17 @@ const inputCls =
           :key="c.key"
           type="button"
           :class="[
-            'w-full text-left px-3 py-2 rounded-lg text-sm transition-colors',
-            activeKey === c.key ? 'bg-[#0b57d0]/25 text-[#0b57d0]' : 'text-neutral-700 hover:bg-neutral-100',
+            'flex w-full items-center gap-3 p-2 text-left text-sm transition-colors',
+            activeKey === c.key ? 'border-l-2 border-gold-500 bg-neutral-100 text-neutral-900' : 'text-neutral-700 hover:bg-neutral-100',
           ]"
           @click="select(c.key)"
         >
+          <img v-if="portrait(c)" :src="portrait(c)" alt="" class="h-16 w-12 shrink-0 object-cover object-top" />
+          <div v-else class="h-16 w-12 shrink-0 bg-neutral-200" />
+          <div class="min-w-0">
           <div class="font-medium">{{ c.display_name }}</div>
           <div class="text-[11px] text-neutral-500">已启用 {{ c.enabled_count }} 张参考图</div>
+          </div>
         </button>
       </aside>
 
@@ -345,7 +358,7 @@ const inputCls =
         <!-- 角色信息 -->
         <div class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3" data-testid="character-form">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-base font-semibold text-neutral-900">{{ isNew ? "新建角色" : active?.display_name }}</h2>
+            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? "新建角色" : active?.display_name }}</h2>
             <div v-if="active" class="flex gap-2 text-xs">
               <button
                 type="button"
@@ -423,7 +436,7 @@ const inputCls =
               type="button"
               :disabled="busy !== '' || !form.display_name.trim() || !form.visual_tags.trim()"
               data-testid="save-character"
-              class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm disabled:opacity-50"
+              class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               @click="save"
             >
               {{ busy === "save" ? "保存中..." : isNew ? "创建角色" : "保存修改" }}
@@ -433,7 +446,7 @@ const inputCls =
 
         <!-- 真人授权 -->
         <div v-if="active && !active.builtin && active.kind === 'real_person'" class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3" data-testid="consent-panel">
-          <h3 class="text-sm font-semibold text-neutral-900">本人授权</h3>
+          <h3 class="font-serif text-sm text-neutral-900">本人授权</h3>
           <div v-if="active.consent" class="text-xs text-neutral-700 space-y-1">
             <div>✓ 已记录授权：{{ active.consent.signer }}（{{ active.consent.confirmed_at.slice(0, 10) }}）</div>
             <div class="text-neutral-500">范围：{{ active.consent.scope }} · 文件：{{ active.consent.filename }}</div>
@@ -457,7 +470,7 @@ const inputCls =
               type="button"
               :disabled="busy !== '' || !consentForm.confirmed || !consentForm.signer.trim() || !consentForm.scope.trim() || !consentFile"
               data-testid="consent-submit"
-              class="px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs disabled:opacity-50"
+              class="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-xs disabled:opacity-50"
               @click="submitConsent(active.key)"
             >
               {{ busy === "consent" ? "上传中..." : "提交授权" }}
@@ -468,7 +481,7 @@ const inputCls =
         <!-- 参考图 -->
         <div v-if="active" class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-neutral-900">参考图</h3>
+            <h3 class="font-serif text-sm text-neutral-900">参考图</h3>
             <span v-if="!active.db_available" class="text-[11px] text-amber-700">数据库不可用，仅显示 characters.yaml 中的图，暂不能上传</span>
           </div>
           <p class="text-xs text-neutral-500">
@@ -506,7 +519,7 @@ const inputCls =
             <select v-model="uploadView[active.key]" class="rounded bg-neutral-100 border border-neutral-200 px-2 py-1 text-neutral-900">
               <option v-for="v in lib.views" :key="v.value" :value="v.value">{{ v.label }}</option>
             </select>
-            <label class="px-3 py-1 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white cursor-pointer">
+            <label class="px-3 py-1 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white cursor-pointer">
               {{ busy === "upload" ? "上传中..." : "选择图片" }}
               <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" data-testid="asset-upload" @change="onUpload(active.key, $event)" />
             </label>
@@ -518,7 +531,7 @@ const inputCls =
 
         <!-- 多视角生成 -->
         <div v-if="active && active.db_available && canGenerate" data-testid="turnaround-panel" class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-semibold text-neutral-900">一键生成多视角（文生图，按次计费）</h3>
+          <h3 class="font-serif text-sm text-neutral-900">一键生成多视角（文生图，按次计费）</h3>
           <p class="text-xs text-neutral-500">
             {{ active.enabled_count ? "以已启用的参考图为基准生成其他角度。" : "还没有参考图时按外貌提示词直接生成；建议先只生成「正面」，采纳后再生成其他角度，一致性更好。" }}
           </p>
@@ -528,9 +541,9 @@ const inputCls =
               :key="v.value"
               type="button"
               :class="[
-                'px-2.5 py-1 rounded-full border',
+                'px-2.5 py-1 rounded-sm border',
                 (turnaroundViews[active.key] || []).includes(v.value)
-                  ? 'bg-[#0b57d0]/25 border-[#0b57d0] text-[#0b57d0]'
+                  ? 'bg-blue-700/25 border-blue-700 text-blue-700'
                   : 'bg-white border-neutral-200 text-neutral-700',
               ]"
               @click="toggleView(active.key, v.value)"
@@ -552,7 +565,7 @@ const inputCls =
               <button
                 type="button"
                 :disabled="busy !== ''"
-                class="px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white disabled:opacity-50"
+                class="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white disabled:opacity-50"
                 @click="confirmTurnaround(active.key)"
               >
                 {{ busy === "turnaround" ? "生成中（约 1 分钟）..." : "确认生成" }}

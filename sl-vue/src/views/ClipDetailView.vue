@@ -61,7 +61,7 @@ function handleCancel(): void {
         <ReviewOpsPanel :clip="clip" theme="dark" @continue="handleContinue" @regenerate="handleRegen" @cancel="handleCancel" />
 
         <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
-          <h3 class="text-sm font-semibold text-slate-100 mb-2">依赖关系</h3>
+          <h3 class="font-serif text-sm text-slate-100 mb-2">依赖关系</h3>
           <div class="text-xs text-slate-300 space-y-1">
             <div>
               <span class="text-slate-500">上游（首帧来自）：</span>
@@ -83,7 +83,7 @@ function handleCancel(): void {
         </div>
 
         <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
-          <h3 class="text-sm font-semibold text-slate-100 mb-2">完整 Prompt</h3>
+          <h3 class="font-serif text-sm text-slate-100 mb-2">完整 Prompt</h3>
           <div class="text-xs space-y-2">
             <div>
               <div class="text-slate-500">visual_prompt</div>

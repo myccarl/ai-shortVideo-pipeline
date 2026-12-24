@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
     <EcomTabs active="/ecom" />
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 class="text-2xl font-bold text-neutral-900">带货视频</h1>
+        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">带货视频</h1>
         <p class="text-sm text-neutral-500 mt-1">
           上传商品图、填写卖点，自动生成带配音、字幕和价格牌的 9:16 带货成片。
         </p>
@@ -61,7 +61,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           data-testid="ecom-new"
-          class="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
+          class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
           @click="router.push({ name: 'ecom-new' })"
         >
           + 新建带货视频
@@ -77,11 +77,11 @@ onBeforeUnmount(() => {
       v-if="!loading && jobs.length === 0 && !error"
       class="rounded-2xl bg-white border border-dashed border-neutral-200 p-12 text-center space-y-3"
     >
-      <h2 class="text-lg font-semibold text-neutral-900">还没有带货视频</h2>
+      <h2 class="font-serif text-lg text-neutral-900">还没有带货视频</h2>
       <p class="text-sm text-neutral-500">一张商品图就能开始；服装用上身图效果最好。</p>
       <button
         type="button"
-        class="px-5 py-2.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-sm font-medium"
+        class="px-5 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
         @click="router.push({ name: 'ecom-new' })"
       >
         做第一条带货视频
@@ -93,7 +93,7 @@ onBeforeUnmount(() => {
         v-for="job in jobs"
         :key="job.job_id"
         data-testid="ecom-job-card"
-        class="group bg-white border border-neutral-200 hover:border-[#0b57d0] rounded-xl overflow-hidden cursor-pointer flex flex-col"
+        class="group bg-white border border-neutral-200 hover:border-blue-700 rounded-xl overflow-hidden cursor-pointer flex flex-col"
         @click="router.push({ name: 'ecom-job', params: { id: job.job_id } })"
       >
         <div class="relative aspect-[9/16] bg-neutral-100">

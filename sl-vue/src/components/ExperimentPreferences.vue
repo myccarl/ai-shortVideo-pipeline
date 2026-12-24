@@ -105,5 +105,5 @@ defineExpose({ apply });
 </template>
 
 <style scoped>
-input:not([type=checkbox]),select { max-width:100%; padding:8px; border:1px solid #d4d4d4; border-radius:8px }
+input:not([type=checkbox]),select { max-width:100%; padding:8px; border:1px solid #c8c9d1; border-radius: 2px }
 </style>

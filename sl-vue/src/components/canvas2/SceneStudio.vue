@@ -363,7 +363,7 @@ function keydown(e: KeyboardEvent) {
     <div class="studio-shell">
       <header class="bar">
         <button class="outline" @click="emit('close')">← 普通模式</button>
-        <strong>创作模式</strong>
+        <strong class="font-serif !text-lg !font-normal">创作模式</strong>
         <span v-if="demo">只读演示</span>
         <template v-else>
           <button
@@ -399,7 +399,11 @@ function keydown(e: KeyboardEvent) {
       <div v-if="error" role="alert" class="alert">{{ error }} <button @click="error = ''">知道了</button></div>
       <div v-if="!doc" class="empty">
         <p v-if="working">正在读取编排…</p>
-        <button v-else-if="hasSnapshot" class="primary" @click="baseline">从当前项目建立基线</button>
+        <div v-else-if="hasSnapshot" class="satin-navy !mx-auto !mt-[8vh] !block w-full max-w-3xl !px-8 !py-24 text-center">
+          <h2 class="font-serif text-[34px] leading-tight tracking-[0.06em] text-white">把这支片子拆开重新创作</h2>
+          <p class="mx-auto mb-8 mt-4 max-w-md text-sm leading-6 text-slate-300">先把现有镜头存成一份基线，再在它的分支上改分镜、换素材、比较版本。原项目不受影响。</p>
+          <button class="!inline-block !w-auto !border !border-gold-300 !bg-transparent !px-8 !py-3 !text-white hover:!bg-white hover:!text-neutral-900" @click="baseline">从当前项目建立基线</button>
+        </div>
         <p v-else>缺少逐镜快照，可返回普通模式查看原成片。</p>
       </div>
       <main v-else>
@@ -720,7 +724,7 @@ function keydown(e: KeyboardEvent) {
   border: 0;
   padding: 0;
   background: white;
-  color: #172033;
+  color: #0c1730;
   font-size: 14px;
 }
 .studio-shell {
@@ -739,7 +743,7 @@ function keydown(e: KeyboardEvent) {
 .bar,
 .pane-title {
   padding: 12px 16px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e1e5;
 }
 .bar {
   font-size: 13px;
@@ -757,7 +761,7 @@ main {
 aside {
   width: min(340px, 40vw);
   overflow: auto;
-  border-left: 1px solid #e2e8f0;
+  border-left: 1px solid #e2e1e5;
   background: white;
 }
 aside.wide {
@@ -778,18 +782,18 @@ section,
   overflow-wrap: anywhere;
 }
 .branch {
-  border: 1px solid #dbe1ea;
-  border-radius: 12px;
+  border: 1px solid #e2e1e5;
+  border-radius: 2px;
   gap: 6px;
   padding: 12px;
 }
 .active {
-  background: #f5f9ff;
-  border-color: #93b7ff;
+  background: #f2f5f9;
+  border-color: #9cafcc;
 }
 button,
 a {
-  color: #1d4ed8;
+  color: #16305f;
   padding: 5px 3px;
   text-align: left;
 }
@@ -798,22 +802,26 @@ button:disabled {
 }
 button.primary,
 button.outline {
-  border-radius: 9px;
+  border-radius: 2px;
   padding: 7px 12px;
   text-align: center;
 }
+/* 类名和 Tailwind 的 outline 工具类撞名，会多出一圈粗框 */
+button.outline:not(:focus-visible) {
+  outline: none;
+}
 button.outline {
-  border: 1px solid #d7dee9;
-  color: #334155;
+  border: 1px solid #e2e1e5;
+  color: #2f394e;
 }
 button.primary {
-  background: #1d4ed8;
+  background: #16305f;
   color: white;
 }
 small,
 label {
   display: block;
-  color: #52627a;
+  color: #596274;
   font-size: 12px;
 }
 input,
@@ -822,9 +830,9 @@ select {
   width: 100%;
   padding: 8px;
   margin-top: 5px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  color: #0f172a;
+  border: 1px solid #c8c9d1;
+  border-radius: 2px;
+  color: #0c1730;
   font-size: 14px;
 }
 textarea {
@@ -835,13 +843,13 @@ textarea {
   padding: 12px 18px;
 }
 .alert {
-  background: #fff7ed;
-  color: #9a3412;
+  background: #fcf5ed;
+  color: #633814;
 }
 .badge {
-  background: #e5f7f0;
-  color: #046c4e;
-  border-radius: 8px;
+  background: #dce9e3;
+  color: #1e4b3e;
+  border-radius: 2px;
   padding: 3px 8px;
 }
 summary {
@@ -849,7 +857,7 @@ summary {
 }
 details p {
   padding: 8px 0;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #f0eff1;
 }
 @media (max-width: 799px) {
   .bar {
@@ -867,7 +875,7 @@ details p {
   aside.wide {
     width: 100%;
     max-height: 52dvh;
-    border-top: 1px solid #cbd5e1;
+    border-top: 1px solid #c8c9d1;
   }
 }
 </style>
