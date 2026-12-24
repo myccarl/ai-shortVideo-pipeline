@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 // 画布底部浮动面板：选中某个镜头的节点后，在这里改文案、按预设重拍、挑版本。
 // 没生成的镜头改文案；正在审核的镜头重拍 / 换版本 / 通过；
 // 已通过的镜头（审核中排在前面的，或成片之后的任意镜头）可以单独重拍、换版本，不回退审核进度。
@@ -58,9 +59,9 @@ const CANDIDATE_CHOICES = [1, 2, 3, 4] as const;
 
 const draft = reactive({ narration: "", visual: "", duration: 5, refs: [] as string[], params: {} as ShotParams });
 const PARAM_KEYS: { key: ShotParamKey; label: string }[] = [
-  { key: "size", label: "景别" },
-  { key: "angle", label: "角度构图" },
-  { key: "move", label: "运镜" },
+  { key: "size", label: tx("景别") },
+  { key: "angle", label: tx("角度构图") },
+  { key: "move", label: tx("运镜") },
 ];
 const paramsKey = (p: ShotParams | undefined): string =>
   PARAM_KEYS.map(({ key }) => `${key}=${p?.[key] ?? ""}`).join("&");
@@ -167,8 +168,8 @@ const inputSummary = computed(() => {
   const n = props.versionN ?? props.shot.currentVersion;
   const inputs = props.shot.raw.versions?.find((v) => v.n === n)?.inputs;
   if (!inputs?.first_frame) return "";
-  const frame = inputs.first_frame.replace(/^picked:#/, "挑选 #").replace(/^chain:v/, "接上一镜 v").replace(/^fresh$/, "新生成");
-  return [inputs.model || inputs.provider, inputs.duration_sec + " 秒", "首帧：" + frame, "参考图 " + inputs.ref_count + " 张"].filter(Boolean).join(" · ");
+  const frame = inputs.first_frame.replace(/^picked:#/, tx("挑选 #")).replace(/^chain:v/, tx("接上一镜 v")).replace(/^fresh$/, tx("新生成"));
+  return [inputs.model || inputs.provider, inputs.duration_sec + tx(" 秒"), tx("首帧：") + frame, tx("参考图 ") + inputs.ref_count + tx(" 张")].filter(Boolean).join(" · ");
 });
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
 const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
@@ -176,9 +177,9 @@ const cost = computed(() => unitCost.value * candidates.value);
 
 function applyHint(h: string): void {
   if (editable.value || editingScript.value) {
-    draft.visual = draft.visual ? `${draft.visual}，${h}` : h;
+    draft.visual = draft.visual ? `${draft.visual}${tx("，")}${h}` : h;
   } else {
-    note.value = note.value ? `${note.value}，${h}` : h;
+    note.value = note.value ? `${note.value}${tx("，")}${h}` : h;
   }
 }
 
@@ -199,7 +200,7 @@ watch(
 );
 
 const staleAsset = computed(() =>
-  [props.shot.raw.subject_stale?.length && "商品图", props.shot.raw.character_stale && "定妆照"].filter(Boolean).join("和"));
+  [props.shot.raw.subject_stale?.length && tx("商品图"), props.shot.raw.character_stale && tx("定妆照")].filter(Boolean).join(tx("和")));
 
 function replaceProduct(): void {
   // 重拍时商品和角色都会取最新的图，这里只是记录原因
@@ -236,9 +237,9 @@ function regenerate(): void {
     @keydown.stop
   >
     <div class="flex items-center gap-2 text-xs text-neutral-500">
-      <span class="font-serif text-xl text-neutral-900">镜头 {{ shot.no }}</span>
+      <span class="font-serif text-xl text-neutral-900">{{ tx("镜头 {0}", [shot.no]) }}</span>
       <span>{{ formatClipStatus(shot.status) }}</span>
-      <span v-if="viewedVersion">· 查看 v{{ viewedVersion.n }}<template v-if="viewedVersion.n === shot.currentVersion">（当前）</template></span>
+      <span v-if="viewedVersion">{{ tx("· 查看 v{0}", [viewedVersion.n]) }}<template v-if="viewedVersion.n === shot.currentVersion">{{ tx("（当前）") }}</template></span>
       <button
         v-if="shot.versions.length > 1"
         type="button"
@@ -246,9 +247,9 @@ function regenerate(): void {
         data-testid="cv-compare-open"
         @click="emit('compare')"
       >
-        ▦ 并排对比 {{ shot.versions.length }} 版
+        {{ tx("▦ 并排对比 {0} 版", [shot.versions.length]) }}
       </button>
-      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-neutral-100', shot.versions.length > 1 ? '' : 'ml-auto']" title="关闭（Esc）" @click="emit('close')">✕</button>
+      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-neutral-100', shot.versions.length > 1 ? '' : 'ml-auto']" :title="tx('关闭（Esc）')" @click="emit('close')">✕</button>
     </div>
 
     <p v-if="inputSummary" class="text-xs text-neutral-500" data-testid="cv-inputs">{{ inputSummary }}</p>
@@ -257,16 +258,16 @@ function regenerate(): void {
     <template v-if="editable">
       <div class="grid grid-cols-2 gap-3">
         <label class="block">
-          <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
+          <span class="text-[11px] text-neutral-500">{{ tx("旁白") }} <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
           <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-narration" />
         </label>
         <label class="block">
-          <span class="text-[11px] text-neutral-500">画面描述</span>
+          <span class="text-[11px] text-neutral-500">{{ tx("画面描述") }}</span>
           <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-visual" />
         </label>
       </div>
       <fieldset v-if="subjects?.length" class="flex flex-wrap items-center gap-2 text-xs">
-        <legend class="mb-1.5 text-neutral-500">用到的商品 · 也可以在画面描述里写 @商品标题</legend>
+        <legend class="mb-1.5 text-neutral-500">{{ tx("用到的商品 · 也可以在画面描述里写 @商品标题") }}</legend>
         <label v-for="p in subjects" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-600 bg-blue-50' : 'border-neutral-200']">
           <input v-model="draft.refs" type="checkbox" class="accent-blue-600" :value="p.id" :data-testid="`cv-ref-${p.id}`" />
           <img :src="productImageUrl(p.id, p.latest_version)" class="h-7 w-7 rounded object-cover" alt="" />
@@ -275,14 +276,14 @@ function regenerate(): void {
       </fieldset>
       <div v-if="shotParamOptions" class="flex flex-wrap items-center gap-2" data-testid="cv-shot-params">
         <label v-for="p in PARAM_KEYS" :key="p.key" class="flex items-center gap-1 text-[11px] text-neutral-500">
-          {{ p.label }}
+          {{ txServer(p.label) }}
           <select
             v-model="draft.params[p.key]"
             :class="['rounded-sm border px-2.5 py-1 text-xs bg-white', draft.params[p.key] ? 'border-blue-600 text-blue-600' : 'border-neutral-200 text-neutral-700']"
             :data-testid="`cv-param-${p.key}`"
           >
-            <option :value="undefined">自动</option>
-            <option v-for="o in shotParamOptions[p.key]" :key="o.value" :value="o.value">{{ o.label }}</option>
+            <option :value="undefined">{{ tx("自动") }}</option>
+            <option v-for="o in shotParamOptions[p.key]" :key="o.value" :value="o.value">{{ txServer(o.label) }}</option>
           </select>
         </label>
       </div>
@@ -292,24 +293,24 @@ function regenerate(): void {
     <template v-else-if="scriptEditable && editingScript">
       <div class="grid grid-cols-2 gap-3" data-testid="cv-script-form">
         <label class="block">
-          <span class="text-[11px] text-neutral-500">旁白 <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
+          <span class="text-[11px] text-neutral-500">{{ tx("旁白") }} <span :class="narrationLen > limit ? 'text-rose-600' : ''">{{ narrationLen }}/{{ limit }}</span></span>
           <textarea v-model="draft.narration" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-script-narration" />
         </label>
         <label class="block">
-          <span class="text-[11px] text-neutral-500">画面描述</span>
+          <span class="text-[11px] text-neutral-500">{{ tx("画面描述") }}</span>
           <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-script-visual" />
         </label>
       </div>
-      <p class="text-[11px] text-neutral-500 leading-4">只改旁白：重新配音、出字幕、合成，不重拍画面。改画面描述：重拍这一镜，以及接它结尾拍的后续镜头。保存不花钱，在顶部的更新清单里确认价格后才会执行。</p>
+      <p class="text-[11px] text-neutral-500 leading-4">{{ tx("只改旁白：重新配音、出字幕、合成，不重拍画面。改画面描述：重拍这一镜，以及接它结尾拍的后续镜头。保存不花钱，在顶部的更新清单里确认价格后才会执行。") }}</p>
       <div class="flex justify-end gap-2">
-        <button type="button" class="px-3 py-1.5 rounded-sm text-xs hover:bg-neutral-100" @click="cancelScript">取消</button>
+        <button type="button" class="px-3 py-1.5 rounded-sm text-xs hover:bg-neutral-100" @click="cancelScript">{{ tx("取消") }}</button>
         <button
           type="button"
           :disabled="submitting || !scriptDirty || narrationLen > limit || !draft.visual.trim()"
           class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs disabled:opacity-40"
           data-testid="cv-script-save"
           @click="saveScript"
-        >保存改动</button>
+        >{{ tx("保存改动") }}</button>
       </div>
     </template>
 
@@ -318,19 +319,19 @@ function regenerate(): void {
       <textarea
         v-model="note"
         rows="2"
-        :placeholder="reviewing ? '想怎么改？例如：人物近一点，光线暖一点' : '这个镜头已通过。想怎么重拍？新版本出来后挑一个换上，原版本一直保留'"
+        :placeholder="reviewing ? tx('想怎么改？例如：人物近一点，光线暖一点') : tx('这个镜头已通过。想怎么重拍？新版本出来后挑一个换上，原版本一直保留')"
         class="w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600"
         data-testid="cv-note"
       />
       <p v-if="reshootable && (nextChained || finalMade)" class="text-[11px] text-amber-700 leading-4" data-testid="cv-reshoot-note">
-        <template v-if="nextChained">下一镜是接这个镜头的结尾画面拍的，换版本后会带你到下一镜，按新结尾重拍接上。</template>
-        <template v-if="finalMade">换版本后，可在顶部查看更新清单并重新合成成片。</template>
+        <template v-if="nextChained">{{ tx("下一镜是接这个镜头的结尾画面拍的，换版本后会带你到下一镜，按新结尾重拍接上。") }}</template>
+        <template v-if="finalMade">{{ tx("换版本后，可在顶部查看更新清单并重新合成成片。") }}</template>
       </p>
     </template>
 
     <p v-else class="text-[13px] text-neutral-500 leading-5">
-      <template v-if="shot.status === 'locked' || shot.status === 'done'">这个镜头已通过。</template>
-      <template v-else>这个镜头正在排队生成，轮到它审核时可以在这里重拍。</template>
+      <template v-if="shot.status === 'locked' || shot.status === 'done'">{{ tx("这个镜头已通过。") }}</template>
+      <template v-else>{{ tx("这个镜头正在排队生成，轮到它审核时可以在这里重拍。") }}</template>
     </p>
 
     <ApprovalNotice stage="video" :policy="shot.raw.approval?.video" @veto="emit('veto', $event)" />
@@ -340,25 +341,25 @@ function regenerate(): void {
       :policy="shot.raw.approval?.video" :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
 
     <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" data-testid="cv-script-stale">
-      画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。
+      {{ tx("画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。") }}
     </div>
 
     <div v-if="canShoot && staleAsset" class="flex items-center gap-2 rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" :data-testid="shot.raw.subject_stale?.length ? 'cv-subject-stale' : 'cv-character-stale'">
       <div class="flex-1 leading-5">
-        <p>这个镜头用的是旧的{{ staleAsset }}，可以按新图重拍。</p>
-        <p v-if="reshootable" class="text-[11px]">重拍后选用新版本，才会替换当前镜头。</p>
+        <p>{{ tx("这个镜头用的是旧的{0}，可以按新图重拍。", [staleAsset]) }}</p>
+        <p v-if="reshootable" class="text-[11px]">{{ tx("重拍后选用新版本，才会替换当前镜头。") }}</p>
       </div>
       <button
         type="button" :disabled="submitting"
         :class="['shrink-0 rounded-sm px-3 py-1.5 text-white disabled:opacity-40', confirmingProduct ? 'bg-rose-600' : 'bg-amber-700']"
         data-testid="cv-subject-reshoot" @click="replaceProduct"
-      >{{ confirmingProduct ? `确认重拍 ${candidates} 版 · 约 ¥${cost.toFixed(2)}` : "按新图重拍" }}</button>
-      <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">取消</button>
+      >{{ confirmingProduct ? tx("确认重拍 {0} 版 · 约 ¥{1}", [candidates, cost.toFixed(2)]) : tx("按新图重拍") }}</button>
+      <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">{{ tx("取消") }}</button>
     </div>
 
     <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
     <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-100 border border-rose-100 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
-      <span class="flex-1 leading-4">这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。</span>
+      <span class="flex-1 leading-4">{{ tx("这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。") }}</span>
       <button
         type="button"
         :disabled="submitting"
@@ -366,9 +367,9 @@ function regenerate(): void {
         data-testid="cv-rechain"
         @click="rechain"
       >
-        {{ confirmingRechain ? `确认${candidates > 1 ? `出 ${candidates} 版` : ""} · 约 ¥${cost.toFixed(2)}` : "按新结尾重拍" }}
+        {{ confirmingRechain ? tx("确认{0} · 约 ¥{1}", [candidates > 1 ? tx("出 {0} 版", [candidates]) : "", cost.toFixed(2)]) : tx("按新结尾重拍") }}
       </button>
-      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-600" @click="confirmingRechain = false">取消</button>
+      <button v-if="confirmingRechain" type="button" class="shrink-0 text-xs text-rose-600" @click="confirmingRechain = false">{{ tx("取消") }}</button>
     </div>
 
     <div v-if="editable || canShoot" class="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]">
@@ -386,9 +387,9 @@ function regenerate(): void {
     <div class="flex items-center gap-2 pt-1">
       <template v-if="editable">
         <select v-model.number="draft.duration" class="rounded-sm border border-neutral-200 px-3 py-1.5 text-xs bg-white" data-testid="cv-duration">
-          <option v-for="d in durations" :key="d" :value="d">{{ d }} 秒</option>
+          <option v-for="d in durations" :key="d" :value="d">{{ tx("{0} 秒", [d]) }}</option>
         </select>
-        <span class="text-[11px] text-neutral-500">改文案不花钱，生成时才用上</span>
+        <span class="text-[11px] text-neutral-500">{{ tx("改文案不花钱，生成时才用上") }}</span>
         <button
           type="button"
           :disabled="submitting || !dirty || narrationLen > limit"
@@ -396,7 +397,7 @@ function regenerate(): void {
           data-testid="cv-save"
           @click="save"
         >
-          保存镜头
+          {{ tx("保存镜头") }}
         </button>
       </template>
 
@@ -409,7 +410,7 @@ function regenerate(): void {
           data-testid="cv-script-edit"
           @click="editingScript = true; confirming = false"
         >
-          改旁白 / 画面
+          {{ tx("改旁白 / 画面") }}
         </button>
         <button
           v-if="canUseVersion && viewedVersion"
@@ -419,10 +420,10 @@ function regenerate(): void {
           data-testid="cv-use-version"
           @click="emit('use-version', viewedVersion.n)"
         >
-          改用 v{{ viewedVersion.n }}
+          {{ tx("改用 v{0}", [viewedVersion.n]) }}
         </button>
-        <div class="flex items-center rounded-sm bg-neutral-100 p-0.5 text-xs" title="一次出几版，出完并排挑；每版单独计费" data-testid="cv-candidates">
-          <span class="pl-2 pr-1 text-neutral-500">出</span>
+        <div class="flex items-center rounded-sm bg-neutral-100 p-0.5 text-xs" :title="tx('一次出几版，出完并排挑；每版单独计费')" data-testid="cv-candidates">
+          <span class="pl-2 pr-1 text-neutral-500">{{ tx("出") }}</span>
           <button
             v-for="c in CANDIDATE_CHOICES"
             :key="c"
@@ -432,7 +433,7 @@ function regenerate(): void {
           >
             {{ c }}
           </button>
-          <span class="pl-1 pr-2 text-neutral-500">版</span>
+          <span class="pl-1 pr-2 text-neutral-500">{{ tx("版") }}</span>
         </div>
         <button
           type="button"
@@ -441,9 +442,9 @@ function regenerate(): void {
           data-testid="cv-regenerate"
           @click="regenerate"
         >
-          {{ confirming ? `确认${candidates > 1 ? `出 ${candidates} 版` : "重拍"} · 约 ¥${cost.toFixed(2)}` : candidates > 1 ? `重拍 ${candidates} 版` : "重拍一版" }}
+          {{ confirming ? tx("确认{0} · 约 ¥{1}", [candidates > 1 ? tx("出 {0} 版", [candidates]) : tx("重拍"), cost.toFixed(2)]) : candidates > 1 ? tx("重拍 {0} 版", [candidates]) : tx("重拍一版") }}
         </button>
-        <button v-if="confirming" type="button" class="px-2 py-1.5 text-xs text-neutral-500" @click="confirming = false">取消</button>
+        <button v-if="confirming" type="button" class="px-2 py-1.5 text-xs text-neutral-500" @click="confirming = false">{{ tx("取消") }}</button>
         <button
           v-if="reviewing"
           type="button"
@@ -452,7 +453,7 @@ function regenerate(): void {
           data-testid="cv-continue"
           @click="emit('continue')"
         >
-          用当前版，继续 →
+          {{ tx("用当前版，继续 →") }}
         </button>
       </template>
     </div>

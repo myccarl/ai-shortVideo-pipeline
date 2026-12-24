@@ -1,3 +1,6 @@
+import { locale } from "@/i18n";
+
+const dateLocale = () => (locale === "zh" ? "zh-CN" : "en-GB");
 const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 export function parseIsoDate(iso: string | null | undefined): Date | null {
@@ -22,7 +25,7 @@ export function formatTime(
   const date = parseIsoDate(iso);
   if (!date) return "";
   if (options.includeDate) {
-    return date.toLocaleString("zh-CN", { hour12: false });
+    return date.toLocaleString(dateLocale(), { hour12: false });
   }
-  return date.toLocaleTimeString("zh-CN", { hour12: false });
+  return date.toLocaleTimeString(dateLocale(), { hour12: false });
 }

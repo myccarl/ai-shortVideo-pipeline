@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 // 并排对比：同一镜头的多个版本一起播放，挑一个用。
 // 默认只看最近一批「出几版」的候选，可切到全部版本；数字键 1–4 直接选，空格同时播放 / 暂停。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
@@ -26,10 +27,10 @@ const metadata = (n: number) => props.shot.raw.versions?.find(v => v.n === n);
 const ranking = computed(() => scope.value === "batch" ? props.shot.raw.take_ranking : null);
 function frameLabel(n: number) {
   const version = metadata(n);
-  if (version?.retries) return "已重试 · 独立首帧";
-  if (version?.first_frame_source === "chain") return "接上一镜 v" + version.chained_from;
+  if (version?.retries) return tx("已重试 · 独立首帧");
+  if (version?.first_frame_source === "chain") return tx("接上一镜 v") + version.chained_from;
   const frame = version?.inputs?.first_frame;
-  return frame?.startsWith("picked:") ? "复用手选首帧 " + frame.slice(7) : "独立首帧";
+  return frame?.startsWith("picked:") ? tx("复用手选首帧 ") + frame.slice(7) : tx("独立首帧");
 }
 const players = ref<HTMLVideoElement[]>([]);
 
@@ -105,7 +106,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
 <template>
   <div class="absolute inset-0 z-30 bg-neutral-900/85 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
     <div class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-3 text-white">
-      <div class="text-sm font-semibold">镜头 {{ shot.no }} · 并排对比</div>
+      <div class="text-sm font-semibold">{{ tx("镜头 {0} · 并排对比", [shot.no]) }}</div>
       <div class="flex rounded-sm bg-white/10 p-0.5 text-xs">
         <button
           v-if="batch.length"
@@ -114,7 +115,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
           data-testid="cv-compare-batch"
           @click="scope = 'batch'"
         >
-          最新一批 · {{ batch.length }}
+          {{ tx("最新一批 · {0}", [batch.length]) }}
         </button>
         <button
           type="button"
@@ -122,22 +123,22 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
           data-testid="cv-compare-all"
           @click="scope = 'all'"
         >
-          全部版本 · {{ shot.versions.length }}
+          {{ tx("全部版本 · {0}", [shot.versions.length]) }}
         </button>
       </div>
-      <span v-if="scope === 'all' && shot.raw.take_budget_enabled" class="text-xs text-white/80">历史版本 · 单独播放，跨批不排名</span>
+      <span v-if="scope === 'all' && shot.raw.take_budget_enabled" class="text-xs text-white/80">{{ tx("历史版本 · 单独播放，跨批不排名") }}</span>
       <template v-else>
-      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="togglePlay">{{ playing ? "暂停" : "播放" }}（空格）</button>
-      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="restart">一起从头</button>
+      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="togglePlay">{{ tx("{0}（空格）", [playing ? tx("暂停") : tx("播放")]) }}</button>
+      <button type="button" class="px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 text-xs" @click="restart">{{ tx("一起从头") }}</button>
       </template>
-      <span class="text-[11px] text-white/50 hidden md:inline">{{ canPick ? "点画面或按数字键挑一个" : "这个镜头不在审核中，只能看" }}</span>
-      <button type="button" class="ml-auto w-8 h-8 rounded-full hover:bg-white/10 text-white" title="关闭（Esc）" @click="emit('close')">✕</button>
+      <span class="text-[11px] text-white/50 hidden md:inline">{{ canPick ? tx("点画面或按数字键挑一个") : tx("这个镜头不在审核中，只能看") }}</span>
+      <button type="button" class="ml-auto w-8 h-8 rounded-full hover:bg-white/10 text-white" :title="tx('关闭（Esc）')" @click="emit('close')">✕</button>
     </div>
 
-    <div v-if="shown.some(v => metadata(v.n)?.blind)" class="px-4 pb-2 text-white text-sm">盲选版本已隐藏评审分数和推荐，请按画面选择。</div>
+    <div v-if="shown.some(v => metadata(v.n)?.blind)" class="px-4 pb-2 text-white text-sm">{{ tx("盲选版本已隐藏评审分数和推荐，请按画面选择。") }}</div>
     <div v-else-if="ranking?.order" class="px-4 pb-2 text-white text-sm" data-testid="take-ranking">
-      {{ ranking.recommended ? "同输入推荐 v" + ranking.recommended : ranking.tied?.length ? "并列，请人工选择" : "暂无有效推荐，请人工确认" }}
-      <span v-if="ranking.order.length" class="text-xs ml-3">合格顺序 v{{ ranking.order.join(" › v") }}</span>
+      {{ ranking.recommended ? tx("同输入推荐 v") + ranking.recommended : ranking.tied?.length ? tx("并列，请人工选择") : tx("暂无有效推荐，请人工确认") }}
+      <span v-if="ranking.order.length" class="text-xs ml-3">{{ tx("合格顺序 v{0}", [ranking.order.join(" › v")]) }}</span>
     </div>
     <div class="flex-1 min-h-0 overflow-auto px-3 pb-5 grid gap-3 items-center justify-center max-sm:!grid-cols-2" :style="{ gridTemplateColumns: `repeat(${cols}, minmax(0, ${vertical ? '300px' : '520px'}))` }">
       <div v-for="(v, i) in shown" :key="v.n" class="min-h-0 flex flex-col gap-2" :data-testid="`cv-compare-v${v.n}`">
@@ -154,19 +155,19 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
         >
           <video :controls="scope === 'all' && shot.raw.take_budget_enabled" @click="scope === 'all' && shot.raw.take_budget_enabled && $event.stopPropagation()" :ref="(el) => setPlayer(el, i)" :src="v.url" class="w-full h-full object-contain" muted loop playsinline preload="auto" />
           <span class="absolute top-2 left-2 w-6 h-6 rounded-full bg-black/60 text-white text-xs flex items-center justify-center">{{ i + 1 }}</span>
-          <span v-if="v.n === shot.currentVersion" class="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px]">当前</span>
+          <span v-if="v.n === shot.currentVersion" class="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px]">{{ tx("当前") }}</span>
         </button>
         <div class="flex items-center gap-2 text-xs text-white/80">
-          <button type="button" class="font-medium text-white underline" :disabled="!canPick || submitting" @click="pick(v.n)">选 v{{ v.n }}</button>
-          <span class="truncate" :title="v.note">{{ v.note }}</span>
+          <button type="button" class="font-medium text-white underline" :disabled="!canPick || submitting" @click="pick(v.n)">{{ tx("选 v{0}", [v.n]) }}</button>
+          <span class="truncate" :title="txServer(v.note)">{{ txServer(v.note) }}</span>
           <span v-if="v.costCny > 0" class="ml-auto shrink-0 text-white/50">¥{{ v.costCny.toFixed(2) }}</span>
         </div>
         <div v-if="metadata(v.n)?.evaluation" class="text-xs text-white/90 leading-relaxed">
           <p>{{ frameLabel(v.n) }}</p>
-          <p>{{ metadata(v.n)?.evaluation?.reason }} · {{ metadata(v.n)?.evaluation?.total ?? '待确认' }}</p>
-          <p v-if="metadata(v.n)?.evaluation?.start != null">首 {{ metadata(v.n)?.evaluation?.start }} · 中 {{ metadata(v.n)?.evaluation?.middle }} · 尾 {{ metadata(v.n)?.evaluation?.end }}
-            <span v-if="metadata(v.n)?.evaluation?.continuity != null"> · 接拍 {{ metadata(v.n)?.evaluation?.continuity }}</span></p>
-          <p v-if="metadata(v.n)?.evaluation?.model === 'fixture'">模拟评审</p>
+          <p>{{ metadata(v.n)?.evaluation?.reason }} · {{ metadata(v.n)?.evaluation?.total ?? tx("待确认") }}</p>
+          <p v-if="metadata(v.n)?.evaluation?.start != null">{{ tx("首 {0} · 中 {1} · 尾 {2}", [metadata(v.n)?.evaluation?.start, metadata(v.n)?.evaluation?.middle, metadata(v.n)?.evaluation?.end]) }}
+            <span v-if="metadata(v.n)?.evaluation?.continuity != null"> {{ tx("· 接拍 {0}", [metadata(v.n)?.evaluation?.continuity]) }}</span></p>
+          <p v-if="metadata(v.n)?.evaluation?.model === 'fixture'">{{ tx("模拟评审") }}</p>
         </div>
       </div>
     </div>

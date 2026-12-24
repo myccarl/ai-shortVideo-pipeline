@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { computed, ref } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
@@ -23,7 +24,7 @@ interface Book {
 const props = defineProps<{projectId: string; experimentId: string}>();
 const root = `/api/v1/web/projects/${encodeURIComponent(props.projectId)}/experiments/${encodeURIComponent(props.experimentId)}`;
 const labels = ["R", "A", "B", "C"];
-const platforms = {douyin:"抖音", kuaishou:"快手", shipinhao:"视频号", xiaohongshu:"小红书", bilibili:"哔哩哔哩", other:"其他"};
+const platforms = {douyin:tx("抖音"), kuaishou:tx("快手"), shipinhao:tx("视频号"), xiaohongshu:tx("小红书"), bilibili:tx("哔哩哔哩"), other:tx("其他")};
 const error = ref("");
 const busy = ref(false);
 const book = ref<Book>();
@@ -104,78 +105,78 @@ async function download(m: Manifest, video: boolean) {
     link.download = m.label + "-" + m.code + (video ? ".mp4" : ".json");
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-  } catch { error.value = "下载未完成，请刷新核对成片版本和授权。"; }
+  } catch { error.value = tx("下载未完成，请刷新核对成片版本和授权。"); }
   finally { busy.value = false; }
 }
 </script>
 
 <template>
-  <section class="publish" aria-label="发布与复盘">
+  <section class="publish" :aria-label="tx('发布与复盘')">
     <header>
-      <h3 class="font-serif">交付与复盘</h3>
-      <button :disabled="busy" data-testid="delivery-open" @click="load">{{ busy ? "正在核对" : book ? "刷新交付" : "核对四版成片" }}</button>
+      <h3 class="font-serif">{{ tx("交付与复盘") }}</h3>
+      <button :disabled="busy" data-testid="delivery-open" @click="load">{{ busy ? tx("正在核对") : book ? tx("刷新交付") : tx("核对四版成片") }}</button>
     </header>
-    <p>下载和并排对比都不会发布。请在平台手动发布后，再登记作品。</p>
+    <p>{{ tx("下载和并排对比都不会发布。请在平台手动发布后，再登记作品。") }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="book">
       <div class="pair">
-        <select v-for="i in [0,1]" :key="i" v-model="pair[i]" :aria-label="i ? '右侧版本' : '左侧版本'">
+        <select v-for="i in [0,1]" :key="i" v-model="pair[i]" :aria-label="i ? tx('右侧版本') : tx('左侧版本')">
           <option v-for="l in labels" :key="l" :disabled="!slots[l]?.manifest">{{ l }}</option>
         </select>
-        <button :disabled="branches.length!==2 || pair[0]===pair[1]" @click="comparing=true">并排对比</button>
+        <button :disabled="branches.length!==2 || pair[0]===pair[1]" @click="comparing=true">{{ tx("并排对比") }}</button>
       </div>
       <SceneCompare v-if="comparing" :project-id="projectId" :branches="branches" :scenes="[]" @close="comparing=false" />
       <div class="versions">
         <article v-for="{manifest:m, label} in labels.map(label=>({label, manifest:slots[label]?.manifest}))" :key="label">
-          <strong>{{ label }} · {{ label==='R' ? '原片对照' : '实验版' }}</strong>
+          <strong>{{ label }} · {{ label==='R' ? tx("原片对照") : tx("实验版") }}</strong>
           <template v-if="m">
-            <p>r{{ m.revision }} · {{ m.duration_sec }} 秒 · {{ m.simulated ? "模拟" : "需人工声明" }}</p>
+            <p>{{ tx("r{0} · {1} 秒 · {2}", [m.revision, m.duration_sec, m.simulated ? tx("模拟") : tx("需人工声明")]) }}</p>
             <code :title="m.sha256">{{ m.code }}</code>
             <div class="pair">
-              <button :disabled="busy" @click="download(m,true)">下载成片</button>
-              <button :disabled="busy" @click="download(m,false)">清单</button>
-              <button :disabled="busy" :data-testid="'register-'+label" @click="start(m)">{{ m.simulated ? "模拟登记" : "登记作品" }}</button>
+              <button :disabled="busy" @click="download(m,true)">{{ tx("下载成片") }}</button>
+              <button :disabled="busy" @click="download(m,false)">{{ tx("清单") }}</button>
+              <button :disabled="busy" :data-testid="'register-'+label" @click="start(m)">{{ m.simulated ? tx("模拟登记") : tx("登记作品") }}</button>
             </div>
           </template>
-          <p v-else>{{ slots[label]?.error || "核对中" }}</p>
+          <p v-else>{{ slots[label]?.error || tx("核对中") }}</p>
         </article>
       </div>
-      <h4>已登记作品 · {{ book.publications.length }}</h4>
+      <h4>{{ tx("已登记作品 · {0}", [book.publications.length]) }}</h4>
       <article v-for="p in book.publications" :key="p.id" class="pair">
-        <strong>{{ p.manifest.label }} {{ p.manifest.simulated ? "模拟" : "" }} · {{ p.primary ? "主发布" : "补充" }}</strong>
-        <span>{{ p.platform }} / {{ p.account }} / {{ p.item_id || "待绑定" }} · {{ p.published_at }}</span>
-        <button v-if="['pending','bound'].includes(p.status)" :disabled="busy" @click="start(p.manifest,p)">更正或撤回</button>
-        <span v-else>{{ p.status==="deleted" ? "已删帖" : "已撤回" }}</span>
-        <button :disabled="busy" @click="start(p.manifest,p,true)">另记重发</button>
+        <strong>{{ p.manifest.label }} {{ p.manifest.simulated ? tx("模拟") : "" }} · {{ p.primary ? tx("主发布") : tx("补充") }}</strong>
+        <span>{{ p.platform }} / {{ p.account }} / {{ p.item_id || tx("待绑定") }} · {{ p.published_at }}</span>
+        <button v-if="['pending','bound'].includes(p.status)" :disabled="busy" @click="start(p.manifest,p)">{{ tx("更正或撤回") }}</button>
+        <span v-else>{{ p.status==="deleted" ? tx("已删帖") : tx("已撤回") }}</span>
+        <button :disabled="busy" @click="start(p.manifest,p,true)">{{ tx("另记重发") }}</button>
       </article>
       <form v-if="selected" @submit.prevent="save()">
         <h4>{{ selected.label }} · {{ selected.authorization }} · {{ selected.code }}</h4>
         <div class="fields">
-          <label>平台<select v-model="form.platform"><option v-for="(name,key) in platforms" :key="key" :value="key">{{ name }}</option></select></label>
-          <label>账号<input v-model.trim="form.account" required /></label>
-          <label>作品 ID（可后补）<input v-model.trim="form.item_id" /></label>
-          <label>发布时间（含时区）<input v-model="form.published_at" required placeholder="2026-10-01T10:00:00+08:00" /></label>
-          <label>标题<input v-model="form.title" required /></label><label>封面描述<input v-model="form.cover" required /></label>
-          <label>流量<select v-model="form.traffic_type"><option value="organic">自然</option><option value="paid">投流</option></select></label>
-          <label>渠道<input v-model="form.channel" required /></label>
-          <label v-if="form.traffic_type==='paid'">投放条件<input v-model="form.conditions" required /></label>
-          <label>公开链接（可选）<input v-model.trim="form.link" type="url" /></label>
-          <label v-if="editing">更正或撤回原因<input v-model="form.reason" required /></label>
+          <label>{{ tx("平台") }}<select v-model="form.platform"><option v-for="(name,key) in platforms" :key="key" :value="key">{{ name }}</option></select></label>
+          <label>{{ tx("账号") }}<input v-model.trim="form.account" required /></label>
+          <label>{{ tx("作品 ID（可后补）") }}<input v-model.trim="form.item_id" /></label>
+          <label>{{ tx("发布时间（含时区）") }}<input v-model="form.published_at" required placeholder="2026-10-01T10:00:00+08:00" /></label>
+          <label>{{ tx("标题") }}<input v-model="form.title" required /></label><label>{{ tx("封面描述") }}<input v-model="form.cover" required /></label>
+          <label>{{ tx("流量") }}<select v-model="form.traffic_type"><option value="organic">{{ tx("自然") }}</option><option value="paid">{{ tx("投流") }}</option></select></label>
+          <label>{{ tx("渠道") }}<input v-model="form.channel" required /></label>
+          <label v-if="form.traffic_type==='paid'">{{ tx("投放条件") }}<input v-model="form.conditions" required /></label>
+          <label>{{ tx("公开链接（可选）") }}<input v-model.trim="form.link" type="url" /></label>
+          <label v-if="editing">{{ tx("更正或撤回原因") }}<input v-model="form.reason" required /></label>
         </div>
         <div class="pair">
-          <label><input v-model="form.primary" type="checkbox" /> 主发布</label>
-          <label><input v-model="form.rights_confirmed" type="checkbox" required /> 已核对版权</label>
-          <label><input v-model="form.platform_declared" type="checkbox" required /> 已核对平台声明</label>
-          <button :disabled="busy">{{ editing ? "保存更正" : "确认登记" }}</button>
+          <label><input v-model="form.primary" type="checkbox" /> {{ tx("主发布") }}</label>
+          <label><input v-model="form.rights_confirmed" type="checkbox" required /> {{ tx("已核对版权") }}</label>
+          <label><input v-model="form.platform_declared" type="checkbox" required /> {{ tx("已核对平台声明") }}</label>
+          <button :disabled="busy">{{ editing ? tx("保存更正") : tx("确认登记") }}</button>
           <template v-if="editing">
             <button v-for="status in ['withdrawn','deleted']" :key="status" type="button" :disabled="busy || !form.reason" @click="save(status)">
-              {{ status==='withdrawn' ? "撤回登记" : "标记删帖" }}
+              {{ status==='withdrawn' ? tx("撤回登记") : tx("标记删帖") }}
             </button>
           </template>
-          <button type="button" :disabled="busy" @click="selected=undefined">取消</button>
+          <button type="button" :disabled="busy" @click="selected=undefined">{{ tx("取消") }}</button>
         </div>
       </form>
-      <details><summary>登记历史</summary>
+      <details><summary>{{ tx("登记历史") }}</summary>
         <p v-for="h in book.history" :key="h.result.id+h.result.version">{{ h.at }} · {{ h.actor }} · {{ h.result.manifest.label }} · {{ h.result.item_id }} · {{ h.result.status }} · {{ h.reason }}</p>
       </details>
       <ExperimentImport v-if="book.import_enabled" :root="root" :publications="book.publications" @changed="reportVersion++" />

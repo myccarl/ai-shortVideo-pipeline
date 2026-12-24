@@ -1,4 +1,5 @@
 // W2 工作台（D 布局）共用的视图模型
+import { tx } from "@/i18n";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { WebProjectDetail, WebShot } from "@/types/web";
 
@@ -43,7 +44,7 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
     }));
     // 旧项目没有版本记录：把当前预览当作 v1
     if (!versions.length && s.preview_url) {
-      versions = [{ n: 1, note: "初版", url: buildAuthorizedAssetUrl(s.preview_url), costCny: s.estimated_cost_cny, createdAt: "", batch: "" }];
+      versions = [{ n: 1, note: tx("初版"), url: buildAuthorizedAssetUrl(s.preview_url), costCny: s.estimated_cost_cny, createdAt: "", batch: "" }];
     }
     const currentVersion = s.current_version || versions[versions.length - 1]?.n || 0;
     const current = versions.find((v) => v.n === currentVersion) ?? versions[versions.length - 1];
@@ -72,8 +73,8 @@ export function latestBatch(shot: StudioShot): StudioVersion[] {
 }
 
 export const QUICK_HINTS = [
-  "人物近一点", "镜头远一点", "更真实", "更戏剧", "不要文字", "亮一点", "暗一点",
-  "暖色调", "冷色调", "更有动感", "固定镜头", "换个主角", "换个场景",
+  tx("人物近一点"), tx("镜头远一点"), tx("更真实"), tx("更戏剧"), tx("不要文字"), tx("亮一点"), tx("暗一点"),
+  tx("暖色调"), tx("冷色调"), tx("更有动感"), tx("固定镜头"), tx("换个主角"), tx("换个场景"),
 ];
 
 export function playOnHover(e: Event): void {

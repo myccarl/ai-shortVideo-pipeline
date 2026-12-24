@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { RouterLink } from "vue-router";
 
 const tabs = [
-  { to: "/ecom", label: "带货视频" },
-  { to: "/ecom/products", label: "商品库" },
-  { to: "/ecom/brand", label: "品牌包" },
+  { to: "/ecom", label: tx("带货视频") },
+  { to: "/ecom/products", label: tx("商品库") },
+  { to: "/ecom/brand", label: tx("品牌包") },
 ];
 defineProps<{ active: string }>();
 </script>

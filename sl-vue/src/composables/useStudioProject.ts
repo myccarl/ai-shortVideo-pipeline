@@ -1,4 +1,5 @@
 // 工作台与画布共用：按 id 加载项目、订阅 SSE 实时事件，离开页面时断开。
+import { tx } from "@/i18n";
 import { computed, onMounted, onUnmounted, shallowRef, watch, type Ref } from "vue";
 import { useProjectEvents } from "@/composables/useProjectEvents";
 import { useWebProjectStore } from "@/stores/webProjectStore";
@@ -53,9 +54,9 @@ export function useStudioProject(projectId: Ref<string>, onReset?: () => void) {
 }
 
 export const CONNECTION_LABELS: Record<string, string> = {
-  idle: "未连接",
-  open: "已连接",
-  connecting: "连接中",
-  reconnecting: "重连补发中",
-  closed: "已断开",
+  idle: tx("未连接"),
+  open: tx("已连接"),
+  connecting: tx("连接中"),
+  reconnecting: tx("重连补发中"),
+  closed: tx("已断开"),
 };

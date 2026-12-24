@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import client from "./client";
 
 export interface JobStatus {
@@ -29,5 +30,5 @@ export async function pollJobUntilDone(
     if (job.status === "done" || job.status === "failed") return job;
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
-  throw new Error(`job ${jobId} 轮询超时 (${timeout}ms)`);
+  throw new Error(tx("job {0} 轮询超时 ({1}ms)", [jobId, timeout]));
 }

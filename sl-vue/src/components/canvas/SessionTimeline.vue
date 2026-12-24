@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed } from "vue";
 import type { ClipReviewEvent } from "@/types/events";
 import { formatTime } from "@/utils/time";
@@ -22,26 +23,26 @@ const STAGE_ICONS: Record<string, string> = {
 };
 
 const STAGE_LABELS: Record<string, string> = {
-  session: "会话",
-  character: "角色",
-  scene: "场景",
-  refimg: "参考图",
-  storyboard: "分镜",
-  clip: "片段",
-  final: "成片",
+  session: tx("会话"),
+  character: tx("角色"),
+  scene: tx("场景"),
+  refimg: tx("参考图"),
+  storyboard: tx("分镜"),
+  clip: tx("片段"),
+  final: tx("成片"),
 };
 
 const DECISION_LABELS: Record<string, string> = {
-  created: "创建",
-  continue: "通过",
-  approved: "通过",
-  locked: "已锁定",
-  completed: "已完成",
-  regen: "重生成",
-  cancel: "已取消",
-  cancelled: "已取消",
-  rejected: "已驳回",
-  failed: "失败",
+  created: tx("创建"),
+  continue: tx("通过"),
+  approved: tx("通过"),
+  locked: tx("已锁定"),
+  completed: tx("已完成"),
+  regen: tx("重生成"),
+  cancel: tx("已取消"),
+  cancelled: tx("已取消"),
+  rejected: tx("已驳回"),
+  failed: tx("失败"),
 };
 
 const DECISION_TONE: Record<string, string> = {
@@ -85,13 +86,13 @@ function clickEvent(event: ClipReviewEvent): void {
     class="w-full lg:w-72 shrink-0 bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col max-h-72 lg:max-h-none lg:h-full text-slate-200"
   >
     <div class="px-4 py-3 border-b border-slate-800">
-      <h3 class="font-serif text-sm text-slate-100">审核轨迹</h3>
-      <p class="text-xs text-slate-400 mt-0.5">{{ sorted.length }} 条事件</p>
+      <h3 class="font-serif text-sm text-slate-100">{{ tx("审核轨迹") }}</h3>
+      <p class="text-xs text-slate-400 mt-0.5">{{ tx("{0} 条事件", [sorted.length]) }}</p>
     </div>
 
     <div class="flex-1 overflow-y-auto px-2 py-2 space-y-1">
-      <div v-if="loading" class="text-xs text-slate-400 px-2 py-4">加载中...</div>
-      <div v-else-if="sorted.length === 0" class="text-xs text-slate-500 px-2 py-4">无事件</div>
+      <div v-if="loading" class="text-xs text-slate-400 px-2 py-4">{{ tx("加载中...") }}</div>
+      <div v-else-if="sorted.length === 0" class="text-xs text-slate-500 px-2 py-4">{{ tx("无事件") }}</div>
       <div
         v-for="event in sorted"
         :key="event.id"
@@ -114,7 +115,7 @@ function clickEvent(event: ClipReviewEvent): void {
           </div>
           <span class="text-slate-500 text-[10px]">{{ fmtTime(event.created_at) }}</span>
         </div>
-        <div v-if="event.clip_index != null" class="text-slate-400 mt-0.5">镜头 {{ event.clip_index }}</div>
+        <div v-if="event.clip_index != null" class="text-slate-400 mt-0.5">{{ tx("镜头 {0}", [event.clip_index]) }}</div>
         <div v-if="event.comment" class="text-slate-200 mt-0.5 line-clamp-2">{{ event.comment }}</div>
         <div v-if="event.hints && event.hints.length" class="flex flex-wrap gap-1 mt-1">
           <span
@@ -122,7 +123,7 @@ function clickEvent(event: ClipReviewEvent): void {
             :key="hint"
             class="px-1.5 py-0.5 bg-indigo-500/20 text-indigo-200 rounded text-[10px]"
           >
-            {{ hint }}
+            {{ txServer(hint) }}
           </span>
         </div>
       </div>

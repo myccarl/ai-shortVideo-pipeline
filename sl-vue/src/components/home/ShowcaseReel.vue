@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import coffee from "@/assets/showcase/coffee.mp4";
 import coffeePoster from "@/assets/showcase/coffee.jpg";
@@ -10,9 +11,9 @@ import linzhiqiuPoster from "@/assets/showcase/dali-linzhiqiu.jpg";
 /** 首页样片：都是本项目跑出来的成片。只有展开的那支在播放，播完换下一支。 */
 const emit = defineEmits<{ (e: "use", theme: string): void }>();
 const clips = [
-  { src: linwan, poster: linwanPoster, tag: "情感故事", title: "辞职去大理开咖啡馆", theme: "35 岁辞职去大理开咖啡馆" },
-  { src: coffee, poster: coffeePoster, tag: "知识科普", title: "一杯手冲是怎么做出来的", theme: "一杯手冲咖啡是怎么做出来的" },
-  { src: linzhiqiu, poster: linzhiqiuPoster, tag: "情感故事", title: "深夜，她终于做了决定", theme: "35 岁那年，我决定辞职去过另一种生活" },
+  { src: linwan, poster: linwanPoster, tag: tx("情感故事"), title: tx("辞职去大理开咖啡馆"), theme: tx("35 岁辞职去大理开咖啡馆") },
+  { src: coffee, poster: coffeePoster, tag: tx("知识科普"), title: tx("一杯手冲是怎么做出来的"), theme: tx("一杯手冲咖啡是怎么做出来的") },
+  { src: linzhiqiu, poster: linzhiqiuPoster, tag: tx("情感故事"), title: tx("深夜，她终于做了决定"), theme: tx("35 岁那年，我决定辞职去过另一种生活") },
 ];
 const active = ref(0);
 const progress = ref(0);
@@ -60,10 +61,10 @@ onBeforeUnmount(() => document.removeEventListener("visibilitychange", onVisibil
       <div class="shade absolute inset-0" />
       <div class="caption absolute inset-x-0 bottom-0 flex items-end gap-4 p-5 text-white" :inert="i !== active">
         <div class="min-w-0">
-          <p class="text-xs text-gold-200">样片 · {{ clip.tag }}</p>
+          <p class="text-xs text-gold-200">{{ tx("样片 · {0}", [clip.tag]) }}</p>
           <p class="mt-1 truncate font-serif text-xl">{{ clip.title }}</p>
         </div>
-        <button type="button" class="ml-auto shrink-0 bg-white px-4 py-2 text-sm text-neutral-900 transition-colors hover:bg-gold-200" @click.stop="emit('use', clip.theme)">拍同款</button>
+        <button type="button" class="ml-auto shrink-0 bg-white px-4 py-2 text-sm text-neutral-900 transition-colors hover:bg-gold-200" @click.stop="emit('use', clip.theme)">{{ tx("拍同款") }}</button>
       </div>
       <div v-if="i === active" class="absolute inset-x-0 bottom-0 h-0.5 bg-white/20"><div class="h-full origin-left bg-gold-300" :style="{ transform: `scaleX(${progress})` }" /></div>
     </div>

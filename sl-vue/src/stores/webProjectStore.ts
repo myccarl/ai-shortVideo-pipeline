@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import {
@@ -74,7 +75,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       options.value = await fetchWebOptions();
       return options.value;
     } catch (err) {
-      error.value = extractApiError(err, "加载写作选项失败");
+      error.value = extractApiError(err, tx("加载写作选项失败"));
       return null;
     }
   }
@@ -85,7 +86,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       projects.value = await listProjects();
     } catch (err) {
-      error.value = extractApiError(err, "加载项目列表失败");
+      error.value = extractApiError(err, tx("加载项目列表失败"));
     } finally {
       loading.value = false;
     }
@@ -116,7 +117,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       }
       return detail;
     } catch (err) {
-      if (sequence === loadSequence) error.value = extractApiError(err, "加载项目详情失败");
+      if (sequence === loadSequence) error.value = extractApiError(err, tx("加载项目详情失败"));
       return null;
     } finally {
       if (!silent) loading.value = false;
@@ -131,10 +132,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
       currentProject.value = detail;
       lastEventId.value = detail.events.reduce((acc, ev) => Math.max(acc, Number(ev.id || 0)), 0);
       progressPercent.value = 5;
-      progressMessage.value = "正在启动写稿...";
+      progressMessage.value = tx("正在启动写稿...");
       return detail;
     } catch (err) {
-      error.value = extractApiError(err, "创建项目失败");
+      error.value = extractApiError(err, tx("创建项目失败"));
       return null;
     } finally {
       submitting.value = false;
@@ -149,10 +150,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const detail = await selectProjectPlan(currentProject.value.id, choice);
       currentProject.value = detail;
-      notice.value = `已选用方案 ${choice}，分镜已就绪`;
+      notice.value = tx("已选用方案 {0}，分镜已就绪", [choice]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "选择方案失败");
+      error.value = extractApiError(err, tx("选择方案失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -168,10 +169,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const detail = ids ? await setProjectProducts(id, ids) : await refreshProjectProducts(id);
       if (currentProject.value?.id !== id) return false;
       currentProject.value = detail;
-      notice.value = ids ? "项目商品已保存" : "已同步商品，已拍好的镜头不会自动重拍";
+      notice.value = ids ? tx("项目商品已保存") : tx("已同步商品，已拍好的镜头不会自动重拍");
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "更新项目商品失败");
+      error.value = extractApiError(err, tx("更新项目商品失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -187,10 +188,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const detail = await refreshProjectCharacter(id);
       if (currentProject.value?.id !== id) return false;
       currentProject.value = detail;
-      notice.value = "接下来的镜头会用新定妆照，已拍好的镜头不会自动重拍";
+      notice.value = tx("接下来的镜头会用新定妆照，已拍好的镜头不会自动重拍");
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "更新角色失败");
+      error.value = extractApiError(err, tx("更新角色失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -205,10 +206,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const res = await updateProjectShot(currentProject.value.id, index, payload);
       currentProject.value = res.project;
-      notice.value = `第 ${index + 1} 段分镜已保存`;
+      notice.value = tx("第 {0} 段分镜已保存", [index + 1]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "保存分镜失败");
+      error.value = extractApiError(err, tx("保存分镜失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -225,11 +226,11 @@ export const useWebProjectStore = defineStore("webProject", () => {
       const res = await editShotScript(currentProject.value.id, index, payload);
       currentProject.value = res.project;
       notice.value = res.changed
-        ? `第 ${index + 1} 段已保存`
-        : `第 ${index + 1} 段没有改动`;
+        ? tx("第 {0} 段已保存", [index + 1])
+        : tx("第 {0} 段没有改动", [index + 1]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "保存失败");
+      error.value = extractApiError(err, tx("保存失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -247,10 +248,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
         estimated_total_cny: currentProject.value.cost?.estimated_total_cny,
       });
       currentProject.value.status = "generating";
-      progressMessage.value = "正在启动片段生成...";
+      progressMessage.value = tx("正在启动片段生成...");
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "启动生成失败");
+      error.value = extractApiError(err, tx("启动生成失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -264,7 +265,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     if (!p?.shots[index]?.selection_tracking || !order.length) return;
     const key = p.id + ":" + stage + ":" + index;
     const id = presentCandidates(p.id, index, stage, order).catch(() => {
-      if (currentProject.value?.id === p.id) notice.value = "展示记录保存失败，本次选择不会计入一致率。";
+      if (currentProject.value?.id === p.id) notice.value = tx("展示记录保存失败，本次选择不会计入一致率。");
       return undefined;
     });
     views.set(key, { order, id });
@@ -293,16 +294,16 @@ export const useWebProjectStore = defineStore("webProject", () => {
       currentProject.value.status = res.status as WebProjectStatus;
       if (payload.action === "regenerate") {
         const n = payload.candidates ?? 1;
-        progressMessage.value = n > 1 ? `正在为第 ${index + 1} 段生成 ${n} 个候选...` : `正在重新生成第 ${index + 1} 段...`;
+        progressMessage.value = n > 1 ? tx("正在为第 {0} 段生成 {1} 个候选...", [index + 1, n]) : tx("正在重新生成第 {0} 段...", [index + 1]);
       } else if (payload.action === "continue") {
         progressMessage.value =
-          res.status === "postprod" ? "所有片段已锁定，正在后期合成..." : `正在生成下一段...`;
+          res.status === "postprod" ? tx("所有片段已锁定，正在后期合成...") : tx("正在生成下一段...");
       } else {
-        progressMessage.value = "已取消当前生成";
+        progressMessage.value = tx("已取消当前生成");
       }
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "提交审核失败");
+      error.value = extractApiError(err, tx("提交审核失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -322,7 +323,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       currentProject.value = result;
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "切换版本失败");
+      error.value = extractApiError(err, tx("切换版本失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -341,10 +342,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
       if (currentProject.value?.id !== projectId) return false;
       currentProject.value.status = res.status as WebProjectStatus;
       const n = payload.candidates ?? 1;
-      progressMessage.value = `正在重拍第 ${index + 1} 段${n > 1 ? `（${n} 版）` : ""}...`;
+      progressMessage.value = tx("正在重拍第 {0} 段{1}...", [index + 1, n > 1 ? tx("（{0} 版）", [n]) : ""]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "重拍失败");
+      error.value = extractApiError(err, tx("重拍失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -364,10 +365,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
         n, note, blind, ...(extra ? { extra_max_cny: extra } : {}), estimated_cost_cny: Number(estimate.toFixed(2)),
       });
       currentProject.value.status = res.status as WebProjectStatus;
-      progressMessage.value = `正在给第 ${index + 1} 段出 ${n} 张首帧...`;
+      progressMessage.value = tx("正在给第 {0} 段出 {1} 张首帧...", [index + 1, n]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "出首帧失败");
+      error.value = extractApiError(err, tx("出首帧失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -386,7 +387,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
       await loadProject(currentProject.value.id, true);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "挑首帧失败");
+      error.value = extractApiError(err, tx("挑首帧失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -402,10 +403,10 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const res = await recomposeProject(currentProject.value.id);
       currentProject.value.status = res.status as WebProjectStatus;
-      progressMessage.value = "正在重新合成成片...";
+      progressMessage.value = tx("正在重新合成成片...");
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "重新合成失败");
+      error.value = extractApiError(err, tx("重新合成失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -420,11 +421,11 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const res = await resumeProject(currentProject.value.id);
       currentProject.value.status = res.status as WebProjectStatus;
-      progressMessage.value = `已从第 ${res.resume_index + 1} 段续跑...`;
-      notice.value = `已触发续跑（第 ${res.resume_index + 1} 段）`;
+      progressMessage.value = tx("已从第 {0} 段续跑...", [res.resume_index + 1]);
+      notice.value = tx("已触发续跑（第 {0} 段）", [res.resume_index + 1]);
       return true;
     } catch (err) {
-      error.value = extractApiError(err, "续跑失败");
+      error.value = extractApiError(err, tx("续跑失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -438,11 +439,11 @@ export const useWebProjectStore = defineStore("webProject", () => {
     notice.value = null;
     try {
       const res = await scoreProject(currentProject.value.id, score);
-      notice.value = res.message || `已提交评分：${score} 分`;
+      notice.value = res.message || tx("已提交评分：{0} 分", [score]);
       await loadProject(currentProject.value.id, true);
       return res;
     } catch (err) {
-      error.value = extractApiError(err, "提交评分失败");
+      error.value = extractApiError(err, tx("提交评分失败"));
       return null;
     } finally {
       submitting.value = false;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -29,9 +30,9 @@ const costItems = computed(() => job.value?.cost?.items ?? []);
 // Before the pipeline records any cost, show the budget the user asked for.
 const budget = computed(() => Number(job.value?.cost?.budget ?? job.value?.spec?.budget_cny ?? 0));
 const warnings = computed(() => [
-  ...(job.value?.video_problems ?? []).map((w) => `成片检查：${w}`),
+  ...(job.value?.video_problems ?? []).map((w) => tx("成片检查：{0}", [txServer(w)])),
   ...(job.value?.asset_warnings ?? []),
-  ...(job.value?.compliance_flags ?? []).map((w) => `合规提示：${w}`),
+  ...(job.value?.compliance_flags ?? []).map((w) => tx("合规提示：{0}", [txServer(w)])),
 ]);
 
 async function load(): Promise<void> {
@@ -39,7 +40,7 @@ async function load(): Promise<void> {
     job.value = await fetchEcomJob(props.id);
     error.value = "";
   } catch (err) {
-    error.value = extractApiError(err, "加载失败");
+    error.value = extractApiError(err, tx("加载失败"));
   }
   schedule();
 }
@@ -69,9 +70,9 @@ async function applyBrand(): Promise<void> {
   error.value = "";
   try {
     job.value = await applyJobBrand(props.id, brandChoice.value || null);
-    notice.value = brandChoice.value ? "已重新套用品牌包" : "已去掉品牌包，现在是原片";
+    notice.value = brandChoice.value ? tx("已重新套用品牌包") : tx("已去掉品牌包，现在是原片");
   } catch (err) {
-    error.value = extractApiError(err, "套用品牌包失败");
+    error.value = extractApiError(err, tx("套用品牌包失败"));
   } finally {
     busy.value = "";
   }
@@ -83,9 +84,9 @@ async function saveProduct(): Promise<void> {
   try {
     const p = await saveJobAsProduct(props.id);
     savedProductId.value = p.id;
-    notice.value = `已存入商品库：「${p.title}」，下次做视频可以直接选它`;
+    notice.value = tx("已存入商品库：「{0}」，下次做视频可以直接选它", [p.title]);
   } catch (err) {
-    error.value = extractApiError(err, "存入商品库失败");
+    error.value = extractApiError(err, tx("存入商品库失败"));
   } finally {
     busy.value = "";
   }
@@ -97,7 +98,7 @@ async function resume(): Promise<void> {
     job.value = await resumeEcomJob(props.id);
     schedule();
   } catch (err) {
-    error.value = extractApiError(err, "续跑失败");
+    error.value = extractApiError(err, tx("续跑失败"));
   } finally {
     resuming.value = false;
   }
@@ -124,7 +125,7 @@ onBeforeUnmount(() => {
   <div class="max-w-6xl mx-auto space-y-6">
     <div>
       <button type="button" class="text-sm text-neutral-500 hover:text-neutral-800" @click="router.push({ name: 'ecom' })">
-        ← 带货视频
+        {{ tx("← 带货视频") }}
       </button>
       <div class="flex flex-wrap items-center gap-3 mt-2">
         <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ job?.title || id }}</h1>
@@ -134,9 +135,9 @@ onBeforeUnmount(() => {
           class="px-2 py-0.5 rounded border text-xs font-medium"
           :class="ecomStatusClass(job.status)"
         >
-          {{ queueLabel(job.queue) || job.status_label }}
+          {{ queueLabel(job.queue) || txServer(job.status_label) }}
         </span>
-        <span v-if="job?.source === 'cli'" class="text-xs text-neutral-500">命令行创建（只读）</span>
+        <span v-if="job?.source === 'cli'" class="text-xs text-neutral-500">{{ tx("命令行创建（只读）") }}</span>
       </div>
     </div>
 
@@ -150,13 +151,13 @@ onBeforeUnmount(() => {
         v-if="job.error"
         class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 flex flex-wrap items-center justify-between gap-3"
       >
-        <span>{{ job.error }}</span>
+        <span>{{ txServer(job.error) }}</span>
       </div>
       <div
         v-if="job.resumable"
         class="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-sm text-orange-800 flex flex-wrap items-center justify-between gap-3"
       >
-        <span>已完成的步骤和已生成的镜头会保留，续跑不会重复扣费。</span>
+        <span>{{ tx("已完成的步骤和已生成的镜头会保留，续跑不会重复扣费。") }}</span>
         <button
           type="button"
           data-testid="ecom-resume"
@@ -164,7 +165,7 @@ onBeforeUnmount(() => {
           class="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-sm"
           @click="resume"
         >
-          {{ resuming ? "提交中..." : "继续生成" }}
+          {{ resuming ? tx("提交中...") : tx("继续生成") }}
         </button>
       </div>
 
@@ -181,7 +182,7 @@ onBeforeUnmount(() => {
               class="w-full h-full object-contain"
             />
             <div v-else class="text-sm text-neutral-400 px-6 text-center">
-              {{ active ? `正在${job.progress.current || "生成"}…` : "还没有成片" }}
+              {{ active ? tx("正在{0}…", [job.progress.current || tx("生成")]) : tx("还没有成片") }}
             </div>
           </div>
           <a
@@ -189,7 +190,7 @@ onBeforeUnmount(() => {
             :href="buildAuthorizedAssetUrl(withVersion(job.download_url))"
             class="block text-center px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
           >
-            下载成片{{ job.branded ? "（带品牌）" : "" }}
+            {{ tx("下载成片{0}", [job.branded ? tx("（带品牌）") : ""]) }}
           </a>
           <a
             v-if="job.original_video_url"
@@ -197,17 +198,17 @@ onBeforeUnmount(() => {
             data-testid="ecom-original"
             class="block text-center text-xs text-neutral-500 hover:text-neutral-800"
           >
-            下载不带品牌的原片
+            {{ tx("下载不带品牌的原片") }}
           </a>
 
           <section v-if="job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="ecom-brand-panel">
             <div class="text-sm">
-              <span class="text-neutral-500">品牌包：</span>
-              <span class="font-medium text-neutral-900">{{ job.branded ? job.branded.kit_name : "未加" }}</span>
+              <span class="text-neutral-500">{{ tx("品牌包：") }}</span>
+              <span class="font-medium text-neutral-900">{{ job.branded ? job.branded.kit_name : tx("未加") }}</span>
             </div>
             <div class="flex gap-2">
               <select v-model="brandChoice" data-testid="ecom-brand-choice" class="flex-1 rounded-lg border border-neutral-300 px-2 py-1.5 text-sm bg-white">
-                <option value="">不加品牌包</option>
+                <option value="">{{ tx("不加品牌包") }}</option>
                 <option v-for="k in brandKits" :key="k.id" :value="k.id">{{ k.name }}</option>
               </select>
               <button
@@ -217,10 +218,10 @@ onBeforeUnmount(() => {
                 class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-sm disabled:opacity-50"
                 @click="applyBrand"
               >
-                {{ busy === "brand" ? "处理中..." : "套用" }}
+                {{ busy === "brand" ? tx("处理中...") : tx("套用") }}
               </button>
             </div>
-            <p class="text-[11px] text-neutral-400">本机处理，不重新生成、不花钱。</p>
+            <p class="text-[11px] text-neutral-400">{{ tx("本机处理，不重新生成、不花钱。") }}</p>
             <button
               type="button"
               :disabled="busy !== '' || !!savedProductId"
@@ -228,7 +229,7 @@ onBeforeUnmount(() => {
               class="w-full px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-sm disabled:opacity-50"
               @click="saveProduct"
             >
-              {{ savedProductId ? "已存入商品库" : busy === "product" ? "保存中..." : "存入商品库" }}
+              {{ savedProductId ? tx("已存入商品库") : busy === "product" ? tx("保存中...") : tx("存入商品库") }}
             </button>
           </section>
         </div>
@@ -236,7 +237,7 @@ onBeforeUnmount(() => {
         <div class="space-y-6">
           <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <div class="flex items-center justify-between">
-              <h2 class="font-serif text-neutral-900">进度</h2>
+              <h2 class="font-serif text-neutral-900">{{ tx("进度") }}</h2>
               <span class="text-sm text-neutral-500">{{ job.progress.percent }}%</span>
             </div>
             <div class="h-2 rounded-full bg-neutral-100 overflow-hidden">
@@ -249,39 +250,39 @@ onBeforeUnmount(() => {
                 class="px-2.5 py-1.5 rounded-lg border"
                 :class="s.done ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-neutral-50 border-neutral-200 text-neutral-500'"
               >
-                {{ s.done ? "✓" : "·" }} {{ s.label }}<span v-if="s.detail" class="text-xs"> {{ s.detail }}</span>
+                {{ s.done ? "✓" : "·" }} {{ txServer(s.label) }}<span v-if="s.detail" class="text-xs"> {{ s.detail }}</span>
               </li>
             </ol>
           </section>
 
           <section v-if="warnings.length" class="bg-amber-50 border border-amber-200 rounded-2xl p-5 space-y-2">
-            <h2 class="font-serif text-amber-900">需要注意</h2>
+            <h2 class="font-serif text-amber-900">{{ tx("需要注意") }}</h2>
             <ul class="list-disc pl-5 text-sm text-amber-900 space-y-1">
-              <li v-for="w in warnings" :key="w">{{ w }}</li>
+              <li v-for="w in warnings" :key="w">{{ txServer(w) }}</li>
             </ul>
           </section>
 
           <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <div class="flex items-center justify-between">
-              <h2 class="font-serif text-neutral-900">费用</h2>
+              <h2 class="font-serif text-neutral-900">{{ tx("费用") }}</h2>
               <span class="text-sm text-neutral-700">
                 ¥{{ Number(job.cost?.total ?? 0).toFixed(2) }}
-                <span class="text-neutral-400">/ 预算 ¥{{ budget.toFixed(2) }}</span>
+                <span class="text-neutral-400">{{ tx("/ 预算 ¥{0}", [budget.toFixed(2)]) }}</span>
               </span>
             </div>
             <table v-if="costItems.length" class="w-full text-sm">
               <tbody>
                 <tr v-for="(c, i) in costItems" :key="i" class="border-t border-neutral-100">
-                  <td class="py-1.5 text-neutral-600">{{ c.note || c.kind }}</td>
+                  <td class="py-1.5 text-neutral-600">{{ txServer(c.note || c.kind) }}</td>
                   <td class="py-1.5 text-right text-neutral-800">¥{{ Number(c.amount).toFixed(2) }}</td>
                 </tr>
               </tbody>
             </table>
-            <p class="text-xs text-neutral-500">按各模型单价估算，以服务商账单为准。</p>
+            <p class="text-xs text-neutral-500">{{ tx("按各模型单价估算，以服务商账单为准。") }}</p>
           </section>
 
           <section v-if="job.shots.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
-            <h2 class="font-serif text-neutral-900">分镜（{{ job.shots.length }} 镜）</h2>
+            <h2 class="font-serif text-neutral-900">{{ tx("分镜（{0} 镜）", [job.shots.length]) }}</h2>
             <ol class="space-y-2 text-sm">
               <li v-for="s in job.shots" :key="s.index" class="flex gap-3">
                 <span class="shrink-0 w-20 text-neutral-500">{{ SHOT_ROLE_LABELS[s.role] || s.role }}</span>
@@ -291,13 +292,13 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-if="job.image_urls.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
-            <h2 class="font-serif text-neutral-900">商品图</h2>
+            <h2 class="font-serif text-neutral-900">{{ tx("商品图") }}</h2>
             <div class="grid grid-cols-4 sm:grid-cols-6 gap-2">
               <img
                 v-for="u in job.image_urls"
                 :key="u"
                 :src="buildAuthorizedAssetUrl(u)"
-                alt="商品图"
+                :alt="tx('商品图')"
                 class="aspect-square object-cover rounded-lg border border-neutral-200"
               />
             </div>

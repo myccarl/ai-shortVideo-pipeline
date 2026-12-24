@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import type { GenerationQueueStatus } from "./web";
 // E-commerce product videos (backend: api/ecom_api.py, services/ecom/web_jobs.py)
 
@@ -181,9 +182,9 @@ export type BrandKitInput = Partial<
 >;
 
 export const SHOT_ROLE_LABELS: Record<string, string> = {
-  hook: "开场钩子",
-  pain: "痛点",
-  selling_point: "卖点",
-  proof: "佐证",
-  cta: "引导下单",
+  hook: tx("开场钩子"),
+  pain: tx("痛点"),
+  selling_point: tx("卖点"),
+  proof: tx("佐证"),
+  cta: tx("引导下单"),
 };

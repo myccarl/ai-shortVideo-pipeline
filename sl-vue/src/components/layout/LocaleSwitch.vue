@@ -1,0 +1,25 @@
+<script setup lang="ts">
+import { locale, switchLocale, tx, type Locale } from "@/i18n";
+
+const options: { value: Locale; label: string; lang: string }[] = [
+  { value: "zh", label: "中文", lang: "zh-CN" },
+  { value: "en", label: "English", lang: "en" },
+];
+</script>
+
+<template>
+  <div role="group" :aria-label="tx('切换语言')" class="flex items-center gap-2 whitespace-nowrap text-xs" data-testid="locale-switch">
+    <template v-for="(o, i) in options" :key="o.value">
+      <span v-if="i" aria-hidden="true" class="text-slate-500">/</span>
+      <button
+        type="button"
+        :lang="o.lang"
+        :aria-pressed="locale === o.value"
+        :data-testid="`locale-${o.value}`"
+        :class="locale === o.value ? 'text-gold-300' : 'text-slate-300 hover:text-white'"
+        class="py-1"
+        @click="locale !== o.value && switchLocale(o.value)"
+      >{{ o.label }}</button>
+    </template>
+  </div>
+</template>

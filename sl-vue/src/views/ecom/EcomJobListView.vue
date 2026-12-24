@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -20,7 +21,7 @@ async function load(): Promise<void> {
     jobs.value = await listEcomJobs();
     error.value = "";
   } catch (err) {
-    error.value = extractApiError(err, "加载带货视频列表失败");
+    error.value = extractApiError(err, tx("加载带货视频列表失败"));
   } finally {
     loading.value = false;
   }
@@ -44,9 +45,9 @@ onBeforeUnmount(() => {
     <EcomTabs active="/ecom" />
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">带货视频</h1>
+        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ tx("带货视频") }}</h1>
         <p class="text-sm text-neutral-500 mt-1">
-          上传商品图、填写卖点，自动生成带配音、字幕和价格牌的 9:16 带货成片。
+          {{ tx("上传商品图、填写卖点，自动生成带配音、字幕和价格牌的 9:16 带货成片。") }}
         </p>
       </div>
       <div class="flex items-center gap-2.5">
@@ -56,7 +57,7 @@ onBeforeUnmount(() => {
           class="px-3.5 py-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-sm border border-neutral-200"
           @click="load()"
         >
-          {{ loading ? "刷新中..." : "刷新" }}
+          {{ loading ? tx("刷新中...") : tx("刷新") }}
         </button>
         <button
           type="button"
@@ -64,7 +65,7 @@ onBeforeUnmount(() => {
           class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
           @click="router.push({ name: 'ecom-new' })"
         >
-          + 新建带货视频
+          {{ tx("+ 新建带货视频") }}
         </button>
       </div>
     </div>
@@ -77,14 +78,14 @@ onBeforeUnmount(() => {
       v-if="!loading && jobs.length === 0 && !error"
       class="rounded-2xl bg-white border border-dashed border-neutral-200 p-12 text-center space-y-3"
     >
-      <h2 class="font-serif text-lg text-neutral-900">还没有带货视频</h2>
-      <p class="text-sm text-neutral-500">一张商品图就能开始；服装用上身图效果最好。</p>
+      <h2 class="font-serif text-lg text-neutral-900">{{ tx("还没有带货视频") }}</h2>
+      <p class="text-sm text-neutral-500">{{ tx("一张商品图就能开始；服装用上身图效果最好。") }}</p>
       <button
         type="button"
         class="px-5 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
         @click="router.push({ name: 'ecom-new' })"
       >
-        做第一条带货视频
+        {{ tx("做第一条带货视频") }}
       </button>
     </div>
 
@@ -110,13 +111,13 @@ onBeforeUnmount(() => {
             class="absolute top-2 left-2 px-2 py-0.5 rounded border text-[11px] font-medium"
             :class="ecomStatusClass(job.status)"
           >
-            {{ queueLabel(job.queue) || job.status_label }}<template v-if="job.status === 'running'"> {{ job.percent }}%</template>
+            {{ queueLabel(job.queue) || txServer(job.status_label) }}<template v-if="job.status === 'running'"> {{ job.percent }}%</template>
           </span>
           <span
             v-if="job.source === 'cli'"
             class="absolute top-2 right-2 px-2 py-0.5 rounded bg-white/90 border border-neutral-200 text-[11px] text-neutral-600"
           >
-            命令行
+            {{ tx("命令行") }}
           </span>
         </div>
         <div class="p-3 space-y-1">

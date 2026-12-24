@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { VueFlow, type Edge, type Node } from "@vue-flow/core";
@@ -57,7 +58,7 @@ const edges = computed<Edge[]>(() => {
       style: dirty
         ? { stroke: "#dc2626", strokeWidth: 2, strokeDasharray: "6 4" }
         : { stroke: "#a8a29e", strokeWidth: 2 },
-      label: dirty ? "dirty 传播" : "",
+      label: dirty ? tx("dirty 传播") : "",
     });
   }
   return out;
@@ -98,9 +99,9 @@ async function handleRegenerateCompleted(result: unknown): Promise<void> {
     <div class="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-900/90 border-b border-slate-800 text-sm">
       <div class="flex items-center gap-2">
         <router-link :to="{ name: 'grid', params: { storyboardId } }" class="px-3 py-1 rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100">
-          网格视图
+          {{ tx("网格视图") }}
         </router-link>
-        <span class="px-3 py-1 rounded bg-indigo-600/20 border border-indigo-500/50 text-indigo-200 font-medium">画布视图</span>
+        <span class="px-3 py-1 rounded bg-indigo-600/20 border border-indigo-500/50 text-indigo-200 font-medium">{{ tx("画布视图") }}</span>
       </div>
       <button
         type="button"
@@ -108,15 +109,15 @@ async function handleRegenerateCompleted(result: unknown): Promise<void> {
         class="px-2.5 py-1 rounded text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
         @click="showTimeline = !showTimeline"
       >
-        {{ showTimeline ? "收起审核轨迹" : "展开审核轨迹" }}
+        {{ showTimeline ? tx("收起审核轨迹") : tx("展开审核轨迹") }}
       </button>
     </div>
 
     <div class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0">
       <div class="flex-1 min-h-[280px] bg-slate-950 relative">
-        <div v-if="sbStore.loading" class="absolute inset-0 flex items-center justify-center text-slate-400">加载中...</div>
+        <div v-if="sbStore.loading" class="absolute inset-0 flex items-center justify-center text-slate-400">{{ tx("加载中...") }}</div>
         <div v-else-if="sbStore.error" class="absolute inset-0 flex items-center justify-center text-rose-400">
-          错误：{{ sbStore.error }}
+          {{ tx("错误：{0}", [sbStore.error]) }}
         </div>
         <VueFlow
           v-else

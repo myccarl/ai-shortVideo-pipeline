@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 // 项目工作台（W2 改版，D 布局 · 浅色）：左镜头栏 / 中大画面 + 版本条 + 时间线 / 右对话·版本历史·报告
 import { computed, reactive, ref, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
@@ -84,24 +85,23 @@ function openLegacy(name: "canvas" | "grid"): void {
 <template>
   <div class="h-[calc(100vh-4rem)] -m-5 md:-m-8 flex flex-col">
     <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-5 py-2 text-sm text-rose-700 flex items-center justify-between">
-      <span>{{ store.error }}</span>
-      <button type="button" class="text-xs underline" @click="store.clearFeedback()">关闭</button>
+      <span>{{ txServer(store.error) }}</span>
+      <button type="button" class="text-xs underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
     </div>
     <div v-else-if="store.notice" class="shrink-0 bg-emerald-50 border-b border-emerald-200 px-5 py-2 text-sm text-emerald-700 flex items-center justify-between">
-      <span>{{ store.notice }}</span>
-      <button type="button" class="text-xs underline" @click="store.clearFeedback()">关闭</button>
+      <span>{{ txServer(store.notice) }}</span>
+      <button type="button" class="text-xs underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
     </div>
 
     <div v-if="project?.studio_selection" class="shrink-0 flex flex-wrap items-center gap-3 bg-blue-50 px-5 py-2 text-sm">
-      <span>创作方案 · {{ project.studio_selection.name }} · 修订 {{ project.studio_selection.revision }}
-        {{ project.studio_selection.whole ? ' · 含整场素材' : '' }}</span>
+      <span>{{ tx("创作方案 · {0} · 修订 {1} {2}", [txServer(project.studio_selection.name), project.studio_selection.revision, project.studio_selection.whole ? tx(" · 含整场素材") : '']) }}</span>
       <a v-if="project.studio_selection.asset_id" :href="buildAuthorizedAssetUrl('/api/v1/web/assets/' + project.studio_selection.asset_id)"
-        class="text-blue-700" target="_blank" rel="noopener">只读播放</a>
-      <span v-else>此修订暂无可用成片</span>
-      <button class="text-blue-700" @click="router.push({name:'project-canvas',params:{id},query:{studio:project.studio_selection.branch_id}})">进入创作模式编辑</button>
+        class="text-blue-700" target="_blank" rel="noopener">{{ tx("只读播放") }}</a>
+      <span v-else>{{ tx("此修订暂无可用成片") }}</span>
+      <button class="text-blue-700" @click="router.push({name:'project-canvas',params:{id},query:{studio:project.studio_selection.branch_id}})">{{ tx("进入创作模式编辑") }}</button>
     </div>
 
-    <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">正在加载项目…</div>
+    <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">{{ tx("正在加载项目…") }}</div>
 
     <div v-else-if="project" class="flex-1 min-h-0 grid grid-cols-[200px_minmax(0,1fr)_380px]" data-testid="studio">
       <StudioShotRail
@@ -149,6 +149,6 @@ function openLegacy(name: "canvas" | "grid"): void {
       />
     </div>
 
-    <div v-else class="flex-1 flex items-center justify-center text-neutral-500 text-sm">项目不存在或已被删除</div>
+    <div v-else class="flex-1 flex items-center justify-center text-neutral-500 text-sm">{{ tx("项目不存在或已被删除") }}</div>
   </div>
 </template>

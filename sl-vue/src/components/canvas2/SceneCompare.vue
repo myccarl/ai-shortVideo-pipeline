@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import client from "@/api/client";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -191,26 +192,26 @@ const emit = defineEmits<{
 
 const root = `/api/v1/web/projects/${encodeURIComponent(props.projectId)}`;
 const modeLabels: Record<string, string> = {
-  per_shot: "逐镜接续",
-  whole_scene: "整场一次出",
-  mixed: "混合",
-  unavailable: "不可用",
+  per_shot: tx("逐镜接续"),
+  whole_scene: tx("整场一次出"),
+  mixed: tx("混合"),
+  unavailable: tx("不可用"),
 };
 const basisLabels: Record<string, string> = {
-  simulated: "离线模拟",
-  estimated: "估算",
-  measured: "真实实测",
-  unverified: "待核实",
+  simulated: tx("离线模拟"),
+  estimated: tx("估算"),
+  measured: tx("真实实测"),
+  unverified: tx("待核实"),
 };
 const choiceLabels: Record<Choice, string> = {
-  left: "采用左侧",
-  right: "采用右侧",
-  neither: "均不采用",
+  left: tx("采用左侧"),
+  right: tx("采用右侧"),
+  neither: tx("均不采用"),
 };
 const stateLabels: Record<ChecklistState, string> = {
-  pass: "通过",
-  issue: "异常",
-  na: "不适用",
+  pass: tx("通过"),
+  issue: tx("异常"),
+  na: tx("不适用"),
 };
 
 const activeBranches = computed(() => props.branches.filter((b) => !b.archived));
@@ -337,26 +338,26 @@ function mediaUrl(assetUrl: string | null) {
 }
 
 function money(val: number | null | undefined) {
-  if (val == null) return "待核实";
+  if (val == null) return tx("待核实");
   return `¥${val.toFixed(2)}`;
 }
 
 function durationText(sec: number | null | undefined) {
-  if (sec == null || !Number.isFinite(sec)) return "未测";
+  if (sec == null || !Number.isFinite(sec)) return tx("未测");
   return `${sec.toFixed(2)}s`;
 }
 
 function coverageText(costs: SideCosts) {
-  if (costs.measured_coverage == null) return "待核实";
+  if (costs.measured_coverage == null) return tx("待核实");
   const measuredPct = `${Math.round(costs.measured_coverage * 100)}%`;
   if (costs.cost_basis === "simulated" && costs.simulated_coverage != null) {
-    return `真实实测 ${measuredPct}（离线模拟 ${Math.round(costs.simulated_coverage * 100)}%）`;
+    return tx("真实实测 {0}（离线模拟 {1}%）", [measuredPct, Math.round(costs.simulated_coverage * 100)]);
   }
-  return `真实实测 ${measuredPct}`;
+  return tx("真实实测 {0}", [measuredPct]);
 }
 
 function branchName(id: string) {
-  return props.branches.find((b) => b.id === id)?.name || id.slice(0, 8);
+  return txServer(props.branches.find((b) => b.id === id)?.name || "") || id.slice(0, 8);
 }
 
 function isSelectable(side: SideData): boolean {
@@ -629,8 +630,8 @@ async function submitDecision() {
       pendingRequestId.value = "";
     }
     notice.value = data.replayed
-      ? "已幂等返回先前保存的决策记录（未重复写入，费用 ¥0.00）。"
-      : `已追加保存人工对比决策：${choiceLabels[data.choice as Choice]}（¥0.00 · 未改变工作台成片）。`;
+      ? tx("已幂等返回先前保存的决策记录（未重复写入，费用 ¥0.00）。")
+      : tx("已追加保存人工对比决策：{0}（¥0.00 · 未改变工作台成片）。", [choiceLabels[data.choice as Choice]]);
     await load({ preserveNotice: true, skipSaveDraft: true });
   } catch (e) {
     error.value = extractApiError(e);
@@ -654,7 +655,7 @@ async function adoptBranch(side: SideData) {
         ? { require_valid_final: true, expected_final_asset_id: side.asset_ids[0] }
         : {}),
     });
-    notice.value = `已免费切换工作台当前方案为「${side.branch_name}」（修订 ${side.revision} · ¥0.00，未重新购买）。`;
+    notice.value = tx("已免费切换工作台当前方案为「{0}」（修订 {1} · ¥0.00，未重新购买）。", [txServer(side.branch_name), side.revision]);
     emit("adopted", side.branch_id);
     await load({ preserveNotice: true });
   } catch (e) {
@@ -668,9 +669,9 @@ function diffSummaryText(diff: ComparisonPayload["diff"]): string {
   const rawEqual = diff.raw_input_equal ?? diff.input_hash_equal;
   const rawCount = (diff.raw_input_diffs ?? diff.input_diffs ?? []).length;
   const internalCount = (diff.internal_version_diffs ?? []).length;
-  if (!rawEqual) return `原始输入存在 ${rawCount} 处差异`;
-  if (internalCount > 0) return `原始输入一致 · ${internalCount} 项路径/内部版本差异`;
-  return "原始输入与产出版本一致";
+  if (!rawEqual) return tx("原始输入存在 {0} 处差异", [rawCount]);
+  if (internalCount > 0) return tx("原始输入一致 · {0} 项路径/内部版本差异", [internalCount]);
+  return tx("原始输入与产出版本一致");
 }
 
 function onKey(e: KeyboardEvent) {
@@ -711,79 +712,79 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="compare-overlay" role="dialog" aria-label="并排对比" data-testid="scene-compare">
+  <section class="compare-overlay" role="dialog" :aria-label="tx('并排对比')" data-testid="scene-compare">
     <header class="cmp-header">
       <div class="cmp-title">
-        <strong>A/B 并排对比</strong>
-        <span class="pill warn">跨模式对比 · 不进入 4b 一致率 · 不触发 4d 自动通过</span>
-        <span class="pill">{{ reviewPolicy?.native_whole_scene_status || "原生整场未实测（离线模拟）" }}</span>
+        <strong>{{ tx("A/B 并排对比") }}</strong>
+        <span class="pill warn">{{ tx("跨模式对比 · 不进入 4b 一致率 · 不触发 4d 自动通过") }}</span>
+        <span class="pill">{{ reviewPolicy?.native_whole_scene_status || tx("原生整场未实测（离线模拟）") }}</span>
       </div>
-      <button type="button" class="outline" @click="emit('close')">关闭（Esc）</button>
+      <button type="button" class="outline" @click="emit('close')">{{ tx("关闭（Esc）") }}</button>
     </header>
 
     <div class="cmp-controls">
       <label>
-        对比层级
+        {{ tx("对比层级") }}
         <select v-model="scope" data-testid="cmp-scope" @change="load()">
-          <option value="scene">场景级</option>
-          <option value="final">完整成片级</option>
+          <option value="scene">{{ tx("场景级") }}</option>
+          <option value="final">{{ tx("完整成片级") }}</option>
         </select>
       </label>
       <label v-if="scope === 'scene'">
-        场景
+        {{ tx("场景") }}
         <select v-model="sceneId" data-testid="cmp-scene" @change="load()">
-          <option v-for="(s, i) in scenes" :key="s.id" :value="s.id">{{ i + 1 }} · {{ s.name }}</option>
+          <option v-for="(s, i) in scenes" :key="s.id" :value="s.id">{{ i + 1 }} · {{ txServer(s.name) }}</option>
         </select>
       </label>
       <label>
-        左侧分支
+        {{ tx("左侧分支") }}
         <select v-model="leftBranchId" data-testid="cmp-left-branch" @change="onBranchChange('left')">
           <option v-for="b in branches" :key="b.id" :value="b.id">
-            {{ b.name }}{{ b.archived ? "（已归档）" : "" }}
+            {{ txServer(b.name) }}{{ b.archived ? tx("（已归档）") : "" }}
           </option>
         </select>
       </label>
       <label class="rev-input">
-        左修订
+        {{ tx("左修订") }}
         <input v-model.number="leftRevision" type="number" min="1" data-testid="cmp-left-rev" />
       </label>
-      <button type="button" class="outline" title="交换左右展示顺序" data-testid="cmp-swap" @click="swapSides">
-        ⇄ 互换
+      <button type="button" class="outline" :title="tx('交换左右展示顺序')" data-testid="cmp-swap" @click="swapSides">
+        {{ tx("⇄ 互换") }}
       </button>
       <label>
-        右侧分支
+        {{ tx("右侧分支") }}
         <select v-model="rightBranchId" data-testid="cmp-right-branch" @change="onBranchChange('right')">
           <option v-for="b in branches" :key="b.id" :value="b.id">
-            {{ b.name }}{{ b.archived ? "（已归档）" : "" }}
+            {{ txServer(b.name) }}{{ b.archived ? tx("（已归档）") : "" }}
           </option>
         </select>
       </label>
       <label class="rev-input">
-        右修订
+        {{ tx("右修订") }}
         <input v-model.number="rightRevision" type="number" min="1" data-testid="cmp-right-rev" />
       </label>
       <button type="button" class="primary" data-testid="cmp-load" @click="load()">
-        {{ loading ? "读取中…" : "载入对比" }}
+        {{ loading ? tx("读取中…") : tx("载入对比") }}
       </button>
     </div>
 
     <div v-if="isDirty" role="status" class="cmp-dirty">
-      筛选条件已变更，请点击「载入对比」刷新后再提交决策或采用方案。
+      {{ tx("筛选条件已变更，请点击「载入对比」刷新后再提交决策或采用方案。") }}
     </div>
     <div v-if="error" role="alert" class="cmp-alert">{{ error }}</div>
     <div v-if="notice" role="status" class="cmp-notice">{{ notice }}</div>
 
     <div v-if="currentAdoption" class="cmp-adoption">
-      工作台当前已采用方案：<strong>{{ currentAdoption.name }}</strong> · 修订 {{ currentAdoption.revision }}
-      <span class="muted">（浏览对比无副作用，人工决策与工作台采用相互独立）</span>
+      {{ tx("工作台当前已采用方案：") }}<strong>{{ txServer(currentAdoption.name) }}</strong> {{ tx("· 修订 {0}", [currentAdoption.revision]) }}
+      <span class="muted">{{ tx("（浏览对比无副作用，人工决策与工作台采用相互独立）") }}</span>
     </div>
 
     <div v-if="comparison" class="cmp-body">
       <div class="transport">
         <button type="button" class="outline" data-testid="cmp-play" @click="togglePlay">
-          {{ playing ? "暂停" : "播放" }}（空格）
+          {{ tx("{0}（空格）", [playing ? tx("暂停") : tx("播放")]) }}
         </button>
-        <button type="button" class="outline" data-testid="cmp-restart" @click="restart">回到起点（0）</button>
+        <button type="button" class="outline" data-testid="cmp-restart" @click="restart">{{ tx("回到起点（0）") }}</button>
         <input
           class="scrubber"
           type="range"
@@ -791,17 +792,17 @@ onBeforeUnmount(() => {
           :max="maxDuration || 1"
           step="0.05"
           :value="currentTime"
-          aria-label="同步时间定位"
+          :aria-label="tx('同步时间定位')"
           data-testid="cmp-seek"
           @input="seek(Number(($event.target as HTMLInputElement).value))"
         />
         <span class="time-readout" data-testid="cmp-time">
           {{ currentTime.toFixed(2) }}s / {{ maxDuration.toFixed(2) }}s
         </span>
-        <div class="audio-group" role="group" aria-label="单侧试听">
-          <button type="button" :class="{ active: audioSide === 'none' }" data-testid="cmp-audio-none" @click="setAudio('none')">静音（M）</button>
-          <button type="button" :class="{ active: audioSide === 'left' }" data-testid="cmp-audio-left" @click="setAudio('left')">听左侧（L）</button>
-          <button type="button" :class="{ active: audioSide === 'right' }" data-testid="cmp-audio-right" @click="setAudio('right')">听右侧（R）</button>
+        <div class="audio-group" role="group" :aria-label="tx('单侧试听')">
+          <button type="button" :class="{ active: audioSide === 'none' }" data-testid="cmp-audio-none" @click="setAudio('none')">{{ tx("静音（M）") }}</button>
+          <button type="button" :class="{ active: audioSide === 'left' }" data-testid="cmp-audio-left" @click="setAudio('left')">{{ tx("听左侧（L）") }}</button>
+          <button type="button" :class="{ active: audioSide === 'right' }" data-testid="cmp-audio-right" @click="setAudio('right')">{{ tx("听右侧（R）") }}</button>
         </div>
       </div>
 
@@ -814,17 +815,17 @@ onBeforeUnmount(() => {
         >
           <div class="side-head">
             <div>
-              <strong>{{ idx === 0 ? "左侧" : "右侧" }} · {{ side.branch_name }}</strong>
-              <span class="muted"> 修订 {{ side.revision }} / 最新 {{ side.branch_head }}</span>
+              <strong>{{ idx === 0 ? tx("左侧") : tx("右侧") }} · {{ txServer(side.branch_name) }}</strong>
+              <span class="muted"> {{ tx("修订 {0} / 最新 {1}", [side.revision, side.branch_head]) }}</span>
             </div>
             <div class="badges">
               <span class="pill">{{ modeLabels[side.mode] || side.mode }}</span>
-              <span v-if="side.stale_for_current" class="pill warn">旧片 · 未包含当前修订变更</span>
-              <span v-if="side.adoption.is_workbench_adopted" class="pill ok">工作台已采用</span>
-              <span v-else-if="side.adoption.is_in_final" class="pill">已入当前成片</span>
-              <span v-else class="pill muted-pill">仅预览</span>
-              <span v-if="side.costs.cost_basis === 'unverified'" class="pill warn">待核实</span>
-              <span v-else-if="side.costs.cost_basis === 'simulated'" class="pill sim">离线模拟</span>
+              <span v-if="side.stale_for_current" class="pill warn">{{ tx("旧片 · 未包含当前修订变更") }}</span>
+              <span v-if="side.adoption.is_workbench_adopted" class="pill ok">{{ tx("工作台已采用") }}</span>
+              <span v-else-if="side.adoption.is_in_final" class="pill">{{ tx("已入当前成片") }}</span>
+              <span v-else class="pill muted-pill">{{ tx("仅预览") }}</span>
+              <span v-if="side.costs.cost_basis === 'unverified'" class="pill warn">{{ tx("待核实") }}</span>
+              <span v-else-if="side.costs.cost_basis === 'simulated'" class="pill sim">{{ tx("离线模拟") }}</span>
               <span v-else class="pill">{{ basisLabels[side.costs.cost_basis] }}</span>
             </div>
           </div>
@@ -854,17 +855,17 @@ onBeforeUnmount(() => {
                 class="hold-badge"
                 :data-testid="idx === 0 ? 'cmp-hold-left' : 'cmp-hold-right'"
               >
-                已播完 · 停在末帧（不变速拉伸）
+                {{ tx("已播完 · 停在末帧（不变速拉伸）") }}
               </span>
             </template>
             <div v-else class="unavailable-box">
-              <strong>当前不可用</strong>
-              <p>{{ side.unavailable_reason || "素材缺失或未合成" }}</p>
+              <strong>{{ tx("当前不可用") }}</strong>
+              <p>{{ side.unavailable_reason || tx("素材缺失或未合成") }}</p>
               <p v-if="side.fallback_quote?.total_cny != null" class="muted">
-                逐镜替代参考报价（仅只读报价，禁止自动购买）：{{ money(side.fallback_quote.total_cny) }}
+                {{ tx("逐镜替代参考报价（仅只读报价，禁止自动购买）：{0}", [money(side.fallback_quote.total_cny)]) }}
               </p>
               <p v-else-if="side.fallback_quote?.unavailable" class="muted">
-                替代报价暂不可用：{{ side.fallback_quote.unavailable }}
+                {{ tx("替代报价暂不可用：{0}", [side.fallback_quote.unavailable]) }}
               </p>
             </div>
           </div>
@@ -876,102 +877,101 @@ onBeforeUnmount(() => {
               class="seg-chip"
               :class="{ est: seg.estimated }"
             >
-              镜{{ seg.clip_no ?? "?" }} {{ seg.estimated_start.toFixed(1) }}–{{ seg.estimated_end.toFixed(1) }}s
-              <span>{{ seg.estimated ? "估算边界" : "独立视频" }}</span>
+              {{ tx("镜{0} {1}–{2}s", [seg.clip_no ?? "?", seg.estimated_start.toFixed(1), seg.estimated_end.toFixed(1)]) }}
+              <span>{{ seg.estimated ? tx("估算边界") : tx("独立视频") }}</span>
             </div>
             <p v-if="side.estimated_boundaries" class="est-note">
-              注意：整场内部镜头边界为估算值，不是独立视频文件，也不可作为精确裁切点。
+              {{ tx("注意：整场内部镜头边界为估算值，不是独立视频文件，也不可作为精确裁切点。") }}
             </p>
           </div>
 
           <dl class="meta-grid">
-            <div><dt>实际版本</dt><dd>{{ side.render_id ? side.render_id.slice(0, 12) : "无" }}</dd></div>
-            <div><dt>模型</dt><dd>{{ side.models.length ? side.models.join(" / ") : "未记录" }}</dd></div>
-            <div><dt>计划时长</dt><dd>{{ durationText(side.planned_seconds) }}</dd></div>
+            <div><dt>{{ tx("实际版本") }}</dt><dd>{{ side.render_id ? side.render_id.slice(0, 12) : tx("无") }}</dd></div>
+            <div><dt>{{ tx("模型") }}</dt><dd>{{ side.models.length ? side.models.join(" / ") : tx("未记录") }}</dd></div>
+            <div><dt>{{ tx("计划时长") }}</dt><dd>{{ durationText(side.planned_seconds) }}</dd></div>
             <div>
-              <dt>实测时长</dt>
+              <dt>{{ tx("实测时长") }}</dt>
               <dd>
                 {{ durationText(side.measured_seconds) }}
-                <span v-if="side.duration_delta_sec" class="muted">（偏差 {{ side.duration_delta_sec > 0 ? "+" : "" }}{{ side.duration_delta_sec }}s）</span>
+                <span v-if="side.duration_delta_sec" class="muted">{{ tx("（偏差 {0}{1}s）", [side.duration_delta_sec > 0 ? "+" : "", side.duration_delta_sec]) }}</span>
               </dd>
             </div>
             <div>
-              <dt>已付总成本</dt>
+              <dt>{{ tx("已付总成本") }}</dt>
               <dd :class="{ 'warn-text': side.costs.paid_cny == null }">
                 {{ money(side.costs.paid_cny) }}
                 <span v-if="side.costs.has_unknown_legacy_cost && side.costs.known_paid_cny != null" class="muted">
-                  （已知小计 {{ money(side.costs.known_paid_cny) }} + 未知历史费用）
+                  {{ tx("（已知小计 {0} + 未知历史费用）", [money(side.costs.known_paid_cny)]) }}
                 </span>
               </dd>
             </div>
             <div>
-              <dt>增量报价</dt>
+              <dt>{{ tx("增量报价") }}</dt>
               <dd>
                 {{ money(side.costs.incremental_quote_cny) }}
-                <span class="muted">（{{ basisLabels[side.costs.incremental_quote_basis] || side.costs.incremental_quote_basis }}）</span>
+                <span class="muted">{{ tx("（{0}）", [basisLabels[side.costs.incremental_quote_basis] || side.costs.incremental_quote_basis]) }}</span>
               </dd>
             </div>
-            <div><dt>确认最高金额</dt><dd>{{ money(side.costs.maximum_cny) }}</dd></div>
+            <div><dt>{{ tx("确认最高金额") }}</dt><dd>{{ money(side.costs.maximum_cny) }}</dd></div>
             <div>
-              <dt>结算</dt>
+              <dt>{{ tx("结算") }}</dt>
               <dd>
-                已结算 {{ money(side.costs.settled_cny) }} · 释放 {{ money(side.costs.released_cny) }} · 待核实
+                {{ tx("已结算 {0} · 释放 {1} · 待核实", [money(side.costs.settled_cny), money(side.costs.released_cny)]) }}
                 <span :class="{ 'warn-text': side.costs.unverified_cny == null || (side.costs.unverified_cny ?? 0) > 0 }">
                   {{ money(side.costs.unverified_cny) }}
                 </span>
                 <span v-if="side.costs.additional_risk_cny" class="warn-text">
-                  · 历史额外风险 {{ money(side.costs.additional_risk_cny) }} 待核实
+                  {{ tx("· 历史额外风险 {0} 待核实", [money(side.costs.additional_risk_cny)]) }}
                 </span>
               </dd>
             </div>
-            <div class="span-2"><dt>用量实测覆盖率</dt><dd>{{ coverageText(side.costs) }}</dd></div>
+            <div class="span-2"><dt>{{ tx("用量实测覆盖率") }}</dt><dd>{{ coverageText(side.costs) }}</dd></div>
             <div class="span-2">
-              <dt>分支累计</dt>
+              <dt>{{ tx("分支累计") }}</dt>
               <dd>
-                已结算 {{ money(side.costs.branch_settled_cny) }} · 预留 {{ money(side.costs.branch_reserved_cny) }} · 待核实
-                {{ money(side.costs.branch_unverified_cny) }}
+                {{ tx("已结算 {0} · 预留 {1} · 待核实 {2}", [money(side.costs.branch_settled_cny), money(side.costs.branch_reserved_cny), money(side.costs.branch_unverified_cny)]) }}
                 <span v-if="side.costs.branch_additional_risk_cny" class="warn-text">
-                  · 历史额外风险 {{ money(side.costs.branch_additional_risk_cny) }}
+                  {{ tx("· 历史额外风险 {0}", [money(side.costs.branch_additional_risk_cny)]) }}
                 </span>
-                <span v-if="side.costs.reused_origin_cost_cny"> · 跨分支复用来源成本 {{ money(side.costs.reused_origin_cost_cny) }}</span>
+                <span v-if="side.costs.reused_origin_cost_cny"> {{ tx("· 跨分支复用来源成本 {0}", [money(side.costs.reused_origin_cost_cny)]) }}</span>
               </dd>
             </div>
           </dl>
 
           <div v-if="side.reused_items.length" class="sub-box">
-            <strong>复用项</strong>
+            <strong>{{ tx("复用项") }}</strong>
             <ul>
-              <li v-for="(r, ri) in side.reused_items" :key="ri">{{ r.label }}</li>
+              <li v-for="(r, ri) in side.reused_items" :key="ri">{{ txServer(r.label ?? "") }}</li>
             </ul>
           </div>
 
           <div v-if="side.costs.unverified_items.length" class="sub-box warn-box">
-            <strong>未核实项（不会显示为 ¥0.00）</strong>
+            <strong>{{ tx("未核实项（不会显示为 ¥0.00）") }}</strong>
             <ul>
               <li v-for="(u, ui) in side.costs.unverified_items" :key="ui">
-                {{ u.reason }} · 状态 {{ u.state }}
-                <span v-if="u.limit_cny != null"> · 上限 {{ money(u.limit_cny) }}</span>
+                {{ tx("{0} · 状态 {1}", [u.reason, u.state]) }}
+                <span v-if="u.limit_cny != null"> {{ tx("· 上限 {0}", [money(u.limit_cny)]) }}</span>
               </li>
             </ul>
           </div>
 
           <details class="sub-box">
             <summary>
-              成片/素材实际输入快照 · {{ (side.input_snapshot.raw_input_hash || side.input_snapshot.input_hash)?.slice(0, 12) || "无" }}
-              <span v-if="side.provenance?.traced && side.provenance.revision != null" class="muted">（溯源修订 r{{ side.provenance.revision }}）</span>
+              {{ tx("成片/素材实际输入快照 · {0}", [(side.input_snapshot.raw_input_hash || side.input_snapshot.input_hash)?.slice(0, 12) || tx("无")]) }}
+              <span v-if="side.provenance?.traced && side.provenance.revision != null" class="muted">{{ tx("（溯源修订 r{0}）", [side.provenance.revision]) }}</span>
             </summary>
             <p v-for="s in side.input_snapshot.shots" :key="s.shot_id" class="snap-line">
-              镜{{ s.clip_no }}（{{ s.seconds }}s · v{{ s.selected }}）：{{ s.visual ?? "未知（无订单回执且与草稿不符）" }}
-              <span v-if="s.narration" class="muted">｜旁白：{{ s.narration }}</span>
-              <span v-else-if="s.narration === null" class="muted">｜旁白：未知</span>
+              {{ tx("镜{0}（{1}s · v{2}）：{3}", [s.clip_no, s.seconds, s.selected, s.visual ?? tx("未知（无订单回执且与草稿不符）")]) }}
+              <span v-if="s.narration" class="muted">{{ tx("｜旁白：{0}", [s.narration]) }}</span>
+              <span v-else-if="s.narration === null" class="muted">{{ tx("｜旁白：未知") }}</span>
             </p>
           </details>
 
           <p v-if="!side.archived && side.revision !== side.branch_head" class="hist-warn">
-            正在查看历史修订 r{{ side.revision }}（分支最新 r{{ side.branch_head }}），禁止静默采用最新版本；请切到最新修订核对或从该修订派生分支。
+            {{ tx("正在查看历史修订 r{0}（分支最新 r{1}），禁止静默采用最新版本；请切到最新修订核对或从该修订派生分支。", [side.revision, side.branch_head]) }}
           </p>
           <p v-else-if="side.scope === 'scene' && !side.archived" class="muted">
-            场景级仅用于核对本场效果与费用；如需设为工作台当前方案，请切换至「完整成片级」确认整片有效后免费采用。
+            {{ tx("场景级仅用于核对本场效果与费用；如需设为工作台当前方案，请切换至「完整成片级」确认整片有效后免费采用。") }}
           </p>
           <button
             v-else-if="side.scope === 'final' && !side.archived && (!side.adoption.is_workbench_adopted || side.revision !== side.branch_head)"
@@ -981,32 +981,32 @@ onBeforeUnmount(() => {
             :data-testid="idx === 0 ? 'cmp-adopt-left' : 'cmp-adopt-right'"
             @click="adoptBranch(side)"
           >
-            免费设为工作台当前方案（{{ side.branch_name }} · ¥0.00）
+            {{ tx("免费设为工作台当前方案（{0} · ¥0.00）", [txServer(side.branch_name)]) }}
           </button>
         </article>
       </div>
 
       <section class="diff-strip">
-        <strong>差异摘要</strong>
-        <span>{{ comparison.diff.cross_mode ? "跨渲染方式对比" : "同渲染方式对比" }}</span>
+        <strong>{{ tx("差异摘要") }}</strong>
+        <span>{{ comparison.diff.cross_mode ? tx("跨渲染方式对比") : tx("同渲染方式对比") }}</span>
         <span data-testid="cmp-diff-summary">{{ diffSummaryText(comparison.diff) }}</span>
-        <span>时长差：{{ comparison.diff.duration_diff_sec != null ? `${comparison.diff.duration_diff_sec > 0 ? "+" : ""}${comparison.diff.duration_diff_sec}s` : "无法比较" }}</span>
+        <span>{{ tx("时长差：{0}", [comparison.diff.duration_diff_sec != null ? `${comparison.diff.duration_diff_sec > 0 ? "+" : ""}${comparison.diff.duration_diff_sec}s` : tx("无法比较")]) }}</span>
         <span>
-          成本差：{{ comparison.diff.cost_diff_cny != null ? `${comparison.diff.cost_diff_cny > 0 ? "+" : ""}${money(comparison.diff.cost_diff_cny)}` : "无法比较（含待核实项）" }}
+          {{ tx("成本差：{0}", [comparison.diff.cost_diff_cny != null ? `${comparison.diff.cost_diff_cny > 0 ? "+" : ""}${money(comparison.diff.cost_diff_cny)}` : tx("无法比较（含待核实项）")]) }}
           <span v-if="comparison.diff.cost_diff_cny == null && comparison.diff.known_cost_diff_cny != null" class="muted">
-            （已知小计差 {{ comparison.diff.known_cost_diff_cny > 0 ? "+" : "" }}{{ money(comparison.diff.known_cost_diff_cny) }}，不含未知历史费用）
+            {{ tx("（已知小计差 {0}{1}，不含未知历史费用）", [comparison.diff.known_cost_diff_cny > 0 ? "+" : "", money(comparison.diff.known_cost_diff_cny)]) }}
           </span>
         </span>
-        <span>共同复用素材：{{ comparison.diff.common_asset_hashes.length }} 项</span>
+        <span>{{ tx("共同复用素材：{0} 项", [comparison.diff.common_asset_hashes.length]) }}</span>
       </section>
 
       <section class="decision-box">
-        <h3 class="font-serif">人工逐项核对与决策（追加记录 · 初始待核对）</h3>
+        <h3 class="font-serif">{{ tx("人工逐项核对与决策（追加记录 · 初始待核对）") }}</h3>
         <div class="checklist-grid">
           <div v-for="item in checklistItems" :key="item.key" class="chk-row">
             <div>
-              <strong>{{ item.label }}</strong>
-              <small>{{ item.desc }}</small>
+              <strong>{{ txServer(item.label ?? "") }}</strong>
+              <small>{{ txServer(item.desc ?? "") }}</small>
             </div>
             <div class="chk-btns">
               <button
@@ -1031,7 +1031,7 @@ onBeforeUnmount(() => {
             data-testid="cmp-choose-left"
             @click="setChoice('left')"
           >
-            采用左侧（{{ comparison.left.branch_name }}）
+            {{ tx("采用左侧（{0}）", [txServer(comparison.left.branch_name)]) }}
           </button>
           <button
             type="button"
@@ -1040,7 +1040,7 @@ onBeforeUnmount(() => {
             data-testid="cmp-choose-right"
             @click="setChoice('right')"
           >
-            采用右侧（{{ comparison.right.branch_name }}）
+            {{ tx("采用右侧（{0}）", [txServer(comparison.right.branch_name)]) }}
           </button>
           <button
             type="button"
@@ -1049,16 +1049,16 @@ onBeforeUnmount(() => {
             data-testid="cmp-choose-neither"
             @click="setChoice('neither')"
           >
-            均不采用
+            {{ tx("均不采用") }}
           </button>
         </div>
 
         <label>
-          异常说明 / 人工备注{{ requiresNote ? "（必填）" : "（可选）" }}
+          {{ tx("异常说明 / 人工备注{0}", [requiresNote ? tx("（必填）") : tx("（可选）")]) }}
           <textarea
             v-model="note"
             maxlength="2000"
-            placeholder="记录商品误差、动作错序、边界问题或选择理由"
+            :placeholder="tx('记录商品误差、动作错序、边界问题或选择理由')"
             data-testid="cmp-note"
             @input="onNoteInput"
           />
@@ -1066,25 +1066,24 @@ onBeforeUnmount(() => {
 
         <div class="submit-row">
           <button type="button" class="primary" :disabled="!canSubmit" data-testid="cmp-submit" @click="submitDecision">
-            {{ submitting ? "保存中…" : "保存人工对比决策（¥0.00）" }}
+            {{ submitting ? tx("保存中…") : tx("保存人工对比决策（¥0.00）") }}
           </button>
           <span class="muted">
-            {{ checklistComplete ? "核对项已全部选择。" : "请先逐项完成全部 7 项人工核对。" }}
-            决策追加保存，区分于预览与工作台采用；如需重合成须另行报价确认。
+            {{ tx("{0} 决策追加保存，区分于预览与工作台采用；如需重合成须另行报价确认。", [checklistComplete ? tx("核对项已全部选择。") : tx("请先逐项完成全部 7 项人工核对。")]) }}
           </span>
         </div>
       </section>
     </div>
 
     <details v-if="decisions.length" class="history-box">
-      <summary>历史对比决策记录（{{ decisions.length }} 条 · 只读追加 · 未计入 4b/4d）</summary>
+      <summary>{{ tx("历史对比决策记录（{0} 条 · 只读追加 · 未计入 4b/4d）", [decisions.length]) }}</summary>
       <article v-for="d in decisions" :key="d.id" class="hist-row">
-        <strong>#{{ d.id }} · {{ d.scope === "scene" ? "场景" : "成片" }} · {{ choiceLabels[d.choice] }}</strong>
-        <span v-if="d.historical_review" class="pill warn">历史点评</span>
+        <strong>#{{ d.id }} · {{ d.scope === "scene" ? tx("场景") : tx("成片") }} · {{ choiceLabels[d.choice] }}</strong>
+        <span v-if="d.historical_review" class="pill warn">{{ tx("历史点评") }}</span>
         <span>
-          左 {{ branchName(d.left_branch_id) }} r{{ d.left_revision }} / 右 {{ branchName(d.right_branch_id) }} r{{ d.right_revision }}
+          {{ tx("左 {0} r{1} / 右 {2} r{3}", [branchName(d.left_branch_id), d.left_revision, branchName(d.right_branch_id), d.right_revision]) }}
         </span>
-        <span v-if="d.note" class="muted">说明：{{ d.note }}</span>
+        <span v-if="d.note" class="muted">{{ tx("说明：{0}", [d.note]) }}</span>
         <small>{{ d.actor }} · {{ new Date(d.created_at).toLocaleString() }}</small>
       </article>
     </details>

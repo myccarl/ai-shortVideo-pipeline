@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
@@ -25,7 +26,7 @@ const imports = computed(() => history.value.filter(e=>e.operation==="import" &&
   !history.value.some(u=>u.operation==="undo" && u.result.import_id===e.result.import_id)));
 const msg = ref("");
 const busy = ref(false);
-const states:Record<string,string> = {new:"新增",invalid:"待核对",conflict:"冲突",duplicate:"重复"};
+const states:Record<string,string> = {new:tx("新增"),invalid:tx("待核对"),conflict:tx("冲突"),duplicate:tx("重复")};
 const ready = computed(()=>preview.value?.rows.filter(r=>r.state==="new" || corrections.value.includes(r.line)).length || 0);
 
 function reset() {
@@ -39,7 +40,7 @@ watch(()=>props.publications, () => {scope.value = scopes.value[0] || ""; reset(
 watch([source,scope,observed],()=>{reset(); mappings.value={};});
 function changeMap() {
   payload.value = undefined;
-  msg.value = "映射已改变，请重新预览。";
+  msg.value = tx("映射已改变，请重新预览。");
 }
 async function run(task:()=>Promise<void>) {
   if (busy.value) return;
@@ -54,7 +55,7 @@ async function refresh() {
 async function inspect() {
   const f = source.value;
   if (!f || !scope.value || !observed.value) return;
-  if (f.size > 4194304) {msg.value="文件超过 4 MB";return;}
+  if (f.size > 4194304) {msg.value=tx("文件超过 4 MB");return;}
   reset();
   const [platform,account] = JSON.parse(scope.value);
   const content = await new Promise<string>((resolve,reject)=>{
@@ -73,16 +74,16 @@ async function commit() {
   if (!payload.value || !ready.value) return;
   const {data} = await client.post(props.root+"/imports/confirm",{...payload.value, corrections:corrections.value, reason:reason.value});
   reset();
-  msg.value = "已写入 " + data.inserted + " 条，跳过 " + data.skipped + " 条。";
+  msg.value = tx("已写入 ") + data.inserted + tx(" 条，跳过 ") + data.skipped + tx(" 条。");
   emit("changed");
   await refresh();
 }
 async function undo(id:string) {
-  const explanation = window.prompt("整批撤销将使相关报告和经验失效。请输入原因：")?.trim();
+  const explanation = window.prompt(tx("整批撤销将使相关报告和经验失效。请输入原因："))?.trim();
   if (!explanation) return;
   await client.post(props.root+"/imports/undo",{request_id:crypto.randomUUID(),import_id:id,reason:explanation});
   reset();
-  msg.value="整批已撤销。";
+  msg.value=tx("整批已撤销。");
   emit("changed");
   await refresh();
 }
@@ -90,36 +91,36 @@ async function undo(id:string) {
 
 <template>
   <details @toggle="($event.target as HTMLDetailsElement).open && run(refresh)">
-    <summary>作品指标 · 导入与纠错</summary>
-    <p v-if="!scopes.length">请先绑定平台作品 ID。</p>
+    <summary>{{ tx("作品指标 · 导入与纠错") }}</summary>
+    <p v-if="!scopes.length">{{ tx("请先绑定平台作品 ID。") }}</p>
     <fieldset v-else :disabled="busy">
-      <label>平台 / 账号<select v-model="scope"><option v-for="s in scopes" :key="s" :value="s">{{ JSON.parse(s).join(' / ') }}</option></select></label>
-      <label>统计截止时间<input v-model.trim="observed" placeholder="2026-10-04T10:00:00+08:00" /></label>
-      <label>CSV / XLSX · 4 MB 以内<input type="file" accept=".csv,.xlsx" @change="source=($event.target as HTMLInputElement).files?.[0]" /></label>
-      <button :disabled="!source || !observed" @click="run(inspect)">预览匹配</button>
+      <label>{{ tx("平台 / 账号") }}<select v-model="scope"><option v-for="s in scopes" :key="s" :value="s">{{ JSON.parse(s).join(' / ') }}</option></select></label>
+      <label>{{ tx("统计截止时间") }}<input v-model.trim="observed" placeholder="2026-10-04T10:00:00+08:00" /></label>
+      <label>{{ tx("CSV / XLSX · 4 MB 以内") }}<input type="file" accept=".csv,.xlsx" @change="source=($event.target as HTMLInputElement).files?.[0]" /></label>
+      <button :disabled="!source || !observed" @click="run(inspect)">{{ tx("预览匹配") }}</button>
       <template v-if="preview">
-        <p>未提供列：{{ preview.missing.join("、") || "无" }}。仅写入有效行；可按整批撤销。</p>
+        <p>{{ tx("未提供列：{0}。仅写入有效行；可按整批撤销。", [preview.missing.join(tx("、")) || tx("无")]) }}</p>
         <div class="preview-table">
           <div v-for="r in preview.rows" :key="r.line" class="row">
-            <b>第 {{ r.line }} 行 · {{ r.label || "未绑定" }} · {{ states[r.state] }}</b>
-            <span>{{ r.platform_item_id }} {{ r.match==="manual" ? "人工映射" : r.match ? "作品 ID 命中" : "" }}</span>
-            <span v-if="r.metrics">播放 {{ r.metrics.views }} · 完播 {{ r.metrics.completion_rate ?? "缺失" }} · 互动 {{ r.metrics.engagement_rate ?? "缺失" }} {{ r.metrics.engagement_source }}</span>
-            <span>{{ r.reason }}</span>
+            <b>{{ tx("第 {0} 行 · {1} · {2}", [r.line, r.label || tx("未绑定"), states[r.state]]) }}</b>
+            <span>{{ r.platform_item_id }} {{ r.match==="manual" ? tx("人工映射") : r.match ? tx("作品 ID 命中") : "" }}</span>
+            <span v-if="r.metrics">{{ tx("播放 {0} · 完播 {1} · 互动 {2} {3}", [r.metrics.views, r.metrics.completion_rate ?? tx("缺失"), r.metrics.engagement_rate ?? tx("缺失"), r.metrics.engagement_source]) }}</span>
+            <span>{{ txServer(r.reason ?? "") }}</span>
             <select v-if="!r.platform_item_id && r.metrics" v-model="mappings[r.line]" @change="changeMap">
-              <option disabled :value="undefined">按交付码选择发布记录</option>
+              <option disabled :value="undefined">{{ tx("按交付码选择发布记录") }}</option>
               <option v-for="w in works" :key="w.id" :value="w.id">{{ w.manifest.label }} · {{ w.manifest.code }} / {{ w.item_id }}</option>
             </select>
-            <label v-if="r.state==='conflict'"><input v-model="corrections" type="checkbox" :value="r.line" /> 确认更正此行</label>
+            <label v-if="r.state==='conflict'"><input v-model="corrections" type="checkbox" :value="r.line" /> {{ tx("确认更正此行") }}</label>
           </div>
         </div>
-        <input v-if="corrections.length" v-model.trim="reason" placeholder="更正原因（必填）" />
-        <button :disabled="!ready || !payload || (!!corrections.length && !reason)" @click="run(commit)">确认写入 {{ ready }} 条</button>
+        <input v-if="corrections.length" v-model.trim="reason" :placeholder="tx('更正原因（必填）')" />
+        <button :disabled="!ready || !payload || (!!corrections.length && !reason)" @click="run(commit)">{{ tx("确认写入 {0} 条", [ready]) }}</button>
       </template>
     </fieldset>
     <p role="status">{{ msg }}</p>
     <div v-for="entry in imports" :key="entry.result.import_id" class="row">
-      <span>{{ entry.at }} · {{ entry.actor }} · {{ entry.result.inserted }} 条</span>
-      <button :disabled="busy" @click="run(()=>undo(entry.result.import_id))">整批撤销</button>
+      <span>{{ tx("{0} · {1} · {2} 条", [entry.at, entry.actor, entry.result.inserted]) }}</span>
+      <button :disabled="busy" @click="run(()=>undo(entry.result.import_id))">{{ tx("整批撤销") }}</button>
     </div>
   </details>
 </template>

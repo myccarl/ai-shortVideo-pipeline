@@ -1,6 +1,7 @@
 // 项目画布（v2）：把工作台的镜头 / 版本数据摆成节点图。
 // 每个镜头一行：文案节点 → 首帧图节点（有的话）→ 视频版本节点（一图分叉多版本），右侧汇到成片节点。
 // 纯函数，便于测试；节点位置可被用户拖动后的保存值覆盖。
+import { tx } from "@/i18n";
 import type { Edge, Node } from "@vue-flow/core";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot, StudioVersion } from "@/components/studio/studioTypes";
@@ -180,7 +181,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         type: "subject",
         data: { lane: 0 },
         class: stale ? "edge-character edge-asset-stale" : "edge-character",
-        label: stale ? "定妆照换了" : undefined,
+        label: stale ? tx("定妆照换了") : undefined,
       });
     }
     for (const [lane, product] of products.entries()) {
@@ -194,7 +195,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         type: "subject",
         data: { lane: lane + lane0 },
         class: stale ? "edge-subject edge-subject-stale edge-asset-stale" : "edge-subject",
-        label: stale ? "商品换了图" : undefined,
+        label: stale ? tx("商品换了图") : undefined,
       });
     }
 
@@ -230,7 +231,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
           target: cur,
           type: "default",
           class: shot.raw.chain_stale ? "edge-chain edge-chain-stale" : "edge-chain",
-          label: shot.raw.chain_stale ? "接不上 · 上一镜换了版本" : "尾帧接续",
+          label: shot.raw.chain_stale ? tx("接不上 · 上一镜换了版本") : tx("尾帧接续"),
         });
       }
     }

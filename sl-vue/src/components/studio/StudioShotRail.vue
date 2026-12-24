@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 // W2 工作台左栏：成片 + 镜头缩略图网格，悬停即播
 import { CLIP_STATUS_LABELS, type ClipStatus } from "@/types/web";
 import { pauseOnLeave, playOnHover, type StudioSelection, type StudioShot } from "./studioTypes";
@@ -28,7 +29,7 @@ function dotClass(status: string): string {
     <div class="px-4 pt-4 pb-3">
       <div class="font-serif text-[15px] truncate" :title="title">{{ title }}</div>
       <div class="text-[11px] mt-0.5 text-neutral-500">
-        {{ shots.length }} 个镜头 · {{ totalDuration }}s<span v-if="totalCost > 0"> · ≈ ¥{{ totalCost.toFixed(2) }}</span>
+        {{ tx("{0} 个镜头 · {1}s", [shots.length, totalDuration]) }}<span v-if="totalCost > 0"> · ≈ ¥{{ totalCost.toFixed(2) }}</span>
       </div>
     </div>
 
@@ -40,14 +41,14 @@ function dotClass(status: string): string {
         @click="emit('select', 'final')"
       >
         <video :src="finalUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
-        <span class="absolute left-2 top-2 px-2 py-0.5 rounded-sm bg-black/60 text-white text-[10px]">成片 {{ totalDuration }}s</span>
+        <span class="absolute left-2 top-2 px-2 py-0.5 rounded-sm bg-black/60 text-white text-[10px]">{{ tx("成片 {0}s", [totalDuration]) }}</span>
       </button>
 
       <button
         v-for="s in shots"
         :key="s.index"
         type="button"
-        :title="`镜头 ${s.no} · ${CLIP_STATUS_LABELS[s.status as ClipStatus] ?? s.status}`"
+        :title="tx('镜头 {0} · {1}', [s.no, CLIP_STATUS_LABELS[s.status as ClipStatus] ?? s.status])"
         :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-2 ring-blue-700 ring-offset-2' : '']"
         @click="emit('select', s.index)"
       >
@@ -59,7 +60,7 @@ function dotClass(status: string): string {
       </button>
 
       <div v-if="!shots.length" class="col-span-2 text-xs text-neutral-400 py-8 text-center leading-relaxed">
-        选定方案后，<br />镜头会出现在这里
+        {{ tx("选定方案后，") }}<br />{{ tx("镜头会出现在这里") }}
       </div>
     </div>
   </aside>

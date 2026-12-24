@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, onMounted, reactive, ref } from "vue";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { createBrandKit, deleteBrandKit, listBrandKits, updateBrandKit, uploadBrandLogo } from "@/api/ecomApi";
@@ -55,7 +56,7 @@ async function load(selectId?: string): Promise<void> {
     select(next && (next === "__new__" || kits.value.some((k) => k.id === next)) ? next : (kits.value[0]?.id ?? "__new__"));
     previewBust.value++;
   } catch (err) {
-    error.value = extractApiError(err, "加载品牌包失败");
+    error.value = extractApiError(err, tx("加载品牌包失败"));
   }
 }
 
@@ -82,9 +83,9 @@ async function save(): Promise<void> {
   try {
     const k = creating ? await createBrandKit(payload()) : await updateBrandKit(activeId.value, payload());
     await load(k.id);
-    notice.value = creating ? `已创建品牌包「${k.name}」，下一步上传 logo` : "已保存";
+    notice.value = creating ? tx("已创建品牌包「{0}」，下一步上传 logo", [k.name]) : tx("已保存");
   } catch (err) {
-    error.value = extractApiError(err, "保存失败");
+    error.value = extractApiError(err, tx("保存失败"));
   } finally {
     busy.value = "";
   }
@@ -100,23 +101,23 @@ async function onLogo(ev: Event): Promise<void> {
   try {
     await uploadBrandLogo(active.value.id, file);
     await load(active.value.id);
-    notice.value = "logo 已更新";
+    notice.value = tx("logo 已更新");
   } catch (err) {
-    error.value = extractApiError(err, "上传 logo 失败");
+    error.value = extractApiError(err, tx("上传 logo 失败"));
   } finally {
     busy.value = "";
   }
 }
 
 async function remove(k: BrandKit): Promise<void> {
-  if (!window.confirm(`删除品牌包「${k.name}」？已经套用过的视频不受影响。`)) return;
+  if (!window.confirm(tx("删除品牌包「{0}」？已经套用过的视频不受影响。", [k.name]))) return;
   busy.value = "delete";
   try {
     await deleteBrandKit(k.id);
     activeId.value = "";
     await load();
   } catch (err) {
-    error.value = extractApiError(err, "删除失败");
+    error.value = extractApiError(err, tx("删除失败"));
   } finally {
     busy.value = "";
   }
@@ -133,9 +134,9 @@ const inputCls =
   <div class="max-w-7xl mx-auto space-y-6">
     <EcomTabs active="/ecom/brand" />
     <div>
-      <h1 class="font-serif text-[34px] leading-tight text-neutral-900">品牌包</h1>
+      <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ tx("品牌包") }}</h1>
       <p class="text-sm text-neutral-500 mt-1">
-        logo、品牌色和片尾。新建带货视频时选一个品牌包，成片会自动加上 logo 和片尾；默认品牌包会被预先选中。套用在本机完成，不花钱，原片也会保留。
+        {{ tx("logo、品牌色和片尾。新建带货视频时选一个品牌包，成片会自动加上 logo 和片尾；默认品牌包会被预先选中。套用在本机完成，不花钱，原片也会保留。") }}
       </p>
     </div>
 
@@ -153,7 +154,7 @@ const inputCls =
           ]"
           @click="select('__new__')"
         >
-          + 新建品牌包
+          {{ tx("+ 新建品牌包") }}
         </button>
         <button
           v-for="k in kits"
@@ -167,59 +168,59 @@ const inputCls =
         >
           <span class="w-3 h-3 rounded-full border border-neutral-300" :style="{ background: k.color }" />
           <span class="font-medium">{{ k.name }}</span>
-          <span v-if="k.is_default" class="text-[10px] px-1 rounded bg-emerald-100 text-emerald-700">默认</span>
-          <span v-if="!k.has_logo" class="text-[10px] px-1 rounded bg-amber-100 text-amber-700">缺 logo</span>
+          <span v-if="k.is_default" class="text-[10px] px-1 rounded bg-emerald-100 text-emerald-700">{{ tx("默认") }}</span>
+          <span v-if="!k.has_logo" class="text-[10px] px-1 rounded bg-amber-100 text-amber-700">{{ tx("缺 logo") }}</span>
         </button>
       </aside>
 
       <section class="lg:col-span-9 grid grid-cols-1 xl:grid-cols-2 gap-5">
         <div class="bg-white border border-neutral-200 rounded-xl p-5 space-y-3" data-testid="brand-form">
           <div class="flex items-center justify-between">
-            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? "新建品牌包" : active?.name }}</h2>
+            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? tx("新建品牌包") : active?.name }}</h2>
             <button
               v-if="active"
               type="button"
               class="px-3 py-1.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 border border-rose-200"
               @click="remove(active)"
             >
-              删除
+              {{ tx("删除") }}
             </button>
           </div>
-          <input v-model="form.name" maxlength="40" :class="inputCls" placeholder="品牌包名称 *，例如：满杯奶茶" data-testid="brand-name" />
+          <input v-model="form.name" maxlength="40" :class="inputCls" :placeholder="tx('品牌包名称 *，例如：满杯奶茶')" data-testid="brand-name" />
 
           <div v-if="active" class="flex items-center gap-3 text-xs">
             <div class="w-20 h-12 rounded border border-neutral-200 bg-[repeating-conic-gradient(#eee_0_25%,#fff_0_50%)] bg-[length:12px_12px] flex items-center justify-center overflow-hidden">
               <img v-if="active.has_logo" :src="buildAuthorizedAssetUrl(`${active.logo_url}?v=${active.updated_at}`)" alt="logo" class="max-w-full max-h-full" />
-              <span v-else class="text-neutral-400">无 logo</span>
+              <span v-else class="text-neutral-400">{{ tx("无 logo") }}</span>
             </div>
             <label class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 cursor-pointer">
-              {{ busy === "logo" ? "上传中..." : active.has_logo ? "更换 logo" : "上传 logo" }}
+              {{ busy === "logo" ? tx("上传中...") : active.has_logo ? tx("更换 logo") : tx("上传 logo") }}
               <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" data-testid="brand-logo" @change="onLogo" />
             </label>
-            <span class="text-neutral-400">建议透明底 PNG</span>
+            <span class="text-neutral-400">{{ tx("建议透明底 PNG") }}</span>
           </div>
-          <p v-else class="text-xs text-neutral-400">创建后可以上传 logo。</p>
+          <p v-else class="text-xs text-neutral-400">{{ tx("创建后可以上传 logo。") }}</p>
 
           <div class="grid grid-cols-2 gap-3 text-xs">
             <label class="space-y-1">
-              <span class="text-neutral-600">logo 位置</span>
+              <span class="text-neutral-600">{{ tx("logo 位置") }}</span>
               <select v-model="form.logo_position" :class="inputCls">
-                <option v-for="p in positions" :key="p.value" :value="p.value">{{ p.label }}</option>
+                <option v-for="p in positions" :key="p.value" :value="p.value">{{ txServer(p.label) }}</option>
               </select>
             </label>
             <label class="space-y-1">
-              <span class="text-neutral-600">品牌色（片尾背景）</span>
+              <span class="text-neutral-600">{{ tx("品牌色（片尾背景）") }}</span>
               <div class="flex gap-2 items-center">
                 <input v-model="form.color" type="color" class="h-9 w-12 rounded border border-neutral-200" data-testid="brand-color" />
                 <span class="text-neutral-500">{{ form.color }}</span>
               </div>
             </label>
             <label class="space-y-1">
-              <span class="text-neutral-600">logo 大小：画面宽度的 {{ form.logo_scale }}%</span>
+              <span class="text-neutral-600">{{ tx("logo 大小：画面宽度的 {0}%", [form.logo_scale]) }}</span>
               <input v-model.number="form.logo_scale" type="range" min="8" max="40" class="w-full" />
             </label>
             <label class="space-y-1">
-              <span class="text-neutral-600">不透明度：{{ form.logo_opacity }}%</span>
+              <span class="text-neutral-600">{{ tx("不透明度：{0}%", [form.logo_opacity]) }}</span>
               <input v-model.number="form.logo_opacity" type="range" min="20" max="100" class="w-full" />
             </label>
           </div>
@@ -227,19 +228,19 @@ const inputCls =
           <div class="border-t border-neutral-200 pt-3 space-y-2 text-sm">
             <label class="flex items-center gap-2">
               <input v-model="form.end_card" type="checkbox" data-testid="brand-end-card" />
-              成片结尾加品牌片尾
+              {{ tx("成片结尾加品牌片尾") }}
             </label>
             <template v-if="form.end_card">
-              <input v-model="form.slogan" maxlength="30" :class="inputCls" placeholder="片尾标语，例如：好喝不贵，天天见" data-testid="brand-slogan" />
+              <input v-model="form.slogan" maxlength="30" :class="inputCls" :placeholder="tx('片尾标语，例如：好喝不贵，天天见')" data-testid="brand-slogan" />
               <label class="block text-xs text-neutral-600">
-                片尾时长：{{ form.end_card_sec }} 秒
+                {{ tx("片尾时长：{0} 秒", [form.end_card_sec]) }}
                 <input v-model.number="form.end_card_sec" type="range" min="1" max="5" step="0.5" class="w-full" />
               </label>
             </template>
           </div>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.is_default" type="checkbox" :disabled="active?.is_default" />
-            设为默认（新建带货视频时自动选中）
+            {{ tx("设为默认（新建带货视频时自动选中）") }}
           </label>
           <div class="flex justify-end">
             <button
@@ -249,15 +250,15 @@ const inputCls =
               class="px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               @click="save"
             >
-              {{ busy === "save" ? "保存中..." : isNew ? "创建品牌包" : "保存修改" }}
+              {{ busy === "save" ? tx("保存中...") : isNew ? tx("创建品牌包") : tx("保存修改") }}
             </button>
           </div>
         </div>
 
         <div v-if="active" class="bg-white border border-neutral-200 rounded-xl p-5 space-y-2">
-          <h3 class="font-serif text-sm text-neutral-900">效果预览</h3>
-          <p class="text-xs text-neutral-500">左：logo 在画面里的位置；右：片尾。保存后刷新。</p>
-          <img :src="previewSrc" alt="品牌包预览" class="w-full rounded-lg border border-neutral-200" data-testid="brand-preview" />
+          <h3 class="font-serif text-sm text-neutral-900">{{ tx("效果预览") }}</h3>
+          <p class="text-xs text-neutral-500">{{ tx("左：logo 在画面里的位置；右：片尾。保存后刷新。") }}</p>
+          <img :src="previewSrc" :alt="tx('品牌包预览')" class="w-full rounded-lg border border-neutral-200" data-testid="brand-preview" />
         </div>
       </section>
     </div>

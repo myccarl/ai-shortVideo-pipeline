@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { onMounted, ref } from "vue";
 import { buildAuthorizedAssetUrl, fetchCharacterLibrary } from "@/api/webApi";
 
@@ -16,7 +17,7 @@ onMounted(async () => {
       .filter((c) => c.usable)
       .map((c) => ({
         key: c.key,
-        name: c.display_name,
+        name: txServer(c.display_name),
         images: c.assets.filter((a) => a.enabled && a.url).slice(0, 2).map((a) => buildAuthorizedAssetUrl(`${a.url}?thumb=1`)),
       }))
       .filter((c) => c.images.length);
@@ -40,7 +41,7 @@ onMounted(async () => {
           <img v-for="(src, i) in seen[c.key] ? c.images : c.images.slice(0, 1)" :key="src" :src="src" :alt="i ? '' : c.name" loading="lazy" class="absolute inset-0 h-full w-full object-cover object-top" />
           <span v-if="!compact" class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-neutral-950/80 to-transparent px-4 pb-4 pt-16 text-white">
             <span class="block font-serif text-2xl">{{ c.name }}</span>
-            <span class="pick mt-1 block text-sm text-gold-200">让 TA 出镜 →</span>
+            <span class="pick mt-1 block text-sm text-gold-200">{{ tx("让 TA 出镜 →") }}</span>
           </span>
         </span>
         <span v-if="compact" class="mt-1.5 block truncate text-xs text-neutral-700">{{ c.name }}</span>

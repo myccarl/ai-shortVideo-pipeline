@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { fetchStoryboard } from "@/api/storyboard";
@@ -42,7 +43,7 @@ export const useStoryboardStore = defineStore("storyboard", () => {
     const clip = current.value?.clip_nodes.find((item) => item.clip_id === clipId);
     if (!clip) return;
     clip.review.status = "dirty";
-    clip.review.dirty_reason = "上游片段已重生成";
+    clip.review.dirty_reason = tx("上游片段已重生成");
   }
 
   return {

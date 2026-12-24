@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import { regenerateClip, uploadFrame, type FrameUploadResponse } from "@/api/client";
 import { useJobStream } from "@/composables/useJobStream";
@@ -33,14 +34,14 @@ const canSubmit = computed(() => Boolean(props.clip) && (!!newPrompt.value.trim(
 
 const stageLabel = computed(() => {
   const labels: Record<string, string> = {
-    starting: "启动任务",
-    generating_video: "生成视频",
-    extracting_tail_frame: "抽取尾帧",
-    updating_db: "保存结果",
-    done: "完成",
-    failed: "失败",
+    starting: tx("启动任务"),
+    generating_video: tx("生成视频"),
+    extracting_tail_frame: tx("抽取尾帧"),
+    updating_db: tx("保存结果"),
+    done: tx("完成"),
+    failed: tx("失败"),
   };
-  return labels[progressStage.value] || progressStage.value || "准备中";
+  return labels[progressStage.value] || progressStage.value || tx("准备中");
 });
 
 const eta = computed(() => {
@@ -65,7 +66,7 @@ async function onFileSelect(event: Event): Promise<void> {
   try {
     uploadedFrame.value = await uploadFrame(file, "upload", props.token);
   } catch (err) {
-    uploadError.value = extractError(err, "上传失败");
+    uploadError.value = extractError(err, tx("上传失败"));
   }
 }
 
@@ -83,7 +84,7 @@ async function submit(): Promise<void> {
     startedAtMs.value = Date.now();
     subscribeToJobStream();
   } catch (err) {
-    errorMsg.value = extractError(err, "提交失败");
+    errorMsg.value = extractError(err, tx("提交失败"));
     phase.value = "failed";
   }
 }
@@ -163,7 +164,7 @@ function retry(): void {
 function extractError(err: unknown, fallback: string): string {
   if (typeof err === "object" && err && "response" in err) {
     const response = (err as { response?: { data?: { message?: string; detail?: string } } }).response;
-    return response?.data?.message || response?.data?.detail || fallback;
+    return txServer(response?.data?.message || response?.data?.detail || "") || fallback;
   }
   return err instanceof Error ? err.message : fallback;
 }
@@ -173,7 +174,7 @@ function extractError(err: unknown, fallback: string): string {
   <div v-if="props.open && props.clip" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
     <div class="w-full max-w-xl rounded-lg bg-white shadow-2xl">
       <div class="flex items-center justify-between border-b border-stone-200 px-5 py-4">
-        <h2 class="font-serif text-base text-stone-900">重新生成 Clip #{{ props.clip.seq }}</h2>
+        <h2 class="font-serif text-base text-stone-900">{{ tx("重新生成 Clip #{0}", [props.clip.seq]) }}</h2>
         <button class="text-2xl leading-none text-stone-400 hover:text-stone-700" type="button" @click="cancel">
           x
         </button>
@@ -181,23 +182,23 @@ function extractError(err: unknown, fallback: string): string {
 
       <div v-if="phase === 'form'" class="space-y-4 p-5">
         <div>
-          <label class="mb-1 block text-sm font-medium text-stone-700">当前 prompt</label>
+          <label class="mb-1 block text-sm font-medium text-stone-700">{{ tx("当前 prompt") }}</label>
           <div class="max-h-24 overflow-y-auto rounded border border-stone-200 bg-stone-50 p-2 text-xs text-stone-600">
             {{ props.clip.text.visual_prompt || props.clip.text.narration_segment || "(empty)" }}
           </div>
         </div>
 
         <div>
-          <label class="mb-1 block text-sm font-medium text-stone-700">新 prompt</label>
+          <label class="mb-1 block text-sm font-medium text-stone-700">{{ tx("新 prompt") }}</label>
           <textarea
             v-model="newPrompt"
             class="min-h-24 w-full resize-y rounded border border-stone-300 p-2 text-sm outline-none focus:border-brand-500"
-            placeholder="输入新的画面提示词"
+            :placeholder="tx('输入新的画面提示词')"
           />
         </div>
 
         <div>
-          <label class="mb-1 block text-sm font-medium text-stone-700">新首帧</label>
+          <label class="mb-1 block text-sm font-medium text-stone-700">{{ tx("新首帧") }}</label>
           <input
             class="block w-full text-sm text-stone-600"
             type="file"
@@ -205,15 +206,15 @@ function extractError(err: unknown, fallback: string): string {
             @change="onFileSelect"
           />
           <div v-if="uploadedFrame" class="mt-2 text-xs text-emerald-700">
-            已上传 {{ uploadedFrame.width }}x{{ uploadedFrame.height }}
-            <span v-if="uploadedFrame.dedup">，去重命中</span>
+            {{ tx("已上传 {0}x{1}", [uploadedFrame.width, uploadedFrame.height]) }}
+            <span v-if="uploadedFrame.dedup">{{ tx("，去重命中") }}</span>
           </div>
           <div v-if="uploadError" class="mt-2 rounded bg-red-50 p-2 text-xs text-red-700">{{ uploadError }}</div>
         </div>
 
         <div class="flex justify-end gap-2 pt-2">
           <button class="rounded border border-stone-300 px-4 py-2 text-sm text-stone-700 hover:bg-stone-50" type="button" @click="cancel">
-            取消
+            {{ tx("取消") }}
           </button>
           <button
             class="rounded bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:bg-stone-300"
@@ -221,7 +222,7 @@ function extractError(err: unknown, fallback: string): string {
             :disabled="!canSubmit"
             @click="submit"
           >
-            提交重生成
+            {{ tx("提交重生成") }}
           </button>
         </div>
       </div>
@@ -236,34 +237,34 @@ function extractError(err: unknown, fallback: string): string {
         </div>
         <div class="flex justify-between text-xs text-stone-500">
           <span>job_id: {{ jobId }}</span>
-          <span v-if="eta !== null">预计剩余 {{ eta }}s</span>
-          <span v-if="connectionState === 'reconnecting'" class="text-amber-600">重连中</span>
+          <span v-if="eta !== null">{{ tx("预计剩余 {0}s", [eta]) }}</span>
+          <span v-if="connectionState === 'reconnecting'" class="text-amber-600">{{ tx("重连中") }}</span>
         </div>
       </div>
 
       <div v-else-if="phase === 'done'" class="space-y-4 p-6 text-center">
-        <div class="text-xl font-semibold text-emerald-700">重生成完成</div>
+        <div class="text-xl font-semibold text-emerald-700">{{ tx("重生成完成") }}</div>
         <div
           v-if="(result as any)?.dirty_clip_ids?.length"
           class="rounded bg-amber-50 p-3 text-left text-sm text-amber-800"
         >
-          后续 {{ (result as any).dirty_clip_ids.length }} 段已标记 dirty：
+          {{ tx("后续 {0} 段已标记 dirty：", [(result as any).dirty_clip_ids.length]) }}
           <code class="text-xs">{{ (result as any).dirty_clip_ids.join(", ") }}</code>
         </div>
         <button class="rounded bg-brand-600 px-4 py-2 text-sm font-medium text-white" type="button" @click="close">
-          关闭
+          {{ tx("关闭") }}
         </button>
       </div>
 
       <div v-else class="space-y-4 p-6 text-center">
-        <div class="text-xl font-semibold text-red-700">重生成失败</div>
+        <div class="text-xl font-semibold text-red-700">{{ tx("重生成失败") }}</div>
         <div class="max-h-40 overflow-y-auto rounded bg-red-50 p-3 text-sm text-red-700">
-          {{ errorMsg || "未知错误" }}
+          {{ errorMsg || tx("未知错误") }}
         </div>
         <div class="flex justify-center gap-2">
-          <button class="rounded border border-stone-300 px-4 py-2 text-sm" type="button" @click="retry">重试</button>
+          <button class="rounded border border-stone-300 px-4 py-2 text-sm" type="button" @click="retry">{{ tx("重试") }}</button>
           <button class="rounded bg-stone-600 px-4 py-2 text-sm font-medium text-white" type="button" @click="close">
-            关闭
+            {{ tx("关闭") }}
           </button>
         </div>
       </div>

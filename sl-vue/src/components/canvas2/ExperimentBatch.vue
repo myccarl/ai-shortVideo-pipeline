@@ -44,6 +44,7 @@ const rejectedListeners = new Set<BatchRejectedListener>();
 </script>
 
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import client from "@/api/client";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -359,7 +360,7 @@ function syncPendingNotice(scope: string): void {
   hasPendingConfirm.value = Boolean(pending);
   pendingQuoteId.value = pending ? pending.quote_id : null;
   if (pending) {
-    unresolvedNotice.value = `存在待核对的确认请求（ID: ${pending.request_id.slice(0, 8)}…），已保留原请求体与 ID，请先刷新核对批次列表或沿用原 ID 重试。`;
+    unresolvedNotice.value = tx("存在待核对的确认请求（ID: {0}…），已保留原请求体与 ID，请先刷新核对批次列表或沿用原 ID 重试。", [pending.request_id.slice(0, 8)]);
   } else {
     unresolvedNotice.value = "";
   }
@@ -373,51 +374,51 @@ function resetPendingConfirm(): void {
   hasPendingConfirm.value = false;
   pendingQuoteId.value = null;
   unresolvedNotice.value = "";
-  notice.value = "已放弃待确认记录，可重新获取报价并发起新批次。";
+  notice.value = tx("已放弃待确认记录，可重新获取报价并发起新批次。");
 }
 
 const statusLabel: Record<string, string> = {
-  queued: "排队中",
-  running: "执行中",
-  completed: "已完成",
-  partial_failed: "部分失败",
-  failed: "失败",
-  cancelled: "已取消",
-  unverified: "待核实",
-  expired: "已过期",
-  delivery_unavailable: "成片暂不可用",
+  queued: tx("排队中"),
+  running: tx("执行中"),
+  completed: tx("已完成"),
+  partial_failed: tx("部分失败"),
+  failed: tx("失败"),
+  cancelled: tx("已取消"),
+  unverified: tx("待核实"),
+  expired: tx("已过期"),
+  delivery_unavailable: tx("成片暂不可用"),
 };
 
 const kindLabel: Record<string, string> = {
-  image: "生图",
-  review: "评审",
-  video: "视频",
-  voice: "配音(干声)",
-  captions: "字幕",
-  bgm: "音乐校验",
-  mix: "混音",
-  post: "最终合成",
+  image: tx("生图"),
+  review: tx("评审"),
+  video: tx("视频"),
+  voice: tx("配音(干声)"),
+  captions: tx("字幕"),
+  bgm: tx("音乐校验"),
+  mix: tx("混音"),
+  post: tx("最终合成"),
 };
 
 const stateLabel: Record<string, string> = {
-  ready: "待执行",
-  submitting: "提交中",
-  submitted: "已提交",
-  done: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-  unknown: "待核实",
-  released: "已释放",
+  ready: tx("待执行"),
+  submitting: tx("提交中"),
+  submitted: tx("已提交"),
+  done: tx("已完成"),
+  failed: tx("失败"),
+  cancelled: tx("已取消"),
+  unknown: tx("待核实"),
+  released: tx("已释放"),
 };
 
 function fmtMoney(v: number | null | undefined): string {
-  if (v === null || v === undefined) return "未知";
+  if (v === null || v === undefined) return tx("未知");
   return `¥${Number(v).toFixed(2)}`;
 }
 
 function musicLabel(bgm: Record<string, unknown> | null | undefined): string {
-  if (bgm === null) return "无";
-  if (typeof bgm?.filename !== "string" || !bgm.filename) return "未知";
+  if (bgm === null) return tx("无");
+  if (typeof bgm?.filename !== "string" || !bgm.filename) return tx("未知");
   const ratio = bgm.volume_ratio;
   if (typeof ratio !== "number" || !Number.isFinite(ratio)) return bgm.filename;
   return `${bgm.filename} · ${Math.round(ratio * 1000) / 10}%`;
@@ -463,13 +464,13 @@ function updateCancellationNotice() {
   }
   if (!TERMINAL_BATCH_STATUSES.has(b.status)) {
     notice.value = b.outcome.cancel_requested
-      ? `批次 ${b.id} 已记录取消请求，当前动作结束后核算额度。`
-      : `批次 ${b.id} 仍在执行，尚未确认取消。`;
+      ? tx("批次 {0} 已记录取消请求，当前动作结束后核算额度。", [b.id])
+      : tx("批次 {0} 仍在执行，尚未确认取消。", [b.id]);
     return;
   }
   const delta = Math.round(b.released_cny * 100) - cancelTracking.releasedCents;
-  const amount = delta > 0 ? `新增释放 ${fmtMoney(delta / 100)}` : "已释放额度未增加";
-  notice.value = `批次 ${b.id} ${statusLabel[b.status] || b.status}，${amount}。`;
+  const amount = delta > 0 ? tx("新增释放 {0}", [fmtMoney(delta / 100)]) : tx("已释放额度未增加");
+  notice.value = tx("批次 {0} {1}，{2}。", [b.id, statusLabel[b.status] || b.status, amount]);
   cancelTracking.token = batchLeaseToken(b);
   cancelTracking.final = true;
 }
@@ -613,7 +614,7 @@ async function loadBatches() {
     schedulePollIfActive();
   } catch (e) {
     if (!isCurrent(scope, epoch) || seq <= confirmedSeqFloor || seq !== loadSeq) return;
-    listError.value = `读取批次记录失败，${extractApiError(e)}`;
+    listError.value = tx("读取批次记录失败，{0}", [extractApiError(e)]);
     syncPendingNotice(scope);
     const status = (e as { response?: { status?: number } })?.response?.status;
     if (!status || status === 408 || status === 429 || status >= 500) {
@@ -664,13 +665,13 @@ async function confirmBatch() {
     quoting.value = false;
     await loadBatches();
     if (!activeBatch.value) {
-      notice.value = "原待核对请求状态已变化，已刷新批次列表；如需发起新渲染，请重新获取报价。";
+      notice.value = tx("原待核对请求状态已变化，已刷新批次列表；如需发起新渲染，请重新获取报价。");
     }
     return;
   }
   if (pending && pending.quote_id !== qid) {
     syncPendingNotice(scope);
-    error.value = "另一份报价的确认结果尚未核实，请先核对原请求。";
+    error.value = tx("另一份报价的确认结果尚未核实，请先核对原请求。");
     return;
   }
   if (!pending) {
@@ -745,7 +746,7 @@ async function cancelActiveBatch() {
     const merged = mergeBatchSnapshot(prev, data as BatchData, target);
     batches.value = batches.value.map((b) => (b.id === data.id ? merged : b));
     if (merged === prev) {
-      notice.value = `批次 ${merged.id} 当前${statusLabel[merged.status] || merged.status}，已忽略迟到取消回包。`;
+      notice.value = tx("批次 {0} 当前{1}，已忽略迟到取消回包。", [merged.id, statusLabel[merged.status] || merged.status]);
     } else {
       cancelTracking = { batchId, releasedCents, token: batchLeaseToken(merged), final: false };
       updateCancellationNotice();
@@ -779,8 +780,8 @@ async function resumeActiveBatch() {
     if (merged.id === activeBatch.value?.id) {
       const status = statusLabel[merged.status] ?? merged.status;
       notice.value = isExecuting(merged) && batchLeaseToken(merged) > batchLeaseToken(target)
-        ? `批次 ${merged.id} 已续办，当前${status}。`
-        : `批次 ${merged.id} 已核对，当前${status}。`;
+        ? tx("批次 {0} 已续办，当前{1}。", [merged.id, status])
+        : tx("批次 {0} 已核对，当前{1}。", [merged.id, status]);
     }
     schedulePollIfActive();
   } catch (e) {
@@ -862,9 +863,9 @@ const onResolved: BatchResolvedListener = (req, rawData, via) => {
   if (activeBatch.value?.id === merged.id) {
     if (via === "list") {
       acknowledgedBatchId = merged.id;
-      notice.value = `已核对批次 ${merged.id}，不再重复提交。`;
+      notice.value = tx("已核对批次 {0}，不再重复提交。", [merged.id]);
     } else {
-      notice.value = `已确认批次 ${merged.id}（整组上限 ${fmtMoney(merged.total_limit_cny)}，模拟账单），${statusLabel[merged.status] || merged.status}。`;
+      notice.value = tx("已确认批次 {0}（整组上限 {1}，模拟账单），{2}。", [merged.id, fmtMoney(merged.total_limit_cny), statusLabel[merged.status] || merged.status]);
     }
   }
   schedulePollIfActive();
@@ -880,7 +881,7 @@ const onRejected: BatchRejectedListener = (scope, qid, rid, reason) => {
   quote.value = null;
   quoteSeq += 1;
   quoting.value = false;
-  error.value = reason + "，请重新报价。";
+  error.value = reason + tx("，请重新报价。");
 };
 rejectedListeners.add(onRejected);
 resolvedListeners.add(onResolved);
@@ -897,16 +898,16 @@ onBeforeUnmount(() => {
   <section class="batch-panel" data-testid="exp-batch-panel">
     <div class="batch-head">
       <div>
-        <h4>6b 批量报价与增量渲染</h4>
+        <h4>{{ tx("6b 批量报价与增量渲染") }}</h4>
         <p class="muted small">
-          6a 草案已免费创建（¥0.00）。下方为 <b>6b 模拟费率/模拟账单</b>，需独立确认整组上限后才顺序渲染 A/B/C，不自动更换工作台成片。
+          {{ tx("6a 草案已免费创建（¥0.00）。下方为") }} <b>{{ tx("6b 模拟费率/模拟账单") }}</b>{{ tx("，需独立确认整组上限后才顺序渲染 A/B/C，不自动更换工作台成片。") }}
         </p>
       </div>
       <div class="batch-btns">
         <button class="outline" :disabled="quoting || confirming" data-testid="batch-quote-btn" @click="fetchQuote">
-          {{ quoting ? "报价中…" : quote ? "刷新批量报价" : "查看三版批量报价" }}
+          {{ quoting ? tx("报价中…") : quote ? tx("刷新批量报价") : tx("查看三版批量报价") }}
         </button>
-        <button class="outline" data-testid="batch-refresh-btn" @click="loadBatches">刷新进度</button>
+        <button class="outline" data-testid="batch-refresh-btn" @click="loadBatches">{{ tx("刷新进度") }}</button>
       </div>
     </div>
 
@@ -923,24 +924,24 @@ onBeforeUnmount(() => {
         :disabled="confirming"
         @click="resetPendingConfirm"
       >
-        放弃待确认并新建
+        {{ tx("放弃待确认并新建") }}
       </button>
     </div>
     <p v-if="notice" class="ok" role="status" data-testid="batch-notice">{{ notice }}</p>
 
     <div v-if="quote" class="quote-box" data-testid="batch-quote-box">
       <div class="quote-summary">
-        <span class="tag sim">模拟报价</span>
-        <span>规则 <code>{{ quote.rule_version }}</code> / 费率 <code>{{ quote.rate_version }}</code></span>
-        <span>整组最高上限：<strong>{{ fmtMoney(quote.total_limit_cny) }}</strong></span>
-        <span>共享去重节省：<strong>{{ fmtMoney(quote.shared_savings_cny) }}</strong></span>
-        <span>历史已付 R：<strong>{{ fmtMoney(quote.history_paid_cny) }}</strong></span>
-        <span v-if="quote.project_remaining_cny !== null">项目可用：{{ fmtMoney(quote.project_remaining_cny) }}</span>
-        <span v-if="quote.workspace_remaining_cny !== null">工作区剩余：{{ fmtMoney(quote.workspace_remaining_cny) }}</span>
+        <span class="tag sim">{{ tx("模拟报价") }}</span>
+        <span>{{ tx("规则") }} <code>{{ quote.rule_version }}</code> {{ tx("/ 费率") }} <code>{{ quote.rate_version }}</code></span>
+        <span>{{ tx("整组最高上限：") }}<strong>{{ fmtMoney(quote.total_limit_cny) }}</strong></span>
+        <span>{{ tx("共享去重节省：") }}<strong>{{ fmtMoney(quote.shared_savings_cny) }}</strong></span>
+        <span>{{ tx("历史已付 R：") }}<strong>{{ fmtMoney(quote.history_paid_cny) }}</strong></span>
+        <span v-if="quote.project_remaining_cny !== null">{{ tx("项目可用：{0}", [fmtMoney(quote.project_remaining_cny)]) }}</span>
+        <span v-if="quote.workspace_remaining_cny !== null">{{ tx("工作区剩余：{0}", [fmtMoney(quote.workspace_remaining_cny)]) }}</span>
       </div>
 
       <p v-if="quote.unknowns.length" class="warn small">
-        存在 {{ quote.unknowns.length }} 项历史成本回执未知（已知小计 {{ fmtMoney(quote.known_history_subtotal_cny) }}）。
+        {{ tx("存在 {0} 项历史成本回执未知（已知小计 {1}）。", [quote.unknowns.length, fmtMoney(quote.known_history_subtotal_cny)]) }}
       </p>
       <ul v-if="quote.blockers.length" class="err small">
         <li v-for="(b, idx) in quote.blockers" :key="idx">{{ b }}</li>
@@ -950,27 +951,27 @@ onBeforeUnmount(() => {
         <table class="mini-table">
           <thead>
             <tr>
-              <th>变体</th>
-              <th>新购视频</th>
-              <th>新购生图</th>
-              <th>新配音</th>
-              <th>复用项数</th>
-              <th>本版分摊上限</th>
-              <th>音乐</th>
+              <th>{{ tx("变体") }}</th>
+              <th>{{ tx("新购视频") }}</th>
+              <th>{{ tx("新购生图") }}</th>
+              <th>{{ tx("新配音") }}</th>
+              <th>{{ tx("复用项数") }}</th>
+              <th>{{ tx("本版分摊上限") }}</th>
+              <th>{{ tx("音乐") }}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><b>R 对照</b></td>
+              <td><b>{{ tx("R 对照") }}</b></td>
               <td>0</td>
               <td>0</td>
               <td>0</td>
-              <td>原片</td>
-              <td>¥0.00（历史 {{ fmtMoney(quote.control.history_paid_cny) }}）</td>
+              <td>{{ tx("原片") }}</td>
+              <td>{{ tx("¥0.00（历史 {0}）", [fmtMoney(quote.control.history_paid_cny)]) }}</td>
               <td>{{ musicLabel(quote.control.bgm) }}</td>
             </tr>
             <tr v-for="lbl in ['A', 'B', 'C']" :key="lbl">
-              <td><b>{{ lbl }}</b> · {{ quote.variants[lbl]?.title }}</td>
+              <td><b>{{ lbl }}</b> · {{ txServer(quote.variants[lbl]?.title ?? "") }}</td>
               <td>{{ quote.variants[lbl]?.new_video_count }}</td>
               <td>{{ quote.variants[lbl]?.new_image_count }}</td>
               <td>{{ quote.variants[lbl]?.new_voice_count }}</td>
@@ -992,10 +993,10 @@ onBeforeUnmount(() => {
         >
           {{
             confirming
-              ? "预留并启动中…"
+              ? tx("预留并启动中…")
               : hasPendingConfirm && pendingQuoteId === quote.quote_id
-                ? `用原请求 ID 核对/重试（上限 ${fmtMoney(quote.total_limit_cny)}）`
-                : `确认本次批量渲染（上限 ${fmtMoney(quote.total_limit_cny)}，模拟额度）`
+                ? tx("用原请求 ID 核对/重试（上限 {0}）", [fmtMoney(quote.total_limit_cny)])
+                : tx("确认本次批量渲染（上限 {0}，模拟额度）", [fmtMoney(quote.total_limit_cny)])
           }}
         </button>
       </div>
@@ -1003,7 +1004,7 @@ onBeforeUnmount(() => {
 
     <div v-if="activeBatch" class="active-batch" data-testid="batch-active">
       <label v-if="batches.length > 1" class="batch-choice">
-        查看批次
+        {{ tx("查看批次") }}
         <select
           data-testid="batch-select"
           :value="activeBatch.id"
@@ -1016,16 +1017,12 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <div class="batch-status-row">
-        <strong>批次 <code>{{ activeBatch.id }}</code></strong>
+        <strong>{{ tx("批次") }} <code>{{ activeBatch.id }}</code></strong>
         <span class="tag">{{ statusLabel[activeBatch.status] || activeBatch.status }}</span>
-        <span class="tag sim">模拟账单</span>
+        <span class="tag sim">{{ tx("模拟账单") }}</span>
         <span class="small">
-          上限 {{ fmtMoney(activeBatch.total_limit_cny) }} =
-          已结算 {{ fmtMoney(activeBatch.settled_cny) }} +
-          待核实 {{ fmtMoney(activeBatch.unverified_cny) }} +
-          已释放 {{ fmtMoney(activeBatch.released_cny) }} +
-          冻结中 {{ fmtMoney(activeBatch.frozen_cny) }}
-          <b v-if="activeBatch.conservation_ok" class="ok-inline">（守恒 ✓）</b>
+          {{ tx("上限 {0} = 已结算 {1} + 待核实 {2} + 已释放 {3} + 冻结中 {4}", [fmtMoney(activeBatch.total_limit_cny), fmtMoney(activeBatch.settled_cny), fmtMoney(activeBatch.unverified_cny), fmtMoney(activeBatch.released_cny), fmtMoney(activeBatch.frozen_cny)]) }}
+          <b v-if="activeBatch.conservation_ok" class="ok-inline">{{ tx("（守恒 ✓）") }}</b>
         </span>
         <button
           v-if="activeBatch.status === 'queued' || activeBatch.status === 'running'"
@@ -1034,7 +1031,7 @@ onBeforeUnmount(() => {
           data-testid="batch-cancel-btn"
           @click="cancelActiveBatch"
         >
-          取消未开始动作
+          {{ tx("取消未开始动作") }}
         </button>
         <button
           v-if="reviewCompleted || ['partial_failed', 'failed', 'unverified', 'cancelled'].includes(activeBatch.status)"
@@ -1043,28 +1040,28 @@ onBeforeUnmount(() => {
           data-testid="batch-resume-btn"
           @click="resumeActiveBatch"
         >
-          {{ reviewCompleted ? "核对原任务与账单" : "续办/重试未完成动作" }}
+          {{ reviewCompleted ? tx("核对原任务与账单") : tx("续办/重试未完成动作") }}
         </button>
       </div>
 
       <p v-for="{ batchId, action: a } in historyConflicts" :key="batchId + ':' + a.id" class="warn" role="alert" data-testid="batch-history-conflict">
-        批次 {{ batchId }} 动作 #{{ a.seq + 1 }}（{{ a.owner_label }} · {{ kindLabel[a.kind] || a.kind }}）历史计费回执冲突，请核对原任务及账单。
+        {{ tx("批次 {0} 动作 #{1}（{2} · {3}）历史计费回执冲突，请核对原任务及账单。", [batchId, a.seq + 1, a.owner_label, kindLabel[a.kind] || a.kind]) }}
       </p>
       <p v-if="activeBatch.outcome.unattributed_actions?.length" class="warn" role="alert" data-testid="batch-unattributed">
-        <strong>旧账归属待核，不能用动作释放额推断可用余额。</strong>
+        <strong>{{ tx("旧账归属待核，不能用动作释放额推断可用余额。") }}</strong>
       </p>
       <p v-if="(activeBatch.outcome.additional_risk_cny ?? 0) > 0" class="warn" role="alert" data-testid="batch-additional-risk">
-        另有 {{ fmtMoney(activeBatch.outcome.additional_risk_cny) }} 历史尝试待核，已占用额度，未计入本次结算。
+        {{ tx("另有 {0} 历史尝试待核，已占用额度，未计入本次结算。", [fmtMoney(activeBatch.outcome.additional_risk_cny)]) }}
       </p>
       <div class="variant-outputs">
         <article v-for="lbl in ['A', 'B', 'C']" :key="lbl" class="out-card" :data-testid="`batch-out-${lbl}`">
           <div class="out-head">
-            <b>版本 {{ lbl }}</b>
-            <span v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false && activeBatch.outcome.variants?.[lbl]?.asset_id" class="tag">成片暂不可用</span>
+            <b>{{ tx("版本 {0}", [lbl]) }}</b>
+            <span v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false && activeBatch.outcome.variants?.[lbl]?.asset_id" class="tag">{{ tx("成片暂不可用") }}</span>
             <span v-else class="tag">{{ statusLabel[activeBatch.outcome.variants?.[lbl]?.status || 'queued'] || activeBatch.outcome.variants?.[lbl]?.status }}</span>
           </div>
           <p v-if="activeBatch.outcome.variants?.[lbl]?.error" class="err small">
-            {{ activeBatch.outcome.variants?.[lbl]?.error }}
+            {{ txServer(activeBatch.outcome.variants?.[lbl]?.error ?? "") }}
           </p>
           <p
             v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false || activeBatch.outcome.variants?.[lbl]?.status === 'delivery_unavailable'"
@@ -1078,14 +1075,12 @@ onBeforeUnmount(() => {
               :src="assetUrl(activeBatch.outcome.variants?.[lbl]?.asset_id)"
             />
             <p class="small meta">
-              资产 <code>{{ activeBatch.outcome.variants?.[lbl]?.asset_id }}</code> ·
-              实测 {{ activeBatch.outcome.variants?.[lbl]?.measured_sec?.toFixed(2) }}s ·
-              分支 r{{ activeBatch.outcome.variants?.[lbl]?.branch_revision }}
+              {{ tx("资产") }} <code>{{ activeBatch.outcome.variants?.[lbl]?.asset_id }}</code> {{ tx("· 实测 {0}s · 分支 r{1}", [activeBatch.outcome.variants?.[lbl]?.measured_sec?.toFixed(2), activeBatch.outcome.variants?.[lbl]?.branch_revision]) }}
             </p>
             <p v-if="activeBatch.outcome.variants?.[lbl]?.bgm" class="small meta">
-              BGM：{{ activeBatch.outcome.variants?.[lbl]?.bgm?.filename }}
+              {{ tx("BGM：{0}", [activeBatch.outcome.variants?.[lbl]?.bgm?.filename]) }}
               <span v-if="activeBatch.outcome.variants?.[lbl]?.pcm_vs_r">
-                （PCM 差异 RMS {{ activeBatch.outcome.variants?.[lbl]?.pcm_vs_r?.rms_diff }}）
+                {{ tx("（PCM 差异 RMS {0}）", [activeBatch.outcome.variants?.[lbl]?.pcm_vs_r?.rms_diff]) }}
               </span>
             </p>
           </template>
@@ -1097,14 +1092,14 @@ onBeforeUnmount(() => {
           <thead>
             <tr>
               <th>#</th>
-              <th>动作</th>
-              <th>归属</th>
-              <th>使用方</th>
-              <th>状态</th>
-              <th>上限</th>
-              <th>已结算</th>
-              <th>待核实</th>
-              <th>已释放</th>
+              <th>{{ tx("动作") }}</th>
+              <th>{{ tx("归属") }}</th>
+              <th>{{ tx("使用方") }}</th>
+              <th>{{ tx("状态") }}</th>
+              <th>{{ tx("上限") }}</th>
+              <th>{{ tx("已结算") }}</th>
+              <th>{{ tx("待核实") }}</th>
+              <th>{{ tx("已释放") }}</th>
             </tr>
           </thead>
           <tbody>

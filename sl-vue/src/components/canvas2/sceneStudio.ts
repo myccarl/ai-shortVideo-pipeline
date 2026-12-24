@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import type { WebProjectDetail, WebProjectEvent } from "@/types/web";
 
 export type Mode = "whole_scene" | "per_shot";
@@ -63,21 +64,21 @@ export interface Source {
   source: string;
   label: string;
 }
-export const modes = { per_shot: "逐镜", whole_scene: "整场" };
+export const modes = { per_shot: tx("逐镜"), whole_scene: tx("整场") };
 const reasons: Record<string, string> = {
-  subject: "商品变化",
-  script: "画面变化",
-  chain: "首帧或接续变化",
-  final: "视频变化",
-  voice: "旁白变化",
-  captions: "字幕变化",
-  bgm: "待混音（背景音乐未混入）",
-  missing_frame: "首帧不可用",
-  missing_video: "视频不可用",
-  missing_version: "待生成",
-  deleted_subject: "商品失效",
-  missing_final: "成片缺失",
-  dangling_input: "接续断开",
+  subject: tx("商品变化"),
+  script: tx("画面变化"),
+  chain: tx("首帧或接续变化"),
+  final: tx("视频变化"),
+  voice: tx("旁白变化"),
+  captions: tx("字幕变化"),
+  bgm: tx("待混音（背景音乐未混入）"),
+  missing_frame: tx("首帧不可用"),
+  missing_video: tx("视频不可用"),
+  missing_version: tx("待生成"),
+  deleted_subject: tx("商品失效"),
+  missing_final: tx("成片缺失"),
+  dangling_input: tx("接续断开"),
 };
 export function issues(d: Snapshot, s?: Scene) {
   const nodes = s ? ["scene:" + s.id, ...s.members.map((k) => "shot:" + k)] : ["final"];
@@ -124,7 +125,7 @@ export function demoSnapshot(p: WebProjectDetail): Snapshot {
       frames: {},
       takes: {},
     };
-    return { id, members: [id], name: "场景 " + id };
+    return { id, members: [id], name: tx("场景 ") + id };
   });
   return {
     branch_id: "demo",

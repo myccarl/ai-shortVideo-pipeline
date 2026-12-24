@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { ProductSubject } from "@/types/web";
 import { buildAuthorizedAssetUrl, productImageUrl } from "@/api/webApi";
@@ -27,13 +28,13 @@ const scale = ref(1);
 const paths = ref<{ id: string; path: string; color: string }[]>([]);
 const link = (asset: string) => buildAuthorizedAssetUrl("/api/v1/web/assets/" + asset);
 const title = (id: string) => props.products.find((s) => s.id === id)?.title || id;
-const outgoing = (scene: Scene): Source => ({ port: "output", source: scene.id, label: scene.name + " · 输出" });
-const end = (s: Scene): Source => ({ port: "scene_tail", source: s.id, label: s.name + " · 尾帧" });
-const frame = (k: string): Source => ({ port: "frame", source: k, label: "首帧 " + k.slice(0, 5) });
+const outgoing = (scene: Scene): Source => ({ port: "output", source: scene.id, label: txServer(scene.name) + tx(" · 输出") });
+const end = (s: Scene): Source => ({ port: "scene_tail", source: s.id, label: txServer(s.name) + tx(" · 尾帧") });
+const frame = (k: string): Source => ({ port: "frame", source: k, label: tx("首帧 ") + k.slice(0, 5) });
 const tail = (k: string): Source => ({
   port: "tail",
   source: k,
-  label: "镜 " + props.doc.shots[k].clip_no + " 尾帧",
+  label: tx("镜 ") + props.doc.shots[k].clip_no + tx(" 尾帧"),
 });
 const product = (k: string): Source => ({ port: "product", source: k, label: title(k) });
 const hasProducts = computed(() => Object.keys(props.doc.subjects).length > 0);
@@ -162,16 +163,16 @@ defineExpose({ clear, focus, reset });
   <div class="viewport" @dragend="clear">
     <div class="tools">
       <template v-if="source">
-        <span role="status">从 {{ source.label }} 连至{{ source.port === "output" ? "成片" : "镜头输入" }}</span>
-        <button @click="clear">取消连线</button>
+        <span role="status">{{ tx("从 {0} 连至{1}", [source.label, source.port === "output" ? tx("成片") : tx("镜头输入")]) }}</span>
+        <button @click="clear">{{ tx("取消连线") }}</button>
       </template>
       <template v-else>
-        <span>{{ locked ? "浏览模式" : "拖动端口或依次点选来源和目标" }}</span>
+        <span>{{ locked ? tx("浏览模式") : tx("拖动端口或依次点选来源和目标") }}</span>
         <div class="zoom">
-          <button aria-label="缩小" @click="scale = Math.max(0.55, scale - 0.1)">−</button>
+          <button :aria-label="tx('缩小')" @click="scale = Math.max(0.55, scale - 0.1)">−</button>
           {{ Math.round(scale * 100) }}%
-          <button aria-label="放大" @click="scale = Math.min(1.5, scale + 0.1)">＋</button>
-          <button @click="reset">整理</button>
+          <button :aria-label="tx('放大')" @click="scale = Math.min(1.5, scale + 0.1)">＋</button>
+          <button @click="reset">{{ tx("整理") }}</button>
         </div>
       </template>
     </div>
@@ -201,7 +202,7 @@ defineExpose({ clear, focus, reset });
             alt=""
             draggable="false"
           />
-          商品 · {{ title(id) }}
+          {{ tx("商品 · {0}", [title(id)]) }}
         </button>
       </div>
       <div class="stack">
@@ -215,17 +216,17 @@ defineExpose({ clear, focus, reset });
           :style="{ '--x': (offsets[s.id]?.x ?? 0) + 'px', '--y': (offsets[s.id]?.y ?? 0) + 'px' }"
         >
           <header>
-            <span class="grip" title="拖动布局" @pointerdown="move(s.id, $event)">⠿</span>
-            <button class="name" @click="emit('open', s.id, s.members[0])">{{ i + 1 }} · {{ s.name }}</button>
-            <span>{{ s.members.reduce((n, k) => n + doc.shots[k].seconds, 0) }} 秒</span>
-            <button v-if="!locked" class="plus" :aria-label="'派生 ' + s.name" @click="emit('add', s.id)">
+            <span class="grip" :title="tx('拖动布局')" @pointerdown="move(s.id, $event)">⠿</span>
+            <button class="name" @click="emit('open', s.id, s.members[0])">{{ i + 1 }} · {{ txServer(s.name) }}</button>
+            <span>{{ tx("{0} 秒", [s.members.reduce((n, k) => n + doc.shots[k].seconds, 0)]) }}</span>
+            <button v-if="!locked" class="plus" :aria-label="tx('派生 ') + txServer(s.name)" @click="emit('add', s.id)">
               ＋
             </button>
           </header>
           <div class="status">
-            <span>{{ s.whole ? "整场" : "逐镜" }}</span>
-            <span :class="issues(doc, s) ? 'warn' : 'good'">{{ issues(doc, s) || "可用" }}</span>
-            <span>{{ s.included === false ? "未入片" : "已入片" }}</span>
+            <span>{{ s.whole ? tx("整场") : tx("逐镜") }}</span>
+            <span :class="issues(doc, s) ? 'warn' : 'good'">{{ issues(doc, s) || tx("可用") }}</span>
+            <span>{{ s.included === false ? tx("未入片") : tx("已入片") }}</span>
           </div>
           <div v-for="k in s.members" :key="k" class="shot">
             <button
@@ -233,23 +234,23 @@ defineExpose({ clear, focus, reset });
               :data-port="'target' + k"
               :disabled="locked"
               :class="{ aim: source && source.port !== 'output' }"
-              :aria-label="'输入镜 ' + doc.shots[k].clip_no"
+              :aria-label="tx('输入镜 ') + doc.shots[k].clip_no"
               @dragover.prevent
               @drop.prevent="target(k)"
               @click="source ? target(k) : emit('open', s.id, k)"
             >
-              输入
+              {{ tx("输入") }}
             </button>
             <div class="body">
               <button class="text" @click="emit('open', s.id, k)">
-                <b>镜 {{ doc.shots[k].clip_no }} · {{ doc.shots[k].seconds }}s</b>
-                <span v-if="s.whole"> · 估计窗口</span>
+                <b>{{ tx("镜 {0} · {1}s", [doc.shots[k].clip_no, doc.shots[k].seconds]) }}</b>
+                <span v-if="s.whole"> {{ tx("· 估计窗口") }}</span>
                 <span v-else-if="doc.shots[k].selected !== '0'"> · v{{ doc.shots[k].selected }}</span>
                 <br />{{ doc.shots[k].visual }}
               </button>
               <small v-if="doc.shots[k].refs.length">{{ doc.shots[k].refs.map(title).join(" · ") }}</small>
               <small v-if="!s.whole && doc.shots[k].source.shot"
-                >接镜 {{ doc.shots[doc.shots[k].source.shot!]?.clip_no }} 尾帧</small
+                >{{ tx("接镜 {0} 尾帧", [doc.shots[doc.shots[k].source.shot!]?.clip_no]) }}</small
               >
               <div v-if="!s.whole || k === s.members[0]" class="frames">
                 <button
@@ -268,7 +269,7 @@ defineExpose({ clear, focus, reset });
                     alt=""
                     draggable="false"
                   />
-                  首帧 {{ f.number }}
+                  {{ tx("首帧 {0}", [f.number]) }}
                 </button>
               </div>
             </div>
@@ -281,13 +282,13 @@ defineExpose({ clear, focus, reset });
               @dragstart="begin(tail(k), $event)"
               @click="begin(tail(k))"
             >
-              尾帧
+              {{ tx("尾帧") }}
             </button>
           </div>
           <footer>
-            <span v-if="!Object.keys(doc.prices[s.id] ?? {}).length">暂无报价</span>
+            <span v-if="!Object.keys(doc.prices[s.id] ?? {}).length">{{ tx("暂无报价") }}</span>
             <span v-else
-              >模拟新出
+              >{{ tx("模拟新出") }}
               <span v-for="(v, m) in doc.prices[s.id]" :key="m" class="price"
                 >{{ modes[m] }} ¥{{ v?.toFixed(2) }}</span
               ></span
@@ -299,7 +300,7 @@ defineExpose({ clear, focus, reset });
               @dragstart="begin(end(s), $event)"
               @click="begin(end(s))"
             >
-              场尾
+              {{ tx("场尾") }}
             </button>
             <button
               class="port"
@@ -309,7 +310,7 @@ defineExpose({ clear, focus, reset });
               @dragstart="begin(outgoing(s), $event)"
               @click="begin(outgoing(s))"
             >
-              输出
+              {{ tx("输出") }}
             </button>
           </footer>
         </article>
@@ -323,11 +324,11 @@ defineExpose({ clear, focus, reset });
           @dragover.prevent
           @drop.prevent="target('final')"
         >
-          成片输入
+          {{ tx("成片输入") }}
         </button>
-        <p>{{ doc.scenes.filter((s) => s.included !== false).length }} 场</p>
+        <p>{{ tx("{0} 场", [doc.scenes.filter((s) => s.included !== false).length]) }}</p>
         <p class="warn">{{ issues(doc) }}</p>
-        <a v-if="doc.final && !demo" :href="link(doc.final.asset_id)" target="_blank" rel="noopener">播放成片</a>
+        <a v-if="doc.final && !demo" :href="link(doc.final.asset_id)" target="_blank" rel="noopener">{{ tx("播放成片") }}</a>
       </div>
     </div>
   </div>

@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 export type WebProjectStatus =
   | "scripting"
   | "planned"
@@ -120,7 +121,7 @@ export interface GenerationQueueStatus {
 /** "排队中 · 前面 2 个" while waiting for a generation slot, else "". */
 export function queueLabel(queue: GenerationQueueStatus | null | undefined): string {
   if (!queue || queue.state !== "waiting") return "";
-  return queue.ahead > 0 ? `排队中 · 前面 ${queue.ahead} 个` : "排队中 · 下一个就是你";
+  return queue.ahead > 0 ? tx("排队中 · 前面 {0} 个", [queue.ahead]) : tx("排队中 · 下一个就是你");
 }
 
 export interface WebPlanClip {
@@ -595,16 +596,16 @@ export interface ScoreResponse {
 }
 
 export const STATUS_LABELS: Record<WebProjectStatus, string> = {
-  scripting: "写稿中",
-  planned: "待选方案",
-  storyboard_ready: "分镜就绪",
-  generating: "生成中",
-  reviewing: "待审核",
-  postprod: "后期合成",
-  completed: "已完成",
-  cancelled: "已取消",
-  failed: "失败",
-  interrupted: "已中断",
+  scripting: tx("写稿中"),
+  planned: tx("待选方案"),
+  storyboard_ready: tx("分镜就绪"),
+  generating: tx("生成中"),
+  reviewing: tx("待审核"),
+  postprod: tx("后期合成"),
+  completed: tx("已完成"),
+  cancelled: tx("已取消"),
+  failed: tx("失败"),
+  interrupted: tx("已中断"),
 };
 
 export const STATUS_BADGE_CLASSES: Record<WebProjectStatus, string> = {
@@ -632,15 +633,15 @@ export type ClipStatus =
   | "failed";
 
 export const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
-  pending: "待生成",
-  in_progress: "生成中",
-  waiting_review: "待审核",
-  generated: "待审核",
-  dirty: "需重审",
-  locked: "已通过",
-  done: "已通过",
-  cancelled: "已取消",
-  failed: "失败",
+  pending: tx("待生成"),
+  in_progress: tx("生成中"),
+  waiting_review: tx("待审核"),
+  generated: tx("待审核"),
+  dirty: tx("需重审"),
+  locked: tx("已通过"),
+  done: tx("已通过"),
+  cancelled: tx("已取消"),
+  failed: tx("失败"),
 };
 
 export function formatClipStatus(status: string | null | undefined): string {

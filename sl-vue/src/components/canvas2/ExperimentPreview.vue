@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getActivePinia } from "pinia";
 import client from "@/api/client";
@@ -200,7 +201,7 @@ const selectedExp = ref<ExperimentPreviewData | null>(null);
 
 const activeBranches = computed(() => props.branches.filter((b) => !b.archived));
 
-const expName = ref("蓝色手冲杯三版发布实验");
+const expName = ref(tx("蓝色手冲杯三版发布实验"));
 const parentBranchId = ref(props.initialBranchId || activeBranches.value[0]?.id || "");
 const parentRevision = ref(
   activeBranches.value.find((b) => b.id === parentBranchId.value)?.head || 1,
@@ -237,7 +238,7 @@ let unmounted = false;
 let unsubscribeConfirm: (() => void) | null = null;
 
 const UNRESOLVED_MSG =
-  "结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。";
+  tx("结果待确认（网络中断或超时，服务端可能已创建）；已保留原请求 ID，请先核对实验列表或沿用原 ID 重试。");
 
 const resolvedWorkspaceId = computed(() => {
   if (props.workspaceId) return props.workspaceId;
@@ -365,10 +366,10 @@ function applySuccessToView(
   if (isViewingThisPreview) {
     notice.value =
       meta.source === "list"
-        ? `已核对到实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`
-        : `已创建实验「${data.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+        ? tx("已核对到实验「{0}」，生成三条独立草案分支（未渲染、未扣费）。", [data.name])
+        : tx("已创建实验「{0}」，生成三条独立草案分支（未渲染、未扣费）。", [data.name]);
   } else if (opts.isCurrentPostCall || meta.source === "post" || meta.source === "list") {
-    notice.value = `先前提交的实验「${data.name}」已创建成功（当前新预览已保留）。`;
+    notice.value = tx("先前提交的实验「{0}」已创建成功（当前新预览已保留）。", [data.name]);
   }
 }
 
@@ -431,7 +432,7 @@ function onConfirmEvent(event: ExperimentConfirmResolution) {
     if (isViewing) {
       error.value = extractApiError(event.error);
     } else if (event.error) {
-      staleError.value = `上次提交未成功：${extractApiError(event.error)}`;
+      staleError.value = tx("上次提交未成功：{0}", [extractApiError(event.error)]);
     }
   }
 }
@@ -654,16 +655,16 @@ async function refreshList(
           tab.value = "list";
           notice.value =
             matched.length > 1
-              ? `已核对到实验「${target.exp.name}」（同时核对完成 ${matched.length} 条记录）。`
-              : `已核对到实验「${target.exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+              ? tx("已核对到实验「{0}」（同时核对完成 {1} 条记录）。", [target.exp.name, matched.length])
+              : tx("已核对到实验「{0}」，生成三条独立草案分支（未渲染、未扣费）。", [target.exp.name]);
         } else if (!previewData.value) {
           selectedExp.value = target.exp;
-          notice.value = `已核对到实验「${target.exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+          notice.value = tx("已核对到实验「{0}」，生成三条独立草案分支（未渲染、未扣费）。", [target.exp.name]);
         } else {
-          notice.value = `先前提交的实验「${target.exp.name}」已创建成功（当前新预览已保留）。`;
+          notice.value = tx("先前提交的实验「{0}」已创建成功（当前新预览已保留）。", [target.exp.name]);
         }
       } else if (previewData.value) {
-        notice.value = `先前提交的实验「${matched[0].exp.name}」已创建成功（当前新预览已保留）。`;
+        notice.value = tx("先前提交的实验「{0}」已创建成功（当前新预览已保留）。", [matched[0].exp.name]);
       }
       syncUnresolvedIndicator();
     } else if (!selectedExp.value && merged.length) {
@@ -679,11 +680,11 @@ async function refreshList(
     // Never clear pendingConfirms on list refresh failure — stale lists must not be treated as proof of absence.
     const detail = extractApiError(e);
     if (mode === "verify") {
-      listError.value = `本次核对失败，当前列表可能未更新：${detail}`;
+      listError.value = tx("本次核对失败，当前列表可能未更新：{0}", [detail]);
     } else if (mode === "create") {
-      listError.value = `实验已创建，但刷新列表失败：${detail}`;
+      listError.value = tx("实验已创建，但刷新列表失败：{0}", [detail]);
     } else {
-      listError.value = `刷新列表失败，当前列表可能未更新：${detail}`;
+      listError.value = tx("刷新列表失败，当前列表可能未更新：{0}", [detail]);
     }
     return false;
   }
@@ -758,7 +759,7 @@ async function runPreview() {
           const exp = settled.experiment as unknown as ExperimentPreviewData;
           upsertExperiment(exp);
           selectedExp.value = exp;
-          notice.value = `已核对到实验「${exp.name}」，生成三条独立草案分支（未渲染、未扣费）。`;
+          notice.value = tx("已核对到实验「{0}」，生成三条独立草案分支（未渲染、未扣费）。", [exp.name]);
         }
         syncUnresolvedIndicator();
         return;
@@ -806,7 +807,7 @@ async function confirmCreate() {
       activeRetryRequestId.value = null;
       hasUnresolvedForActive.value = false;
       syncUnresolvedIndicator();
-      notice.value = "原待确认请求已完成或已失效，请先刷新列表核对后再决定是否新建。";
+      notice.value = tx("原待确认请求已完成或已失效，请先刷新列表核对后再决定是否新建。");
       await refreshList("verify");
       return;
     }
@@ -884,7 +885,7 @@ async function confirmCreate() {
           error.value = extractApiError(e);
         } else {
           // Never leak an old confirmation failure into the active new preview's error banner.
-          staleError.value = `上次提交未成功：${extractApiError(e)}`;
+          staleError.value = tx("上次提交未成功：{0}", [extractApiError(e)]);
         }
       }
       emitConfirmEvent(
@@ -910,17 +911,17 @@ function summarizeItem(it: DiffItem): string {
   if (it.label) return it.label;
   if (it.kind === "whole_scene_video") {
     const count = it.members?.length ?? 0;
-    return `${it.scene_name ?? "整场"} 整场视频（含 ${count} 镜，估算边界）`;
+    return tx("{0} 整场视频（含 {1} 镜，估算边界）", [txServer(it.scene_name ?? tx("整场")), count]);
   }
-  if (it.kind === "video") return `镜 ${it.clip_no ?? it.shot_id ?? ""} 视频`;
-  if (it.kind === "frame") return `镜 ${it.clip_no ?? it.shot_id ?? ""} 首帧`;
-  if (it.kind === "subject") return `商品 ${it.subject_id ?? ""}`;
-  if (it.kind === "voice_and_captions") return "原旁白与字幕";
-  if (it.kind === "bgm") return `音乐 ${it.filename ?? ""}`;
-  if (it.kind === "final") return "原片成片";
-  if (it.field === "narration") return `镜 ${it.clip_no ?? ""} 旁白 → 「${String(it.after ?? "")}」`;
-  if (it.field === "visual") return `镜 ${it.clip_no ?? ""} 画面 → 「${String(it.after ?? "")}」`;
-  if (it.field === "bgm") return `音乐 → ${String((it.after as { filename?: string } | undefined)?.filename ?? "")}`;
+  if (it.kind === "video") return tx("镜 {0} 视频", [it.clip_no ?? it.shot_id ?? ""]);
+  if (it.kind === "frame") return tx("镜 {0} 首帧", [it.clip_no ?? it.shot_id ?? ""]);
+  if (it.kind === "subject") return tx("商品 {0}", [it.subject_id ?? ""]);
+  if (it.kind === "voice_and_captions") return tx("原旁白与字幕");
+  if (it.kind === "bgm") return tx("音乐 {0}", [it.filename ?? ""]);
+  if (it.kind === "final") return tx("原片成片");
+  if (it.field === "narration") return tx("镜 {0} 旁白 → 「{1}」", [it.clip_no ?? "", String(it.after ?? "")]);
+  if (it.field === "visual") return tx("镜 {0} 画面 → 「{1}」", [it.clip_no ?? "", String(it.after ?? "")]);
+  if (it.field === "bgm") return tx("音乐 → {0}", [String((it.after as { filename?: string } | undefined)?.filename ?? "")]);
   return JSON.stringify(it);
 }
 
@@ -944,53 +945,53 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <dialog ref="dialog" class="exp-dialog" aria-label="发布实验" @cancel.prevent="emit('close')">
+  <dialog ref="dialog" class="exp-dialog" :aria-label="tx('发布实验')" @cancel.prevent="emit('close')">
     <div class="exp-shell">
       <header class="exp-bar">
-        <strong>发布实验</strong>
-        <span v-if="demo" class="tag">只读演示</span>
-        <span v-else-if="tab === 'list' && selectedExp?.id" class="tag">离线渲染 · 模拟账单</span>
-        <span v-else class="tag">仅预览与草案 · 不渲染不扣费</span>
+        <strong>{{ tx("发布实验") }}</strong>
+        <span v-if="demo" class="tag">{{ tx("只读演示") }}</span>
+        <span v-else-if="tab === 'list' && selectedExp?.id" class="tag">{{ tx("离线渲染 · 模拟账单") }}</span>
+        <span v-else class="tag">{{ tx("仅预览与草案 · 不渲染不扣费") }}</span>
         <div class="exp-tabs">
           <button :class="{ active: tab === 'new' }" data-testid="exp-tab-new" @click="tab = 'new'">
-            新建与预览
+            {{ tx("新建与预览") }}
           </button>
           <button :class="{ active: tab === 'list' }" data-testid="exp-tab-list" @click="tab = 'list'">
-            已创建（{{ experiments.length }}）
+            {{ tx("已创建（{0}）", [experiments.length]) }}
           </button>
         </div>
-        <button class="outline ml-auto" data-testid="exp-close-btn" @click="emit('close')">关闭</button>
+        <button class="outline ml-auto" data-testid="exp-close-btn" @click="emit('close')">{{ tx("关闭") }}</button>
       </header>
 
       <div class="exp-body">
-        <p v-if="demo" class="warn">只读演示模式下不开放发布实验写入。</p>
+        <p v-if="demo" class="warn">{{ tx("只读演示模式下不开放发布实验写入。") }}</p>
         <p v-if="error" class="err" role="alert" data-testid="exp-error">{{ error }}</p>
         <p v-if="unresolvedNotice" class="warn" role="status" data-testid="exp-unresolved-notice">
           {{ unresolvedNotice }}
-          <button class="outline" @click="onVerifyList">刷新列表核对</button>
+          <button class="outline" @click="onVerifyList">{{ tx("刷新列表核对") }}</button>
         </p>
         <p v-if="staleError" class="warn" role="status" data-testid="exp-stale-error">{{ staleError }}</p>
         <p v-if="notice" class="ok" role="status" data-testid="exp-notice">{{ notice }}</p>
-        <p v-if="loading" class="muted">正在加载本地曲库与实验列表…</p>
+        <p v-if="loading" class="muted">{{ tx("正在加载本地曲库与实验列表…") }}</p>
 
         <template v-else-if="tab === 'new' && !demo">
           <section class="card">
-            <h3 class="font-serif">1. 选择基准原片 R 与观察条件</h3>
+            <h3 class="font-serif">{{ tx("1. 选择基准原片 R 与观察条件") }}</h3>
             <div class="grid">
               <label>
-                实验名称
+                {{ tx("实验名称") }}
                 <input v-model="expName" data-testid="exp-name-input" maxlength="120" />
               </label>
               <label>
-                基准分支 R
+                {{ tx("基准分支 R") }}
                 <select v-model="parentBranchId" data-testid="exp-branch-select" @change="onBranchChange">
                   <option v-for="b in activeBranches" :key="b.id" :value="b.id">
-                    {{ b.name }}（r{{ b.head }}）
+                    {{ txServer(b.name) }}{{ tx("（r{0}）", [b.head]) }}
                   </option>
                 </select>
               </label>
               <label>
-                基准修订号
+                {{ tx("基准修订号") }}
                 <input
                   v-model.number="parentRevision"
                   type="number"
@@ -1000,94 +1001,94 @@ onBeforeUnmount(() => {
                 />
               </label>
               <label>
-                平台
+                {{ tx("平台") }}
                 <select v-model="platform" data-testid="exp-platform-select">
-                  <option v-for="p in platforms" :key="p.value" :value="p.value">{{ p.label }}</option>
+                  <option v-for="p in platforms" :key="p.value" :value="p.value">{{ txServer(p.label) }}</option>
                 </select>
               </label>
               <label>
-                发布账号
+                {{ tx("发布账号") }}
                 <input v-model="account" data-testid="exp-account-input" maxlength="80" />
               </label>
               <label>
-                流量类型
+                {{ tx("流量类型") }}
                 <select v-model="trafficType" data-testid="exp-traffic-select">
-                  <option v-for="t in trafficTypes" :key="t.value" :value="t.value">{{ t.label }}</option>
+                  <option v-for="t in trafficTypes" :key="t.value" :value="t.value">{{ txServer(t.label) }}</option>
                 </select>
               </label>
               <label>
-                观察窗口（小时）
+                {{ tx("观察窗口（小时）") }}
                 <input v-model.number="windowHours" type="number" min="24" max="720" data-testid="exp-window-input" />
               </label>
               <label>
-                主指标
+                {{ tx("主指标") }}
                 <select v-model="primaryMetric" data-testid="exp-metric-select">
-                  <option v-for="m in primaryMetrics" :key="m.value" :value="m.value">{{ m.label }}</option>
+                  <option v-for="m in primaryMetrics" :key="m.value" :value="m.value">{{ txServer(m.label) }}</option>
                 </select>
               </label>
             </div>
           </section>
 
           <section class="card">
-            <h3 class="font-serif">2. 配置平行三版 A / B / C</h3>
+            <h3 class="font-serif">{{ tx("2. 配置平行三版 A / B / C") }}</h3>
             <div class="variant-grid">
               <div class="vbox">
-                <h4>A · 钩子旁白</h4>
+                <h4>{{ tx("A · 钩子旁白") }}</h4>
                 <label>
-                  目标镜头
+                  {{ tx("目标镜头") }}
                   <select v-model="hookShotId" data-testid="exp-a-shot">
                     <option v-for="s in shots" :key="s.shot_id" :value="s.shot_id">
-                      镜 {{ s.clip_no }}（{{ s.seconds }}s · {{ s.scene_name }}{{ s.whole ? " · 整场" : "" }}）
+                      {{ tx("镜 {0}（{1}s · {2}{3}）", [s.clip_no, s.seconds, txServer(s.scene_name), s.whole ? tx(" · 整场") : ""]) }}
                     </option>
                   </select>
                 </label>
                 <label>
-                  新旁白
+                  {{ tx("新旁白") }}
                   <textarea v-model="hookNarration" rows="2" maxlength="500" data-testid="exp-a-narration" />
                 </label>
               </div>
 
               <div class="vbox">
-                <h4>B · 开头画面</h4>
+                <h4>{{ tx("B · 开头画面") }}</h4>
                 <label>
-                  目标镜头
+                  {{ tx("目标镜头") }}
                   <select v-model="openingShotId" data-testid="exp-b-shot">
                     <option v-for="s in shots" :key="s.shot_id" :value="s.shot_id">
-                      镜 {{ s.clip_no }}（{{ s.seconds }}s · {{ s.scene_name }}{{ s.whole ? " · 整场" : "" }}）
+                      {{ tx("镜 {0}（{1}s · {2}{3}）", [s.clip_no, s.seconds, txServer(s.scene_name), s.whole ? tx(" · 整场") : ""]) }}
                     </option>
                   </select>
                 </label>
                 <label>
-                  新画面描述
+                  {{ tx("新画面描述") }}
                   <textarea v-model="openingVisual" rows="2" maxlength="2500" data-testid="exp-b-visual" />
                 </label>
               </div>
 
               <div class="vbox">
-                <h4>C · 背景音乐（仅保存意向）</h4>
+                <h4>{{ tx("C · 背景音乐（仅保存意向）") }}</h4>
                 <label>
-                  本地已授权曲目
+                  {{ tx("本地已授权曲目") }}
                   <select v-model="bgmFilename" data-testid="exp-c-bgm">
                     <option v-for="t in bgmCatalog" :key="t.filename" :value="t.filename" :disabled="!t.authorized">
-                      {{ t.filename }}（{{ t.duration_sec }}s · {{ t.license }}）
+                      {{ t.filename }}{{ tx("（{0}s · {1}）", [t.duration_sec, t.license]) }}
                     </option>
                   </select>
                 </label>
                 <div class="mini-grid">
                   <label>
-                    音量
+                    {{ tx("音量") }}
                     <input v-model.number="bgmVolume" type="number" min="0.05" max="1" step="0.05" />
                   </label>
                   <label>
-                    入点(s)
+                    {{ tx("入点(s)") }}
                     <input v-model.number="bgmInSec" type="number" min="0" step="0.5" />
                   </label>
                   <label>
-                    淡入(s)
+                    {{ tx("淡入(s)") }}
                     <input v-model.number="bgmFadeIn" type="number" min="0" max="10" step="0.1" />
                   </label>
                   <label>
-                    淡出(s)
+                    {{ tx("淡出(s)") }}
                     <input v-model.number="bgmFadeOut" type="number" min="0" max="10" step="0.1" />
                   </label>
                 </div>
@@ -1096,72 +1097,67 @@ onBeforeUnmount(() => {
 
             <div class="actions">
               <button class="primary" :disabled="previewing || confirming" data-testid="exp-preview-btn" @click="runPreview">
-                {{ previewing ? "预览计算中…" : "生成三版差异预览" }}
+                {{ previewing ? tx("预览计算中…") : tx("生成三版差异预览") }}
               </button>
-              <button class="outline" @click="emit('close')">取消</button>
+              <button class="outline" @click="emit('close')">{{ tx("取消") }}</button>
               <span v-if="previewDirty" class="warn-inline" data-testid="exp-dirty-hint">
-                参数已变更，请重新预览后再确认。
+                {{ tx("参数已变更，请重新预览后再确认。") }}
               </span>
             </div>
           </section>
 
           <section v-if="previewData" class="card" data-testid="exp-preview-result">
-            <h3 class="font-serif">3. 预览差异与冻结证据（¥0.00）</h3>
+            <h3 class="font-serif">{{ tx("3. 预览差异与冻结证据（¥0.00）") }}</h3>
             <div class="baseline-box">
               <div>
-                <b>R 基准对照</b> · {{ previewData.baseline.branch_name }}（选用修订 r{{
-                  previewData.baseline.selected_revision
-                }}
-                / 来源修订
-                {{ previewData.baseline.source_revision ?? "未知" }}）
-                <span v-if="previewData.is_simulated" class="tag sim">模拟数据</span>
+                <b>{{ tx("R 基准对照") }}</b> {{ tx("· {0}（选用修订 r{1} / 来源修订 {2}）", [txServer(previewData.baseline.branch_name), previewData.baseline.selected_revision, previewData.baseline.source_revision ?? tx("未知")]) }}
+                <span v-if="previewData.is_simulated" class="tag sim">{{ tx("模拟数据") }}</span>
               </div>
               <div class="meta">
-                成片资产 {{ previewData.baseline.final.asset_id }} · SHA-256
-                <code>{{ previewData.baseline.final.sha256.slice(0, 12) }}</code> · 转场
-                {{ previewData.baseline.final.transition ?? "未知" }} · 规则 {{ previewData.rule_version }} · 摘要
+                {{ tx("成片资产 {0} · SHA-256", [previewData.baseline.final.asset_id]) }}
+                <code>{{ previewData.baseline.final.sha256.slice(0, 12) }}</code> {{ tx("· 转场 {0} · 规则 {1} · 摘要", [previewData.baseline.final.transition ?? tx("未知"), previewData.rule_version]) }}
                 <code>{{ previewData.preview_hash.slice(0, 12) }}</code>
               </div>
               <div v-if="previewData.baseline.has_unknowns" class="warn" data-testid="exp-unknowns">
-                存在 {{ previewData.baseline.unknowns.length }} 项未证实字段，已按未知记录（未用草稿补值）。
+                {{ tx("存在 {0} 项未证实字段，已按未知记录（未用草稿补值）。", [previewData.baseline.unknowns.length]) }}
               </div>
             </div>
 
             <div class="tree-grid">
               <article v-if="controlArm" class="v-card control">
-                <h4>R · {{ controlArm.title }}</h4>
-                <p class="muted">原片对照，不重复生成。</p>
-                <p class="small">复用：{{ controlArm.reused_items.map(summarizeItem).join("、") }}</p>
+                <h4>R · {{ txServer(controlArm.title) }}</h4>
+                <p class="muted">{{ tx("原片对照，不重复生成。") }}</p>
+                <p class="small">{{ tx("复用：{0}", [controlArm.reused_items.map(summarizeItem).join(tx("、"))]) }}</p>
               </article>
 
               <article v-for="v in draftArms" :key="v.label" class="v-card" :data-testid="`exp-variant-${v.label}`">
-                <h4>{{ v.label }} · {{ v.factor_label }}</h4>
+                <h4>{{ v.label }} · {{ txServer(v.factor_label) }}</h4>
                 <div class="block">
-                  <b>主动改动</b>
+                  <b>{{ tx("主动改动") }}</b>
                   <ul>
                     <li v-for="(it, idx) in v.intentional_changes" :key="idx">{{ summarizeItem(it) }}</li>
                   </ul>
                 </div>
                 <div v-if="v.cascade_redos.length" class="block warn-block">
-                  <b>连带重做</b>
+                  <b>{{ tx("连带重做") }}</b>
                   <ul>
                     <li v-for="(it, idx) in v.cascade_redos" :key="idx">
                       {{ summarizeItem(it) }}
-                      <span v-if="it.estimated_boundaries" class="tag warn-tag">估算边界</span>
+                      <span v-if="it.estimated_boundaries" class="tag warn-tag">{{ tx("估算边界") }}</span>
                     </li>
                   </ul>
                 </div>
                 <div v-if="v.render_paths?.whole_scene && !v.render_paths.whole_scene.available" class="block warn-block">
-                  <b>整场路径不可用</b>
-                  <p class="small">{{ v.render_paths.whole_scene.reason }}</p>
-                  <p v-if="v.render_paths.per_shot?.available" class="small">可改走逐镜方案重做。</p>
+                  <b>{{ tx("整场路径不可用") }}</b>
+                  <p class="small">{{ txServer(v.render_paths.whole_scene.reason ?? "") }}</p>
+                  <p v-if="v.render_paths.per_shot?.available" class="small">{{ tx("可改走逐镜方案重做。") }}</p>
                 </div>
                 <div class="block">
-                  <b>预计复用（{{ v.reused_items.length }}）</b>
+                  <b>{{ tx("预计复用（{0}）", [v.reused_items.length]) }}</b>
                   <p class="small">{{ v.reused_items.map(summarizeItem).join(" · ") }}</p>
                 </div>
                 <div class="block">
-                  <b>待生成项（6b 执行）</b>
+                  <b>{{ tx("待生成项（6b 执行）") }}</b>
                   <p class="small">{{ v.pending_outputs.map(summarizeItem).join(" → ") }}</p>
                 </div>
               </article>
@@ -1169,7 +1165,7 @@ onBeforeUnmount(() => {
 
             <div class="actions">
               <span v-if="hasUnresolvedForActive" class="warn-inline" data-testid="exp-unresolved-active">
-                此预览有结果待确认的提交，再次点击将沿用原请求 ID 核对/重试。
+                {{ tx("此预览有结果待确认的提交，再次点击将沿用原请求 ID 核对/重试。") }}
               </span>
               <button
                 class="confirm"
@@ -1177,9 +1173,9 @@ onBeforeUnmount(() => {
                 data-testid="exp-confirm-btn"
                 @click="confirmCreate"
               >
-                {{ confirming ? "创建中…" : hasUnresolvedForActive ? "用原请求 ID 核对/重试（¥0.00）" : "确认并创建三条独立草案（¥0.00）" }}
+                {{ confirming ? tx("创建中…") : hasUnresolvedForActive ? tx("用原请求 ID 核对/重试（¥0.00）") : tx("确认并创建三条独立草案（¥0.00）") }}
               </button>
-              <button class="outline" @click="invalidatePreview">放弃当前预览</button>
+              <button class="outline" @click="invalidatePreview">{{ tx("放弃当前预览") }}</button>
             </div>
           </section>
         </template>
@@ -1189,10 +1185,10 @@ onBeforeUnmount(() => {
             <p v-if="listError" class="warn" data-testid="exp-list-error">
               {{ listError }}
               <button class="outline" @click="void refreshList('retry')">
-                重试刷新
+                {{ tx("重试刷新") }}
               </button>
             </p>
-            <p v-if="!experiments.length" class="muted">尚无已创建的发布实验。</p>
+            <p v-if="!experiments.length" class="muted">{{ tx("尚无已创建的发布实验。") }}</p>
             <div v-else class="list-layout">
               <div class="exp-list">
                 <button
@@ -1209,22 +1205,20 @@ onBeforeUnmount(() => {
               <div v-if="selectedExp" class="exp-detail">
                 <h3 class="font-serif">
                   {{ selectedExp.name }}
-                  <span v-if="selectedExp.is_simulated" class="tag sim">模拟</span>
+                  <span v-if="selectedExp.is_simulated" class="tag sim">{{ tx("模拟") }}</span>
                 </h3>
                 <p class="meta">
-                  实验 ID <code>{{ selectedExp.id }}</code> · 选用修订 r{{ selectedExp.parent_revision }} · 来源修订
-                  {{ selectedExp.source_revision ?? "未知" }} · 窗口 {{ selectedExp.window_hours }}h · 主指标
-                  {{ selectedExp.primary_metric }} · 指标导入{{ importsEnabled ? "已开放" : "未开放" }}
+                  {{ tx("实验 ID") }} <code>{{ selectedExp.id }}</code> {{ tx("· 选用修订 r{0} · 来源修订 {1} · 窗口 {2}h · 主指标 {3} · 指标导入{4}", [selectedExp.parent_revision, selectedExp.source_revision ?? tx("未知"), selectedExp.window_hours, selectedExp.primary_metric, importsEnabled ? tx("已开放") : tx("未开放")]) }}
                 </p>
                 <div class="tree-grid">
                   <article v-for="v in selectedExp.variants" :key="v.label" class="v-card">
-                    <h4>{{ v.label }} · {{ v.title }}</h4>
-                    <p class="small">分支 {{ v.branch_id }} · r{{ v.branch_revision }} · 状态 {{ v.status }}</p>
+                    <h4>{{ v.label }} · {{ txServer(v.title ?? "") }}</h4>
+                    <p class="small">{{ tx("分支 {0} · r{1} · 状态 {2}", [v.branch_id, v.branch_revision, v.status]) }}</p>
                     <p v-if="v.intentional_changes.length" class="small">
-                      改动：{{ v.intentional_changes.map(summarizeItem).join("；") }}
+                      {{ tx("改动：{0}", [v.intentional_changes.map(summarizeItem).join(tx("；"))]) }}
                     </p>
                     <p v-if="v.cascade_redos.length" class="small warn-inline">
-                      连带：{{ v.cascade_redos.map(summarizeItem).join("；") }}
+                      {{ tx("连带：{0}", [v.cascade_redos.map(summarizeItem).join(tx("；"))]) }}
                     </p>
                   </article>
                 </div>

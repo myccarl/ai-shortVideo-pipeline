@@ -1,3 +1,4 @@
+import { tx, txServer } from "@/i18n";
 import axios from "axios";
 import client from "./client";
 import type {
@@ -56,13 +57,13 @@ export function buildEventsStreamUrl(projectId: string, after?: number): string 
   return qs ? `${base}?${qs}` : base;
 }
 
-export function extractApiError(err: unknown, fallback = "请求失败，请稍后重试"): string {
+export function extractApiError(err: unknown, fallback = tx("请求失败，请稍后重试")): string {
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as { detail?: string; message?: string } | undefined;
-    if (data?.detail) return data.detail;
-    if (data?.message) return data.message;
-    if (err.response?.status === 401) return "请先登录";
-    if (err.response?.status === 409) return "当前有其他任务正在运行，请稍后再试";
+    if (data?.detail) return txServer(data.detail);
+    if (data?.message) return txServer(data.message);
+    if (err.response?.status === 401) return tx("请先登录");
+    if (err.response?.status === 409) return tx("当前有其他任务正在运行，请稍后再试");
     return err.message || fallback;
   }
   if (err instanceof Error) return err.message;
@@ -274,7 +275,7 @@ function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+    reader.onerror = () => reject(reader.error || new Error(tx("读取文件失败")));
     reader.readAsDataURL(file);
   });
 }

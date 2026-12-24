@@ -1,22 +1,23 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { computed, ref } from "vue";
 import type { ClipNodeData } from "@/types/clip_node";
 import { formatClipStatus } from "@/types/web";
 
 const HINT_LABELS: Array<{ key: string; label: string; group: string }> = [
-  { key: "closer_shot", label: "人物近", group: "镜头" },
-  { key: "wider_shot", label: "镜头远", group: "镜头" },
-  { key: "more_realistic", label: "更真实", group: "风格" },
-  { key: "more_dramatic", label: "更戏剧", group: "风格" },
-  { key: "no_text", label: "不要文字", group: "约束" },
-  { key: "brighter", label: "亮一点", group: "光线" },
-  { key: "darker", label: "暗一点", group: "光线" },
-  { key: "warmer_tone", label: "暖色调", group: "光线" },
-  { key: "cooler_tone", label: "冷色调", group: "光线" },
-  { key: "more_motion", label: "更动态", group: "运动" },
-  { key: "static_shot", label: "固定镜头", group: "运动" },
-  { key: "different_character", label: "换主角", group: "高级" },
-  { key: "different_scene", label: "换场景", group: "高级" },
+  { key: "closer_shot", label: tx("人物近"), group: tx("镜头") },
+  { key: "wider_shot", label: tx("镜头远"), group: tx("镜头") },
+  { key: "more_realistic", label: tx("更真实"), group: tx("风格") },
+  { key: "more_dramatic", label: tx("更戏剧"), group: tx("风格") },
+  { key: "no_text", label: tx("不要文字"), group: tx("约束") },
+  { key: "brighter", label: tx("亮一点"), group: tx("光线") },
+  { key: "darker", label: tx("暗一点"), group: tx("光线") },
+  { key: "warmer_tone", label: tx("暖色调"), group: tx("光线") },
+  { key: "cooler_tone", label: tx("冷色调"), group: tx("光线") },
+  { key: "more_motion", label: tx("更动态"), group: tx("运动") },
+  { key: "static_shot", label: tx("固定镜头"), group: tx("运动") },
+  { key: "different_character", label: tx("换主角"), group: tx("高级") },
+  { key: "different_scene", label: tx("换场景"), group: tx("高级") },
 ];
 
 const props = withDefaults(
@@ -73,9 +74,9 @@ function submitRegen(): void {
     ]"
   >
     <div class="flex items-center justify-between mb-3">
-      <h3 :class="['text-sm ', isDark ? 'text-slate-100' : 'text-stone-800']">审核操作</h3>
+      <h3 :class="['text-sm ', isDark ? 'text-slate-100' : 'text-stone-800']">{{ tx("审核操作") }}</h3>
       <span :class="['text-xs', isDark ? 'text-slate-400' : 'text-stone-400']">
-        镜头 {{ props.clip.seq }} · {{ formatClipStatus(props.clip.review.status) }}
+        {{ tx("镜头 {0} · {1}", [props.clip.seq, formatClipStatus(props.clip.review.status)]) }}
       </span>
     </div>
 
@@ -88,7 +89,7 @@ function submitRegen(): void {
         ]"
         @click="emit('continue')"
       >
-        1.继续
+        {{ tx("1.继续") }}
       </button>
       <button
         :disabled="!props.clip.ops.can_regenerate"
@@ -98,7 +99,7 @@ function submitRegen(): void {
         ]"
         @click="mode = 'regen'"
       >
-        2.重新生成
+        {{ tx("2.重新生成") }}
       </button>
       <button
         :disabled="!props.clip.ops.can_cancel"
@@ -110,7 +111,7 @@ function submitRegen(): void {
         ]"
         @click="emit('cancel')"
       >
-        3.取消
+        {{ tx("3.取消") }}
       </button>
     </div>
 
@@ -137,11 +138,11 @@ function submitRegen(): void {
       </div>
 
       <div>
-        <div :class="['text-xs mb-1', isDark ? 'text-slate-400' : 'text-stone-500']">自由备注（可选）</div>
+        <div :class="['text-xs mb-1', isDark ? 'text-slate-400' : 'text-stone-500']">{{ tx("自由备注（可选）") }}</div>
         <input
           v-model="customNote"
           type="text"
-          placeholder="例：换成办公室场景"
+          :placeholder="tx('例：换成办公室场景')"
           :class="[
             'w-full border rounded-lg px-3 py-1.5 text-sm focus:outline-none',
             isDark
@@ -156,7 +157,7 @@ function submitRegen(): void {
           class="flex-1 px-3 py-2 bg-indigo-600 text-white text-sm rounded-lg hover:bg-indigo-500 transition-colors"
           @click="submitRegen"
         >
-          提交重生（{{ selectedHints.size }} hints{{ customNote ? " + 备注" : "" }}）
+          {{ tx("提交重生（{0} hints{1}）", [selectedHints.size, customNote ? tx(" + 备注") : ""]) }}
         </button>
         <button
           :class="[
@@ -167,7 +168,7 @@ function submitRegen(): void {
           ]"
           @click="mode = 'idle'"
         >
-          返回
+          {{ tx("返回") }}
         </button>
       </div>
     </div>

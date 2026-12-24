@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tx, txServer } from "@/i18n";
 // 项目画布（v2，对标 libtv 的节点画布）：
 // 每个镜头一行 文案 → 首帧 → 视频版本（分叉），右侧汇成成片；选中节点后底部浮出面板直接改 / 重拍 / 换版本。
 // 数据和操作与工作台完全相同（同一个 store、同一套后端接口），只是换了一种看法。
@@ -121,10 +122,10 @@ const characterImage = computed(() => {
 const characterSelected = computed(() => !!character.value && selectedNodeId.value === CHARACTER_ID);
 /** 图例只列画布上真的有的线 */
 const legend = computed(() => [
-  character.value && { color: "bg-blush-300", text: "人物" },
-  products.value.length && { color: "bg-blue-300", text: "商品" },
-  shots.value.some((s) => s.raw.first_frame_source === "chain") && { color: "bg-slate-500", text: "接上一镜" },
-  shots.value.some((s) => s.raw.character_stale || s.raw.subject_stale?.length) && { color: "bg-amber-400", text: "待更新" },
+  character.value && { color: "bg-blush-300", text: tx("人物") },
+  products.value.length && { color: "bg-blue-300", text: tx("商品") },
+  shots.value.some((s) => s.raw.first_frame_source === "chain") && { color: "bg-slate-500", text: tx("接上一镜") },
+  shots.value.some((s) => s.raw.character_stale || s.raw.subject_stale?.length) && { color: "bg-amber-400", text: tx("待更新") },
 ].filter((x): x is { color: string; text: string } => !!x));
 const selectedProduct = computed(() => products.value.find((p) => subjectId(p.id) === selectedNodeId.value));
 const productShots = computed(() => {
@@ -178,7 +179,7 @@ async function setManual(stage: Stage, value: boolean) {
     await setVeto(id, shot.index, stage, value);
     if (id === props.id) await store.loadProject(id, true);
   } catch (e) {
-    store.error = extractApiError(e, "设置失败");
+    store.error = extractApiError(e, tx("设置失败"));
   }
 }
 async function makeFrames(n: number, note: string, blind?: boolean, extra?: number): Promise<void> {
@@ -340,7 +341,7 @@ async function cancelBatch() {
     await cancelTakes(props.id, queuedBatch.value.batch_id);
     await store.loadProject(props.id, true);
   } catch (e) {
-    store.error = extractApiError(e, "取消失败");
+    store.error = extractApiError(e, tx("取消失败"));
   }
 }
 async function purchase(note: string, candidates: number, confirmation: TakeConfirmation) {
@@ -376,7 +377,7 @@ async function rechain(candidates: number): Promise<void> {
   if (shot.isReviewing) await store.reviewClip(shot.index, { action: "regenerate", note: RECHAIN_NOTE, candidates });
   else await store.reshootClip(shot.index, { rechain: true, candidates });
 }
-const RECHAIN_NOTE = "接上一段新的结尾画面";
+const RECHAIN_NOTE = tx("接上一段新的结尾画面");
 async function startGeneration(): Promise<void> {
   confirmStart.value = false;
   await store.startGenerate();
@@ -389,59 +390,59 @@ async function startGeneration(): Promise<void> {
       :project="project" :demo="DEMO_MODE" :event="sceneEvent" :connection="connectionState" :initial-branch="entryBranch" @close="exitStudio" />
     <!-- 顶栏 -->
     <div class="h-12 shrink-0 flex items-center gap-1 md:gap-3 px-2 md:px-4 border-b border-neutral-200 bg-white">
-      <button type="button" class="w-8 h-8 rounded-full hover:bg-neutral-100 text-neutral-500" title="回到工作台" @click="router.push({ name: 'workbench', params: { id } })">←</button>
+      <button type="button" class="w-8 h-8 rounded-full hover:bg-neutral-100 text-neutral-500" :title="tx('回到工作台')" @click="router.push({ name: 'workbench', params: { id } })">←</button>
       <template v-if="project">
         <h1 class="hidden md:block font-serif text-[18px] tracking-wide truncate max-w-[40vw]" data-testid="cv-title">{{ project.title }}</h1>
         <div class="hidden md:block"><ProjectStatusBadge :status="project.status" :queue="project.queue" /></div>
-        <span class="text-[11px] text-neutral-500 hidden md:inline">{{ shots.length }} 个镜头 · {{ shots.reduce((a, s) => a + s.duration, 0) }} 秒</span>
+        <span class="text-[11px] text-neutral-500 hidden md:inline">{{ tx("{0} 个镜头 · {1} 秒", [shots.length, shots.reduce((a, s) => a + s.duration, 0)]) }}</span>
       </template>
       <div class="ml-auto flex items-center gap-1 md:gap-2 text-xs whitespace-nowrap">
         <span class="hidden lg:flex items-center gap-1 text-neutral-500">
-          <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-600' : 'bg-amber-500']" />{{ CONNECTION_LABELS[connectionState] ?? "连接中" }}
+          <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-600' : 'bg-amber-500']" />{{ CONNECTION_LABELS[connectionState] ?? tx("连接中") }}
         </span>
-        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" :class="['rounded-sm border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50', confirmStart && 'hidden md:block']" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">项目商品 · {{ products.length }}</button>
+        <button v-if="status === 'planned' || status === 'storyboard_ready'" type="button" :class="['rounded-sm border border-neutral-200 px-3 py-1.5 hover:bg-neutral-50', confirmStart && 'hidden md:block']" data-testid="cv-products" @click="productDraft = products.map(p => p.id)">{{ tx("项目商品 · {0}", [products.length]) }}</button>
         <template v-if="status === 'storyboard_ready'">
           <template v-if="confirmStart">
             <div class="absolute top-14 right-3 z-30 bg-white rounded-xl shadow-lg p-3 max-h-[45vh] overflow-auto max-w-[90vw]" data-testid="cv-frame-summary">
-              <strong>本次拍摄 · 约 ¥{{ estimate.toFixed(2) }}</strong>
+              <strong>{{ tx("本次拍摄 · 约 ¥{0}", [estimate.toFixed(2)]) }}</strong>
               <p v-if="character?.stale" class="mt-2 max-w-[260px] whitespace-normal rounded bg-amber-100 p-2 leading-5 text-amber-700">
-                {{ character.title }}有新定妆照，现在拍用的还是旧图。
-                <button type="button" class="font-medium underline underline-offset-2" :disabled="store.submitting" @click="store.syncCharacter()">改用新图</button>
+                {{ tx("{0}有新定妆照，现在拍用的还是旧图。", [character.title]) }}
+                <button type="button" class="font-medium underline underline-offset-2" :disabled="store.submitting" @click="store.syncCharacter()">{{ tx("改用新图") }}</button>
               </p>
               <div v-for="s in shots" :key="s.index" class="flex items-center gap-2 mt-2">
                 <img v-if="s.raw.frame_pick && s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" alt="" class="w-10 h-12 object-contain rounded" />
-                镜头 {{ s.no }} · {{ s.raw.frame_pick_stale ? "首帧已过期，请取消或重选" : s.raw.frame_pick ? "手选 #" + s.raw.frame_pick : "自动首帧" }}
+                {{ tx("镜头 {0} · {1}", [s.no, s.raw.frame_pick_stale ? tx("首帧已过期，请取消或重选") : s.raw.frame_pick ? tx("手选 #") + s.raw.frame_pick : tx("自动首帧")]) }}
               </div>
             </div>
-            <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">确认生成 · 约 ¥{{ estimate.toFixed(2) }}</button>
-            <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmStart = false">取消</button>
+            <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">{{ tx("确认生成 · 约 ¥{0}", [estimate.toFixed(2)]) }}</button>
+            <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmStart = false">{{ tx("取消") }}</button>
           </template>
-          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">开始生成</button>
+          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">{{ tx("开始生成") }}</button>
         </template>
-        <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-sm bg-blue-700 text-white px-3 py-1.5" @click="creating = true">创作模式</button>
+        <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-sm bg-blue-700 text-white px-3 py-1.5" @click="creating = true">{{ tx("创作模式") }}</button>
         <SceneArrangement v-if="project?.scene_graph_enabled && !DEMO_MODE" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">
-              <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white" data-testid="cv-recompose-confirm" @click="recompose">确认重新合成 · 约 ¥{{ (project.recompose_cost_cny ?? 0).toFixed(2) }}</button>
-              <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmRecompose = false">取消</button>
+              <button type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white" data-testid="cv-recompose-confirm" @click="recompose">{{ tx("确认重新合成 · 约 ¥{0}", [(project.recompose_cost_cny ?? 0).toFixed(2)]) }}</button>
+              <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmRecompose = false">{{ tx("取消") }}</button>
             </template>
-            <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-sm bg-rose-600 text-white" title="换过镜头版本，成片还是旧的" data-testid="cv-recompose" @click="confirmRecompose = true">重新合成成片</button>
+            <button v-else type="button" :disabled="store.submitting" class="px-4 py-1.5 rounded-sm bg-rose-600 text-white" :title="tx('换过镜头版本，成片还是旧的')" data-testid="cv-recompose" @click="confirmRecompose = true">{{ tx("重新合成成片") }}</button>
           </template>
         </RefreshMenu>
-        <button v-if="queuedBatch && busy" type="button" class="text-rose-700" @click="cancelBatch">取消排队</button>
-        <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-rose-600 text-white" @click="store.resume()">从中断处续跑</button>
-        <button type="button" class="hidden sm:block px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-700" @click="router.push({ name: 'workbench', params: { id } })">工作台</button>
+        <button v-if="queuedBatch && busy" type="button" class="text-rose-700" @click="cancelBatch">{{ tx("取消排队") }}</button>
+        <button v-if="status === 'interrupted'" type="button" :disabled="store.submitting" class="px-3 py-1.5 rounded-sm bg-rose-600 text-white" @click="store.resume()">{{ tx("从中断处续跑") }}</button>
+        <button type="button" class="hidden sm:block px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-700" @click="router.push({ name: 'workbench', params: { id } })">{{ tx("工作台") }}</button>
       </div>
     </div>
     <div v-if="productDraft" class="absolute inset-0 z-30 flex items-center justify-center bg-black/25 p-4" @click.self="productDraft = null">
-      <section role="dialog" aria-label="项目商品" class="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl">
+      <section role="dialog" :aria-label="tx('项目商品')" class="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl">
         <ProductPicker v-model="productDraft" />
-        <p v-if="shots.length" class="mt-3 text-xs text-amber-700">增减商品会重新分配镜头引用。已生成的首帧会保留，商品变化的镜头要重新挑选。</p>
-        <p v-if="store.error" class="mt-2 text-sm text-rose-700">{{ store.error }}</p>
+        <p v-if="shots.length" class="mt-3 text-xs text-amber-700">{{ tx("增减商品会重新分配镜头引用。已生成的首帧会保留，商品变化的镜头要重新挑选。") }}</p>
+        <p v-if="store.error" class="mt-2 text-sm text-rose-700">{{ txServer(store.error) }}</p>
         <div class="mt-4 flex justify-end gap-3 text-sm">
-          <button type="button" @click="productDraft = null">取消</button>
-          <button type="button" class="rounded-sm bg-neutral-900 px-4 py-2 text-white disabled:opacity-40" :disabled="store.submitting" @click="saveProducts">保存商品</button>
+          <button type="button" @click="productDraft = null">{{ tx("取消") }}</button>
+          <button type="button" class="rounded-sm bg-neutral-900 px-4 py-2 text-white disabled:opacity-40" :disabled="store.submitting" @click="saveProducts">{{ tx("保存商品") }}</button>
         </div>
       </section>
     </div>
@@ -449,28 +450,28 @@ async function startGeneration(): Promise<void> {
       <div class="h-full bg-gold-500 transition-all duration-500" :style="{ width: `${Math.max(4, store.progressPercent)}%` }" />
     </div>
     <div v-if="store.error" class="shrink-0 bg-rose-100 border-b border-rose-100 px-4 py-1.5 text-xs text-rose-700 flex items-center justify-between">
-      <span>{{ store.error }}</span>
-      <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
+      <span>{{ txServer(store.error) }}</span>
+      <button type="button" class="underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
     </div>
-    <div v-else-if="project?.error && status === 'completed'" role="alert" class="bg-rose-100 px-4 py-2 text-xs text-rose-700">{{ project.error }}</div>
+    <div v-else-if="project?.error && status === 'completed'" role="alert" class="bg-rose-100 px-4 py-2 text-xs text-rose-700">{{ txServer(project.error) }}</div>
     <div v-else-if="store.notice" class="shrink-0 bg-emerald-100 border-b border-emerald-100 px-4 py-1.5 text-xs text-emerald-700 flex items-center justify-between">
-      <span>{{ store.notice }}</span>
-      <button type="button" class="underline" @click="store.clearFeedback()">关闭</button>
+      <span>{{ txServer(store.notice) }}</span>
+      <button type="button" class="underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
     </div>
 
-    <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">正在加载项目…</div>
+    <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">{{ tx("正在加载项目…") }}</div>
 
     <div v-else-if="project && beforeStoryboard" class="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-neutral-500">
-      <div>{{ status === "scripting" ? store.progressMessage || "正在写稿…" : "先在工作台选一个方案，分镜出来后就能在画布上编辑。" }}</div>
-      <button type="button" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs" @click="router.push({ name: 'workbench', params: { id } })">去工作台</button>
+      <div>{{ status === "scripting" ? txServer(store.progressMessage) || tx("正在写稿…") : tx("先在工作台选一个方案，分镜出来后就能在画布上编辑。") }}</div>
+      <button type="button" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white text-xs" @click="router.push({ name: 'workbench', params: { id } })">{{ tx("去工作台") }}</button>
     </div>
 
     <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
       <!-- 左侧镜头列表（独立一栏，不压住节点） -->
       <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-neutral-200 bg-white flex flex-col min-h-0" data-testid="cv-list">
         <div class="flex items-center px-3 pt-3 pb-2 font-serif text-lg text-neutral-900">
-          镜头
-          <button type="button" class="ml-auto text-neutral-500 hover:text-neutral-700" title="收起" @click="showList = false">⟨</button>
+          {{ tx("全部镜头") }}
+          <button type="button" class="ml-auto text-neutral-500 hover:text-neutral-700" :title="tx('收起')" @click="showList = false">⟨</button>
         </div>
         <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
           <button
@@ -486,11 +487,11 @@ async function startGeneration(): Promise<void> {
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-900">
-                <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />镜头 {{ s.no }}
-                <span class="text-neutral-500">· {{ s.versions.length }} 版</span>
-                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">商品旧图</span>
-                <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">旧定妆照</span>
-                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" title="上一镜换了版本，这一镜接的还是旧结尾">接不上</span>
+                <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />{{ tx("镜头 {0}", [s.no]) }}
+                <span class="text-neutral-500">{{ tx("· {0} 版", [s.versions.length]) }}</span>
+                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("商品旧图") }}</span>
+                <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("旧定妆照") }}</span>
+                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" :title="tx('上一镜换了版本，这一镜接的还是旧结尾')">{{ tx("接不上") }}</span>
               </div>
               <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
             </div>
@@ -523,21 +524,21 @@ async function startGeneration(): Promise<void> {
         <template #node-final="p"><FinalNode :data="p.data" :selected="p.selected" /></template>
       </VueFlow>
 
-      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm" @click="showList = true">☰ 镜头</button>
+      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
 
       <!-- 右上：视图控制 -->
       <div class="absolute right-3 top-3 flex items-center gap-1 rounded-sm bg-white border border-neutral-200 shadow-sm px-1.5 py-1 text-xs text-neutral-700">
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="缩小" @click="zoomOut()">−</button>
+        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('缩小')" @click="zoomOut()">−</button>
         <span class="w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" title="放大" @click="zoomIn()">＋</button>
-        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" title="全部显示（F）" @click="fitAll">全部</button>
-        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" title="恢复默认排列" data-testid="cv-reset-layout" @click="resetLayout">整理</button>
+        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('放大')" @click="zoomIn()">＋</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('全部显示（F）')" @click="fitAll">{{ tx("全部") }}</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('恢复默认排列')" data-testid="cv-reset-layout" @click="resetLayout">{{ tx("整理") }}</button>
       </div>
       <div v-if="!selectedShot && !selectedProduct && !characterSelected" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
-        <span>拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示</span>
+        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示") }}</span>
       </div>
 
       <!-- 底部：选中镜头的生成面板 -->
@@ -552,17 +553,17 @@ async function startGeneration(): Promise<void> {
         <section class="cv-panel w-full max-w-lg p-4 text-sm space-y-3" data-testid="cv-subject-panel">
           <div class="flex items-center gap-3">
             <h2 class="truncate font-serif text-xl">{{ selectedProduct.title }}</h2>
-            <RouterLink class="ml-auto shrink-0 text-xs text-blue-600" to="/ecom/products">查看商品库</RouterLink>
-            <button type="button" class="text-neutral-500" aria-label="关闭" @click="selectedNodeId = null">✕</button>
+            <RouterLink class="ml-auto shrink-0 text-xs text-blue-600" to="/ecom/products">{{ tx("查看商品库") }}</RouterLink>
+            <button type="button" class="text-neutral-500" :aria-label="tx('关闭')" @click="selectedNodeId = null">✕</button>
           </div>
           <p v-if="selectedProduct.appearance" class="text-xs text-neutral-500 line-clamp-2">{{ selectedProduct.appearance }}</p>
           <div v-if="selectedProduct.stale" class="flex items-center gap-3 rounded-xl bg-amber-100 p-3 text-xs text-amber-700">
-            <span>商品有更新。同步会更新项目里的商品资料，不会自动重拍。</span>
-            <button type="button" class="shrink-0 rounded-sm bg-amber-700 text-white px-3 py-1.5" :disabled="store.submitting || busy" data-testid="cv-sync" @click="store.saveProducts()">同步到项目</button>
+            <span>{{ tx("商品有更新。同步会更新项目里的商品资料，不会自动重拍。") }}</span>
+            <button type="button" class="shrink-0 rounded-sm bg-amber-700 text-white px-3 py-1.5" :disabled="store.submitting || busy" data-testid="cv-sync" @click="store.saveProducts()">{{ tx("同步到项目") }}</button>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span class="text-neutral-500">{{ productShots.length ? "用到这个商品的镜头" : "还没有镜头使用，点文案节点可以勾选商品。" }}</span>
-            <button v-for="s in productShots" :key="s.index" type="button" class="rounded-sm bg-neutral-100 px-3 py-1.5 hover:bg-blue-50" @click="focusShot(s.index)">镜头 {{ s.no }}</button>
+            <span class="text-neutral-500">{{ productShots.length ? tx("用到这个商品的镜头") : tx("还没有镜头使用，点文案节点可以勾选商品。") }}</span>
+            <button v-for="s in productShots" :key="s.index" type="button" class="rounded-sm bg-neutral-100 px-3 py-1.5 hover:bg-blue-50" @click="focusShot(s.index)">{{ tx("镜头 {0}", [s.no]) }}</button>
           </div>
         </section>
       </div>
@@ -618,7 +619,7 @@ async function startGeneration(): Promise<void> {
       </div>
     </div>
 
-    <div v-else class="flex-1 flex items-center justify-center text-neutral-500 text-sm">项目不存在或已被删除</div>
+    <div v-else class="flex-1 flex items-center justify-center text-neutral-500 text-sm">{{ tx("项目不存在或已被删除") }}</div>
   </div>
 </template>
 
