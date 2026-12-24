@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib
 import logging
 import os
 
@@ -26,6 +27,19 @@ def _encode_image_base64(path: str) -> str:
 
 
 @observe(name="text_to_image", as_type="generation")
+async def compose_image(
+    prompt: str, output_path: str, ref_image_paths: list[str], aspect_ratio: str = "9:16",
+) -> ImageResult:
+    """One picture made from several, with the chosen image backend (see ImageBackend.max_refs)."""
+    cfg = get_settings()
+    backend = get_image_backend(cfg.visual_image_provider)
+    if backend is None or len(ref_image_paths) > backend.max_refs(cfg):
+        raise RuntimeError("当前的图片模型不支持多图合成")
+    make = getattr(importlib.import_module(backend.module), "compose_image")
+    return await make(prompt=prompt, output_path=output_path, ref_image_paths=ref_image_paths,
+                      aspect_ratio=aspect_ratio)
+
+
 async def generate_image(
     prompt: str,
     output_path: str,

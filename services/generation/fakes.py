@@ -310,6 +310,20 @@ def _tint_image(source: str, output_path: str, color_hex: str) -> None:
     Image.blend(base, tone, 0.35).save(output_path, "PNG")
 
 
+def _collage(sources: list[str], output_path: str) -> None:
+    """Stand-in for a composed picture: the last source fills it, the others sit on top."""
+    from PIL import Image, ImageOps
+
+    def load(path: str, size: tuple[int, int]):
+        with Image.open(path) as im:
+            return ImageOps.fit(im.convert("RGB"), size)
+
+    base = load(sources[-1], (540, 960))
+    for i, path in enumerate(sources[:-1]):
+        base.paste(ImageOps.expand(load(path, (190, 250)), 4, "white"), (30 + i % 2 * 260, 60 + i // 2 * 180))
+    base.save(output_path, "PNG")
+
+
 def _synthesize_speech_like_tts(
     text: str,
     output_path: str,
@@ -847,6 +861,11 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         )
         return ImageResult(url="", local_path=output_path, model="fake-image")
 
+    async def _fake_compose_image(prompt: str, output_path: str, ref_image_paths: list[str], **kwargs) -> ImageResult:
+        await asyncio.to_thread(_collage, ref_image_paths, output_path)
+        return ImageResult(url="", local_path=output_path, model="fake-image")
+
+    _patch(t2i_mod, "compose_image", _fake_compose_image)
     _patch(t2i_mod, "generate_image", _fake_generate_image)
     _patch(i2v_mod, "generate_image", _fake_generate_image)
     _patch(i2v_mod, "generate_clip", _fake_generate_clip)

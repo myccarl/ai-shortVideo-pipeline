@@ -43,6 +43,11 @@ class ImageBackend:
     function: str = "text_to_image"
     # Whether, with these settings, the reference image is really edited rather than ignored.
     edits: Callable[[Any], bool] = lambda cfg: False
+    # How many pictures one image can be composed from (0 = not supported). Such a backend's module
+    # has ``compose_image(prompt, output_path, ref_image_paths, aspect_ratio)``, and its prompt calls
+    # the pictures @img1, @img2, ... in order.
+    max_refs: Callable[[Any], int] = lambda cfg: 0
+    compose_cny: Callable[[Any], float] = lambda cfg: float(cfg.image_cost_cny)
 
     def names(self) -> set[str]:
         return {self.name.strip().lower(), *(a.strip().lower() for a in self.aliases)}

@@ -13,6 +13,8 @@ const props = defineProps<{
   submitting: boolean;
   /** 这一镜是不是排在后面、可能接上一镜结尾拍：挑了图就不接了 */
   afterFirst: boolean;
+  /** 图片模型能不能用几张图合成一张 */
+  canCompose?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -21,6 +23,7 @@ const emit = defineEmits<{
   (e: "present", index: number, stage: "frame", order: number[]): void;
   (e: "pick", n: number): void;
   (e: "edit", n: number): void;
+  (e: "compose"): void;
   /** 已通过的镜头挑好首帧后，去视频节点重拍 */
   (e: "shoot"): void;
   (e: "close"): void;
@@ -52,7 +55,7 @@ const pickable = computed(() => !!props.shot.raw.frame_pickable);
 /** 已通过的镜头也能换首帧，下次重拍时用 */
 const choosable = computed(() => pickable.value || !!props.shot.raw.reshootable);
 const optionLabel = (o: WebFrameOption): string =>
-  o.origin?.type === "edit" ? tx("由 #{0} 改成", [o.origin.from]) : o.origin?.type === "grab" ? tx("视频截帧") : o.candidate_id ? tx("评审已关闭") : tx("旧版候选");
+  o.origin?.type === "edit" ? tx("由 #{0} 改成", [o.origin.from]) : o.origin?.type === "compose" ? tx("由 {0} 张图合成", [o.origin.refs.length]) : o.origin?.type === "grab" ? tx("视频截帧") : o.candidate_id ? tx("评审已关闭") : tx("旧版候选");
 const unit = computed(() => props.shot.raw.frame_unit_cost_cny ?? 0);
 const reviewUnit = computed(() => props.shot.raw.frame_review_unit_cny ?? 0);
 const cost = computed(() => (unit.value + reviewUnit.value) * count.value);
@@ -125,7 +128,8 @@ function make(): void {
       <span v-else-if="picked">{{ tx("用第 {0} 张拍", [picked]) }}</span>
       <span v-else>{{ tx("自动出图") }}</span>
       <button v-if="picked && (pickable || shot.raw.frame_pick_next)" type="button" class="text-blue-700" :disabled="submitting" @click="emit('pick', 0)">{{ tx("取消选择") }}</button>
-      <button type="button" class="ml-auto w-6 h-6 rounded-full hover:bg-neutral-100" :title="tx('关闭')" @click="emit('close')">✕</button>
+      <button v-if="canCompose" type="button" class="ml-auto border border-gold-500 px-3 py-1 text-neutral-900 hover:bg-gold-100 disabled:opacity-40" :disabled="submitting" data-testid="cv-frame-compose" @click="emit('compose')">{{ tx("多图合成") }}</button>
+      <button type="button" :class="[canCompose ? '' : 'ml-auto', 'w-6 h-6 rounded-full hover:bg-neutral-100']" :title="tx('关闭')" @click="emit('close')">✕</button>
     </div>
 
     <p class="text-[12px] text-neutral-500 leading-relaxed">

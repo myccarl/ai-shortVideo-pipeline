@@ -1034,5 +1034,13 @@ const messages: Record<string, string> = {
   "要换的片段超出了镜头范围": "The part is outside the shot",
   "新片段拼不回去：{0}": "The new part could not be put back: {0}",
   "{0} 不能指定结尾画面": "{0} cannot be given a closing picture",
+  "当前的图片模型不支持多图合成": "The current image model cannot combine pictures",
+  "合成报价已变化，请刷新后重新确认": "The price has changed. Refresh and confirm again.",
+  "合成没有返回图片": "No picture was returned",
+  "选中的图片找不到了，请刷新后重新选择": "A chosen picture is no longer available. Refresh and choose again.",
+  "一次最多参考 {0} 张图": "Up to {0} pictures at a time",
+  "同一张图只能选一次": "Each picture can be chosen only once",
+  "@镜头{0} 用 {1} 张图合成首帧：{2}": "@Shot {0} first frame combined from {1} pictures: {2}",
+  "@镜头{0} 用 {1} 张图合成首帧": "@Shot {0} first frame combined from {1} pictures",
 };
 export default messages;

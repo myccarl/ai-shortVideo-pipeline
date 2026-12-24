@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
+import math
 import os
 
 import httpx
@@ -264,6 +266,56 @@ async def kling_image30_generate(
     return output_path
 
 
+IMAGE40_MAX_REFS = 10
+
+
+def _reference_b64(path: str) -> str:
+    """The picture as Kling Image 4.0 accepts it: jpg/png, sides of 300 px or more, ratio within 2:5-5:2."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as source:
+        kind = source.format
+        im = ImageOps.exif_transpose(source)
+        w, h = im.size
+        fits = kind in ("JPEG", "PNG") and min(w, h) >= 300 and max(w, h) <= min(2560, 2.5 * min(w, h))
+        if fits and os.path.getsize(path) <= 4 * 1024 * 1024:
+            return _b64(path)
+        rgba = im.convert("RGBA")
+    flat = Image.new("RGB", rgba.size, "white")
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    flat.thumbnail((2048, 2048))
+    w, h = flat.size
+    canvas = (max(w, math.ceil(h / 2.4)), max(h, math.ceil(w / 2.4)))
+    if canvas != (w, h):
+        flat = ImageOps.pad(flat, canvas, color="white")
+    if min(flat.size) < 300:
+        scale = 300 / min(flat.size)
+        flat = flat.resize((math.ceil(flat.width * scale), math.ceil(flat.height * scale)))
+    out = io.BytesIO()
+    flat.save(out, "JPEG", quality=92)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+async def compose_image(
+    prompt: str, output_path: str, ref_image_paths: list[str], aspect_ratio: str = "9:16",
+) -> ImageResult:
+    """One picture made from several (Kling Image 4.0; 2026-12-24 docs: up to 10, named with @id)."""
+    if not 1 <= len(ref_image_paths) <= IMAGE40_MAX_REFS:
+        raise ValueError(f"一次最多参考 {IMAGE40_MAX_REFS} 张图")
+    images = [await asyncio.to_thread(_reference_b64, p) for p in ref_image_paths]
+    payload = {
+        "contents": [{"type": "prompt", "text": prompt},
+                     *({"type": "refer_image", "url": data, "id": f"img{i}"} for i, data in enumerate(images, 1))],
+        "settings": {"result_type": "single", "n": 1, "resolution": "2k", "aspect_ratio": aspect_ratio},
+        "options": {"watermark_info": {"enabled": False}},
+    }
+    await _submit_and_wait(KLING_IMAGE40_PATH, payload, output_path, timeout_sec=300, output_type="image")
+    cfg = get_settings()
+    rate = float(cfg.usd_cny_rate or 7.2)
+    return ImageResult(url=output_path, local_path=output_path, model="kling-image-4.0/2k/compose",
+                       cost_usd=float(cfg.kling_image40_cny) / rate)
+
+
 async def kling40_flash_refs_to_video(
     prompt: str,
     output_path: str,
@@ -316,4 +368,6 @@ async def text_to_image(
 
 # Picked when VISUAL_IMAGE_PROVIDER=kling_image3 (the default; see providers/image_backends.py).
 IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"),
-                             edits=lambda cfg: True)
+                             edits=lambda cfg: True,
+                             max_refs=lambda cfg: IMAGE40_MAX_REFS if image_version() == "4.0" else 0,
+                             compose_cny=lambda cfg: float(cfg.kling_image40_cny))

@@ -4,6 +4,7 @@ import client from "./client";
 import type { EcomImagePayload } from "@/types/ecom";
 import type {
   MaterialKind,
+  PictureRef,
   WebMaterial,
   CharacterAssetItem,
   CharacterInput,
@@ -448,6 +449,20 @@ export async function grabFrame(
 export async function editFrame(projectId: string, index: number, n: number, note: string, cost: number): Promise<{ status: string }> {
   return (await client.post<{ status: string }>(
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/${n}/edit`, { note, estimated_cost_cny: cost })).data;
+}
+
+/** 用几张图合成一张首帧（计费一张图） */
+export async function composeFrame(projectId: string, index: number, refs: PictureRef[], note: string, cost: number): Promise<{ status: string }> {
+  return (await client.post<{ status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/compose`, { refs, note, estimated_cost_cny: cost })).data;
+}
+
+/** 把一张首帧存成场景或道具，放上画布；不花钱 */
+export async function keepFrameAsMaterial(
+  projectId: string, index: number, n: number, kind: MaterialKind, title: string,
+): Promise<{ on_canvas: boolean; project: WebProjectDetail }> {
+  return (await client.post<{ on_canvas: boolean; project: WebProjectDetail }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/${n}/material`, { kind, title })).data;
 }
 
 /** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
