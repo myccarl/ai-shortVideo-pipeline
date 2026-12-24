@@ -9,5 +9,5 @@
     "tsBuildInfoFile": "./.typecheck/tsconfig.node.tsbuildinfo",
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "tailwind.config.ts", "postcss.config.js"]
+  "include": ["vite.config.ts", "tailwind.config.ts", "postcss.config.js", "src/style/palette.ts"]
 }
