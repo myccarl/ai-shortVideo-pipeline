@@ -277,7 +277,8 @@ async def repeat_video(orch, proj, first, revision, note):
     key, review = await review_for(orch, proj, "video")
     if not unchanged(review, first, "video", candidates(review, first, "video")):
         raise rules.Conflict("输入已变化")
-    plan = await tb.quote(proj.id, review, index, old["action"], note, old["candidates"], 0, old["rechain"])
+    plan = await tb.quote(proj.id, review, index, old["action"], note, old["candidates"], 0, old["rechain"],
+                          quality=old.get("quality"))
     if any(plan[k] != old[k] for k in ("model", "provider", "rates", "duration_sec", "source",
                                        "picked", "chained_from", "image_model")):
         raise rules.Conflict("报价已变化")

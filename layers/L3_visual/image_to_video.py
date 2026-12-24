@@ -461,7 +461,7 @@ async def generate_clip(
         if clip_attempt:
             # A video retry buys another first frame even if we started with a tail.
             if retry_budget_cny is not None:
-                retry_cost = video_registry.estimate_cost(provider, duration_sec) + n_candidates * cfg.image_cost_cny
+                retry_cost = video_registry.estimate_cost(provider, duration_sec, quality) + n_candidates * cfg.image_cost_cny
                 if retry_cost > retry_budget_cny:
                     break
                 retry_budget_cny -= retry_cost
@@ -996,8 +996,13 @@ def concat_with_transitions(
             _shutil.copy2(abs_paths[0], abs_output)
         return abs_output, round(infos[0]["duration"], 3)
 
-    target_w = infos[0]["width"]
-    target_h = infos[0]["height"]
+    # The sharpest clip of the same shape sets the size, so one low-resolution draft at the
+    # start does not shrink full-resolution shots that follow it.
+    shape = infos[0]["width"] / max(1, infos[0]["height"])
+    largest = max((i for i in infos if abs(i["width"] / max(1, i["height"]) - shape) <= shape * 0.03),
+                  key=lambda i: i["width"] * i["height"], default=infos[0])
+    target_w = largest["width"]
+    target_h = largest["height"]
     fps_val = float(target_fps or infos[0].get("fps") or 24)
     fps_str = f"{fps_val:.3f}".rstrip("0").rstrip(".")
     all_have_audio = all(info["has_audio"] for info in infos)

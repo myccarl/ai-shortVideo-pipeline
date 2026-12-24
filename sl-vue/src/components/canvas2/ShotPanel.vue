@@ -9,7 +9,7 @@ import TakeBudgetPanel from "./TakeBudgetPanel.vue";
 import TakeReceipt from "./TakeReceipt.vue";
 import type { TakeConfirmation } from "@/types/web";
 import { buildAuthorizedAssetUrl, productImageUrl } from "@/api/webApi";
-import { visualOf } from "./canvasGraph";
+import { usesDraft, visualOf } from "./canvasGraph";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
 import {
   formatClipStatus,
@@ -36,6 +36,8 @@ const props = defineProps<{
   /** 已经出过成片：换版本后要重新合成才生效 */
   finalMade?: boolean;
   canGrab?: boolean;
+  /** 这个模型能先拍样片 */
+  drafts?: boolean;
   /** 景别 / 角度构图 / 运镜的可选项（来自 /options） */
   shotParamOptions?: ShotParamOptions;
 }>();
@@ -53,6 +55,7 @@ const emit = defineEmits<{
   /** 从正在看的这一版里截一帧 */
   (e: "grab", version: number): void;
   (e: "unpick"): void;
+  (e: "finals"): void;
   (e: "purchase", note: string, candidates: number, confirmation: TakeConfirmation): void;
   (e: "present", index: number, stage: "video", order: number[]): void;
   (e: "close"): void;
@@ -176,6 +179,9 @@ const inputSummary = computed(() => {
   const frame = inputs.first_frame.replace(/^picked:#/, tx("挑选 #")).replace(/^chain:v/, tx("接上一镜 v")).replace(/^fresh$/, tx("新生成"));
   return [inputs.model || inputs.provider, inputs.duration_sec + tx(" 秒"), tx("首帧：") + frame, tx("参考图 ") + inputs.ref_count + tx(" 张")].filter(Boolean).join(" · ");
 });
+/** 在用的是样片，而且没有在看别的版本 */
+const onDraft = computed(() => canShoot.value && usesDraft(props.shot) &&
+  (props.versionN == null || props.versionN === props.shot.currentVersion));
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
 const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
 const cost = computed(() => unitCost.value * candidates.value);
@@ -375,7 +381,7 @@ function regenerate(): void {
     <TakeReceipt v-if="shot.raw.take_batch" :batch="shot.raw.take_batch" />
     <TakeBudgetPanel v-if="purchase && projectId && canShoot" :project-id="projectId" :index="shot.index"
       :action="reviewing ? 'regenerate' : 'reshoot'" :candidates="candidates" :note="purchase.note"
-      :policy="shot.raw.approval?.video" :rechain="purchase.rechain" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
+      :policy="shot.raw.approval?.video" :rechain="purchase.rechain" :drafts="drafts" :submitting="submitting" @cancel="purchase = undefined" @buy="confirmPurchase" />
 
     <div v-if="canShoot && shot.raw.script_stale && !editingScript" class="rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" data-testid="cv-script-stale">
       {{ tx("画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。") }}
@@ -393,6 +399,12 @@ function regenerate(): void {
         data-testid="cv-subject-reshoot" @click="replaceProduct"
       >{{ confirmingProduct ? tx("确认重拍 {0} 版 · 约 ¥{1}", [candidates, cost.toFixed(2)]) : tx("按新图重拍") }}</button>
       <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">{{ tx("取消") }}</button>
+    </div>
+
+    <!-- 样片：满意了再出正片 -->
+    <div v-if="onDraft" class="flex flex-wrap items-center gap-3 border-y border-gold-300 py-2.5 text-xs text-neutral-700" data-testid="cv-on-draft">
+      <p class="min-w-0 flex-1 basis-48 leading-5">{{ finalMade ? tx("这一版是 480p 样片。满意的话，可以出 1080p 正片。") : tx("这一版是 480p 样片。全部通过、看过样片成片后，再出 1080p 正片。") }}</p>
+      <button v-if="finalMade" type="button" :disabled="submitting" class="shrink-0 bg-neutral-900 px-4 py-2 text-white disabled:opacity-40" data-testid="cv-shot-finals" @click="emit('finals')">{{ tx("出正片") }}</button>
     </div>
 
     <!-- 挑了新首帧：下次重拍从它开始 -->

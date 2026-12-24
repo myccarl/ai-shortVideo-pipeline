@@ -6,6 +6,7 @@ import {
   setProjectProducts,
   refreshProjectCharacter,
   refreshProjectProducts,
+  setDraftMode as putDraftMode,
   removeProjectMaterial,
   saveMaterial,
   useProjectMaterial,
@@ -226,6 +227,22 @@ export const useWebProjectStore = defineStore("webProject", () => {
     } catch (err) {
       error.value = extractApiError(err, tx("移除失败"));
       return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 开拍前选：整片先拍样片，还是直接拍。不花钱 */
+  async function setDraftMode(enabled: boolean): Promise<void> {
+    const id = currentProject.value?.id;
+    if (!id || submitting.value) return;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = await putDraftMode(id, enabled);
+      if (currentProject.value?.id === id) currentProject.value = detail;
+    } catch (err) {
+      error.value = extractApiError(err, tx("没能切换，请重试"));
     } finally {
       submitting.value = false;
     }
@@ -627,6 +644,7 @@ export const useWebProjectStore = defineStore("webProject", () => {
     saveProducts,
     saveMaterialDraft,
     removeMaterial,
+    setDraftMode,
     syncCharacter,
     saveShot,
     editScript,

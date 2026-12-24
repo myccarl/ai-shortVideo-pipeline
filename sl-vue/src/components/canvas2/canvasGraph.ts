@@ -27,6 +27,10 @@ export function visualOf(shot: StudioShot): string {
   return shot.raw.script_editable ? shot.scene : shot.raw.kling_prompt || shot.raw.image_prompt || shot.scene;
 }
 
+/** 在用的这一版是不是样片 */
+export const usesDraft = (shot: StudioShot): boolean =>
+  shot.versions.some((v) => v.n === shot.currentVersion && v.tier === "draft");
+
 export interface TextNodeData {
   kind: "text";
   shot: StudioShot;
@@ -64,6 +68,8 @@ export interface FinalNodeData {
   url: string;
   shotCount: number;
   totalDuration: number;
+  /** 在用的版本里还有几镜是样片 */
+  draftCount?: number;
   vertical: boolean;
 }
 
@@ -260,6 +266,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         url: input.finalUrl,
         shotCount: input.shots.length,
         totalDuration: input.shots.reduce((a, s) => a + s.duration, 0),
+        draftCount: input.shots.filter(usesDraft).length,
         vertical,
       },
     });

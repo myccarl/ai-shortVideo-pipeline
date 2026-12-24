@@ -7,6 +7,8 @@ import type { ShotApproval, TakeConfirmation, TakeQuote } from "@/types/web";
 const props = defineProps<{
   policy?: ShotApproval; projectId: string; index: number; action: "regenerate" | "reshoot"; note: string;
   candidates: number; rechain: boolean; submitting: boolean;
+  /** 这个模型能先拍样片 */
+  drafts?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "cancel"): void;
@@ -16,6 +18,9 @@ const emit = defineEmits<{
 const retry = ref(false);
 const blind = ref(false);
 const extra = ref(false);
+/** null = 按镜头原来的设置 */
+const draft = ref<boolean | null>(null);
+const isDraft = ref(false);
 const quote = ref<TakeQuote>();
 const error = ref("");
 const allowExtra = computed(() => {
@@ -35,19 +40,21 @@ async function load() {
     const q = await quoteTakes(props.projectId, props.index, {
       action: props.action, note: props.note, candidates: props.candidates, rechain: props.rechain,
       retries_per_take: retry.value ? 1 : 0, blind: blind.value,
+      ...(draft.value === null ? {} : { draft: draft.value }),
     });
     if (token !== sequence) return;
     requestId = choiceKey();
     quote.value = q;
+    isDraft.value = q.quality === "draft";
   } catch (e) {
     if (token === sequence) error.value = extractApiError(e, tx("报价失败，请重试"));
   }
 }
-watch([retry, blind, () => props.projectId, () => props.candidates, () => props.index, () => props.note, () => props.rechain, () => props.action], load, { immediate: true });
+watch([retry, blind, draft, () => props.projectId, () => props.candidates, () => props.index, () => props.note, () => props.rechain, () => props.action], load, { immediate: true });
 function buy() {
   const q = quote.value;
   if (!q?.affordable || props.submitting) return;
-  emit("buy", { ...(blind.value ? { blind: true } : {}),
+  emit("buy", { ...(blind.value ? { blind: true } : {}), ...(draft.value === null ? {} : { draft: draft.value }),
     ...(allowExtra.value && extra.value ? { extra_max_cny: q.total_cny } : {}),
     request_id: requestId, quote_id: q.quote_id, max_cost_cny: q.total_cny,
     retries_per_take: q.retries_per_take, rechain: props.rechain });
@@ -62,6 +69,10 @@ const money = (v: number | null) => v == null ? tx("不限") : "¥" + v.toFixed(
       <button type="button" class="ml-auto underline" :disabled="submitting" @click="emit('cancel')">{{ tx("取消") }}</button>
     </div>
     <p class="break-words">{{ txServer(note) }}</p>
+    <label v-if="drafts" class="flex gap-2 items-center">
+      <input type="checkbox" :checked="isDraft" :disabled="submitting" data-testid="take-draft" @change="draft = isDraft = ($event.target as HTMLInputElement).checked" />
+      {{ tx("先拍样片（480p，便宜），满意后再出 1080p 正片") }}
+    </label>
     <label class="flex gap-2 items-center">
       <input v-model="retry" type="checkbox" :disabled="submitting" />
       {{ tx("检出文字伪影时，每版最多再拍一次，重试会新出首帧") }}

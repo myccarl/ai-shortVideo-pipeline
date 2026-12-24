@@ -12,6 +12,7 @@ import type {
   CostEstimateResponse,
   CreateProjectPayload,
   TurnaroundResponse,
+  FinalPlan,
   RefreshPlan,
   ReshootClipPayload,
   ReviewClipPayload,
@@ -253,7 +254,7 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
 // ── Round W2 ──
 
 export async function quoteTakes(projectId: string, index: number, payload: {
-  action: "regenerate" | "reshoot"; note: string; candidates: number; blind?: boolean; retries_per_take: number; rechain: boolean;
+  action: "regenerate" | "reshoot"; note: string; candidates: number; blind?: boolean; retries_per_take: number; rechain: boolean; draft?: boolean;
 }) {
   const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/take-quote`;
   return (await client.post<TakeQuote>(url, payload, { headers: authHeaders() })).data;
@@ -459,6 +460,22 @@ export async function recomposeProject(projectId: string): Promise<{ project_id:
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/recompose`,
   );
   return resp.data;
+}
+
+export async function setDraftMode(id: string, enabled: boolean): Promise<WebProjectDetail> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/draft-mode`;
+  return (await client.put<WebProjectDetail>(url, { enabled }, { headers: authHeaders() })).data;
+}
+
+/** shots 不传 = 全部可出的镜头 */
+export async function fetchFinalPlan(id: string, shots?: number[]): Promise<FinalPlan> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/final-plan`;
+  return (await client.get<FinalPlan>(url, { headers: authHeaders(), params: shots ? { shots: shots.join(",") } : {} })).data;
+}
+
+export async function makeFinals(id: string, planId: string, shots: number[]): Promise<void> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/finals`;
+  await client.post(url, { plan_id: planId, shots }, { headers: authHeaders() });
 }
 
 export async function fetchRefreshPlan(id: string): Promise<RefreshPlan> {

@@ -20,9 +20,12 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
+import uuid
 import wave
 from pathlib import Path
 from typing import Any
@@ -182,6 +185,7 @@ def _synthesize_color_video(
     first_frame_source: str = "fresh",
     scene_hint: str = "",
     ambience: bool = False,
+    size: tuple[int, int] | None = None,
 ) -> None:
     """Create a real playable 9:16 H.264/AAC MP4 with visible clip & first-frame strategy badge.
 
@@ -217,6 +221,7 @@ def _synthesize_color_video(
             "-ac", "2",
             "-shortest",
             "-movflags", "+faststart",
+            *(["-s", f"{size[0]}x{size[1]}"] if size else []),
             output_path,
         ]
         if has_badge:
@@ -866,6 +871,8 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     for _name, _entry in list(video_registry._REGISTRY.items()):
         _patch(_entry, "fn", _make_fake_provider(_name))
         _patch(_entry, "available_fn", lambda: True)
+        if _entry.finish_fn:
+            _patch(_entry, "finish_fn", _fake_finish_draft)
     _patch(voiceover_mod, "synthesize_with_fallback", _fake_tts)
     _patch(voiceover_mod, "whisper_fallback_timestamps", lambda *a, **k: asyncio.sleep(0, result=[]))
     _patch(sfx_mod, "analyze_scene_sfx", _fake_sfx)
@@ -895,7 +902,8 @@ def _make_fake_provider(name: str):
         native = caps.native_audio == "always" or (
             caps.native_audio == "optional" and bool(getattr(get_settings(), "kling30_native_audio", False)) and name == "kling3"
         )
-        label = f"CLIP #{idx}{' REGEN' if ctx.get('regen') else ''} · {dur}s"
+        draft = caps.drafts and kw.get("quality") == "draft"
+        label = f"{'样片' if draft else 'CLIP'} #{idx}{' REGEN' if ctx.get('regen') else ''} · {dur}s"
         # 徽章一行放不下长名字，用 provider 短名
         hint_parts = [name, f"参考{len(refs)}"]
         if ctx.get("candidate"):
@@ -911,6 +919,7 @@ def _make_fake_provider(name: str):
             first_frame_source=str(ctx.get("ff_source") or "fresh"),
             scene_hint=" · ".join(hint_parts),
             ambience=native,
+            size=(480, 854) if draft else None,
         )
         return VideoResult(
             url="",
@@ -919,9 +928,20 @@ def _make_fake_provider(name: str):
             model=f"fake:{caps.model}",
             has_audio=native,
             ref_images_used=len(refs),
+            task_id=f"fake-draft-{uuid.uuid4().hex[:8]}" if draft else "",
+            draft_expires_at=time.time() + 14 * 24 * 3600 if draft else 0.0,
         )
 
     return fn
+
+
+async def _fake_finish_draft(*, task_id: str, output_path: str, duration_sec: int, aspect_ratio: str = "9:16") -> VideoResult:
+    idx = int((re.search(r"clip_(\d+)", os.path.basename(output_path)) or [0, 1])[1])
+    await asyncio.to_thread(
+        _synthesize_color_video, output_path, duration_sec=duration_sec, label=f"正片 #{idx} · {duration_sec}s",
+        color_hex=_PALETTE[(idx - 1) % len(_PALETTE)], scene_hint=task_id, size=(1080, 1920),
+    )
+    return VideoResult(url="", local_path=output_path, duration_sec=float(duration_sec), model="fake:final", task_id=task_id)
 
 
 def uninstall_fake_pipeline() -> None:

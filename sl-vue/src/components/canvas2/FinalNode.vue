@@ -18,6 +18,7 @@ defineProps<{ data: FinalNodeData; selected?: boolean }>();
         <div class="py-4 text-center">
           <p class="font-serif text-[24px] leading-8 tracking-[0.3em] indent-[0.3em] text-white">{{ tx("成片") }}</p>
           <p class="mt-1 text-[12px] text-slate-300">{{ tx("{0} 个镜头 · {1} 秒", [data.shotCount, data.totalDuration]) }}</p>
+          <p v-if="data.url && data.draftCount" class="mt-1 text-[12px] text-gold-200" data-testid="cv-final-drafts">{{ tx("{0} 镜还是样片", [data.draftCount]) }}</p>
         </div>
       </div>
     </div>

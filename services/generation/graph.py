@@ -57,6 +57,12 @@ def current(clip: dict) -> int:
     return int(clip.get("current_version") or len(clip.get("versions") or []))
 
 
+def _sample(clip: dict, n: int | None) -> int | None:
+    """A final made from a draft shows the same shot, so what follows the draft follows it too."""
+    take = next((v for v in clip.get("versions") or [] if int(v.get("n") or 0) == n), {})
+    return int(take.get("draft_of") or n or 0) or None
+
+
 def _digest(value: Any) -> str:
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -120,7 +126,12 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str], latest_charac
             g.clip_numbers[source] = number
             g.edges.append(Edge(source, key, "script", take["script"]))
         if i and clip.get("current_version") and take.get("first_frame_source") == "chain":
-            g.edges.append(Edge(f"shot:{i - 1}", key, "chain", int(take.get("chained_from") or 0) or None))
+            used_take = int(take.get("chained_from") or 0) or None
+            before = review["enriched_clips"][i - 1]
+            now_take = current(before) or None
+            if used_take and now_take and _sample(before, used_take) == _sample(before, now_take):
+                used_take = now_take
+            g.edges.append(Edge(f"shot:{i - 1}", key, "chain", used_take))
         if latest_character and take.get("character_version"):
             g.edges.append(Edge("character", key, "character", take["character_version"]))
         used = take.get("subject_versions") or {}

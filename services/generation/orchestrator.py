@@ -34,7 +34,18 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, frame_batches, frame_edit, frame_review, graph, roles, selections, subjects
+from services.generation import (
+    cost_ledger,
+    finals,
+    frame_batches,
+    frame_edit,
+    frame_review,
+    graph,
+    roles,
+    selections,
+    subjects,
+    take_budget,
+)
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1639,7 +1650,7 @@ class GenerationOrchestrator:
                 video_provider,
                 clip["duration_sec"],
                 narration_chars=len(str(clip.get("narration_segment") or "")),
-                fresh_first_frame=ff_source == "fresh", single_video=single_video,
+                fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
             ).total
             try:
                 if not take_run:
@@ -1747,7 +1758,7 @@ class GenerationOrchestrator:
             if attempts:
                 cfg = settings_mod.get_settings()
                 video_cost = sum(
-                    video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"])
+                    video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"], a.tier)
                     for a in attempts
                 )
                 budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
@@ -1755,7 +1766,7 @@ class GenerationOrchestrator:
             else:
                 budget_cost = gen_cost.estimate_clip_cost(
                     used_provider, clip["duration_sec"], narration_chars=narration_chars,
-                    fresh_first_frame=ff_source == "fresh", single_video=single_video,
+                    fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
                 ).total * (1 + extra_attempts)
             clip_cost = round(budget_cost, 4)
             if used_provider == gen_cost.LEGACY_PROVIDER:
@@ -1774,6 +1785,10 @@ class GenerationOrchestrator:
             elif ff_source == "chain":
                 first_frame = f"chain:v{clip['chained_from']}"
             before_archive = len(clip.get("versions") or [])
+            tier = getattr(video_result, "tier", "")
+            sample = {"tier": tier} if tier else {}
+            if tier == "draft" and getattr(video_result, "draft_expires_at", 0) and video_result.task_id:
+                sample.update(draft_task_id=video_result.task_id, draft_expires_at=video_result.draft_expires_at)
             self._archive_clip_version(clip, out_path, output_dir, clip_cost, used_versions,
                                        character_version=used_character, inputs={
                 "provider": used_provider,
@@ -1785,6 +1800,7 @@ class GenerationOrchestrator:
                 "first_frame": first_frame,
                 **(frame_evidence if ff_source == "picked" else {}),
                 "ref_count": int(getattr(video_result, "ref_images_used", len(refs)) or 0),
+                **sample,
             })
             if len(clip.get("versions") or []) > before_archive:
                 take = clip["versions"][-1]
@@ -1794,10 +1810,11 @@ class GenerationOrchestrator:
                     if attempt.actual_cny is not None:
                         measured += attempt.actual_cny
                         replaced += video_registry.estimate_cost(
-                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"])
+                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"], attempt.tier)
                 if not attempts and not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
                     measured = float(video_result.cost_cny or 0)
-                    replaced = video_registry.estimate_cost(used_provider, clip["duration_sec"])
+                    replaced = video_registry.estimate_cost(
+                        used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
                 take.update(total_cny=round(max(0, budget_cost - replaced) + measured, 4),
                             measured_cny=round(measured, 4), candidate_id=uuid.uuid4().hex)
                 if take_run:
@@ -2391,6 +2408,64 @@ class GenerationOrchestrator:
             f"第 {clip['clip_no']} 段重拍了 {made} 版，原来的 v{locked_version} 仍在使用，挑一个满意的换上。",
         )
         return made > 0
+
+    async def set_draft_mode(self, conversation_id: str, enabled: bool) -> dict[str, Any]:
+        """Shoot the whole storyboard as cheap drafts (or not). Only before the first shot is paid for."""
+        review = (await self.state_store.get(conversation_id)).payload.get("prepared_storyboard")
+        if not review:
+            raise ValueError("开拍之后不能再改，重拍时可以逐镜选择样片")
+        provider = review.get("video_provider") or video_registry.default_provider_name()
+        for clip in review["enriched_clips"]:
+            wanted = take_budget.quality_of(clip, provider, enabled)
+            if wanted == "draft" and clip.get("quality") != "draft":
+                clip["full_quality"] = clip.get("quality") or "standard"
+            clip["quality"] = wanted
+        review["cost_estimate"] = gen_cost.estimate_plan_cost(review["enriched_clips"], provider).to_dict()
+        await self.state_store.save(conversation_id, prepared_storyboard=review)
+        return review
+
+    async def finish_draft(self, conversation_id: str, index: int, version: int) -> int:
+        """Make the full-resolution final of a draft take and keep it as a new version.
+
+        The model reuses everything the draft was made with, so the new take keeps the draft's
+        opening image, script and chain; only the picture gets sharper.
+        """
+        review = (await self.state_store.get(conversation_id)).payload.get("completed_review")
+        if not review:
+            raise ValueError("出过成片之后才能出正片")
+        clip = self._check_changeable("completed_review", review, index)
+        sample = next((v for v in clip.get("versions") or [] if int(v.get("n") or 0) == version), None)
+        if sample is None or finals.reason(clip, sample):
+            raise ValueError("这一版样片不能出正片")
+        inputs = sample["inputs"]
+        provider, duration = inputs["provider"], int(inputs["duration_sec"])
+        quoted = video_registry.estimate_cost(provider, duration, "final")
+        spent = float(review.get("spent_cny") or 0)
+        gen_cost.check_budget(quoted, spent=spent)
+        await self.notifier.emit_progress(conversation_id, "generating", 50, f"正在出镜头 {index + 1} 的正片")
+        # A fixed name: running again after a dropped connection picks the same paid task up.
+        out = os.path.join(review["output_dir"], f"clip_{int(clip['clip_no']):02d}_final_of_v{version}.mp4")
+        result = await video_registry.finish_draft(
+            provider, task_id=inputs["draft_task_id"], output_path=out, duration_sec=duration,
+            aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio)
+        n = max(int(v.get("n") or 0) for v in clip["versions"]) + 1
+        path = os.path.join(review["output_dir"], f"clip_{int(clip['clip_no']):02d}_v{n}.mp4")
+        os.replace(out, path)
+        cost = round(float(result.cost_cny or 0), 4)
+        take = {k: v for k, v in sample.items() if k not in (
+            "batch", "slot", "comparison_id", "evaluation", "blind", "retries", "hints")}
+        take.update(
+            n=n, path=path, note=f"正片，由第 {version} 版样片出", draft_of=version, hints=[], batch="",
+            created_at=datetime.now().isoformat(timespec="seconds"), candidate_id=uuid.uuid4().hex,
+            content_hash=frame_review.content(path), cost_cny=round(cost, 2), total_cny=cost,
+            measured_cny=0.0 if result.cost_is_estimate else cost,
+            inputs={**{k: v for k, v in inputs.items() if not k.startswith("draft_")},
+                    "model": result.model, "tier": "final", "quality": "final"})
+        clip["versions"].append(take)
+        review["spent_cny"] = round(spent + cost, 4)
+        await cost_ledger.record_video(conversation_id, result, provider, duration)
+        await self.state_store.save(conversation_id, completed_review=review)
+        return n
 
     async def edit_script(
         self,

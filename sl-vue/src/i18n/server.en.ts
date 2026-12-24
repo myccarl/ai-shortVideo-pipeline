@@ -1011,5 +1011,14 @@ const messages: Record<string, string> = {
   "按新的场景和道具重拍": "Reshoot with the new location and props",
   "镜头只能引用这个项目带上的商品和素材": "A shot can only use products, locations and props in this project",
   "项目里有同名商品或素材，请直接勾选": "Two items in this project share this name. Tick the one you want instead",
+  "出正片 {0} 项": "Make finals: {0} {0|item|items}",
+  "正在出镜头 {0} 的正片": "Making the final of shot {0}",
+  "正片，由第 {0} 版样片出": "Final, made from draft v{0}",
+  "镜头 {0} 出正片": "making the final of shot {0}",
+  "当前视频模型不支持先拍样片": "This video model cannot shoot drafts",
+  "开拍之后不能再改，重拍时可以逐镜选择样片": "This cannot change once filming starts. You can still choose a draft for each reshoot",
+  "这一版样片不能出正片": "This draft cannot become a final",
+  "出过成片之后才能出正片": "Finals can be made once the film is ready",
+  "接口没有按样片处理，这一版不能直接出正片": "The service did not treat this as a draft, so it cannot become a final",
 };
 export default messages;

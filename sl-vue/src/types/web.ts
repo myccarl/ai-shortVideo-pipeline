@@ -59,6 +59,8 @@ export interface VideoProviderOption {
     reason: string;
   };
   camera_control: boolean;
+  /** 能先拍便宜的样片，再由样片出高清正片；不支持的模型没有这一项 */
+  drafts?: { draft_cny_per_sec: number; final_cny_per_sec: number };
   verified: boolean;
   price_verified: boolean;
   doc_url: string;
@@ -163,7 +165,18 @@ export interface RefreshPlan {
   }>;
 }
 
+/** 样片出正片的清单：shots = 可出的镜头，items = 按勾选算出的收费项 */
+export type FinalSkipReason = "made" | "expired" | "changed" | "unavailable";
+export interface FinalPlan {
+  plan_id: string;
+  total_cny: number;
+  shots: Array<{ index: number; version: number; cost_cny: number; selected: boolean }>;
+  items: Array<{ kind: "finish" | "recompose"; index?: number; cost_cny: number }>;
+  skipped: Array<{ index: number; reason: FinalSkipReason }>;
+}
+
 export interface TakeQuote {
+  quality?: string;
   quote_id: string;
   action: "regenerate" | "reshoot";
   source: "picked" | "chain" | "fresh";
@@ -208,9 +221,15 @@ export interface TakeConfirmation {
   request_id?: string;
   retries_per_take?: number;
   rechain?: boolean;
+  /** 这一批拍样片还是普通版；不传 = 按镜头原来的设置 */
+  draft?: boolean;
 }
 
 export interface WebShotVersion {
+  /** draft = 样片；final = 由样片出的正片 */
+  tier?: "" | "draft" | "final";
+  draft_of?: number | null;
+  draft_expires_at?: number | null;
   blind?: boolean;
   slot?: number;
   retries?: number;
@@ -470,7 +489,11 @@ export interface WebProjectDetail extends WebProjectSummary {
     over_budget?: boolean;
     price_verified?: boolean;
   };
-  video?: VideoProviderOption & { ref_images: number };
+  video?: VideoProviderOption & {
+    ref_images: number;
+    /** 开拍前：整片先拍样片还是直接拍 */
+    draft_choice?: { enabled: boolean; draft_cny: number; normal_cny: number; normal_resolution: string; final_cny: number };
+  };
   events: WebProjectEvent[];
 }
 

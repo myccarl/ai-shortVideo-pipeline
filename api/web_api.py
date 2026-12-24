@@ -64,7 +64,7 @@ from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation.materials import is_material
-from services.generation import frame_batches, frame_edit, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
+from services.generation import finals, frame_batches, frame_edit, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -262,6 +262,7 @@ class TakeConfirmation(BaseModel):
     max_cost_cny: float | None = Field(None, ge=0, allow_inf_nan=False)
     retries_per_take: int = Field(0, ge=0, le=1)
     rechain: bool = False
+    draft: bool | None = None  # a cheap sample or a normal take; None = what the shot is set to
 
 
 class TakeQuoteRequest(TakeConfirmation):
@@ -588,6 +589,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                             "first_frame", "frame_candidate_id", "frame_batch_id", "frame_recommended",
                             "frame_match", "ref_count",
                         ) if k in (v.get("inputs") or {})},
+                        "tier": str((v.get("inputs") or {}).get("tier") or ""),
+                        "draft_of": v.get("draft_of"),
+                        "draft_expires_at": (v.get("inputs") or {}).get("draft_expires_at"),
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
                 )
@@ -763,6 +767,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "video": {
                 **_provider_dict(project_provider),
                 "ref_images": len((review or {}).get("ref_image_paths") or []),
+                **_draft_choice(payload.get("prepared_storyboard"), project_provider),
             },
             "events": [
                 {
@@ -777,6 +782,25 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
         }
     )
     return base
+
+
+def _draft_choice(prepared: dict[str, Any] | None, provider: str) -> dict[str, Any]:
+    """Before filming starts: what the whole storyboard costs as cheap drafts and as normal videos."""
+    if not prepared or not video_registry.get_capabilities(provider).drafts:
+        return {}
+    clips = prepared.get("enriched_clips") or []
+
+    def total(draft: bool) -> float:
+        priced = [{**c, "quality": take_budget.quality_of(c, provider, draft)} for c in clips]
+        return gen_cost.estimate_plan_cost(priced, provider).total
+
+    return {"draft_choice": {
+        "enabled": bool(clips) and all(c.get("quality") == "draft" for c in clips),
+        "draft_cny": total(True), "normal_cny": total(False),
+        "normal_resolution": str(getattr(_get_settings(), f"{provider}_resolution", "") or "720p"),
+        "final_cny": round(sum(video_registry.estimate_cost(provider, c.get("duration_sec") or 5, "final")
+                               for c in clips), 2),
+    }}
 
 
 def _recompose_cost(review: dict[str, Any] | None, provider: str) -> float:
@@ -1479,6 +1503,22 @@ async def edit_shot_script(project_id: str, index: int, body: EditScriptRequest)
             raise HTTPException(status_code=400, detail=str(exc))
         detail = await _build_project_detail(await _load_project_or_404(project_id))
         return {"changed": changed, "shot": detail["shots"][index], "project": detail}
+
+
+class DraftModeRequest(BaseModel):
+    enabled: bool
+
+
+@router.put("/projects/{project_id}/draft-mode", dependencies=[Depends(require_web_auth)])
+async def set_draft_mode(project_id: str, body: DraftModeRequest) -> dict[str, Any]:
+    """Film the storyboard as cheap drafts first. Free; only before the first shot is made."""
+    proj = await _load_project_or_404(project_id)
+    async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+        try:
+            await _build_orchestrator(project_id).set_draft_mode(proj.conversation_id, body.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _build_project_detail(await _load_project_or_404(project_id))
 
 
 class GenerationConfirmation(BaseModel):
@@ -2371,7 +2411,34 @@ async def quote_refresh(project_id: str) -> dict[str, Any]:
     return await _current_plan(review, provider)
 
 
-async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, provider: str, charge: str) -> None:
+async def _final_plan(review: dict, provider: str, only: list[int] | None = None) -> dict[str, Any]:
+    person = await roles.latest(review)
+    return finals.plan(review, subjects.latest_versions(review.get("subjects") or []),
+                       person["version"] if person else None, _recompose_cost(review, provider), only)
+
+
+@router.get("/projects/{project_id}/final-plan", dependencies=[Depends(require_web_auth)])
+async def quote_finals(project_id: str, shots: str | None = Query(None, pattern=r"^(\d+(,\d+)*)?$")) -> dict[str, Any]:
+    """Price of turning the drafts in use into full-resolution finals (``shots``: only these)."""
+    proj = await _load_project_or_404(project_id)
+    review, provider = await _completed_review(proj)
+    return await _final_plan(review, provider, None if shots is None else [int(s) for s in shots.split(",") if s])
+
+
+class FinalsRequest(BaseModel):
+    plan_id: str
+    shots: list[int] = Field(..., min_length=1, max_length=100)
+
+
+@router.post("/projects/{project_id}/finals", status_code=202, dependencies=[Depends(require_web_auth)])
+async def make_finals(project_id: str, body: FinalsRequest, bg: BackgroundTasks) -> dict[str, str]:
+    return await _start_plan(
+        project_id, body.plan_id, bg, lambda review, provider: _final_plan(review, provider, body.shots), "出正片")
+
+
+async def _execute_refresh(
+    orch: GenerationOrchestrator, cid: str, plan: dict, provider: str, charge: str, replan: Callable,
+) -> None:
     items = plan["items"]
     completed = 0
     charged = 0.0
@@ -2381,7 +2448,7 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
         review = (await orch.state_store.get(cid)).payload["completed_review"]
         quoted_subjects = subjects.latest_versions(review.get("subjects") or [])
         quoted_character = await roles.latest(review)
-        if (await _current_plan(review, provider))["plan_id"] != plan["plan_id"]:
+        if (await replan(review, provider))["plan_id"] != plan["plan_id"]:
             raise ValueError(_PLAN_CHANGED)
         for item in items:
             if completed and subjects.latest_versions(review.get("subjects") or []) != quoted_subjects:
@@ -2390,7 +2457,15 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
             if completed and await roles.latest(review) != quoted_character:
                 step = "核对角色"
                 raise ValueError(_PLAN_CHANGED)
-            if item["kind"] == "reshoot":
+            if item["kind"] == "finish":
+                i = item["index"]
+                step = f"镜头 {i + 1} 出正片"
+                version = await orch.finish_draft(cid, i, item["version"])
+                charged += item["cost_cny"]
+                step = f"选用镜头 {i + 1} 的新版本"
+                await orch.select_clip_version(cid, i, version, source="refresh")
+                review = (await orch.state_store.get(cid)).payload["completed_review"]
+            elif item["kind"] == "reshoot":
                 i = item["index"]
                 step = f"重拍镜头 {i + 1}"
                 reasons = item["reasons"]
@@ -2431,14 +2506,21 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
 
 @router.post("/projects/{project_id}/refresh", status_code=202, dependencies=[Depends(require_web_auth)])
 async def refresh_project(project_id: str, body: RefreshRequest, bg: BackgroundTasks) -> dict[str, str]:
+    return await _start_plan(project_id, body.plan_id, bg, _current_plan, "确认更新")
+
+
+async def _start_plan(
+    project_id: str, plan_id: str, bg: BackgroundTasks, replan: Callable, title: str,
+) -> dict[str, str]:
+    """Check the plan the person confirmed is still the same, hold its price, run it in the background."""
     proj = await _load_project_or_404(project_id)
     ticket = _queue_ticket(project_id, proj.title or proj.theme)
     charge = f"{project_id}:{uuid.uuid4().hex}"
     reserved = False
     try:
         review, provider = await _completed_review(proj)
-        plan = await _current_plan(review, provider)
-        if body.plan_id != plan["plan_id"]:
+        plan = await replan(review, provider)
+        if plan_id != plan["plan_id"]:
             raise HTTPException(status_code=409, detail=_PLAN_CHANGED)
         if not plan["items"]:
             raise HTTPException(status_code=400, detail="没有要更新的内容")
@@ -2449,11 +2531,11 @@ async def refresh_project(project_id: str, body: RefreshRequest, bg: BackgroundT
         await _reserve_or_402("refresh", charge, plan["total_cny"], title=proj.title or proj.theme)
         reserved = True
         orch = _build_orchestrator(project_id)
-        await append_project_event(project_id, "user", {"text": f"确认更新 {len(plan['items'])} 项", "action": "refresh"})
+        await append_project_event(project_id, "user", {"text": f"{title} {len(plan['items'])} 项", "action": "refresh"})
         await update_project_fields(project_id, status="generating", error="")
         bg.add_task(_run_in_background(
             project_id, proj, "refresh", "completed",
-            lambda: _execute_refresh(orch, proj.conversation_id, plan, provider, charge), ticket=ticket,
+            lambda: _execute_refresh(orch, proj.conversation_id, plan, provider, charge, replan), ticket=ticket,
         ))
     except BaseException:
         get_generation_queue().drop(ticket)
@@ -2484,9 +2566,13 @@ async def _take_plan(proj, index, action, body, exclude=None):
         raise HTTPException(400, "当前版本不是接拍镜头")
     if not _take_note(body):
         raise HTTPException(422 if action == "reshoot" else 400, "请填写重拍意见")
+    provider = review.get("video_provider") or video_registry.default_provider_name()
+    if body.draft and not video_registry.get_capabilities(provider).drafts:
+        raise HTTPException(400, "当前视频模型不支持先拍样片")
     try:
         plan = await take_budget.quote(proj.id, review, index, action, _take_note(body),
-                                       body.candidates, body.retries_per_take, body.rechain, exclude)
+                                       body.candidates, body.retries_per_take, body.rechain, exclude,
+                                       quality=take_budget.quality_of(clips[index], provider, body.draft))
     except (ValueError, KeyError) as exc:
         raise HTTPException(409, "输入或价格不可用，请同步后重新报价") from exc
     if body.blind:

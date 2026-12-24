@@ -24,11 +24,13 @@ import FinalNode from "@/components/canvas2/FinalNode.vue";
 import RefreshMenu from "@/components/canvas2/RefreshMenu.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
+import FinalsStudio from "@/components/canvas2/FinalsStudio.vue";
 import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import { statusDotClass } from "@/components/canvas2/shotStatus";
 import {
   buildCanvasGraph,
+  usesDraft,
   CHARACTER_ID,
   clearPositions,
   frameId,
@@ -79,6 +81,8 @@ const confirmStart = ref(false);
 const confirmRecompose = ref(false);
 /** 定格：正在截哪个镜头的哪一版，或直接改哪一张首帧 */
 const grabbing = ref<{ index: number; version: number | null; frame?: number } | null>(null);
+/** 出正片：null = 没打开；{} = 全部样片；{ only } = 从某一镜进来 */
+const finishing = ref<{ only?: number } | null>(null);
 /** 正在并排对比的镜头下标 */
 const compareIndex = ref<number | null>(null);
 let fittedFor = "";
@@ -91,6 +95,7 @@ function resetLocal(): void {
   productDraft.value = null;
   compareIndex.value = null;
   grabbing.value = null;
+  finishing.value = null;
   seenCounts.clear();
   countsBaselineFor = "";
   fittedFor = "";
@@ -349,6 +354,10 @@ function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") productDraft.value = null;
     return;
   }
+  if (finishing.value) {
+    if (e.key === "Escape") finishing.value = null;
+    return;
+  }
   if (compareIndex.value != null || grabbing.value) return;
   if (e.key === "Escape") {
     selectedNodeId.value = null;
@@ -431,6 +440,8 @@ async function rechain(candidates: number): Promise<void> {
   else await store.reshootClip(shot.index, { rechain: true, candidates });
 }
 const RECHAIN_NOTE = tx("接上一段新的结尾画面");
+const draftCount = computed(() => shots.value.filter(usesDraft).length);
+const draftChoice = computed(() => project.value?.video?.draft_choice);
 async function startGeneration(): Promise<void> {
   confirmStart.value = false;
   await store.startGenerate();
@@ -457,6 +468,22 @@ async function startGeneration(): Promise<void> {
         <template v-if="status === 'storyboard_ready'">
           <template v-if="confirmStart">
             <div class="absolute top-14 right-3 z-30 bg-white rounded-xl shadow-lg p-3 max-h-[45vh] overflow-auto max-w-[90vw]" data-testid="cv-frame-summary">
+              <fieldset v-if="draftChoice" class="mb-4 w-[330px] max-w-full whitespace-normal" data-testid="cv-draft-choice">
+                <legend class="mb-2 font-serif text-lg">{{ tx("怎么拍") }}</legend>
+                <div class="grid grid-cols-2 gap-2">
+                  <button
+                    v-for="o in [{ on: true, name: tx('先拍样片'), price: draftChoice.draft_cny, about: tx('480p，看过再出正片') }, { on: false, name: tx('直接拍'), price: draftChoice.normal_cny, about: tx('{0}，一次拍好', [draftChoice.normal_resolution]) }]"
+                    :key="String(o.on)" type="button" :aria-pressed="draftChoice.enabled === o.on" :disabled="store.submitting"
+                    :class="['border px-3 py-3 text-left transition', draftChoice.enabled === o.on ? 'border-neutral-900 bg-gold-100' : 'border-neutral-200 hover:border-gold-500']"
+                    :data-testid="o.on ? 'cv-draft-on' : 'cv-draft-off'" @click="draftChoice.enabled === o.on || store.setDraftMode(o.on)"
+                  >
+                    <span class="block font-serif text-base">{{ o.name }}</span>
+                    <span class="mt-1 block tabular-nums">{{ tx("约 ¥{0}", [o.price.toFixed(2)]) }}</span>
+                    <span class="mt-1 block leading-4 text-neutral-500">{{ o.about }}</span>
+                  </button>
+                </div>
+                <p v-if="draftChoice.enabled" class="mt-2 leading-5 text-neutral-500">{{ tx("正片另外收费，只收你选中的镜头；全部出 1080p 正片约 ¥{0}。样片 14 天内有效。", [draftChoice.final_cny.toFixed(2)]) }}</p>
+              </fieldset>
               <strong>{{ tx("本次拍摄 · 约 ¥{0}", [estimate.toFixed(2)]) }}</strong>
               <p v-if="character?.stale" class="mt-2 max-w-[260px] whitespace-normal rounded bg-amber-100 p-2 leading-5 text-amber-700">
                 {{ tx("{0}有新定妆照，现在拍用的还是旧图。", [character.title]) }}
@@ -470,10 +497,11 @@ async function startGeneration(): Promise<void> {
             <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">{{ tx("确认生成 · 约 ¥{0}", [estimate.toFixed(2)]) }}</button>
             <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmStart = false">{{ tx("取消") }}</button>
           </template>
-          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">{{ tx("开始生成") }}</button>
+          <button v-else type="button" :disabled="store.submitting || (overBudget && !draftChoice)" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">{{ tx("开始生成") }}</button>
         </template>
         <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-sm bg-blue-700 text-white px-3 py-1.5" @click="creating = true">{{ tx("创作模式") }}</button>
         <SceneArrangement v-if="project?.scene_graph_enabled && !DEMO_MODE" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
+        <button v-if="project && status === 'completed' && draftCount && !DEMO_MODE" type="button" :disabled="store.submitting" class="sheen border border-gold-500 bg-gold-100 px-3 py-1.5 text-neutral-900 disabled:opacity-40" data-testid="cv-finals-open" @click="finishing = {}">{{ tx("出正片 · {0} 镜", [draftCount]) }}</button>
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">
@@ -668,6 +696,8 @@ async function startGeneration(): Promise<void> {
           :can-grab="!DEMO_MODE"
           @grab="(v) => openStudio(v)"
           @unpick="pickFrame(0)"
+          :drafts="!!project.video?.drafts"
+          @finals="finishing = { only: selectedShot!.index }"
           :shot-param-options="store.options?.shot_params"
           @save="saveShot"
           @edit-script="(p) => store.editScript(selectedShot!.index, p)"
@@ -682,6 +712,7 @@ async function startGeneration(): Promise<void> {
         />
       </div>
 
+      <FinalsStudio v-if="finishing" :project-id="id" :shots="shots" :vertical="isVertical(aspectRatio)" :only="finishing.only" @close="finishing = null" />
       <FrameStudio
         v-if="grabbingShot"
         :key="grabbingShot.index"

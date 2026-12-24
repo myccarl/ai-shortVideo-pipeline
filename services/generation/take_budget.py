@@ -111,14 +111,27 @@ async def experiment_batch_totals(db, project, exclude_batch=None):
     return spent, reserved
 
 
-async def quote(project, review, index, action, note, count, retries, rechain=False, exclude=None):
+def quality_of(clip, provider, draft=None):
+    """``draft``: what the person chose for this batch; None keeps the shot's own setting."""
+    own = str(clip.get("quality") or "standard")
+    if draft is None:
+        return own
+    if draft:
+        if not registry.get_capabilities(provider).drafts:
+            raise Changed("当前视频模型不支持先拍样片")
+        return "draft"
+    return str(clip.get("full_quality") or "standard") if own == "draft" else own
+
+
+async def quote(project, review, index, action, note, count, retries, rechain=False, exclude=None, *, quality=None):
     cfg = get_settings()
     clips = review["enriched_clips"]
     clip = clips[index]
     provider = review.get("video_provider") or registry.default_provider_name()
     caps = registry.get_capabilities(provider)
     duration = registry.clamp_duration(provider, clip["duration_sec"])
-    unit = price(registry.estimate_cost(provider, duration))
+    quality = quality or str(clip.get("quality") or "standard")
+    unit = price(registry.estimate_cost(provider, duration, quality))
     image = price(cfg.image_cost_cny)
     check = price(cfg.frame_review_call_cost_cny)
     critic = price(cfg.vl_critic_cost_cny)
@@ -174,13 +187,13 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     fingerprint = frame_review.digest([
         frame_review.fingerprint(project, index, review, clip), latest_versions, note,
         clip.get("kling_prompt"), clip.get("current_version"), len(clip.get("versions", [])),
-        previous_n, previous.get("clip_id"), rechain, clip.get("quality"), cfg.glm_vision_model,
+        previous_n, previous.get("clip_id"), rechain, quality, cfg.glm_vision_model,
         review.get("current_index"), review.get("final_version"), clip.get("duration_sec"),
         person["version"] if person else None,
     ])
     data = dict(
         action=action, rechain=rechain, index=index, candidates=count, retries_per_take=retries, max_video_calls=count*(1+retries),
-        provider=provider, model=caps.model, duration_sec=duration, image_model=frame_review.image_model(),
+        provider=provider, model=caps.model, quality=quality, duration_sec=duration, image_model=frame_review.image_model(),
         input_hash=fingerprint, source=source, picked=pick, chained_from=previous_n or None,
         image_cny=images, video_cny=videos, review_cny=reviews, retry_cny=retry_cost, compose_cny=0,
         later_compose_cny=price(plan.postprod + sum(c.tts for c in plan.clips)),
@@ -313,7 +326,7 @@ class Run:
             raise Changed("前一次调用尚未完成对账")
         cfg = get_settings()
         rates = dict(image=cfg.image_cost_cny, video=registry.estimate_cost(
-            self.plan["provider"], self.plan["duration_sec"]), image_check=cfg.frame_review_call_cost_cny,
+            self.plan["provider"], self.plan["duration_sec"], self.plan.get("quality") or ""), image_check=cfg.frame_review_call_cost_cny,
             review=cfg.vl_critic_cost_cny)
         rate = self.plan["rates"][kind]
         if not enabled() or rate != price(rates[kind]):
@@ -445,6 +458,7 @@ async def shoot(orch, cid, batch, review, key, note, hints):
         run.slot = slot
         draft = deepcopy(baseline)
         clip = draft["enriched_clips"][index]
+        clip["quality"] = plan.get("quality") or clip.get("quality", "standard")
         clip["versions"] = list(review["enriched_clips"][index].get("versions") or [])
         clip["regen_count"] = initial_regens + slot
         before = len(clip["versions"])
@@ -474,6 +488,7 @@ async def shoot(orch, cid, batch, review, key, note, hints):
                 run.stop = True
             made.append(dict(slot=slot, n=take["n"], candidate_id=take["candidate_id"]))
             clip.pop("version_batch", None)
+            clip["quality"] = original.get("quality", "standard")  # a one-off choice for this batch
             review["subjects"] = baseline.get("subjects", [])
             for field in ("character_ref_path", "ref_image_paths", "character_name", "character_description"):
                 if field in baseline:

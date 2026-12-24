@@ -72,7 +72,8 @@ async def record_video(conversation_id: str, result: VideoResult, provider: str,
         # Without receipts, extra_attempts cannot distinguish images from videos.
         measured = not getattr(result, "cost_is_estimate", True) and not getattr(result, "extra_attempts", 0)
         attempts = [VideoAttempt(provider, getattr(result, "model", ""), duration,
-                                 getattr(result, "cost_cny", None) if measured else None)]
+                                 getattr(result, "cost_cny", None) if measured else None,
+                                 getattr(result, "tier", ""))]
     complete = all(a.actual_cny is not None for a in attempts)
     groups = defaultdict(list)
     for attempt in attempts:
@@ -80,7 +81,7 @@ async def record_video(conversation_id: str, result: VideoResult, provider: str,
     for (name, model), group in groups.items():
         await record(
             conversation_id, provider=name, model=model, duration_sec=duration,
-            quoted_cny=sum(registry.estimate_cost(name, a.duration_sec or duration) for a in group),
+            quoted_cny=sum(registry.estimate_cost(name, a.duration_sec or duration, a.tier) for a in group),
             actual_cny=sum(a.actual_cny for a in group) if complete else None,
         )
 
