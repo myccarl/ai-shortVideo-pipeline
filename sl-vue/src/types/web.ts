@@ -373,6 +373,8 @@ export interface WebShot {
   narration_segment: string;
   narration_limit: number;
   scene_summary: string;
+  /** 分镜写的拍摄地点，同一地点的镜头相同 */
+  location?: string;
   image_prompt: string;
   kling_prompt: string;
   duration_sec: number;

@@ -610,6 +610,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "narration_segment": narr,
                     "narration_limit": get_shot_narration_char_limit(float(dur), chars_per_sec),
                     "scene_summary": str(clip.get("scene_summary") or ""),
+                    "location": str(clip.get("location") or ""),
                     "image_prompt": str(clip.get("image_prompt") or ""),
                     "kling_prompt": str(clip.get("kling_prompt") or ""),
                     "duration_sec": dur,

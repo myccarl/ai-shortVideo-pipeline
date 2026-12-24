@@ -3,7 +3,7 @@ import { tx, txServer } from "@/i18n";
 // 项目画布（v2，对标 libtv 的节点画布）：
 // 每个镜头一行 文案 → 首帧 → 视频版本（分叉），右侧汇成成片；选中节点后底部浮出面板直接改 / 重拍 / 换版本。
 // 数据和操作与工作台完全相同（同一个 store、同一套后端接口），只是换了一种看法。
-import { computed, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { VueFlow, useVueFlow, type NodeDragEvent, type NodeMouseEvent } from "@vue-flow/core";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
@@ -27,7 +27,12 @@ import FramePanel from "@/components/canvas2/FramePanel.vue";
 import FinalsStudio from "@/components/canvas2/FinalsStudio.vue";
 import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
-import { statusDotClass } from "@/components/canvas2/shotStatus";
+import ShotList from "@/components/canvas2/ShotList.vue";
+import SectionNode from "@/components/canvas2/SectionNode.vue";
+import CanvasMap from "@/components/canvas2/CanvasMap.vue";
+import CanvasSearch from "@/components/canvas2/CanvasSearch.vue";
+import type { SearchHit } from "@/components/canvas2/canvasSearch";
+import { addGroup, fitGroups, groupOf, groupsByPlace, loadGroups, saveGroups, type ShotGroup } from "@/components/canvas2/canvasGroups";
 import {
   buildCanvasGraph,
   usesDraft,
@@ -37,6 +42,7 @@ import {
   isVertical,
   loadPositions,
   savePositions,
+  sectionId,
   subjectId,
   shotIndexOf,
   textId,
@@ -54,7 +60,7 @@ const props = defineProps<{ id: string }>();
 const router = useRouter();
 
 const FLOW_ID = "project-canvas";
-const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport } = useVueFlow(FLOW_ID);
+const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport, findNode } = useVueFlow(FLOW_ID);
 
 const creating = ref(false);
 const entryBranch=ref<string>();
@@ -77,6 +83,14 @@ function adaptList() {
 onMounted(() => compact?.addEventListener("change", adaptList));
 onUnmounted(() => compact?.removeEventListener("change", adaptList));
 const productDraft = ref<string[] | null>(null);
+const allGroups = ref<ShotGroup[]>([]);
+const searching = ref(false);
+const MAP_KEY = "sl-canvas-map";
+const showMap = ref(!compact?.matches && localStorage.getItem(MAP_KEY) !== "off");
+function toggleMap(): void {
+  showMap.value = !showMap.value;
+  localStorage.setItem(MAP_KEY, showMap.value ? "on" : "off");
+}
 const confirmStart = ref(false);
 const confirmRecompose = ref(false);
 /** 定格：正在截哪个镜头的哪一版，或直接改哪一张首帧 */
@@ -101,6 +115,8 @@ function resetLocal(): void {
   fittedFor = "";
   for (const k of Object.keys(positions)) delete positions[k];
   Object.assign(positions, loadPositions(props.id));
+  searching.value = false;
+  allGroups.value = loadGroups(props.id);
 }
 
 const { store, connectionState, sceneEvent } = useStudioProject(toRef(props, "id"), resetLocal);
@@ -176,8 +192,40 @@ function checkProducts(): void {
   if ((subjects.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
 }
 
+// ── 分组 ──
+const groups = computed(() => fitGroups(allGroups.value, shots.value));
+const placeGroups = computed(() => groupsByPlace(shots.value, subjects.value));
+function setGroups(next: ShotGroup[]): void {
+  allGroups.value = next;
+  saveGroups(props.id, next);
+}
+function makeGroup(from: number, to: number): void {
+  setGroups(addGroup(groups.value, from, to, tx("第 {0} 组", [groups.value.length + 1])));
+}
+function changeGroup(id: string, change: Partial<ShotGroup>): void {
+  setGroups(groups.value.map((g) => (g.id === id ? { ...g, ...change } : g)));
+}
+const renameGroup = (id: string, name: string): void => changeGroup(id, { name });
+function removeGroup(id: string): void {
+  if (selectedNodeId.value === sectionId(id)) selectedNodeId.value = null;
+  setGroups(groups.value.filter((g) => g.id !== id));
+}
+function toggleGroup(id: string): void {
+  const g = groups.value.find((x) => x.id === id);
+  if (!g) return;
+  const at = selectedNodeId.value ? shotIndexOf(selectedNodeId.value) : null;
+  if (!g.collapsed && at != null && groupOf([g], at)) selectedNodeId.value = null;
+  changeGroup(id, { collapsed: !g.collapsed });
+}
+/** 选中的镜头在收起的分组里：先把那一组展开 */
+watch(() => selectedNodeId.value, (id) => {
+  const at = id ? shotIndexOf(id) : null;
+  const g = at == null ? undefined : groupOf(groups.value, at);
+  if (g?.collapsed) changeGroup(g.id, { collapsed: false });
+}, { flush: "sync" });
+
 const graph = computed(() =>
-  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: subjects.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
+  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: subjects.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions, groups: groups.value }),
 );
 const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId.value })));
 
@@ -285,6 +333,7 @@ function fitAll(): void {
 
 /** 把某个镜头的整行放进视野，并往上让出底部面板的位置 */
 async function fitShot(index: number, duration = 300): Promise<void> {
+  await nextTick(); // 刚展开的分组，等节点先摆出来
   const ids = graph.value.nodes.filter((n) => shotIndexOf(n.id) === index).map((n) => n.id);
   for (const pid of shots.value.find((s) => s.index === index)?.raw.subject_refs ?? []) {
     ids.push(subjectId(pid));
@@ -301,6 +350,18 @@ function focusShot(index: number): void {
   addingMaterial.value = false;
   selectedNodeId.value = textId(index);
   void fitShot(index);
+}
+
+function goTo(hit: SearchHit): void {
+  searching.value = false;
+  if (hit.index != null) return focusShot(hit.index);
+  addingMaterial.value = false;
+  selectedNodeId.value = hit.id;
+  void fitView({ nodes: [hit.id], padding: 0.4, duration: 300, maxZoom: 1 });
+}
+const canSearch = computed(() => !!project.value && !beforeStoryboard.value && shots.value.length > 0);
+function openSearch(): void {
+  if (canSearch.value) searching.value = true;
 }
 
 function onNodesInitialized(): void {
@@ -335,8 +396,33 @@ function onNodeClick({ node }: NodeMouseEvent): void {
   selectedNodeId.value = node.id;
 }
 
-function onNodeDragStop({ nodes: dragged }: NodeDragEvent): void {
-  for (const n of dragged) positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+/** 拖展开的分组：里面的节点一起走 */
+let carried: { x: number; y: number; members: { id: string; x: number; y: number }[] } | null = null;
+function onNodeDragStart({ node }: NodeDragEvent): void {
+  const data = graph.value.nodes.find((n) => n.id === node.id)?.data;
+  carried = null;
+  if (data?.kind !== "section" || data.group.collapsed) return;
+  const members = graph.value.nodes.filter((n) => {
+    const index = shotIndexOf(n.id);
+    return index != null && !!groupOf([data.group], index);
+  });
+  carried = { ...node.position, members: members.map((n) => ({ id: n.id, ...n.position })) };
+}
+function onNodeDrag({ node }: NodeDragEvent): void {
+  if (!carried) return;
+  for (const m of carried.members) {
+    const live = findNode(m.id);
+    if (live) live.position = { x: m.x + node.position.x - carried.x, y: m.y + node.position.y - carried.y };
+  }
+}
+
+function onNodeDragStop({ node, nodes: dragged }: NodeDragEvent): void {
+  if (carried) {
+    for (const m of carried.members) {
+      positions[m.id] = { x: Math.round(m.x + node.position.x - carried.x), y: Math.round(m.y + node.position.y - carried.y) };
+    }
+    carried = null;
+  } else for (const n of dragged) positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
   savePositions(props.id, { ...positions });
 }
 
@@ -348,6 +434,11 @@ function resetLayout(): void {
 
 function onKeydown(e: KeyboardEvent): void {
   if (creating.value) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && canSearch.value) {
+    e.preventDefault();
+    if (!productDraft.value && !finishing.value && !grabbing.value && compareIndex.value == null) openSearch();
+    return;
+  }
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (productDraft.value) {
@@ -362,6 +453,10 @@ function onKeydown(e: KeyboardEvent): void {
   if (e.key === "Escape") {
     selectedNodeId.value = null;
     addingMaterial.value = false;
+  }
+  else if (e.key === "/") {
+    e.preventDefault();
+    openSearch();
   }
   else if (e.key === "f" || e.key === "F") fitAll();
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -549,37 +644,11 @@ async function startGeneration(): Promise<void> {
 
     <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
       <!-- 左侧镜头列表（独立一栏，不压住节点） -->
-      <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-neutral-200 bg-white flex flex-col min-h-0" data-testid="cv-list">
-        <div class="flex items-center px-3 pt-3 pb-2 font-serif text-lg text-neutral-900">
-          {{ tx("全部镜头") }}
-          <button type="button" class="ml-auto text-neutral-500 hover:text-neutral-700" :title="tx('收起')" @click="showList = false">⟨</button>
-        </div>
-        <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
-          <button
-            v-for="s in shots"
-            :key="s.index"
-            type="button"
-            :class="['w-full flex items-center gap-2.5 border-l-[3px] p-1.5 text-left hover:bg-neutral-100', selectedShot?.index === s.index ? 'border-neutral-900 bg-neutral-100' : 'border-transparent']"
-            @click="focusShot(s.index)"
-          >
-            <div class="w-9 h-12 shrink-0 overflow-hidden bg-neutral-200">
-              <video v-if="s.thumbUrl" :src="s.thumbUrl" class="w-full h-full object-cover" muted preload="metadata" />
-              <img v-else-if="s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" class="w-full h-full object-cover" alt="" />
-            </div>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-900">
-                <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />{{ tx("镜头 {0}", [s.no]) }}
-                <span class="text-neutral-500">{{ tx("· {0} 版", [s.versions.length]) }}</span>
-                <span v-if="s.raw.subject_stale?.some((i) => !i.startsWith('m_'))" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("商品旧图") }}</span>
-                <span v-if="s.raw.subject_stale?.some((i) => i.startsWith('m_'))" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("场景道具待更新") }}</span>
-                <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("旧定妆照") }}</span>
-                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" :title="tx('上一镜换了版本，这一镜接的还是旧结尾')">{{ tx("接不上") }}</span>
-              </div>
-              <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
-            </div>
-          </button>
-        </div>
-      </aside>
+      <ShotList
+        v-if="showList && shots.length" :shots="shots" :groups="groups" :selected="selectedShot?.index ?? null" :can-group-by-place="placeGroups.length > 1"
+        @focus="focusShot" @close="showList = false" @group="makeGroup" @group-by-place="setGroups(placeGroups)"
+        @toggle="toggleGroup" @remove="removeGroup" @rename="renameGroup"
+      />
       <div class="flex-1 min-w-0 relative">
       <VueFlow
         :id="FLOW_ID"
@@ -593,6 +662,8 @@ async function startGeneration(): Promise<void> {
         :zoom-on-double-click="false"
         class="cv-flow satin-flow"
         @node-click="onNodeClick"
+        @node-drag-start="onNodeDragStart"
+        @node-drag="onNodeDrag"
         @node-drag-stop="onNodeDragStop"
         @pane-click="selectedNodeId = null; addingMaterial = false"
         @nodes-initialized="onNodesInitialized"
@@ -601,6 +672,9 @@ async function startGeneration(): Promise<void> {
         <template #node-subject="p"><SubjectNode :data="p.data" :selected="p.selected" /></template>
         <template #node-material="p"><MaterialNode :data="p.data" :selected="p.selected" /></template>
         <template #node-character="p"><CharacterNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-section="p">
+          <SectionNode :data="p.data" :selected="p.selected" @toggle="toggleGroup(p.data.group.id)" @rename="renameGroup(p.data.group.id, $event)" @remove="removeGroup(p.data.group.id)" />
+        </template>
         <template #node-text="p"><TextNode :data="p.data" :selected="p.selected" /></template>
         <template #node-frame="p"><FrameNode :data="p.data" :selected="p.selected" /></template>
         <template #node-video="p"><VideoNode :data="p.data" :selected="p.selected" /></template>
@@ -618,17 +692,21 @@ async function startGeneration(): Promise<void> {
 
       <!-- 右上：视图控制 -->
       <div class="absolute right-3 top-3 flex items-center gap-1 rounded-sm bg-white border border-neutral-200 shadow-sm px-1.5 py-1 text-xs text-neutral-700">
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('缩小')" @click="zoomOut()">−</button>
-        <span class="w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('放大')" @click="zoomIn()">＋</button>
+        <button type="button" class="hidden md:block w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('缩小')" @click="zoomOut()">−</button>
+        <span class="hidden md:inline w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
+        <button type="button" class="hidden md:block w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('放大')" @click="zoomIn()">＋</button>
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('全部显示（F）')" @click="fitAll">{{ tx("全部") }}</button>
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('恢复默认排列')" data-testid="cv-reset-layout" @click="resetLayout">{{ tx("整理") }}</button>
+        <button type="button" :class="['hidden px-2 h-7 rounded-sm hover:bg-neutral-100 md:block', showMap && 'bg-gold-100']" :aria-pressed="showMap" data-testid="cv-map-toggle" @click="toggleMap">{{ tx("小地图") }}</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('搜索（/ 或 Ctrl+K）')" data-testid="cv-search-open" @click="openSearch">{{ tx("搜索") }}</button>
       </div>
+      <CanvasMap v-if="showMap" class="absolute right-3 top-14 z-[5] hidden md:block" :flow-id="FLOW_ID" :selected-id="selectedNodeId" />
+      <CanvasSearch v-if="searching" :input="{ shots, subjects, character, groups }" @go="goTo" @close="searching = false" />
       <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
-        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示") }}</span>
+        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · / 搜索 · F 全部显示") }}</span>
       </div>
 
       <!-- 底部：选中镜头的生成面板 -->
@@ -739,6 +817,8 @@ async function startGeneration(): Promise<void> {
 
 <style>
 .cv-flow .vue-flow__node { cursor: grab; }
+/* 分组框只有标题栏能点，框里空白处照样拖动画布 */
+.cv-flow .vue-flow__node-section { pointer-events: none !important; }
 .cv-flow .vue-flow__handle {
   width: 6px;
   height: 6px;
