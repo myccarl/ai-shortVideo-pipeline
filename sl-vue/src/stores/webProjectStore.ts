@@ -6,12 +6,18 @@ import {
   setProjectProducts,
   refreshProjectCharacter,
   refreshProjectProducts,
+  setDraftMode as putDraftMode,
+  removeProjectMaterial,
+  saveMaterial,
+  useProjectMaterial,
   extractApiError,
   fetchProject,
   fetchWebOptions,
   listProjects,
   recomposeProject,
   reshootProjectClip,
+  editFrame as editFrameImage,
+  grabFrame as grabVideoFrame,
   makeFrameOptions,
   pickFrameOption,
   presentCandidates,
@@ -24,8 +30,10 @@ import {
   editShotScript,
   selectClipVersion,
 } from "@/api/webApi";
+import { filesToPayload } from "@/api/ecomApi";
 import type {
   CreateProjectPayload,
+  MaterialDraft,
   ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
@@ -174,6 +182,67 @@ export const useWebProjectStore = defineStore("webProject", () => {
     } catch (err) {
       error.value = extractApiError(err, tx("更新项目商品失败"));
       return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 新建 / 修改场景或道具并放进项目，返回素材 id；失败返回 null */
+  async function saveMaterialDraft(draft: MaterialDraft): Promise<string | null> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return null;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      let id = draft.id;
+      if (!id || draft.text || draft.files.length) {
+        const images = await filesToPayload(draft.files);
+        id = (await saveMaterial(id, { ...(id ? {} : { kind: draft.kind }), ...draft.text, images })).id;
+      }
+      const detail = await useProjectMaterial(project, id, draft.shots);
+      if (currentProject.value?.id !== project) return null;
+      currentProject.value = detail;
+      notice.value = detail.shots.some((s) => s.subject_stale?.includes(id))
+        ? tx("已保存。用到它的已拍镜头标成了待更新，重拍前会先报价")
+        : tx("已保存");
+      return id;
+    } catch (err) {
+      error.value = extractApiError(err, tx("保存失败"));
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function removeMaterial(materialId: string): Promise<boolean> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = await removeProjectMaterial(project, materialId);
+      if (currentProject.value?.id !== project) return false;
+      currentProject.value = detail;
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, tx("移除失败"));
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 开拍前选：整片先拍样片，还是直接拍。不花钱 */
+  async function setDraftMode(enabled: boolean): Promise<void> {
+    const id = currentProject.value?.id;
+    if (!id || submitting.value) return;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = await putDraftMode(id, enabled);
+      if (currentProject.value?.id === id) currentProject.value = detail;
+    } catch (err) {
+      error.value = extractApiError(err, tx("没能切换，请重试"));
     } finally {
       submitting.value = false;
     }
@@ -375,6 +444,43 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  /** 截一帧放进镜头 index 的首帧里，返回它的编号 */
+  async function grabFrame(index: number, payload: { shot: number; version: number; time_sec: number }): Promise<number | null> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return null;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await grabVideoFrame(project, index, payload);
+      if (currentProject.value?.id !== project) return null;
+      currentProject.value = res.project;
+      return res.n;
+    } catch (err) {
+      error.value = extractApiError(err, tx("截帧失败"));
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function editFrame(index: number, n: number, note: string): Promise<boolean> {
+    const project = currentProject.value;
+    if (!project || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await editFrameImage(project.id, index, n, note, project.shots[index]?.frame_unit_cost_cny ?? 0);
+      if (currentProject.value?.id === project.id) currentProject.value.status = res.status as WebProjectStatus;
+      progressMessage.value = tx("正在改第 {0} 段的首帧...", [index + 1]);
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, tx("改图失败"));
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   async function pickFrame(index: number, n: number): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
@@ -536,6 +642,9 @@ export const useWebProjectStore = defineStore("webProject", () => {
     createNewProject,
     selectPlan,
     saveProducts,
+    saveMaterialDraft,
+    removeMaterial,
+    setDraftMode,
     syncCharacter,
     saveShot,
     editScript,
@@ -544,6 +653,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     selectVersion,
     reshootClip,
     makeFrames,
+    grabFrame,
+    editFrame,
     present,
     pickFrame,
     recompose,

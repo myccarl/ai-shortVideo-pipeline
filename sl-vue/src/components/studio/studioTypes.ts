@@ -12,6 +12,8 @@ export interface StudioVersion {
   /** 同一次「出几版」生成的候选共享一个批次号；单独生成的为空 */
   batch: string;
   comparisonId?: string | null;
+  /** draft = 样片；final = 由样片出的正片 */
+  tier?: "" | "draft" | "final";
 }
 
 export interface StudioShot {
@@ -41,6 +43,7 @@ export function toStudioShots(project: WebProjectDetail): StudioShot[] {
       createdAt: v.created_at,
       batch: v.batch ?? "",
       comparisonId: v.comparison_id,
+      tier: v.tier,
     }));
     // 旧项目没有版本记录：把当前预览当作 v1
     if (!versions.length && s.preview_url) {

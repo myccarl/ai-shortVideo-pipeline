@@ -298,6 +298,24 @@ async def generate_first_frame_options(
     return records
 
 
+def extract_frame(video_path: str, time_sec: float, out_png: str) -> float:
+    """Save the picture at ``time_sec`` (the last one when past the end). Returns the time used."""
+    duration = float(_probe_clip_info(video_path).get("duration") or 0)
+    at = max(0.0, min(float(time_sec), duration))
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", video_path, "-frames:v", "1", out_png],
+            check=True, capture_output=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        log.warning("[截帧] %s @ %.2fs 失败：%s", video_path, at, exc)
+    if not os.path.isfile(out_png) and duration and at >= duration - 0.5:
+        extract_last_frame(video_path, out_png)  # nothing is decoded right at the end of some files
+    if not os.path.isfile(out_png):
+        raise RuntimeError("这一帧截不出来，换个时间点再试")
+    return at
+
+
 def _middle_frame(video_path: str, out_png: str) -> str | None:
     try:
         dur = _probe_clip_info(video_path).get("duration") or 2.0
@@ -443,7 +461,7 @@ async def generate_clip(
         if clip_attempt:
             # A video retry buys another first frame even if we started with a tail.
             if retry_budget_cny is not None:
-                retry_cost = video_registry.estimate_cost(provider, duration_sec) + n_candidates * cfg.image_cost_cny
+                retry_cost = video_registry.estimate_cost(provider, duration_sec, quality) + n_candidates * cfg.image_cost_cny
                 if retry_cost > retry_budget_cny:
                     break
                 retry_budget_cny -= retry_cost
@@ -978,8 +996,13 @@ def concat_with_transitions(
             _shutil.copy2(abs_paths[0], abs_output)
         return abs_output, round(infos[0]["duration"], 3)
 
-    target_w = infos[0]["width"]
-    target_h = infos[0]["height"]
+    # The sharpest clip of the same shape sets the size, so one low-resolution draft at the
+    # start does not shrink full-resolution shots that follow it.
+    shape = infos[0]["width"] / max(1, infos[0]["height"])
+    largest = max((i for i in infos if abs(i["width"] / max(1, i["height"]) - shape) <= shape * 0.03),
+                  key=lambda i: i["width"] * i["height"], default=infos[0])
+    target_w = largest["width"]
+    target_h = largest["height"]
     fps_val = float(target_fps or infos[0].get("fps") or 24)
     fps_str = f"{fps_val:.3f}".rstrip("0").rstrip(".")
     all_have_audio = all(info["has_audio"] for info in infos)

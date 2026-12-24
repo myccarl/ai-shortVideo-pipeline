@@ -1,7 +1,10 @@
 import { tx, txServer } from "@/i18n";
 import axios from "axios";
 import client from "./client";
+import type { EcomImagePayload } from "@/types/ecom";
 import type {
+  MaterialKind,
+  WebMaterial,
   CharacterAssetItem,
   CharacterInput,
   CharacterLibraryItem,
@@ -9,6 +12,8 @@ import type {
   CostEstimateResponse,
   CreateProjectPayload,
   TurnaroundResponse,
+  FinalPlan,
+  PartPlan,
   RefreshPlan,
   ReshootClipPayload,
   ReviewClipPayload,
@@ -86,7 +91,39 @@ export async function listProjects(limit = 50): Promise<WebProjectSummary[]> {
 }
 
 export function productImageUrl(id: string, version: string): string {
-  return buildAuthorizedAssetUrl(`/api/v1/web/ecom/products/${encodeURIComponent(id)}/images/0?v=${encodeURIComponent(version)}`);
+  // 场景和道具的编号以 m_ 开头，存在素材库里
+  const base = id.startsWith("m_") ? "/api/v1/web/materials" : "/api/v1/web/ecom/products";
+  return buildAuthorizedAssetUrl(`${base}/${encodeURIComponent(id)}/images/0?v=${encodeURIComponent(version)}`);
+}
+
+const MATERIALS = "/api/v1/web/materials";
+export async function listMaterials(): Promise<WebMaterial[]> {
+  return (await client.get<{ materials: WebMaterial[] }>(MATERIALS, { headers: authHeaders() })).data.materials;
+}
+
+export async function saveMaterial(
+  id: string | undefined, payload: { kind?: MaterialKind; title?: string; appearance?: string; images: EcomImagePayload[] },
+): Promise<WebMaterial> {
+  const options = { headers: authHeaders(), timeout: 120_000 };
+  return id
+    ? (await client.patch<WebMaterial>(`${MATERIALS}/${encodeURIComponent(id)}`, payload, options)).data
+    : (await client.post<WebMaterial>(MATERIALS, payload, options)).data;
+}
+
+export async function deleteMaterial(id: string): Promise<void> {
+  await client.delete(`${MATERIALS}/${encodeURIComponent(id)}`, { headers: authHeaders() });
+}
+
+const projectMaterial = (project: string, id: string): string =>
+  `/api/v1/web/projects/${encodeURIComponent(project)}/materials/${encodeURIComponent(id)}`;
+
+/** 把素材放进项目（已在项目里就取最新内容），并选定用它的镜头；不花钱 */
+export async function useProjectMaterial(project: string, id: string, shots?: number[]): Promise<WebProjectDetail> {
+  return (await client.put<WebProjectDetail>(projectMaterial(project, id), { shots: shots ?? null }, { headers: authHeaders() })).data;
+}
+
+export async function removeProjectMaterial(project: string, id: string): Promise<WebProjectDetail> {
+  return (await client.delete<WebProjectDetail>(projectMaterial(project, id), { headers: authHeaders() })).data;
 }
 
 export async function setProjectProducts(id: string, ids: string[]): Promise<WebProjectDetail> {
@@ -218,7 +255,7 @@ export async function scoreProject(projectId: string, score: number): Promise<Sc
 // ── Round W2 ──
 
 export async function quoteTakes(projectId: string, index: number, payload: {
-  action: "regenerate" | "reshoot"; note: string; candidates: number; blind?: boolean; retries_per_take: number; rechain: boolean;
+  action: "regenerate" | "reshoot"; note: string; candidates: number; blind?: boolean; retries_per_take: number; rechain: boolean; draft?: boolean;
 }) {
   const url = `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/take-quote`;
   return (await client.post<TakeQuote>(url, payload, { headers: authHeaders() })).data;
@@ -399,6 +436,20 @@ export async function makeFrameOptions(
   return resp.data;
 }
 
+/** 从某一版视频里截一帧，放进镜头 index 的首帧里，不花钱 */
+export async function grabFrame(
+  projectId: string, index: number, payload: { shot: number; version: number; time_sec: number },
+): Promise<{ n: number; project: WebProjectDetail }> {
+  return (await client.post<{ n: number; project: WebProjectDetail }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/grab`, payload)).data;
+}
+
+/** 按一句话改一张首帧，另出一张（计费一张图） */
+export async function editFrame(projectId: string, index: number, n: number, note: string, cost: number): Promise<{ status: string }> {
+  return (await client.post<{ status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/${n}/edit`, { note, estimated_cost_cny: cost })).data;
+}
+
 /** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
 export async function pickFrameOption(projectId: string, index: number, n: number, candidateId?: string | null, presentation_id?: string): Promise<void> {
   await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n, candidate_id: candidateId, presentation_id, request_id: choiceKey() });
@@ -410,6 +461,37 @@ export async function recomposeProject(projectId: string): Promise<{ project_id:
     `/api/v1/web/projects/${encodeURIComponent(projectId)}/recompose`,
   );
   return resp.data;
+}
+
+export async function setDraftMode(id: string, enabled: boolean): Promise<WebProjectDetail> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/draft-mode`;
+  return (await client.put<WebProjectDetail>(url, { enabled }, { headers: authHeaders() })).data;
+}
+
+/** shots 不传 = 全部可出的镜头 */
+export async function fetchFinalPlan(id: string, shots?: number[]): Promise<FinalPlan> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/final-plan`;
+  return (await client.get<FinalPlan>(url, { headers: authHeaders(), params: shots ? { shots: shots.join(",") } : {} })).data;
+}
+
+export async function makeFinals(id: string, planId: string, shots: number[]): Promise<void> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/finals`;
+  await client.post(url, { plan_id: planId, shots }, { headers: authHeaders() });
+}
+
+/** 重拍镜头里的几秒：先报价，不花钱。不传位置时给一个默认的（最短、一直到结尾） */
+export async function fetchPartPlan(
+  id: string, index: number, params: { version?: number; start?: number; length?: number },
+): Promise<PartPlan> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/clips/${index}/part-plan`;
+  return (await client.get<PartPlan>(url, { headers: authHeaders(), params })).data;
+}
+
+export async function reshootPart(
+  id: string, index: number, payload: Pick<PartPlan, "plan_id" | "version" | "start_sec" | "length_sec"> & { note: string },
+): Promise<void> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/clips/${index}/reshoot-part`;
+  await client.post(url, payload, { headers: authHeaders() });
 }
 
 export async function fetchRefreshPlan(id: string): Promise<RefreshPlan> {

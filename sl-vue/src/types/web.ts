@@ -59,6 +59,8 @@ export interface VideoProviderOption {
     reason: string;
   };
   camera_control: boolean;
+  /** 能先拍便宜的样片，再由样片出高清正片；不支持的模型没有这一项 */
+  drafts?: { draft_cny_per_sec: number; final_cny_per_sec: number };
   verified: boolean;
   price_verified: boolean;
   doc_url: string;
@@ -143,8 +145,8 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
-/** 为什么要重做：接不上上一镜 / 旧商品图 / 旧定妆照 / 画面描述改了 / 成片 / 配音 / 字幕 */
-export type RefreshReason = "chain" | "subject" | "character" | "script" | "final" | "voice" | "captions";
+/** 为什么要重做：接不上上一镜 / 旧商品图 / 场景道具有更新 / 旧定妆照 / 画面描述改了 / 成片 / 配音 / 字幕 */
+export type RefreshReason = "chain" | "subject" | "material" | "character" | "script" | "final" | "voice" | "captions";
 
 /** 成片之后改文案（不花钱）；更新清单报出要重做的部分 */
 export interface EditScriptPayload {
@@ -163,7 +165,37 @@ export interface RefreshPlan {
   }>;
 }
 
+/** 样片出正片的清单：shots = 可出的镜头，items = 按勾选算出的收费项 */
+export type FinalSkipReason = "made" | "expired" | "changed" | "unavailable";
+/** 重拍镜头里几秒的报价 */
+export interface PartPlan {
+  plan_id: string;
+  version: number;
+  duration_sec: number;
+  start_sec: number;
+  end_sec: number;
+  length_sec: number;
+  to_end: boolean;
+  /** 能一直拍到结尾的长度 / 能放在镜头中间的长度 */
+  tail_lengths: number[];
+  middle_lengths: number[];
+  provider: string;
+  provider_label: string;
+  /** 不是这个镜头原来用的模型 */
+  other_model: boolean;
+  cost_cny: number;
+}
+
+export interface FinalPlan {
+  plan_id: string;
+  total_cny: number;
+  shots: Array<{ index: number; version: number; cost_cny: number; selected: boolean }>;
+  items: Array<{ kind: "finish" | "recompose"; index?: number; cost_cny: number }>;
+  skipped: Array<{ index: number; reason: FinalSkipReason }>;
+}
+
 export interface TakeQuote {
+  quality?: string;
   quote_id: string;
   action: "regenerate" | "reshoot";
   source: "picked" | "chain" | "fresh";
@@ -208,9 +240,15 @@ export interface TakeConfirmation {
   request_id?: string;
   retries_per_take?: number;
   rechain?: boolean;
+  /** 这一批拍样片还是普通版；不传 = 按镜头原来的设置 */
+  draft?: boolean;
 }
 
 export interface WebShotVersion {
+  /** draft = 样片；final = 由样片出的正片 */
+  tier?: "" | "draft" | "final";
+  draft_of?: number | null;
+  draft_expires_at?: number | null;
   blind?: boolean;
   slot?: number;
   retries?: number;
@@ -278,11 +316,35 @@ export interface WebFrameOption {
   artifact: boolean;
   note: string;
   cost_cny: number;
+  /** 从视频里截的，或由另一张改成的；自动生成的没有 */
+  origin?: { type: "grab"; shot: number; version: number; time: number } | { type: "edit"; from: number } | null;
 }
 
+export type MaterialKind = "place" | "prop";
+
+/** 工作区素材库里的场景或道具 */
+export interface WebMaterial {
+  id: string;
+  kind: MaterialKind;
+  title: string;
+  appearance: string;
+  image_count: number;
+  updated_at: string;
+}
+
+/** 没有 id = 新建；shots 不填 = 不改动（刚加进项目时由文案自动匹配） */
+export interface MaterialDraft {
+  id?: string;
+  kind: MaterialKind;
+  text?: { title: string; appearance: string };
+  files: File[];
+  shots?: number[];
+}
+
+/** 镜头引用的素材：商品、场景、道具，都冻结了选用时的版本 */
 export interface ProductSubject {
   id: string;
-  kind: "product";
+  kind: "product" | MaterialKind;
   title: string;
   appearance: string;
   version: string;
@@ -330,6 +392,8 @@ export interface WebShot {
   narration_segment: string;
   narration_limit: number;
   scene_summary: string;
+  /** 分镜写的拍摄地点，同一地点的镜头相同 */
+  location?: string;
   image_prompt: string;
   kling_prompt: string;
   duration_sec: number;
@@ -368,6 +432,10 @@ export interface WebShot {
   } | null;
   /** 挑中的首帧编号（0 = 自动） */
   frame_pick?: number;
+  /** 挑的这张还没拍进在用的版本，下次重拍从它开始 */
+  frame_pick_next?: boolean;
+  /** 当前图片模型能按原图修改 */
+  frame_editable?: boolean;
   /** 还能出图 / 挑图：还没拍，或正在审核的这一镜 */
   frame_pickable?: boolean;
   /** 每张首帧的单价 */
@@ -442,7 +510,11 @@ export interface WebProjectDetail extends WebProjectSummary {
     over_budget?: boolean;
     price_verified?: boolean;
   };
-  video?: VideoProviderOption & { ref_images: number };
+  video?: VideoProviderOption & {
+    ref_images: number;
+    /** 开拍前：整片先拍样片还是直接拍 */
+    draft_choice?: { enabled: boolean; draft_cny: number; normal_cny: number; normal_resolution: string; final_cny: number };
+  };
   events: WebProjectEvent[];
 }
 

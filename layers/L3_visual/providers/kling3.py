@@ -69,12 +69,14 @@ def _b64(path: str) -> str:
 
 
 def build_kling30_payload(
-    *, image_path: str, prompt: str, duration_sec: int, resolution: str, native_audio: bool
+    *, image_path: str, prompt: str, duration_sec: int, resolution: str, native_audio: bool,
+    end_image_path: str | None = None,
 ) -> dict:
     return {
         "contents": [
             {"type": "prompt", "text": prompt[:2500]},
             {"type": "first_frame", "url": _b64(image_path)},
+            *([{"type": "last_frame", "url": _b64(end_image_path)}] if end_image_path else []),
         ],
         "settings": {
             "resolution": resolution or "720p",
@@ -175,6 +177,7 @@ async def kling30_image_to_video(
     quality: str = "standard",
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,
+    end_image_path: str | None = None,
 ) -> VideoResult:
     cfg = get_settings()
     native = bool(cfg.kling30_native_audio)
@@ -184,6 +187,7 @@ async def kling30_image_to_video(
         duration_sec=duration_sec,
         resolution=cfg.kling30_resolution,
         native_audio=native,
+        end_image_path=end_image_path,
     )
     # 官方 Kling 3.0 图生视频没有 camera_control 字段；多参考需先建 Element（本轮未接入）
     url, task_id, dur = await _submit_and_wait(KLING30_PATH, payload, output_path)
@@ -311,4 +315,5 @@ async def text_to_image(
 
 
 # Picked when VISUAL_IMAGE_PROVIDER=kling_image3 (the default; see providers/image_backends.py).
-IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"))
+IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"),
+                             edits=lambda cfg: True)

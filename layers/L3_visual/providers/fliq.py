@@ -11,6 +11,9 @@
   输出画幅跟随首帧图。所以「要 9:16」只能靠首帧图本身是 9:16 —— 提交前校验，不符合就报错。
 - 分辨率 480p/720p/1080p/4K；时长 4～30 秒整数。
 - 结果链接 24 小时内有效、最多下载 100 次；任务 ID 7 天内可查。
+- 样片（2026-12-24 对照 BytePlus 官方教程核实）：请求带 draft=true，只能 480p，按 480p 计费，任务 ID 14 天有效；
+  正片：content 只放一条 {"type": "draft_task", "draft_task": {"id": ...}}，resolution 只能 1080p / 4k，
+  提示词、首帧、时长、画幅、种子、音频自动沿用，再传这些字段会报错；按目标分辨率另外计费。
 - 计费按 usage.completion_tokens；每秒单价只是官方给的估算。
 
 本模块保证：
@@ -72,6 +75,8 @@ FINAL_OK = "succeeded"
 FINAL_BAD = {"failed", "cancelled", "expired"}
 STATE_VERSION = 1
 TASK_ID_TTL_SEC = 7 * 24 * 3600
+DRAFT_TTL_SEC = 14 * 24 * 3600 - 3600  # 留 1 小时余量，不在最后一刻提交
+TIER_RESOLUTION = {"draft": "480p", "final": "1080p"}
 
 
 # ── 配置 ──────────────────────────────────────────────────────────────────────
@@ -232,7 +237,8 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def request_fingerprint(*, model: str, prompt: str, image_sha256: str, spec: dict, generate_audio: bool) -> str:
+def request_fingerprint(*, model: str, prompt: str, image_sha256: str, spec: dict, generate_audio: bool,
+                        **extra: Any) -> str:
     key = json.dumps(
         {
             "model": model,
@@ -242,6 +248,7 @@ def request_fingerprint(*, model: str, prompt: str, image_sha256: str, spec: dic
             "aspect_ratio": spec["aspect_ratio"],
             "duration": spec["duration"],
             "audio": bool(generate_audio),
+            **extra,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -274,11 +281,14 @@ def _image_data_url(path: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(Path(path).read_bytes()).decode()}"
 
 
-def build_payload(*, prompt: str, image_path: str, spec: dict, generate_audio: bool, model: str = SEEDANCE25_MODEL) -> dict:
+def build_payload(*, prompt: str, image_path: str, spec: dict, generate_audio: bool, model: str = SEEDANCE25_MODEL,
+                  end_image_path: str | None = None) -> dict:
     content: list[dict] = []
     if prompt:
         content.append({"type": "text", "text": prompt})
     content.append({"type": "image_url", "image_url": {"url": _image_data_url(image_path)}, "role": "first_frame"})
+    if end_image_path:
+        content.append({"type": "image_url", "image_url": {"url": _image_data_url(end_image_path)}, "role": "last_frame"})
     return {
         "model": model,
         "content": content,
@@ -404,28 +414,76 @@ async def seedance25_image_to_video(
     output_path: str,
     duration_sec: int = 5,
     aspect_ratio: str = "9:16",
-    quality: str = "standard",  # noqa: ARG001 - 分辨率由 FLIQ_RESOLUTION 决定，不按 quality 偷改
+    quality: str = "standard",  # "draft" = 480p 样片，"final" = 1080p；其余分辨率由 FLIQ_RESOLUTION 决定
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,  # noqa: ARG001 - Seedance 无运镜参数
     resolution: str | None = None,
     generate_audio: bool | None = None,
     timeout_sec: int | None = None,
     poll_interval_sec: float | None = None,
+    end_image_path: str | None = None,
 ) -> VideoResult:
     if not api_key():
         raise RuntimeError("未配置 FLIQ_API_KEY")
     cfg = _cfg()
-    res = resolution or default_resolution()
+    draft = quality == "draft"
+    res = TIER_RESOLUTION.get(quality) or resolution or default_resolution()
     audio = bool(getattr(cfg, "fliq_generate_audio", False)) if generate_audio is None else bool(generate_audio)
-    timeout = int(timeout_sec or getattr(cfg, "fliq_poll_timeout_sec", 900) or 900)
-    interval = float(poll_interval_sec or getattr(cfg, "fliq_poll_interval_sec", 5) or 5)
     model = SEEDANCE25_MODEL
 
     spec = validate_spec(image_path, aspect_ratio=aspect_ratio, resolution=res,
                          duration_sec=duration_sec, ref_image_paths=ref_image_paths)
     fp = request_fingerprint(model=model, prompt=prompt, image_sha256=_sha256_file(image_path),
-                             spec=spec, generate_audio=audio)
-    estimate = estimate_cost_cny(spec["duration"], res)
+                             spec=spec, generate_audio=audio, **({"draft": True} if draft else {}),
+                             **({"end_image": _sha256_file(end_image_path)} if end_image_path else {}))
+    request = {k: spec[k] for k in ("resolution", "aspect_ratio", "ratio", "duration")} | {
+        "generate_audio": audio, "prompt": prompt, "image_path": image_path, **({"draft": True} if draft else {})}
+
+    def payload() -> dict:
+        body = build_payload(prompt=prompt, image_path=image_path, spec=spec, generate_audio=audio, model=model,
+                             end_image_path=end_image_path)
+        return {**body, "draft": True} if draft else body
+
+    return await _run_task(output_path, fp=fp, model=model, request=request, spec=spec, payload=payload,
+                           timeout_sec=timeout_sec, poll_interval_sec=poll_interval_sec)
+
+
+async def seedance25_finish_draft(
+    *,
+    task_id: str,
+    output_path: str,
+    duration_sec: int,
+    aspect_ratio: str = "9:16",
+    timeout_sec: int | None = None,
+    poll_interval_sec: float | None = None,
+) -> VideoResult:
+    """由样片任务出 1080p 正片。除分辨率外什么都不传：官方规定沿用样片的输入，重复传会报错。"""
+    if not api_key():
+        raise RuntimeError("未配置 FLIQ_API_KEY")
+    if not task_id:
+        raise ProviderSpecError("缺少样片任务 ID，不能出正片")
+    res = TIER_RESOLUTION["final"]
+    width, height = OUTPUT_PIXELS[res].get(aspect_ratio, OUTPUT_PIXELS[res]["9:16"])
+    spec = {"resolution": res, "aspect_ratio": aspect_ratio, "duration": int(duration_sec),
+            "expected_width": width, "expected_height": height}
+    fp = hashlib.sha256(f"final:{SEEDANCE25_MODEL}:{task_id}:{res}".encode()).hexdigest()
+    return await _run_task(
+        output_path, fp=fp, model=SEEDANCE25_MODEL, spec=spec,
+        request={"draft_task_id": task_id, "resolution": res, "aspect_ratio": aspect_ratio, "duration": int(duration_sec)},
+        payload=lambda: {"model": SEEDANCE25_MODEL, "resolution": res,
+                         "content": [{"type": "draft_task", "draft_task": {"id": task_id}}]},
+        timeout_sec=timeout_sec, poll_interval_sec=poll_interval_sec)
+
+
+async def _run_task(
+    output_path: str, *, fp: str, model: str, request: dict, spec: dict, payload: Any,
+    timeout_sec: int | None, poll_interval_sec: float | None,
+) -> VideoResult:
+    """提交（或接着原任务）→ 轮询 → 下载 → 核对规格。普通视频、样片、正片共用。"""
+    cfg = _cfg()
+    timeout = int(timeout_sec or getattr(cfg, "fliq_poll_timeout_sec", 900) or 900)
+    interval = float(poll_interval_sec or getattr(cfg, "fliq_poll_interval_sec", 5) or 5)
+    estimate = estimate_cost_cny(spec["duration"], spec["resolution"])
 
     state = load_state(output_path)
     if state and state.get("fingerprint") != fp:
@@ -451,8 +509,7 @@ async def seedance25_image_to_video(
             "model": model,
             "fingerprint": fp,
             "idempotency_key": str(uuid.uuid4()),
-            "request": {k: spec[k] for k in ("resolution", "aspect_ratio", "ratio", "duration")}
-            | {"generate_audio": audio, "prompt": prompt, "image_path": image_path},
+            "request": request,
             "expected": {"width": spec["expected_width"], "height": spec["expected_height"]},
             "estimated_cost_cny": estimate,
             "status": "submitting",
@@ -462,16 +519,16 @@ async def seedance25_image_to_video(
 
     async with httpx.AsyncClient(timeout=120) as client:
         if not state.get("task_id"):
-            payload = build_payload(prompt=prompt, image_path=image_path, spec=spec, generate_audio=audio, model=model)
             try:
-                state["task_id"] = await _submit(client, payload, state["idempotency_key"])
+                state["task_id"] = await _submit(client, payload(), state["idempotency_key"])
             except ProviderSpecError:
                 _archive_state(output_path, state, "rejected")
                 raise
             state["status"] = "submitted"
             state["submitted_at"] = time.time()
             save_state(output_path, state)
-            log.info("[fliq] 已提交 task=%s（%s %s %ss，预估 ¥%.2f）", state["task_id"], res, aspect_ratio, spec["duration"], estimate)
+            log.info("[fliq] 已提交 task=%s（%s %s %ss，预估 ¥%.2f）", state["task_id"],
+                     spec["resolution"], spec["aspect_ratio"], spec["duration"], estimate)
         else:
             log.info("[fliq] 接着原任务 task=%s（状态 %s），不重复提交", state["task_id"], state.get("status"))
 
@@ -481,7 +538,7 @@ async def seedance25_image_to_video(
 
     # 记录用量、实际返回规格
     state["task"] = {k: task.get(k) for k in ("id", "model", "status", "resolution", "ratio", "duration",
-                                               "framespersecond", "generate_audio", "seed", "usage", "created_at", "updated_at")}
+                                               "framespersecond", "generate_audio", "draft", "seed", "usage", "created_at", "updated_at")}
     state["usage"] = task.get("usage") or {}
     state["status"] = "succeeded"
     state["video_url_obtained_at"] = state.get("video_url_obtained_at") or time.time()
@@ -509,7 +566,9 @@ async def seedance25_image_to_video(
         "bytes": nbytes,
         "actual_spec": actual,
         "actual_cost_cny": actual_cost,
-        "warnings": [list(w) for w in _spec_warnings(spec, actual)],
+        "warnings": [list(w) for w in _spec_warnings(spec, actual)
+                     + ([("DRAFT_IGNORED", "接口没有按样片处理，这一版不能直接出正片")]
+                        if request.get("draft") and state["task"].get("draft") is not True else [])],
     })
     save_state(output_path, state)
     return _result_from_state(state, output_path)
@@ -557,6 +616,10 @@ def _result_from_state(state: dict, output_path: str) -> VideoResult:
     estimate = float(state.get("estimated_cost_cny") or 0)
     actual = state.get("actual_spec") or {}
     usage = dict(state.get("usage") or {})
+    task = state.get("task") or {}
+    # Only a task the service itself reports as a draft can be turned into a final.
+    drafted = state["request"].get("draft") and task.get("draft") is True
+    made = float(task.get("created_at") or state.get("submitted_at") or 0)
     return VideoResult(
         url=output_path,
         local_path=output_path,
@@ -570,4 +633,5 @@ def _result_from_state(state: dict, output_path: str) -> VideoResult:
         usage=usage,
         actual_spec=actual,
         provider_warnings=[tuple(w) for w in state.get("warnings") or []],
+        draft_expires_at=made + DRAFT_TTL_SEC if drafted else 0.0,
     )

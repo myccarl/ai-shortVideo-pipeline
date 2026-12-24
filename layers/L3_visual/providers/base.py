@@ -24,11 +24,12 @@ class VideoAttempt:
     model: str
     duration_sec: float
     actual_cny: float | None
+    tier: str = ""  # "" | draft | final: they have their own unit prices
 
     @classmethod
     def from_result(cls, result: VideoResult) -> VideoAttempt:
         return cls(result.provider, result.model, result.duration_sec,
-                   None if result.cost_is_estimate else result.cost_cny)
+                   None if result.cost_is_estimate else result.cost_cny, result.tier)
 
 
 @dataclass
@@ -64,6 +65,9 @@ class VideoResult:
     actual_spec: dict = field(default_factory=dict)
     video_attempts: list[VideoAttempt] = field(default_factory=list)
     generated_frame_count: int = 0
+    # "draft" = cheap low-resolution sample, "final" = the full-resolution video made from one
+    tier: str = ""
+    draft_expires_at: float = 0.0      # epoch seconds; 0 = no final can be made from this video
 
 
 class ProviderSpecError(ValueError):

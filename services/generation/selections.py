@@ -66,7 +66,7 @@ def _copy(event, key, kind, **fields):
 
 def _category(review, clip):
     categories = set()
-    for subject in subjects.selected(review, clip):
+    for subject in subjects.products(subjects.selected(review, clip)):
         category = subject.get("category")
         if category is None:  # Pre-4b reference: freeze the current owned label on first exposure.
             try:

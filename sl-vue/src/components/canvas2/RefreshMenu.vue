@@ -16,6 +16,7 @@ const warning = ref("");
 const labels: Record<RefreshReason, string> = {
   chain: tx("接不上上一镜"),
   subject: tx("用的是旧商品图"),
+  material: tx("场景或道具有更新"),
   character: tx("用的是旧定妆照"),
   script: tx("画面描述改了"),
   final: tx("成片要重新合成"),

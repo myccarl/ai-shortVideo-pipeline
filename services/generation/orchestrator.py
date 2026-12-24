@@ -32,9 +32,22 @@ import layers.L2_creative.character_manager as char_mgr
 import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
+from layers.L3_visual import clip_splice
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, frame_batches, frame_review, graph, roles, selections, subjects
+from services.generation import (
+    segments,
+    cost_ledger,
+    finals,
+    frame_batches,
+    frame_edit,
+    frame_review,
+    graph,
+    roles,
+    selections,
+    subjects,
+    take_budget,
+)
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1338,7 +1351,7 @@ class GenerationOrchestrator:
         ref_image_paths = await self._character_ref_images(character, video_provider)
         products = session.get("subjects") or []
         for clip in enriched_clips:
-            clip["subject_refs"] = subjects.default_refs(products)
+            clip["subject_refs"] = subjects.default_refs(products, str(clip.get("scene_summary") or ""))
             if conversation_id.startswith("web:") and settings_mod.get_settings().take_budget_enabled:
                 clip["single_video"] = True
         review_state = {
@@ -1451,7 +1464,8 @@ class GenerationOrchestrator:
 
         cleaned_params = shot_params_mod.validate(shot_params) if shot_params is not None else None
 
-        refs = subjects.resolve_refs(review.get("subjects") or [], subject_refs, visual_prompt)
+        refs = subjects.resolve_refs(review.get("subjects") or [], subject_refs, visual_prompt,
+                                     clip.get("subject_refs"))
         if refs is not None and refs != clip.get("subject_refs", []):
             clip.pop("frame_pick", None)
             clip["subject_refs"] = refs
@@ -1638,7 +1652,7 @@ class GenerationOrchestrator:
                 video_provider,
                 clip["duration_sec"],
                 narration_chars=len(str(clip.get("narration_segment") or "")),
-                fresh_first_frame=ff_source == "fresh", single_video=single_video,
+                fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
             ).total
             try:
                 if not take_run:
@@ -1746,7 +1760,7 @@ class GenerationOrchestrator:
             if attempts:
                 cfg = settings_mod.get_settings()
                 video_cost = sum(
-                    video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"])
+                    video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"], a.tier)
                     for a in attempts
                 )
                 budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
@@ -1754,7 +1768,7 @@ class GenerationOrchestrator:
             else:
                 budget_cost = gen_cost.estimate_clip_cost(
                     used_provider, clip["duration_sec"], narration_chars=narration_chars,
-                    fresh_first_frame=ff_source == "fresh", single_video=single_video,
+                    fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
                 ).total * (1 + extra_attempts)
             clip_cost = round(budget_cost, 4)
             if used_provider == gen_cost.LEGACY_PROVIDER:
@@ -1773,6 +1787,10 @@ class GenerationOrchestrator:
             elif ff_source == "chain":
                 first_frame = f"chain:v{clip['chained_from']}"
             before_archive = len(clip.get("versions") or [])
+            tier = getattr(video_result, "tier", "")
+            sample = {"tier": tier} if tier else {}
+            if tier == "draft" and getattr(video_result, "draft_expires_at", 0) and video_result.task_id:
+                sample.update(draft_task_id=video_result.task_id, draft_expires_at=video_result.draft_expires_at)
             self._archive_clip_version(clip, out_path, output_dir, clip_cost, used_versions,
                                        character_version=used_character, inputs={
                 "provider": used_provider,
@@ -1784,6 +1802,7 @@ class GenerationOrchestrator:
                 "first_frame": first_frame,
                 **(frame_evidence if ff_source == "picked" else {}),
                 "ref_count": int(getattr(video_result, "ref_images_used", len(refs)) or 0),
+                **sample,
             })
             if len(clip.get("versions") or []) > before_archive:
                 take = clip["versions"][-1]
@@ -1793,10 +1812,11 @@ class GenerationOrchestrator:
                     if attempt.actual_cny is not None:
                         measured += attempt.actual_cny
                         replaced += video_registry.estimate_cost(
-                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"])
+                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"], attempt.tier)
                 if not attempts and not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
                     measured = float(video_result.cost_cny or 0)
-                    replaced = video_registry.estimate_cost(used_provider, clip["duration_sec"])
+                    replaced = video_registry.estimate_cost(
+                        used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
                 take.update(total_cny=round(max(0, budget_cost - replaced) + measured, 4),
                             measured_cny=round(measured, 4), candidate_id=uuid.uuid4().hex)
                 if take_run:
@@ -1903,7 +1923,7 @@ class GenerationOrchestrator:
     @staticmethod
     def _add_revision(clip: dict, note: str) -> None:
         # The canvas product and character buttons send these fixed action labels in the legacy note field.
-        if note in ("换成商品的新图", "换成角色的新定妆照"):
+        if note in ("换成商品的新图", "换成角色的新定妆照", "按新的场景和道具重拍", "从选定的首帧重拍"):
             return
         # A retake with a fixed opening image only changes the video prompt.
         keys = ("kling_prompt",) if clip.get("frame_pick") else ("image_prompt", "kling_prompt")
@@ -2076,9 +2096,9 @@ class GenerationOrchestrator:
                 return path if path and os.path.isfile(path) else ""
         return ""
 
-    async def _frame_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
+    async def _frame_review(self, conversation_id: str, *, finished: bool = False) -> tuple[str, dict[str, Any]]:
         state = await self.state_store.get(conversation_id)
-        for key in ("prepared_storyboard", "pending_visual_clip_review"):
+        for key in ("prepared_storyboard", "pending_visual_clip_review", *(["completed_review"] if finished else [])):
             review = state.payload.get(key)
             if review:
                 return key, review
@@ -2092,6 +2112,14 @@ class GenerationOrchestrator:
         if key == "pending_visual_clip_review" and index < int(review.get("current_index", 0)):
             raise ValueError(f"第 {index + 1} 段已经通过了，要换画面请用重拍")
         return clips[index]
+
+    @classmethod
+    def _check_frame_pickable(cls, key: str, review: dict[str, Any], index: int) -> dict[str, Any]:
+        """A shot already passed can be given another opening image too: its next retake starts from it."""
+        clips = review.get("enriched_clips") or []
+        if 0 <= index < len(clips) and clips[index].get("status") in ("locked", "done"):
+            return clips[index]
+        return cls._check_frame_changeable(key, review, index)
 
     @staticmethod
     def frame_options_cost(n: int) -> float:
@@ -2184,8 +2212,8 @@ class GenerationOrchestrator:
         Every pick is logged with the scores of the options shown, so automatic scoring can
         later be checked against what people actually chose.
         """
-        key, review = await self._frame_review(conversation_id)
-        clip = self._check_frame_changeable(key, review, index)
+        key, review = await self._frame_review(conversation_id, finished=True)
+        clip = self._check_frame_pickable(key, review, index)
         options = clip.get("frame_options") or []
         if n:
             target = next((o for o in options if int(o.get("n") or 0) == int(n)), None)
@@ -2193,6 +2221,8 @@ class GenerationOrchestrator:
                 raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
             if project_id:
                 frame_review.validate_pick(project_id, index, review, clip, n)
+            if target.get("origin"):
+                await frame_edit.check_usable(review, clip)
         if project_id and selections.enabled():
             clip["frame_decision"] = await selections.choose(
                 project_id, index, review, "frame", n, presentation=presentation, request=request, source=source)
@@ -2314,6 +2344,7 @@ class GenerationOrchestrator:
             if index == 0 or clip.get("first_frame_source") != "chain":
                 raise ValueError(f"第 {clip['clip_no']} 段不是接上一段结尾拍的")
             note = note or "接上一段新的结尾画面"
+            clip.pop("frame_pick", None)  # it starts from the previous shot, not from a picked image
         if not note:
             raise ValueError("重拍时请写清楚要怎么改")
         subjects.refresh(review, clip.get("subject_refs") or [])
@@ -2379,6 +2410,136 @@ class GenerationOrchestrator:
             f"第 {clip['clip_no']} 段重拍了 {made} 版，原来的 v{locked_version} 仍在使用，挑一个满意的换上。",
         )
         return made > 0
+
+    async def set_draft_mode(self, conversation_id: str, enabled: bool) -> dict[str, Any]:
+        """Shoot the whole storyboard as cheap drafts (or not). Only before the first shot is paid for."""
+        review = (await self.state_store.get(conversation_id)).payload.get("prepared_storyboard")
+        if not review:
+            raise ValueError("开拍之后不能再改，重拍时可以逐镜选择样片")
+        provider = review.get("video_provider") or video_registry.default_provider_name()
+        for clip in review["enriched_clips"]:
+            wanted = take_budget.quality_of(clip, provider, enabled)
+            if wanted == "draft" and clip.get("quality") != "draft":
+                clip["full_quality"] = clip.get("quality") or "standard"
+            clip["quality"] = wanted
+        review["cost_estimate"] = gen_cost.estimate_plan_cost(review["enriched_clips"], provider).to_dict()
+        await self.state_store.save(conversation_id, prepared_storyboard=review)
+        return review
+
+    async def finish_draft(self, conversation_id: str, index: int, version: int) -> int:
+        """Make the full-resolution final of a draft take and keep it as a new version.
+
+        The model reuses everything the draft was made with, so the new take keeps the draft's
+        opening image, script and chain; only the picture gets sharper.
+        """
+        review = (await self.state_store.get(conversation_id)).payload.get("completed_review")
+        if not review:
+            raise ValueError("出过成片之后才能出正片")
+        clip = self._check_changeable("completed_review", review, index)
+        sample = next((v for v in clip.get("versions") or [] if int(v.get("n") or 0) == version), None)
+        if sample is None or finals.reason(clip, sample):
+            raise ValueError("这一版样片不能出正片")
+        inputs = sample["inputs"]
+        provider, duration = inputs["provider"], int(inputs["duration_sec"])
+        quoted = video_registry.estimate_cost(provider, duration, "final")
+        spent = float(review.get("spent_cny") or 0)
+        gen_cost.check_budget(quoted, spent=spent)
+        await self.notifier.emit_progress(conversation_id, "generating", 50, f"正在出镜头 {index + 1} 的正片")
+        # A fixed name: running again after a dropped connection picks the same paid task up.
+        out = os.path.join(review["output_dir"], f"clip_{int(clip['clip_no']):02d}_final_of_v{version}.mp4")
+        result = await video_registry.finish_draft(
+            provider, task_id=inputs["draft_task_id"], output_path=out, duration_sec=duration,
+            aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio)
+        n = max(int(v.get("n") or 0) for v in clip["versions"]) + 1
+        path = os.path.join(review["output_dir"], f"clip_{int(clip['clip_no']):02d}_v{n}.mp4")
+        os.replace(out, path)
+        cost = round(float(result.cost_cny or 0), 4)
+        take = {k: v for k, v in sample.items() if k not in (
+            "batch", "slot", "comparison_id", "evaluation", "blind", "retries", "hints")}
+        take.update(
+            n=n, path=path, note=f"正片，由第 {version} 版样片出", draft_of=version, hints=[], batch="",
+            created_at=datetime.now().isoformat(timespec="seconds"), candidate_id=uuid.uuid4().hex,
+            content_hash=frame_review.content(path), cost_cny=round(cost, 2), total_cny=cost,
+            measured_cny=0.0 if result.cost_is_estimate else cost,
+            inputs={**{k: v for k, v in inputs.items() if not k.startswith("draft_")},
+                    "model": result.model, "tier": "final", "quality": "final"})
+        clip["versions"].append(take)
+        review["spent_cny"] = round(spent + cost, 4)
+        await cost_ledger.record_video(conversation_id, result, provider, duration)
+        await self.state_store.save(conversation_id, completed_review=review)
+        return n
+
+    async def reshoot_part(self, conversation_id: str, index: int, quote: dict[str, Any], change: str) -> int:
+        """Shoot a few seconds of a take again and keep the result as a new version.
+
+        The new part starts (and, inside the shot, ends) on the original pictures. The rest of the
+        take, its length and its sound are untouched, and the take in use does not change.
+        """
+        key, review = await self._editable_review(conversation_id)
+        clip = self._check_changeable(key, review, index)
+        fallback = review.get("video_provider") or video_registry.default_provider_name()
+        base = segments.take_of(clip, quote["version"])
+        now = await asyncio.to_thread(
+            segments.plan, clip, fallback, quote["version"], quote["start_sec"], quote["length_sec"])
+        if now["plan_id"] != quote["plan_id"]:
+            raise ValueError("片段或价格有变化，请重新确认")
+        provider, length, (first, last) = quote["provider"], quote["length_sec"], quote["frames"]
+        parts = os.path.join(review["output_dir"], "parts")
+        os.makedirs(parts, exist_ok=True)
+        # The same request keeps the same name: after a failure it picks the paid part up again.
+        name = f"clip_{int(clip['clip_no']):02d}_part_" + hashlib.sha256(
+            f"{quote['plan_id']}:{change}".encode()).hexdigest()[:12]
+        piece, opening, closing = (os.path.join(parts, name + end) for end in (".mp4", "_first.png", "_last.png"))
+        path = os.path.join(
+            review["output_dir"],
+            f"clip_{int(clip['clip_no']):02d}_v{max(int(v.get('n') or 0) for v in clip['versions']) + 1}.mp4")
+        await self.notifier.emit_progress(conversation_id, "generating", 50, f"正在重拍镜头 {index + 1} 的片段")
+        paid = (review.get("paid_parts") or {}).get(name)
+        if paid is None or not os.path.isfile(piece):
+            spent = float(review.get("spent_cny") or 0)
+            gen_cost.check_budget(quote["cost_cny"], spent=spent)
+            await asyncio.to_thread(clip_splice.frame_at, base["path"], first, opening)
+            if not quote["to_end"]:
+                # the frame right before the original goes on
+                await asyncio.to_thread(clip_splice.frame_at, base["path"], last - 1, closing)
+            products = subjects.selected(review, clip)
+            refs = subjects.video_refs(
+                products, review.get("ref_image_paths") or [],
+                video_registry.get_capabilities(provider).max_ref_images if products else 0)
+            result = await video_registry.generate_video(
+                image_path=opening, end_image_path=None if quote["to_end"] else closing,
+                prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
+                output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
+                aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
+                ref_image_paths=refs, provider=provider, allow_fallback=False)
+            paid = {"cost_cny": round(float(result.cost_cny or 0), 4), "measured": not result.cost_is_estimate,
+                    "model": result.model}
+            # Saved before the edit, so a failed edit does not pay for the same seconds again.
+            review["spent_cny"] = round(spent + paid["cost_cny"], 4)
+            review.setdefault("paid_parts", {})[name] = paid
+            await cost_ledger.record_video(conversation_id, result, provider, length)
+            await self.state_store.save(conversation_id, **{key: review})
+        await asyncio.to_thread(clip_splice.splice, base["path"], piece, first, last, path)
+        n = int(path.rsplit("_v", 1)[1].removesuffix(".mp4"))
+        cost = paid["cost_cny"]
+        take = {k: v for k, v in base.items() if k not in (
+            "batch", "slot", "comparison_id", "evaluation", "blind", "retries", "hints", "draft_of", "ends_like")}
+        take.update(
+            n=n, path=path, note=segments.note(quote, change), hints=[], batch="",
+            created_at=datetime.now().isoformat(timespec="seconds"), candidate_id=uuid.uuid4().hex,
+            content_hash=frame_review.content(path), cost_cny=round(cost, 2), total_cny=cost,
+            measured_cny=cost if paid["measured"] else 0.0,
+            part={"of": int(base["n"]), "start_sec": quote["start_sec"], "end_sec": quote["end_sec"],
+                  "provider": provider, "model": paid["model"]},
+            inputs={k: v for k, v in (base.get("inputs") or {}).items() if not k.startswith("draft_")})
+        if not quote["to_end"]:
+            take["ends_like"] = graph.ending(clip, int(base["n"]))
+        clip["versions"].append(take)
+        review["paid_parts"].pop(name, None)
+        await self.state_store.save(conversation_id, **{key: review})
+        await self.notifier.send_text(
+            conversation_id, f"镜头 {index + 1} 的片段重拍好了，是第 {n} 版。原来的一版仍在使用，满意再换上。")
+        return n
 
     async def edit_script(
         self,

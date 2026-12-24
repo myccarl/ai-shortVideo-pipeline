@@ -76,7 +76,7 @@ def estimate_clip_cost(
     dur = registry.clamp_duration(name, duration_sec)
     video_n = 1 if single_video else _candidates("video_candidates")
     frame_n = _candidates("first_frame_candidates") if fresh_first_frame else 0
-    video = registry.estimate_cost(name, dur) * video_n
+    video = registry.estimate_cost(name, dur, quality) * video_n
     frames = float(cfg.image_cost_cny) * frame_n
     tts = float(cfg.tts_cost_cny_per_char) * max(0, narration_chars)
     total = round(video + frames + tts, 2)

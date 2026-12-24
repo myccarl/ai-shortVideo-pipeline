@@ -48,9 +48,16 @@ class ProviderCapabilities:
     fake: bool = False
     # True：不做时长就近取整、不裁参考图，原样交给后端校验；不支持就报错（不静默改规格）
     strict_spec: bool = False
+    # Can shoot a cheap draft first and turn that very draft into a full-resolution final
+    drafts: bool = False
+    # Takes the picture the video has to end on, besides the opening one
+    end_frame: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        if d.pop("drafts"):
+            d["drafts"] = {f"{t}_cny_per_sec": round(estimate_cost(self.name, 10, t) / 10, 4) for t in TIERS}
+        d.pop("end_frame")  # the quote for a part already says which model shoots it
         d["durations"] = list(self.durations)
         d["min_duration"] = min(self.durations)
         d["max_duration"] = max(self.durations)
@@ -71,6 +78,11 @@ class _Entry:
     fn: GenerateFn
     cost_fn: Callable[[int], float]  # duration_sec -> CNY
     available_fn: Callable[[], bool] = field(default=lambda: True)
+    tier_cost_fn: Callable[[int, str], float] | None = None  # (duration_sec, tier) -> CNY
+    finish_fn: GenerateFn | None = None  # draft task id -> final video
+
+
+TIERS = ("draft", "final")
 
 
 _REGISTRY: dict[str, _Entry] = {}
@@ -81,8 +93,12 @@ def register(
     fn: GenerateFn,
     cost_fn: Callable[[int], float],
     available_fn: Callable[[], bool] | None = None,
+    *,
+    tier_cost_fn: Callable[[int, str], float] | None = None,
+    finish_fn: GenerateFn | None = None,
 ) -> None:
-    _REGISTRY[caps.name] = _Entry(caps=caps, fn=fn, cost_fn=cost_fn, available_fn=available_fn or (lambda: True))
+    _REGISTRY[caps.name] = _Entry(caps=caps, fn=fn, cost_fn=cost_fn, available_fn=available_fn or (lambda: True),
+                                  tier_cost_fn=tier_cost_fn, finish_fn=finish_fn)
 
 
 def unregister(name: str) -> None:
@@ -143,9 +159,34 @@ def cost_per_sec(name: str | None) -> float:
     return entry.cost_fn(10) / 10.0
 
 
-def estimate_cost(name: str | None, duration_sec: float | int) -> float:
+def _tier(caps: ProviderCapabilities, quality: str | None) -> str:
+    """"draft" / "final" when this model really has them; every other quality is an ordinary video."""
+    return str(quality) if caps.drafts and quality in TIERS else ""
+
+
+def _price(entry: _Entry, duration: int, tier: str) -> float:
+    return entry.tier_cost_fn(duration, tier) if tier and entry.tier_cost_fn else entry.cost_fn(duration)
+
+
+def estimate_cost(name: str | None, duration_sec: float | int, quality: str = "") -> float:
     entry = _entry(name)
-    return round(entry.cost_fn(clamp_duration(name, duration_sec)), 4)
+    return round(_price(entry, clamp_duration(name, duration_sec), _tier(entry.caps, quality)), 4)
+
+
+async def finish_draft(
+    name: str, *, task_id: str, output_path: str, duration_sec: int, aspect_ratio: str = "9:16",
+) -> VideoResult:
+    """Make the full-resolution video from a draft. No fallback: another model has no such draft."""
+    entry = _entry(name)
+    if not entry.caps.drafts or entry.finish_fn is None:
+        raise ProviderSpecError(f"{entry.caps.label} 不支持由样片出正片")
+    result = await entry.finish_fn(
+        task_id=task_id, output_path=output_path, duration_sec=duration_sec, aspect_ratio=aspect_ratio)
+    result.provider, result.tier = entry.caps.name, "final"
+    result.estimated_cost_cny = result.estimated_cost_cny or estimate_cost(name, duration_sec, "final")
+    if result.cost_is_estimate and not result.cost_cny:
+        result.cost_cny = result.estimated_cost_cny
+    return result
 
 
 def fallback_chain(primary: str | None = None) -> list[str]:
@@ -172,10 +213,13 @@ async def generate_video(
     provider: str | None = None,
     optional_ref_image_paths: list[str] | None = None,
     allow_fallback: bool = True,
+    end_image_path: str | None = None,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
     warning) by providers that take none — they never make a strict provider reject the job.
+
+    ``end_image_path``: the picture the video has to end on; only models with ``end_frame`` take it.
     """
     chain = fallback_chain(provider)
     if not allow_fallback:
@@ -190,6 +234,8 @@ async def generate_video(
             last_exc = exc
             continue
         caps = entry.caps
+        if end_image_path and not caps.end_frame:
+            raise ProviderSpecError(f"{caps.label} 不能指定结尾画面")
         given_refs = [p for p in (ref_image_paths or []) if p]
         if not given_refs and optional_ref_image_paths:
             optional = [p for p in optional_ref_image_paths if p]
@@ -211,6 +257,7 @@ async def generate_video(
                 ))
             refs = given_refs[: caps.max_ref_images]
         cam = camera_control if caps.camera_control else None
+        tier = _tier(caps, quality)
         shot_prompt = prompt
         if camera_control and cam is None:
             move = describe_camera_move(camera_control)
@@ -223,9 +270,10 @@ async def generate_video(
                 output_path=output_path,
                 duration_sec=dur,
                 aspect_ratio=aspect_ratio,
-                quality=quality,
+                quality="standard" if quality in TIERS and not tier else quality,
                 ref_image_paths=refs,
                 camera_control=cam,
+                **({"end_image_path": end_image_path} if end_image_path else {}),
             )
         except (ProviderSpecError, ProviderPendingError):
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
@@ -240,11 +288,12 @@ async def generate_video(
                 ))
             continue
         result.provider = name
+        result.tier = tier
         result.requested_duration_sec = int(round(float(duration_sec or 0)))
         if result.cost_is_estimate and not result.cost_cny:
-            result.cost_cny = round(entry.cost_fn(int(dur)), 4)
+            result.cost_cny = round(_price(entry, int(dur), tier), 4)
         if not result.estimated_cost_cny:
-            result.estimated_cost_cny = round(entry.cost_fn(int(dur)), 4)
+            result.estimated_cost_cny = round(_price(entry, int(dur), tier), 4)
         if not result.ref_images_used:
             result.ref_images_used = len(refs)
         if caps.native_audio == "always":
@@ -408,6 +457,7 @@ def _ensure_builtin() -> None:
             durations=kling3.KLING30_DURATIONS,
             native_audio="optional",
             multi_shot=True,
+            end_frame=True,
             verified=True,
             price_verified=True,
             doc_url="https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
@@ -488,6 +538,8 @@ def _ensure_builtin() -> None:
             verified=True,
             price_verified=True,
             strict_spec=True,
+            drafts=True,
+            end_frame=True,
             doc_url="https://letsfliq.com/models/seedance-2.5",
             notes=(
                 "首帧图生视频；输出画幅跟随首帧图（ratio=adaptive），提交前校验画幅/分辨率/时长，不支持即报错；"
@@ -497,6 +549,8 @@ def _ensure_builtin() -> None:
         fliq.seedance25_image_to_video,
         lambda d: fliq.estimate_cost_cny(d),
         _has("fliq_api_key"),
+        tier_cost_fn=lambda d, tier: fliq.estimate_cost_cny(d, fliq.TIER_RESOLUTION[tier]),
+        finish_fn=fliq.seedance25_finish_draft,
     )
     register(
         ProviderCapabilities(

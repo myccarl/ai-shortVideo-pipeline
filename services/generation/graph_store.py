@@ -317,6 +317,8 @@ def _as_graph(snap: Snapshot, latest: dict[str, str]) -> graph.Graph:
         if kind == "chain" and take.get("inputs", {}).get("first_frame_source") != "chain":
             continue
         used = take.get("upstream", {}).get(source)
+        if kind == "subject":
+            used = graph.used_version({source.removeprefix("subject:"): used}, source.removeprefix("subject:"), bool(take))
         if kind in ("chain", "final") and used is not None:
             used = int(used)
         g.edges.append(graph.Edge(source, target, kind, used))

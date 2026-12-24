@@ -13,7 +13,7 @@ from integrations import llm_client
 from layers.L3_visual import text_artifact_guard, validators
 from pipeline.ecommerce_video import visual
 from services.accounts.context import current_workspace
-from services.generation import subjects
+from services.generation import materials, subjects
 
 RULE = "frame-4a-v1"
 QUALITY = """独立评估这张首帧。仅输出 JSON {"match":0,"quality":0}，分数均在 0 到 100。
@@ -67,7 +67,8 @@ def unit_quote(clip: dict, review: dict) -> float:
     cfg = get_settings()
     if not cfg.frame_review_enabled:
         return 0.0
-    calls = 2 + len(clip.get("subject_refs") or []) + bool(review.get("character_ref_path"))
+    scored = [r for r in clip.get("subject_refs") or [] if not materials.is_material(r)]
+    calls = 2 + len(scored) + bool(review.get("character_ref_path"))
     return round(max(0, cfg.frame_review_call_cost_cny) * calls, 2)
 
 
@@ -124,6 +125,7 @@ async def inspect(path, prompt, products, character):
 async def evaluate(record: dict, prompt: str, products: list, character: str | None) -> dict:
     started = time.monotonic()
     cfg = get_settings()
+    products = subjects.products(products)  # a place or prop sets the scene; only the goods must match
     simulated = bool(record.get("simulated"))
     if simulated:
         # Fixed acceptance fixture. #2 leads on points but fails product fidelity.

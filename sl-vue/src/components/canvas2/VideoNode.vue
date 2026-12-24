@@ -18,6 +18,7 @@ defineProps<{ data: VideoNodeData; selected?: boolean }>();
       <span v-if="!data.version" class="shrink-0">{{ tx("视频") }}</span>
       <template v-if="data.version">
         <span class="shrink-0 font-serif text-[15px] text-white">{{ tx("第 {0} 版", [data.version.n]) }}</span>
+        <span v-if="data.version.tier" :class="['shrink-0 border px-1 text-[10px]', data.version.tier === 'final' ? 'border-gold-300 text-gold-200' : 'border-slate-500 text-slate-300']" :data-testid="`cv-tier-${data.version.tier}`">{{ data.version.tier === "final" ? tx("正片") : tx("样片") }}</span>
         <span v-if="data.version.batch" class="shrink-0 px-1 rounded bg-blush-100 text-blush-700 text-[10px]">{{ tx("候选") }}</span>
         <span class="truncate" :title="txServer(data.version.note)">{{ txServer(data.version.note) }}</span>
       </template>

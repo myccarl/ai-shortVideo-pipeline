@@ -184,7 +184,7 @@ async def decide(orch, proj, batch, stage, revision, allowance, parent=None):
                 frame and clip.get("frame_pick") or not frame and clip.get("video_decision")):
             reason = "保留已有人工决定"
         if not reason:
-            reason, info = score(rows, stage, p.settings, subjects.selected(review, clip),
+            reason, info = score(rows, stage, p.settings, subjects.products(subjects.selected(review, clip)),
                                  review.get("character_ref_path"))
             details.update(info)
         if mode == "auto" and (fake or blind):
@@ -207,7 +207,8 @@ async def decide(orch, proj, batch, stage, revision, allowance, parent=None):
             await db.commit()
             winner = next(o for o in rows if o["n"] == details["chosen"])
             try:
-                await audited_pick(orch, proj, batch, stage, details, winner, subjects.selected(review, clip))
+                await audited_pick(orch, proj, batch, stage, details, winner,
+                                   subjects.products(subjects.selected(review, clip)))
                 action = "pass"
             except Exception:
                 logger.exception("Approval failed for batch %s", batch.id)
@@ -276,7 +277,8 @@ async def repeat_video(orch, proj, first, revision, note):
     key, review = await review_for(orch, proj, "video")
     if not unchanged(review, first, "video", candidates(review, first, "video")):
         raise rules.Conflict("输入已变化")
-    plan = await tb.quote(proj.id, review, index, old["action"], note, old["candidates"], 0, old["rechain"])
+    plan = await tb.quote(proj.id, review, index, old["action"], note, old["candidates"], 0, old["rechain"],
+                          quality=old.get("quality"))
     if any(plan[k] != old[k] for k in ("model", "provider", "rates", "duration_sec", "source",
                                        "picked", "chained_from", "image_model")):
         raise rules.Conflict("报价已变化")

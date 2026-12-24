@@ -3,7 +3,7 @@ import { tx, txServer } from "@/i18n";
 // 项目画布（v2，对标 libtv 的节点画布）：
 // 每个镜头一行 文案 → 首帧 → 视频版本（分叉），右侧汇成成片；选中节点后底部浮出面板直接改 / 重拍 / 换版本。
 // 数据和操作与工作台完全相同（同一个 store、同一套后端接口），只是换了一种看法。
-import { computed, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { VueFlow, useVueFlow, type NodeDragEvent, type NodeMouseEvent } from "@vue-flow/core";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
@@ -13,6 +13,8 @@ import { DEMO_MODE } from "@/demo/mode";
 import SceneArrangement from "@/components/canvas2/SceneArrangement.vue";
 import SubjectEdge from "@/components/canvas2/SubjectEdge.vue";
 import SubjectNode from "@/components/canvas2/SubjectNode.vue";
+import MaterialNode from "@/components/canvas2/MaterialNode.vue";
+import MaterialPanel from "@/components/canvas2/MaterialPanel.vue";
 import CharacterNode from "@/components/canvas2/CharacterNode.vue";
 import CharacterPanel from "@/components/canvas2/CharacterPanel.vue";
 import TextNode from "@/components/canvas2/TextNode.vue";
@@ -22,15 +24,26 @@ import FinalNode from "@/components/canvas2/FinalNode.vue";
 import RefreshMenu from "@/components/canvas2/RefreshMenu.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
+import FinalsStudio from "@/components/canvas2/FinalsStudio.vue";
+import PartStudio from "@/components/canvas2/PartStudio.vue";
+import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
-import { statusDotClass } from "@/components/canvas2/shotStatus";
+import ShotList from "@/components/canvas2/ShotList.vue";
+import SectionNode from "@/components/canvas2/SectionNode.vue";
+import CanvasMap from "@/components/canvas2/CanvasMap.vue";
+import CanvasSearch from "@/components/canvas2/CanvasSearch.vue";
+import type { SearchHit } from "@/components/canvas2/canvasSearch";
+import { addGroup, fitGroups, groupOf, groupsByPlace, loadGroups, saveGroups, type ShotGroup } from "@/components/canvas2/canvasGroups";
 import {
   buildCanvasGraph,
+  usesDraft,
   CHARACTER_ID,
   clearPositions,
+  frameId,
   isVertical,
   loadPositions,
   savePositions,
+  sectionId,
   subjectId,
   shotIndexOf,
   textId,
@@ -42,13 +55,13 @@ import { setVeto, type Stage } from "@/api/approval";
 import type { TakeConfirmation } from "@/types/web";
 import { buildAuthorizedAssetUrl, cancelTakes, extractApiError, projectCharacterUrl } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
-import type { UpdateShotPayload } from "@/types/web";
+import type { MaterialDraft, UpdateShotPayload } from "@/types/web";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
 
 const FLOW_ID = "project-canvas";
-const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport } = useVueFlow(FLOW_ID);
+const { fitView, zoomIn, zoomOut, viewport, getViewport, setViewport, findNode } = useVueFlow(FLOW_ID);
 
 const creating = ref(false);
 const entryBranch=ref<string>();
@@ -71,23 +84,43 @@ function adaptList() {
 onMounted(() => compact?.addEventListener("change", adaptList));
 onUnmounted(() => compact?.removeEventListener("change", adaptList));
 const productDraft = ref<string[] | null>(null);
+const allGroups = ref<ShotGroup[]>([]);
+const searching = ref(false);
+const MAP_KEY = "sl-canvas-map";
+const showMap = ref(!compact?.matches && localStorage.getItem(MAP_KEY) !== "off");
+function toggleMap(): void {
+  showMap.value = !showMap.value;
+  localStorage.setItem(MAP_KEY, showMap.value ? "on" : "off");
+}
 const confirmStart = ref(false);
 const confirmRecompose = ref(false);
+/** 定格：正在截哪个镜头的哪一版，或直接改哪一张首帧 */
+const grabbing = ref<{ index: number; version: number | null; frame?: number } | null>(null);
+/** 出正片：null = 没打开；{} = 全部样片；{ only } = 从某一镜进来 */
+const finishing = ref<{ only?: number } | null>(null);
+/** 正在选片段重拍的镜头 */
+const parting = ref<{ index: number; version: number } | null>(null);
 /** 正在并排对比的镜头下标 */
 const compareIndex = ref<number | null>(null);
 let fittedFor = "";
 
 function resetLocal(): void {
   creating.value = false;
+  addingMaterial.value = false;
   selectedNodeId.value = null;
   confirmStart.value = false;
   productDraft.value = null;
   compareIndex.value = null;
+  grabbing.value = null;
+  finishing.value = null;
+  parting.value = null;
   seenCounts.clear();
   countsBaselineFor = "";
   fittedFor = "";
   for (const k of Object.keys(positions)) delete positions[k];
   Object.assign(positions, loadPositions(props.id));
+  searching.value = false;
+  allGroups.value = loadGroups(props.id);
 }
 
 const { store, connectionState, sceneEvent } = useStudioProject(toRef(props, "id"), resetLocal);
@@ -113,7 +146,26 @@ const aspectRatio = computed(() => {
   const style = store.options?.styles.find((s) => s.value === project.value?.preferences?.style_name);
   return style?.aspect_ratio || "9:16";
 });
-const products = computed(() => project.value?.subjects ?? []);
+const subjects = computed(() => project.value?.subjects ?? []);
+const products = computed(() => subjects.value.filter((s) => s.kind === "product"));
+/** 场景和道具 */
+const materials = computed(() => subjects.value.filter((s) => s.kind !== "product"));
+const addingMaterial = ref(false);
+const selectedMaterial = computed(() => materials.value.find((m) => subjectId(m.id) === selectedNodeId.value) ?? null);
+async function saveMaterial(draft: MaterialDraft): Promise<void> {
+  const adding = addingMaterial.value;
+  const id = await store.saveMaterialDraft(draft);
+  if (!id || !adding) return;
+  addingMaterial.value = false;
+  selectedNodeId.value = subjectId(id);
+}
+async function removeMaterial(): Promise<void> {
+  if (selectedMaterial.value && await store.removeMaterial(selectedMaterial.value.id)) selectedNodeId.value = null;
+}
+function openAddMaterial(): void {
+  selectedNodeId.value = null;
+  addingMaterial.value = true;
+}
 const character = computed(() => project.value?.character ?? null);
 const characterImage = computed(() => {
   const c = character.value;
@@ -124,6 +176,7 @@ const characterSelected = computed(() => !!character.value && selectedNodeId.val
 const legend = computed(() => [
   character.value && { color: "bg-blush-300", text: tx("人物") },
   products.value.length && { color: "bg-blue-300", text: tx("商品") },
+  materials.value.length && { color: "bg-emerald-300", text: tx("场景和道具") },
   shots.value.some((s) => s.raw.first_frame_source === "chain") && { color: "bg-slate-500", text: tx("接上一镜") },
   shots.value.some((s) => s.raw.character_stale || s.raw.subject_stale?.length) && { color: "bg-amber-400", text: tx("待更新") },
 ].filter((x): x is { color: string; text: string } => !!x));
@@ -140,11 +193,43 @@ async function saveProducts(): Promise<void> {
   }
 }
 function checkProducts(): void {
-  if ((products.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
+  if ((subjects.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
 }
 
+// ── 分组 ──
+const groups = computed(() => fitGroups(allGroups.value, shots.value));
+const placeGroups = computed(() => groupsByPlace(shots.value, subjects.value));
+function setGroups(next: ShotGroup[]): void {
+  allGroups.value = next;
+  saveGroups(props.id, next);
+}
+function makeGroup(from: number, to: number): void {
+  setGroups(addGroup(groups.value, from, to, tx("第 {0} 组", [groups.value.length + 1])));
+}
+function changeGroup(id: string, change: Partial<ShotGroup>): void {
+  setGroups(groups.value.map((g) => (g.id === id ? { ...g, ...change } : g)));
+}
+const renameGroup = (id: string, name: string): void => changeGroup(id, { name });
+function removeGroup(id: string): void {
+  if (selectedNodeId.value === sectionId(id)) selectedNodeId.value = null;
+  setGroups(groups.value.filter((g) => g.id !== id));
+}
+function toggleGroup(id: string): void {
+  const g = groups.value.find((x) => x.id === id);
+  if (!g) return;
+  const at = selectedNodeId.value ? shotIndexOf(selectedNodeId.value) : null;
+  if (!g.collapsed && at != null && groupOf([g], at)) selectedNodeId.value = null;
+  changeGroup(id, { collapsed: !g.collapsed });
+}
+/** 选中的镜头在收起的分组里：先把那一组展开 */
+watch(() => selectedNodeId.value, (id) => {
+  const at = id ? shotIndexOf(id) : null;
+  const g = at == null ? undefined : groupOf(groups.value, at);
+  if (g?.collapsed) changeGroup(g.id, { collapsed: false });
+}, { flush: "sync" });
+
 const graph = computed(() =>
-  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: products.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
+  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: subjects.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions, groups: groups.value }),
 );
 const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId.value })));
 
@@ -189,10 +274,31 @@ async function pickFrame(n: number): Promise<void> {
   if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
 }
 
+const partingShot = computed(() => shots.value.find((s) => s.index === parting.value?.index) ?? null);
+const grabbingShot = computed(() => shots.value.find((s) => s.index === grabbing.value?.index) ?? null);
+function openStudio(version: number | null, frame?: number): void {
+  if (!selectedShot.value) return;
+  store.clearFeedback();
+  grabbing.value = { index: selectedShot.value.index, version, frame };
+}
+function goShoot(index: number): void {
+  const shot = shots.value.find((s) => s.index === index);
+  if (shot) selectedNodeId.value = videoId(index, shot.versions.length ? shot.currentVersion : null);
+}
+/** 挑它当首帧：已经拍过的镜头带到重拍面板，没拍的停在首帧节点 */
+async function useGrabbed(index: number, n: number): Promise<void> {
+  const shot = shots.value.find((s) => s.index === index);
+  if (!shot || !(await store.pickFrame(index, n))) return;
+  grabbing.value = null;
+  if (shot.isReviewing || shot.raw.reshootable) goShoot(index);
+  else selectedNodeId.value = frameId(index);
+  void fitShot(index);
+}
+
 const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
 
 // 新版本生成完（项目不再忙）就自动打开并排对比：一次出了多版，或已通过的镜头重拍出了新版。
-// 审核中镜头的普通单版重拍不弹（直接在节点上看）。进页面时已有的版本只当基线，不弹。
+// 审核中镜头的普通单版重拍不弹（直接在节点上看），只重拍了片段的要弹：新版还没换上。进页面时已有的版本只当基线，不弹。
 const seenCounts = new Map<number, number>();
 let countsBaselineFor = "";
 watch(
@@ -219,7 +325,7 @@ watch(
       const shot = shots.value.find((x) => x.index === idx);
       // 批量更新已选用新版本，无需再弹出挑选窗口。
       if (shot?.currentVersion === n && project.value?.status === "completed") continue;
-      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing)) open = idx;
+      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing || shot.currentVersion !== n)) open = idx;
     }
     if (open != null) compareIndex.value = open;
   },
@@ -232,6 +338,7 @@ function fitAll(): void {
 
 /** 把某个镜头的整行放进视野，并往上让出底部面板的位置 */
 async function fitShot(index: number, duration = 300): Promise<void> {
+  await nextTick(); // 刚展开的分组，等节点先摆出来
   const ids = graph.value.nodes.filter((n) => shotIndexOf(n.id) === index).map((n) => n.id);
   for (const pid of shots.value.find((s) => s.index === index)?.raw.subject_refs ?? []) {
     ids.push(subjectId(pid));
@@ -245,8 +352,21 @@ const PANEL_LIFT = 110;
 function focusShot(index: number): void {
   if (!shots.value.some((s) => s.index === index)) return;
   if (compact?.matches) showList.value = false;
+  addingMaterial.value = false;
   selectedNodeId.value = textId(index);
   void fitShot(index);
+}
+
+function goTo(hit: SearchHit): void {
+  searching.value = false;
+  if (hit.index != null) return focusShot(hit.index);
+  addingMaterial.value = false;
+  selectedNodeId.value = hit.id;
+  void fitView({ nodes: [hit.id], padding: 0.4, duration: 300, maxZoom: 1 });
+}
+const canSearch = computed(() => !!project.value && !beforeStoryboard.value && shots.value.length > 0);
+function openSearch(): void {
+  if (canSearch.value) searching.value = true;
 }
 
 function onNodesInitialized(): void {
@@ -277,11 +397,37 @@ watch(
 
 // ── 交互 ──
 function onNodeClick({ node }: NodeMouseEvent): void {
+  addingMaterial.value = false;
   selectedNodeId.value = node.id;
 }
 
-function onNodeDragStop({ nodes: dragged }: NodeDragEvent): void {
-  for (const n of dragged) positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+/** 拖展开的分组：里面的节点一起走 */
+let carried: { x: number; y: number; members: { id: string; x: number; y: number }[] } | null = null;
+function onNodeDragStart({ node }: NodeDragEvent): void {
+  const data = graph.value.nodes.find((n) => n.id === node.id)?.data;
+  carried = null;
+  if (data?.kind !== "section" || data.group.collapsed) return;
+  const members = graph.value.nodes.filter((n) => {
+    const index = shotIndexOf(n.id);
+    return index != null && !!groupOf([data.group], index);
+  });
+  carried = { ...node.position, members: members.map((n) => ({ id: n.id, ...n.position })) };
+}
+function onNodeDrag({ node }: NodeDragEvent): void {
+  if (!carried) return;
+  for (const m of carried.members) {
+    const live = findNode(m.id);
+    if (live) live.position = { x: m.x + node.position.x - carried.x, y: m.y + node.position.y - carried.y };
+  }
+}
+
+function onNodeDragStop({ node, nodes: dragged }: NodeDragEvent): void {
+  if (carried) {
+    for (const m of carried.members) {
+      positions[m.id] = { x: Math.round(m.x + node.position.x - carried.x), y: Math.round(m.y + node.position.y - carried.y) };
+    }
+    carried = null;
+  } else for (const n of dragged) positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
   savePositions(props.id, { ...positions });
 }
 
@@ -293,14 +439,30 @@ function resetLayout(): void {
 
 function onKeydown(e: KeyboardEvent): void {
   if (creating.value) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && canSearch.value) {
+    e.preventDefault();
+    if (!productDraft.value && !finishing.value && !grabbing.value && !parting.value && compareIndex.value == null) openSearch();
+    return;
+  }
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (productDraft.value) {
     if (e.key === "Escape") productDraft.value = null;
     return;
   }
-  if (compareIndex.value != null) return;
-  if (e.key === "Escape") selectedNodeId.value = null;
+  if (finishing.value) {
+    if (e.key === "Escape") finishing.value = null;
+    return;
+  }
+  if (compareIndex.value != null || grabbing.value || parting.value) return;
+  if (e.key === "Escape") {
+    selectedNodeId.value = null;
+    addingMaterial.value = false;
+  }
+  else if (e.key === "/") {
+    e.preventDefault();
+    openSearch();
+  }
   else if (e.key === "f" || e.key === "F") fitAll();
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     if (!shots.value.length) return;
@@ -378,6 +540,8 @@ async function rechain(candidates: number): Promise<void> {
   else await store.reshootClip(shot.index, { rechain: true, candidates });
 }
 const RECHAIN_NOTE = tx("接上一段新的结尾画面");
+const draftCount = computed(() => shots.value.filter(usesDraft).length);
+const draftChoice = computed(() => project.value?.video?.draft_choice);
 async function startGeneration(): Promise<void> {
   confirmStart.value = false;
   await store.startGenerate();
@@ -404,6 +568,22 @@ async function startGeneration(): Promise<void> {
         <template v-if="status === 'storyboard_ready'">
           <template v-if="confirmStart">
             <div class="absolute top-14 right-3 z-30 bg-white rounded-xl shadow-lg p-3 max-h-[45vh] overflow-auto max-w-[90vw]" data-testid="cv-frame-summary">
+              <fieldset v-if="draftChoice" class="mb-4 w-[330px] max-w-full whitespace-normal" data-testid="cv-draft-choice">
+                <legend class="mb-2 font-serif text-lg">{{ tx("怎么拍") }}</legend>
+                <div class="grid grid-cols-2 gap-2">
+                  <button
+                    v-for="o in [{ on: true, name: tx('先拍样片'), price: draftChoice.draft_cny, about: tx('480p，看过再出正片') }, { on: false, name: tx('直接拍'), price: draftChoice.normal_cny, about: tx('{0}，一次拍好', [draftChoice.normal_resolution]) }]"
+                    :key="String(o.on)" type="button" :aria-pressed="draftChoice.enabled === o.on" :disabled="store.submitting"
+                    :class="['border px-3 py-3 text-left transition', draftChoice.enabled === o.on ? 'border-neutral-900 bg-gold-100' : 'border-neutral-200 hover:border-gold-500']"
+                    :data-testid="o.on ? 'cv-draft-on' : 'cv-draft-off'" @click="draftChoice.enabled === o.on || store.setDraftMode(o.on)"
+                  >
+                    <span class="block font-serif text-base">{{ o.name }}</span>
+                    <span class="mt-1 block tabular-nums">{{ tx("约 ¥{0}", [o.price.toFixed(2)]) }}</span>
+                    <span class="mt-1 block leading-4 text-neutral-500">{{ o.about }}</span>
+                  </button>
+                </div>
+                <p v-if="draftChoice.enabled" class="mt-2 leading-5 text-neutral-500">{{ tx("正片另外收费，只收你选中的镜头；全部出 1080p 正片约 ¥{0}。样片 14 天内有效。", [draftChoice.final_cny.toFixed(2)]) }}</p>
+              </fieldset>
               <strong>{{ tx("本次拍摄 · 约 ¥{0}", [estimate.toFixed(2)]) }}</strong>
               <p v-if="character?.stale" class="mt-2 max-w-[260px] whitespace-normal rounded bg-amber-100 p-2 leading-5 text-amber-700">
                 {{ tx("{0}有新定妆照，现在拍用的还是旧图。", [character.title]) }}
@@ -417,10 +597,11 @@ async function startGeneration(): Promise<void> {
             <button type="button" :disabled="store.submitting || stalePick || overBudget" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start-confirm" @click="startGeneration">{{ tx("确认生成 · 约 ¥{0}", [estimate.toFixed(2)]) }}</button>
             <button type="button" class="px-2 py-1.5 rounded-sm text-neutral-700 hover:bg-neutral-100" @click="confirmStart = false">{{ tx("取消") }}</button>
           </template>
-          <button v-else type="button" :disabled="store.submitting || overBudget" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">{{ tx("开始生成") }}</button>
+          <button v-else type="button" :disabled="store.submitting || (overBudget && !draftChoice)" class="px-4 py-1.5 rounded-sm bg-neutral-900 text-white disabled:opacity-40" data-testid="cv-start" @click="confirmStart = true">{{ tx("开始生成") }}</button>
         </template>
         <button v-if="project && (project.scene_studio_enabled || DEMO_MODE)" class="rounded-sm bg-blue-700 text-white px-3 py-1.5" @click="creating = true">{{ tx("创作模式") }}</button>
         <SceneArrangement v-if="project?.scene_graph_enabled && !DEMO_MODE" :render-enabled="project.scene_render_enabled" :key="project.id" :project-id="project.id" />
+        <button v-if="project && status === 'completed' && draftCount && !DEMO_MODE" type="button" :disabled="store.submitting" class="sheen border border-gold-500 bg-gold-100 px-3 py-1.5 text-neutral-900 disabled:opacity-40" data-testid="cv-finals-open" @click="finishing = {}">{{ tx("出正片 · {0} 镜", [draftCount]) }}</button>
         <RefreshMenu v-if="project && status === 'completed'" :key="project.id" :project="project">
           <template v-if="project.final_stale">
             <template v-if="confirmRecompose">
@@ -468,36 +649,11 @@ async function startGeneration(): Promise<void> {
 
     <div v-else-if="project" class="flex-1 min-h-0 flex" data-testid="project-canvas">
       <!-- 左侧镜头列表（独立一栏，不压住节点） -->
-      <aside v-if="showList && shots.length" class="absolute inset-y-12 left-0 z-20 md:static w-56 shrink-0 border-r border-neutral-200 bg-white flex flex-col min-h-0" data-testid="cv-list">
-        <div class="flex items-center px-3 pt-3 pb-2 font-serif text-lg text-neutral-900">
-          {{ tx("全部镜头") }}
-          <button type="button" class="ml-auto text-neutral-500 hover:text-neutral-700" :title="tx('收起')" @click="showList = false">⟨</button>
-        </div>
-        <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
-          <button
-            v-for="s in shots"
-            :key="s.index"
-            type="button"
-            :class="['w-full flex items-center gap-2.5 border-l-[3px] p-1.5 text-left hover:bg-neutral-100', selectedShot?.index === s.index ? 'border-neutral-900 bg-neutral-100' : 'border-transparent']"
-            @click="focusShot(s.index)"
-          >
-            <div class="w-9 h-12 shrink-0 overflow-hidden bg-neutral-200">
-              <video v-if="s.thumbUrl" :src="s.thumbUrl" class="w-full h-full object-cover" muted preload="metadata" />
-              <img v-else-if="s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" class="w-full h-full object-cover" alt="" />
-            </div>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-900">
-                <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />{{ tx("镜头 {0}", [s.no]) }}
-                <span class="text-neutral-500">{{ tx("· {0} 版", [s.versions.length]) }}</span>
-                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("商品旧图") }}</span>
-                <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("旧定妆照") }}</span>
-                <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" :title="tx('上一镜换了版本，这一镜接的还是旧结尾')">{{ tx("接不上") }}</span>
-              </div>
-              <div class="text-[11px] text-neutral-500 truncate">{{ s.narration }}</div>
-            </div>
-          </button>
-        </div>
-      </aside>
+      <ShotList
+        v-if="showList && shots.length" :shots="shots" :groups="groups" :selected="selectedShot?.index ?? null" :can-group-by-place="placeGroups.length > 1"
+        @focus="focusShot" @close="showList = false" @group="makeGroup" @group-by-place="setGroups(placeGroups)"
+        @toggle="toggleGroup" @remove="removeGroup" @rename="renameGroup"
+      />
       <div class="flex-1 min-w-0 relative">
       <VueFlow
         :id="FLOW_ID"
@@ -511,38 +667,64 @@ async function startGeneration(): Promise<void> {
         :zoom-on-double-click="false"
         class="cv-flow satin-flow"
         @node-click="onNodeClick"
+        @node-drag-start="onNodeDragStart"
+        @node-drag="onNodeDrag"
         @node-drag-stop="onNodeDragStop"
-        @pane-click="selectedNodeId = null"
+        @pane-click="selectedNodeId = null; addingMaterial = false"
         @nodes-initialized="onNodesInitialized"
       >
         <template #edge-subject="p"><SubjectEdge v-bind="p" /></template>
         <template #node-subject="p"><SubjectNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-material="p"><MaterialNode :data="p.data" :selected="p.selected" /></template>
         <template #node-character="p"><CharacterNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-section="p">
+          <SectionNode :data="p.data" :selected="p.selected" @toggle="toggleGroup(p.data.group.id)" @rename="renameGroup(p.data.group.id, $event)" @remove="removeGroup(p.data.group.id)" />
+        </template>
         <template #node-text="p"><TextNode :data="p.data" :selected="p.selected" /></template>
         <template #node-frame="p"><FrameNode :data="p.data" :selected="p.selected" /></template>
         <template #node-video="p"><VideoNode :data="p.data" :selected="p.selected" /></template>
         <template #node-final="p"><FinalNode :data="p.data" :selected="p.selected" /></template>
       </VueFlow>
 
-      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
+      <div class="absolute left-3 top-3 flex gap-2 text-xs">
+        <button v-if="!showList && shots.length" type="button" class="px-3 py-1.5 rounded-sm bg-white border border-neutral-200 shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
+        <button
+          v-if="shots.length && !DEMO_MODE" type="button" :disabled="busy || store.submitting" data-testid="cv-add-material"
+          class="border border-gold-500 bg-neutral-900/80 px-3.5 py-1.5 tracking-wide text-gold-200 shadow-sm transition-colors hover:bg-gold-500 hover:text-neutral-900 disabled:opacity-40"
+          @click="openAddMaterial"
+        ><span class="hidden sm:inline">{{ tx("＋ 场景 / 道具") }}</span><span class="sm:hidden" :aria-label="tx('＋ 场景 / 道具')">＋</span></button>
+      </div>
 
       <!-- 右上：视图控制 -->
       <div class="absolute right-3 top-3 flex items-center gap-1 rounded-sm bg-white border border-neutral-200 shadow-sm px-1.5 py-1 text-xs text-neutral-700">
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('缩小')" @click="zoomOut()">−</button>
-        <span class="w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
-        <button type="button" class="w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('放大')" @click="zoomIn()">＋</button>
+        <button type="button" class="hidden md:block w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('缩小')" @click="zoomOut()">−</button>
+        <span class="hidden md:inline w-10 text-center tabular-nums">{{ Math.round(viewport.zoom * 100) }}%</span>
+        <button type="button" class="hidden md:block w-7 h-7 rounded-full hover:bg-neutral-100" :title="tx('放大')" @click="zoomIn()">＋</button>
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('全部显示（F）')" @click="fitAll">{{ tx("全部") }}</button>
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('恢复默认排列')" data-testid="cv-reset-layout" @click="resetLayout">{{ tx("整理") }}</button>
+        <button type="button" :class="['hidden px-2 h-7 rounded-sm hover:bg-neutral-100 md:block', showMap && 'bg-gold-100']" :aria-pressed="showMap" data-testid="cv-map-toggle" @click="toggleMap">{{ tx("小地图") }}</button>
+        <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('搜索（/ 或 Ctrl+K）')" data-testid="cv-search-open" @click="openSearch">{{ tx("搜索") }}</button>
       </div>
-      <div v-if="!selectedShot && !selectedProduct && !characterSelected" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+      <CanvasMap v-if="showMap" class="absolute right-3 top-14 z-[5] hidden md:block" :flow-id="FLOW_ID" :selected-id="selectedNodeId" />
+      <CanvasSearch v-if="searching" :input="{ shots, subjects, character, groups }" @go="goTo" @close="searching = false" />
+      <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
-        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · F 全部显示") }}</span>
+        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · / 搜索 · F 全部显示") }}</span>
       </div>
 
       <!-- 底部：选中镜头的生成面板 -->
-      <div v-if="characterSelected && character" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+      <div v-if="addingMaterial || selectedMaterial" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+        <MaterialPanel
+          :key="addingMaterial ? 'new' : selectedMaterial!.id"
+          :material="addingMaterial ? null : selectedMaterial" :used-ids="materials.map((m) => m.id)" :shots="shots"
+          :submitting="store.submitting || busy"
+          @save="saveMaterial" @remove="removeMaterial" @focus="focusShot"
+          @close="addingMaterial = false; selectedNodeId = null"
+        />
+      </div>
+      <div v-else-if="characterSelected && character" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
         <CharacterPanel
           :project-id="id" :character="character" :shots="shots"
           :completed="status === 'completed'" :submitting="store.submitting || busy"
@@ -576,6 +758,8 @@ async function startGeneration(): Promise<void> {
           @veto="setManual('frame', $event)"
           @make="makeFrames"
           @pick="pickFrame"
+          @edit="(n) => openStudio(selectedShot!.versions.length ? selectedShot!.currentVersion : null, n)"
+          @shoot="goShoot(framePanelShot!.index)"
           @close="selectedNodeId = null"
         />
       </div>
@@ -585,13 +769,19 @@ async function startGeneration(): Promise<void> {
           @veto="setManual('video', $event)"
           @purchase="purchase"
           :shot="selectedShot"
-          :subjects="products"
+          :subjects="subjects"
           :version-n="selectedVersionN"
           :durations="durations"
           :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
           :submitting="store.submitting || busy"
           :next-chained="nextChained(selectedShot.index)"
           :final-made="!!finalUrl"
+          :can-grab="!DEMO_MODE"
+          @grab="(v) => openStudio(v)"
+          @part="(version) => { store.clearFeedback(); parting = { index: selectedShot!.index, version }; }"
+          @unpick="pickFrame(0)"
+          :drafts="!!project.video?.drafts"
+          @finals="finishing = { only: selectedShot!.index }"
           :shot-param-options="store.options?.shot_params"
           @save="saveShot"
           @edit-script="(p) => store.editScript(selectedShot!.index, p)"
@@ -606,6 +796,15 @@ async function startGeneration(): Promise<void> {
         />
       </div>
 
+      <FinalsStudio v-if="finishing" :project-id="id" :shots="shots" :vertical="isVertical(aspectRatio)" :only="finishing.only" @close="finishing = null" />
+      <PartStudio v-if="partingShot" :key="partingShot.index" :project-id="id" :shot="partingShot" :version-n="parting!.version" :vertical="isVertical(aspectRatio)" @close="parting = null" />
+      <FrameStudio
+        v-if="grabbingShot"
+        :key="grabbingShot.index"
+        :shot="grabbingShot" :shots="shots" :version-n="grabbing!.version" :frame-n="grabbing!.frame"
+        :vertical="isVertical(aspectRatio)" :submitting="store.submitting || busy" :error="store.error"
+        @grab="store.grabFrame" @edit="store.editFrame" @use="useGrabbed" @close="grabbing = null"
+      />
       <CompareOverlay
         v-if="compareShot"
         :shot="compareShot"
@@ -625,6 +824,8 @@ async function startGeneration(): Promise<void> {
 
 <style>
 .cv-flow .vue-flow__node { cursor: grab; }
+/* 分组框只有标题栏能点，框里空白处照样拖动画布 */
+.cv-flow .vue-flow__node-section { pointer-events: none !important; }
 .cv-flow .vue-flow__handle {
   width: 6px;
   height: 6px;
@@ -632,6 +833,7 @@ async function startGeneration(): Promise<void> {
   border: 1px solid theme("colors.neutral.400");
 }
 .cv-flow .cv-handle-character { border-color: theme("colors.blush.600"); }
+.cv-flow .cv-handle-material { border-color: theme("colors.emerald.600"); }
 .cv-flow .cv-handle-product { border-color: theme("colors.blue.600"); }
 
 .cv-panel {
@@ -648,6 +850,7 @@ async function startGeneration(): Promise<void> {
 .cv-flow .edge-pending .vue-flow__edge-path { stroke: theme("colors.slate.600"); stroke-dasharray: 3 5; }
 .cv-flow .edge-character .vue-flow__edge-path { stroke: theme("colors.blush.300"); stroke-width: 1.3; }
 .cv-flow .edge-subject .vue-flow__edge-path { stroke: theme("colors.blue.300"); stroke-width: 1.3; }
+.cv-flow .edge-material .vue-flow__edge-path { stroke: theme("colors.emerald.300"); stroke-width: 1.3; }
 .cv-flow .edge-asset-stale .vue-flow__edge-path { stroke: theme("colors.amber.400"); stroke-width: 1.8; stroke-dasharray: 6 5; }
 .cv-flow .edge-chain .vue-flow__edge-path { stroke: theme("colors.slate.500"); stroke-width: 1.2; stroke-dasharray: 5 5; }
 .cv-flow .edge-chain .vue-flow__edge-text { fill: theme("colors.slate.200"); }
@@ -656,7 +859,7 @@ async function startGeneration(): Promise<void> {
 .cv-flow .vue-flow__edge-textbg { fill: theme("colors.neutral.900"); }
 
 /* 流光：借用连线自带的那条透明感应线，素材沿线流向镜头，镜头流向成片 */
-.cv-flow :is(.edge-final, .edge-current, .edge-character, .edge-subject):not(.edge-pending) .vue-flow__edge-interaction {
+.cv-flow :is(.edge-final, .edge-current, .edge-character, .edge-subject, .edge-material):not(.edge-pending) .vue-flow__edge-interaction {
   stroke: theme("colors.gold.200");
   stroke-opacity: 0.95;
   stroke-width: 2.4;
@@ -666,6 +869,7 @@ async function startGeneration(): Promise<void> {
 }
 .cv-flow .edge-character .vue-flow__edge-interaction { stroke: theme("colors.blush.100") !important; }
 .cv-flow .edge-subject .vue-flow__edge-interaction { stroke: theme("colors.blue.100") !important; }
+.cv-flow .edge-material .vue-flow__edge-interaction { stroke: theme("colors.emerald.100") !important; }
 .cv-flow .cv-node { animation: appear 0.7s ease-out backwards; }
 
 /* 正在拍的镜头：像显影一样有光扫过 */

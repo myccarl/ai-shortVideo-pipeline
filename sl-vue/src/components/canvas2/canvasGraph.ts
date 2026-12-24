@@ -6,6 +6,7 @@ import type { Edge, Node } from "@vue-flow/core";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot, StudioVersion } from "@/components/studio/studioTypes";
 import type { ProductSubject, ProjectCharacter } from "@/types/web";
+import { inGroup, type ShotGroup } from "./canvasGroups";
 
 export interface SubjectNodeData {
   kind: "subject";
@@ -20,12 +21,16 @@ export interface CharacterNodeData {
   count: number;
 }
 
-export type CanvasNodeKind = "character" | "subject" | "text" | "frame" | "video" | "final";
+export type CanvasNodeKind = "section" | "character" | "subject" | "text" | "frame" | "video" | "final";
 
 // Use the same authored text for a finished shot's node and its edit/undo baseline.
 export function visualOf(shot: StudioShot): string {
   return shot.raw.script_editable ? shot.scene : shot.raw.kling_prompt || shot.raw.image_prompt || shot.scene;
 }
+
+/** 在用的这一版是不是样片 */
+export const usesDraft = (shot: StudioShot): boolean =>
+  shot.versions.some((v) => v.n === shot.currentVersion && v.tier === "draft");
 
 export interface TextNodeData {
   kind: "text";
@@ -64,10 +69,21 @@ export interface FinalNodeData {
   url: string;
   shotCount: number;
   totalDuration: number;
+  /** 在用的版本里还有几镜是样片 */
+  draftCount?: number;
   vertical: boolean;
 }
 
-export type CanvasNodeData = CharacterNodeData | SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
+export interface SectionNodeData {
+  kind: "section";
+  group: ShotGroup;
+  shots: StudioShot[];
+  width: number;
+  height: number;
+  assetTarget?: boolean;
+}
+
+export type CanvasNodeData = SectionNodeData | CharacterNodeData | SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
 
 export type SavedPositions = Record<string, { x: number; y: number }>;
 
@@ -79,6 +95,7 @@ export interface GraphInput {
   finalUrl: string;
   aspectRatio: string;
   positions?: SavedPositions;
+  groups?: ShotGroup[];
 }
 
 export const TEXT_W = 260;
@@ -86,6 +103,11 @@ export const FRAME_W = 200;
 export const VIDEO_W_VERTICAL = 160;
 export const VIDEO_W_LANDSCAPE = 240;
 const GAP_X = 60;
+/** 分组：标题高、框的留白、组与下一行的间距、收起后的卡片 */
+const SECTION_HEAD = 60;
+const SECTION_PAD = 28;
+const SECTION_GAP = 56;
+const SECTION_CARD = { w: 480, h: 186 } as const;
 
 export function isVertical(aspectRatio: string): boolean {
   const [w, h] = aspectRatio.split(":").map(Number);
@@ -93,6 +115,7 @@ export function isVertical(aspectRatio: string): boolean {
 }
 
 export const subjectId = (id: string): string => `subject-${id}`;
+export const sectionId = (id: string): string => `section-${id}`;
 export const textId = (index: number): string => `text-${index}`;
 export const frameId = (index: number): string => `frame-${index}`;
 export const videoId = (index: number, n: number | null): string => `video-${index}-${n ?? "pending"}`;
@@ -100,6 +123,9 @@ export const FINAL_ID = "final";
 export const CHARACTER_ID = "character";
 const ASSET_X = -320;
 const CHARACTER_H = 410;
+/** 素材列里每种节点占的高度 */
+const ASSET_H = { product: 246, place: 206, prop: 122 } as const;
+const ASSET_ORDER = { product: 0, place: 1, prop: 2 } as const;
 
 /** 节点 id → 镜头下标（成片返回 null） */
 export function shotIndexOf(nodeId: string): number | null {
@@ -110,8 +136,8 @@ export function shotIndexOf(nodeId: string): number | null {
 export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeData>[]; edges: Edge[] } {
   const vertical = isVertical(input.aspectRatio);
   const videoW = vertical ? VIDEO_W_VERTICAL : VIDEO_W_LANDSCAPE;
-  const products = input.subjects ?? [];
-  const rowH = (vertical ? 360 : 230) + (products.length || input.character ? 94 : 0);
+  const products = [...(input.subjects ?? [])].sort((a, b) => ASSET_ORDER[a.kind] - ASSET_ORDER[b.kind]);
+  const rowH = (vertical ? 400 : 230) + (products.length || input.character ? 94 : 0);
   const saved = input.positions ?? {};
   const nodes: Node<CanvasNodeData>[] = [];
   const edges: Edge[] = [];
@@ -132,17 +158,86 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     });
   }
   const lane0 = input.character ? 1 : 0;
-  products.forEach((subject, i) => {
+  // 素材多了就把走线挤紧一点，不让它们压到文案和上一行
+  const assets = lane0 + products.length;
+  const laneOf = (i: number): number => (assets > 4 ? (i * 3) / (assets - 1) : i);
+  let assetY = lane0 * CHARACTER_H;
+  products.forEach((subject) => {
     const id = subjectId(subject.id);
     const count = input.shots.filter((s) => s.raw.subject_refs?.includes(subject.id)).length;
     nodes.push({
-      id, type: "subject", position: place(id, ASSET_X, lane0 * CHARACTER_H + i * 246),
+      id, type: subject.kind === "product" ? "subject" : "material", position: place(id, ASSET_X, assetY),
       data: { kind: "subject", subject, count },
     });
+    assetY += ASSET_H[subject.kind];
   });
 
+  /** 把角色和素材的线接到某个节点；收起的分组一次代表几镜 */
+  const linkAssets = (target: string, key: string, members: StudioShot[]): void => {
+    if (input.character) {
+      const stale = members.some((s) => s.raw.character_stale);
+      edges.push({
+        id: `character-${key}`,
+        source: CHARACTER_ID,
+        target,
+        targetHandle: "asset",
+        type: "subject",
+        data: { lane: 0 },
+        class: stale ? "edge-character edge-asset-stale" : "edge-character",
+        label: stale ? tx("定妆照换了") : undefined,
+      });
+    }
+    const isStale = (id: string): boolean => members.some((s) => s.raw.subject_stale?.includes(id));
+    // 有几样场景道具要更新时，只标一次，免得标签叠在一起
+    const firstStale = products.find((p) => p.kind !== "product" && isStale(p.id))?.id;
+    for (const [lane, product] of products.entries()) {
+      if (!members.some((s) => s.raw.subject_refs?.includes(product.id))) continue;
+      const stale = isStale(product.id);
+      const kind = product.kind === "product" ? "edge-subject" : "edge-material";
+      edges.push({
+        id: `product-${product.id}-${key}`,
+        source: subjectId(product.id),
+        target,
+        targetHandle: "asset",
+        type: "subject",
+        data: { lane: laneOf(lane + lane0) },
+        class: stale ? `${kind} ${kind}-stale edge-asset-stale` : kind,
+        label: !stale ? undefined : product.kind === "product" ? tx("商品换了图") : product.id === firstStale ? tx("待更新") : undefined,
+      });
+    }
+  };
+
+  const groups = input.groups ?? [];
+  let nextY = 0;
   input.shots.forEach((shot, row) => {
-    const y = row * rowH;
+    const group = groups.find((g) => inGroup(g, shot.index));
+    const prevShot = input.shots[row - 1];
+    if (group && !(prevShot && inGroup(group, prevShot.index))) {
+      const members = input.shots.filter((s) => inGroup(group, s.index));
+      const id = sectionId(group.id);
+      if (group.collapsed) {
+        const assetTarget = !!input.character || members.some((s) => s.raw.subject_refs?.length);
+        nodes.push({
+          id, type: "section", position: place(id, 0, nextY),
+          data: { kind: "section", group, shots: members, width: SECTION_CARD.w, height: SECTION_CARD.h, assetTarget },
+        });
+        for (const s of members) currentNodeByShot.set(s.index, id);
+        linkAssets(id, id, members);
+        nextY += SECTION_CARD.h + SECTION_GAP + (products.length || input.character ? 40 : 0);
+      } else {
+        // 框的位置要等里面的节点都摆好，先占个位，让它垫在最底下
+        nodes.push({
+          id, type: "section", position: { x: 0, y: 0 }, zIndex: -1, dragHandle: ".cv-section-head",
+          data: { kind: "section", group, shots: members, width: 0, height: 0 },
+        });
+        nextY += SECTION_HEAD + SECTION_PAD;
+      }
+    }
+    if (group?.collapsed) return;
+    const y = nextY;
+    nextY += rowH;
+    const nextShot = input.shots[row + 1];
+    if (group && !(nextShot && inGroup(group, nextShot.index))) nextY += SECTION_GAP;
     const tId = textId(shot.index);
     const text: TextNodeData = { kind: "text", shot };
     const hasAssets = !!input.character || !!shot.raw.subject_refs?.length;
@@ -171,33 +266,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
       source = fId;
     }
 
-    if (input.character) {
-      const stale = !!shot.raw.character_stale;
-      edges.push({
-        id: `character-${shot.index}`,
-        source: CHARACTER_ID,
-        target: source,
-        targetHandle: "asset",
-        type: "subject",
-        data: { lane: 0 },
-        class: stale ? "edge-character edge-asset-stale" : "edge-character",
-        label: stale ? tx("定妆照换了") : undefined,
-      });
-    }
-    for (const [lane, product] of products.entries()) {
-      if (!shot.raw.subject_refs?.includes(product.id)) continue;
-      const stale = shot.raw.subject_stale?.includes(product.id);
-      edges.push({
-        id: `product-${product.id}-${shot.index}`,
-        source: subjectId(product.id),
-        target: source,
-        targetHandle: "asset",
-        type: "subject",
-        data: { lane: lane + lane0 },
-        class: stale ? "edge-subject edge-subject-stale edge-asset-stale" : "edge-subject",
-        label: stale ? tx("商品换了图") : undefined,
-      });
-    }
+    linkAssets(source, String(shot.index), [shot]);
 
     const versions: (StudioVersion | null)[] = shot.versions.length ? shot.versions : [null];
     maxVersions = Math.max(maxVersions, versions.length);
@@ -224,7 +293,7 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     if (shot.raw.first_frame_source === "chain" && row > 0) {
       const prev = currentNodeByShot.get(input.shots[row - 1].index);
       const cur = currentNodeByShot.get(shot.index);
-      if (prev && cur) {
+      if (prev && cur && prev !== cur) {
         edges.push({
           id: `chain-${prev}-${cur}`,
           source: prev,
@@ -237,9 +306,26 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     }
   });
 
+  // 展开的分组：框住组里的节点，人拖开了也跟着变大
+  const boxH = vertical ? 368 : 200;
+  const widthOf: Record<string, number> = { text: TEXT_W, frame: FRAME_W, video: videoW };
+  for (const node of nodes) {
+    const data = node.data;
+    if (data?.kind !== "section" || data.group.collapsed) continue;
+    const inside = nodes.filter((n) => {
+      const index = shotIndexOf(n.id);
+      return index != null && inGroup(data.group, index);
+    });
+    const x0 = Math.min(...inside.map((n) => n.position.x)) - SECTION_PAD;
+    const y0 = Math.min(...inside.map((n) => n.position.y)) - SECTION_PAD - SECTION_HEAD;
+    data.width = Math.max(...inside.map((n) => n.position.x + (widthOf[n.type ?? ""] ?? 0))) + SECTION_PAD - x0;
+    data.height = Math.max(...inside.map((n) => n.position.y + boxH)) + SECTION_PAD - y0;
+    node.position = { x: x0, y: y0 };
+  }
+
   if (input.shots.length) {
     const finalX = videoX0 + maxVersions * (videoW + 24) + 120;
-    const finalY = Math.max(0, ((input.shots.length - 1) * rowH) / 2);
+    const finalY = Math.max(0, (nextY - rowH) / 2);
     nodes.push({
       id: FINAL_ID,
       type: "final",
@@ -249,11 +335,11 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         url: input.finalUrl,
         shotCount: input.shots.length,
         totalDuration: input.shots.reduce((a, s) => a + s.duration, 0),
+        draftCount: input.shots.filter(usesDraft).length,
         vertical,
       },
     });
-    for (const shot of input.shots) {
-      const cur = currentNodeByShot.get(shot.index);
+    for (const cur of new Set(input.shots.map((s) => currentNodeByShot.get(s.index)))) {
       if (!cur) continue;
       edges.push({
         id: `e-${cur}-final`,

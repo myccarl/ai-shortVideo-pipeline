@@ -657,4 +657,5 @@ IMAGE_BACKEND = ImageBackend(
     module=__name__,
     model_setting="openrouter_image_model",
     aliases=("openrouter_ai", "openrouter-ai"),
+    edits=lambda cfg: True,
 )

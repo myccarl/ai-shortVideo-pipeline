@@ -150,7 +150,8 @@ async def _upload(client, key, reference):
 
 
 IMAGE_BACKEND = ImageBackend(
-    name="pixelrouter", module=__name__, model_setting="pixelrouter_image_model"
+    name="pixelrouter", module=__name__, model_setting="pixelrouter_image_model",
+    edits=lambda cfg: bool(cfg.pixelrouter_upload_references),
 )
 
 
