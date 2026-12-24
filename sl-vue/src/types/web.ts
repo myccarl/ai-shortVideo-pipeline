@@ -167,6 +167,25 @@ export interface RefreshPlan {
 
 /** 样片出正片的清单：shots = 可出的镜头，items = 按勾选算出的收费项 */
 export type FinalSkipReason = "made" | "expired" | "changed" | "unavailable";
+/** 重拍镜头里几秒的报价 */
+export interface PartPlan {
+  plan_id: string;
+  version: number;
+  duration_sec: number;
+  start_sec: number;
+  end_sec: number;
+  length_sec: number;
+  to_end: boolean;
+  /** 能一直拍到结尾的长度 / 能放在镜头中间的长度 */
+  tail_lengths: number[];
+  middle_lengths: number[];
+  provider: string;
+  provider_label: string;
+  /** 不是这个镜头原来用的模型 */
+  other_model: boolean;
+  cost_cny: number;
+}
+
 export interface FinalPlan {
   plan_id: string;
   total_cny: number;

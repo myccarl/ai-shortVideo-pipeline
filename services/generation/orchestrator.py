@@ -32,9 +32,11 @@ import layers.L2_creative.character_manager as char_mgr
 import layers.L2_creative.prompt_director.anchors as anchors_mod
 import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
+from layers.L3_visual import clip_splice
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
 from services.generation import (
+    segments,
     cost_ledger,
     finals,
     frame_batches,
@@ -2465,6 +2467,78 @@ class GenerationOrchestrator:
         review["spent_cny"] = round(spent + cost, 4)
         await cost_ledger.record_video(conversation_id, result, provider, duration)
         await self.state_store.save(conversation_id, completed_review=review)
+        return n
+
+    async def reshoot_part(self, conversation_id: str, index: int, quote: dict[str, Any], change: str) -> int:
+        """Shoot a few seconds of a take again and keep the result as a new version.
+
+        The new part starts (and, inside the shot, ends) on the original pictures. The rest of the
+        take, its length and its sound are untouched, and the take in use does not change.
+        """
+        key, review = await self._editable_review(conversation_id)
+        clip = self._check_changeable(key, review, index)
+        fallback = review.get("video_provider") or video_registry.default_provider_name()
+        base = segments.take_of(clip, quote["version"])
+        now = await asyncio.to_thread(
+            segments.plan, clip, fallback, quote["version"], quote["start_sec"], quote["length_sec"])
+        if now["plan_id"] != quote["plan_id"]:
+            raise ValueError("片段或价格有变化，请重新确认")
+        provider, length, (first, last) = quote["provider"], quote["length_sec"], quote["frames"]
+        parts = os.path.join(review["output_dir"], "parts")
+        os.makedirs(parts, exist_ok=True)
+        # The same request keeps the same name: after a failure it picks the paid part up again.
+        name = f"clip_{int(clip['clip_no']):02d}_part_" + hashlib.sha256(
+            f"{quote['plan_id']}:{change}".encode()).hexdigest()[:12]
+        piece, opening, closing = (os.path.join(parts, name + end) for end in (".mp4", "_first.png", "_last.png"))
+        path = os.path.join(
+            review["output_dir"],
+            f"clip_{int(clip['clip_no']):02d}_v{max(int(v.get('n') or 0) for v in clip['versions']) + 1}.mp4")
+        await self.notifier.emit_progress(conversation_id, "generating", 50, f"正在重拍镜头 {index + 1} 的片段")
+        paid = (review.get("paid_parts") or {}).get(name)
+        if paid is None or not os.path.isfile(piece):
+            spent = float(review.get("spent_cny") or 0)
+            gen_cost.check_budget(quote["cost_cny"], spent=spent)
+            await asyncio.to_thread(clip_splice.frame_at, base["path"], first, opening)
+            if not quote["to_end"]:
+                # the frame right before the original goes on
+                await asyncio.to_thread(clip_splice.frame_at, base["path"], last - 1, closing)
+            products = subjects.selected(review, clip)
+            refs = subjects.video_refs(
+                products, review.get("ref_image_paths") or [],
+                video_registry.get_capabilities(provider).max_ref_images if products else 0)
+            result = await video_registry.generate_video(
+                image_path=opening, end_image_path=None if quote["to_end"] else closing,
+                prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
+                output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
+                aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
+                ref_image_paths=refs, provider=provider, allow_fallback=False)
+            paid = {"cost_cny": round(float(result.cost_cny or 0), 4), "measured": not result.cost_is_estimate,
+                    "model": result.model}
+            # Saved before the edit, so a failed edit does not pay for the same seconds again.
+            review["spent_cny"] = round(spent + paid["cost_cny"], 4)
+            review.setdefault("paid_parts", {})[name] = paid
+            await cost_ledger.record_video(conversation_id, result, provider, length)
+            await self.state_store.save(conversation_id, **{key: review})
+        await asyncio.to_thread(clip_splice.splice, base["path"], piece, first, last, path)
+        n = int(path.rsplit("_v", 1)[1].removesuffix(".mp4"))
+        cost = paid["cost_cny"]
+        take = {k: v for k, v in base.items() if k not in (
+            "batch", "slot", "comparison_id", "evaluation", "blind", "retries", "hints", "draft_of", "ends_like")}
+        take.update(
+            n=n, path=path, note=segments.note(quote, change), hints=[], batch="",
+            created_at=datetime.now().isoformat(timespec="seconds"), candidate_id=uuid.uuid4().hex,
+            content_hash=frame_review.content(path), cost_cny=round(cost, 2), total_cny=cost,
+            measured_cny=cost if paid["measured"] else 0.0,
+            part={"of": int(base["n"]), "start_sec": quote["start_sec"], "end_sec": quote["end_sec"],
+                  "provider": provider, "model": paid["model"]},
+            inputs={k: v for k, v in (base.get("inputs") or {}).items() if not k.startswith("draft_")})
+        if not quote["to_end"]:
+            take["ends_like"] = graph.ending(clip, int(base["n"]))
+        clip["versions"].append(take)
+        review["paid_parts"].pop(name, None)
+        await self.state_store.save(conversation_id, **{key: review})
+        await self.notifier.send_text(
+            conversation_id, f"镜头 {index + 1} 的片段重拍好了，是第 {n} 版。原来的一版仍在使用，满意再换上。")
         return n
 
     async def edit_script(

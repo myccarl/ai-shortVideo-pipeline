@@ -57,10 +57,11 @@ def current(clip: dict) -> int:
     return int(clip.get("current_version") or len(clip.get("versions") or []))
 
 
-def _sample(clip: dict, n: int | None) -> int | None:
-    """A final made from a draft shows the same shot, so what follows the draft follows it too."""
+def ending(clip: dict, n: int | None) -> int | None:
+    """The take whose closing picture take ``n`` still has: a final keeps its draft's, and a take with
+    only a part inside it re-shot keeps the original's. What follows one follows the other too."""
     take = next((v for v in clip.get("versions") or [] if int(v.get("n") or 0) == n), {})
-    return int(take.get("draft_of") or n or 0) or None
+    return int(take.get("ends_like") or take.get("draft_of") or n or 0) or None
 
 
 def _digest(value: Any) -> str:
@@ -129,7 +130,7 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str], latest_charac
             used_take = int(take.get("chained_from") or 0) or None
             before = review["enriched_clips"][i - 1]
             now_take = current(before) or None
-            if used_take and now_take and _sample(before, used_take) == _sample(before, now_take):
+            if used_take and now_take and ending(before, used_take) == ending(before, now_take):
                 used_take = now_take
             g.edges.append(Edge(f"shot:{i - 1}", key, "chain", used_take))
         if latest_character and take.get("character_version"):

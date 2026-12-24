@@ -13,6 +13,7 @@ import type {
   CreateProjectPayload,
   TurnaroundResponse,
   FinalPlan,
+  PartPlan,
   RefreshPlan,
   ReshootClipPayload,
   ReviewClipPayload,
@@ -476,6 +477,21 @@ export async function fetchFinalPlan(id: string, shots?: number[]): Promise<Fina
 export async function makeFinals(id: string, planId: string, shots: number[]): Promise<void> {
   const url = `/api/v1/web/projects/${encodeURIComponent(id)}/finals`;
   await client.post(url, { plan_id: planId, shots }, { headers: authHeaders() });
+}
+
+/** 重拍镜头里的几秒：先报价，不花钱。不传位置时给一个默认的（最短、一直到结尾） */
+export async function fetchPartPlan(
+  id: string, index: number, params: { version?: number; start?: number; length?: number },
+): Promise<PartPlan> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/clips/${index}/part-plan`;
+  return (await client.get<PartPlan>(url, { headers: authHeaders(), params })).data;
+}
+
+export async function reshootPart(
+  id: string, index: number, payload: Pick<PartPlan, "plan_id" | "version" | "start_sec" | "length_sec"> & { note: string },
+): Promise<void> {
+  const url = `/api/v1/web/projects/${encodeURIComponent(id)}/clips/${index}/reshoot-part`;
+  await client.post(url, payload, { headers: authHeaders() });
 }
 
 export async function fetchRefreshPlan(id: string): Promise<RefreshPlan> {

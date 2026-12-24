@@ -50,11 +50,14 @@ class ProviderCapabilities:
     strict_spec: bool = False
     # Can shoot a cheap draft first and turn that very draft into a full-resolution final
     drafts: bool = False
+    # Takes the picture the video has to end on, besides the opening one
+    end_frame: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         if d.pop("drafts"):
             d["drafts"] = {f"{t}_cny_per_sec": round(estimate_cost(self.name, 10, t) / 10, 4) for t in TIERS}
+        d.pop("end_frame")  # the quote for a part already says which model shoots it
         d["durations"] = list(self.durations)
         d["min_duration"] = min(self.durations)
         d["max_duration"] = max(self.durations)
@@ -210,10 +213,13 @@ async def generate_video(
     provider: str | None = None,
     optional_ref_image_paths: list[str] | None = None,
     allow_fallback: bool = True,
+    end_image_path: str | None = None,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
     warning) by providers that take none — they never make a strict provider reject the job.
+
+    ``end_image_path``: the picture the video has to end on; only models with ``end_frame`` take it.
     """
     chain = fallback_chain(provider)
     if not allow_fallback:
@@ -228,6 +234,8 @@ async def generate_video(
             last_exc = exc
             continue
         caps = entry.caps
+        if end_image_path and not caps.end_frame:
+            raise ProviderSpecError(f"{caps.label} 不能指定结尾画面")
         given_refs = [p for p in (ref_image_paths or []) if p]
         if not given_refs and optional_ref_image_paths:
             optional = [p for p in optional_ref_image_paths if p]
@@ -265,6 +273,7 @@ async def generate_video(
                 quality="standard" if quality in TIERS and not tier else quality,
                 ref_image_paths=refs,
                 camera_control=cam,
+                **({"end_image_path": end_image_path} if end_image_path else {}),
             )
         except (ProviderSpecError, ProviderPendingError):
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
@@ -448,6 +457,7 @@ def _ensure_builtin() -> None:
             durations=kling3.KLING30_DURATIONS,
             native_audio="optional",
             multi_shot=True,
+            end_frame=True,
             verified=True,
             price_verified=True,
             doc_url="https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
@@ -529,6 +539,7 @@ def _ensure_builtin() -> None:
             price_verified=True,
             strict_spec=True,
             drafts=True,
+            end_frame=True,
             doc_url="https://letsfliq.com/models/seedance-2.5",
             notes=(
                 "首帧图生视频；输出画幅跟随首帧图（ratio=adaptive），提交前校验画幅/分辨率/时长，不支持即报错；"

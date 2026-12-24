@@ -64,7 +64,7 @@ from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation.materials import is_material
-from services.generation import finals, frame_batches, frame_edit, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
+from services.generation import finals, frame_batches, frame_edit, frame_review, graph, graph_store, roles, segments, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -591,6 +591,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         ) if k in (v.get("inputs") or {})},
                         "tier": str((v.get("inputs") or {}).get("tier") or ""),
                         "draft_of": v.get("draft_of"),
+                        "part": v.get("part"),
                         "draft_expires_at": (v.get("inputs") or {}).get("draft_expires_at"),
                         "url": f"/api/v1/web/assets/{vasset.id}",
                     }
@@ -2808,6 +2809,91 @@ async def reshoot_project_clip(
             ),
         )
     )
+    return {"project_id": project_id, "index": index, "status": "generating"}
+
+
+async def _part_plan(
+    proj: WebProject, index: int, version: int | None, start: float | None, length: int | None,
+) -> dict[str, Any]:
+    payload = (await _get_state_store().get(proj.conversation_id)).payload
+    key = "pending_visual_clip_review" if payload.get("pending_visual_clip_review") else "completed_review"
+    review = payload.get(key)
+    if not review:
+        raise HTTPException(status_code=400, detail="只有审核中或已出成片的项目可以单独重拍镜头")
+    try:
+        clip = GenerationOrchestrator._check_changeable(key, review, index)
+        return await asyncio.to_thread(
+            segments.plan, clip, _project_provider(proj, payload, review), version, start, length)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/clips/{index}/part-plan", dependencies=[Depends(require_web_auth)])
+async def quote_part(
+    project_id: str, index: int, version: int | None = Query(None, ge=1),
+    start: float | None = Query(None, ge=0, allow_inf_nan=False), length: int | None = Query(None, ge=1, le=60),
+) -> dict[str, Any]:
+    """Which part of a take can be shot again, by which model and for how much. Free."""
+    proj = await _load_project_or_404(project_id)
+    quote_ = await _part_plan(proj, index, version, start, length)
+    return {k: v for k, v in quote_.items() if k not in ("frames", "tier")}
+
+
+class ReshootPartRequest(BaseModel):
+    plan_id: str
+    version: int = Field(..., ge=1)
+    start_sec: float = Field(..., ge=0, allow_inf_nan=False)
+    length_sec: int = Field(..., ge=1, le=60)
+    note: str = Field(..., max_length=500)
+
+
+async def _execute_part(orch: GenerationOrchestrator, cid: str, index: int, plan: dict, change: str, charge: str) -> None:
+    async def spent() -> float:
+        payload = (await orch.state_store.get(cid)).payload
+        review = payload.get("pending_visual_clip_review") or payload.get("completed_review") or {}
+        return float(review.get("spent_cny") or 0)
+
+    before = await spent()
+    try:
+        await orch.reshoot_part(cid, index, plan, change)
+    finally:
+        # A part that was shot but could not be put back has still been paid for.
+        paid = round(await spent() - before, 4)
+        if paid > 0:
+            await usage.settle("clip_part", charge, paid)
+        else:
+            await usage.release("clip_part", charge)
+
+
+@router.post("/projects/{project_id}/clips/{index}/reshoot-part", status_code=202, dependencies=[Depends(require_web_auth)])
+async def reshoot_part(project_id: str, index: int, body: ReshootPartRequest, bg: BackgroundTasks) -> dict[str, Any]:
+    """Shoot a few seconds of a shot again; the rest of the take stays exactly as it is."""
+    proj = await _load_project_or_404(project_id)
+    change = " ".join(body.note.split())
+    if not change:
+        raise HTTPException(status_code=422, detail="重拍时请写清楚要怎么改")
+    if proj.status not in ("reviewing", "completed"):
+        raise HTTPException(status_code=400, detail="只有审核中或已出成片的项目可以单独重拍镜头")
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    charge, reserved = f"{project_id}:{uuid.uuid4().hex}", False
+    try:
+        plan = await _part_plan(proj, index, body.version, body.start_sec, body.length_sec)
+        if plan["plan_id"] != body.plan_id:
+            raise HTTPException(status_code=409, detail="片段或价格有变化，请重新确认")
+        await _reserve_or_402("clip_part", charge, plan["cost_cny"], title=proj.title or proj.theme)
+        reserved = True
+        orch = _build_orchestrator(project_id)
+        await append_project_event(project_id, "user", {
+            "text": f"@镜头{index + 1} {segments.note(plan, change)}", "clip_index": index, "action": "reshoot"})
+        await update_project_fields(project_id, status="generating", error="")
+        bg.add_task(_run_in_background(
+            project_id, proj, "reshoot_part", proj.status,
+            lambda: _execute_part(orch, proj.conversation_id, index, plan, change, charge), ticket=ticket))
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        if reserved:
+            await usage.release("clip_part", charge)
+        raise
     return {"project_id": project_id, "index": index, "status": "generating"}
 
 

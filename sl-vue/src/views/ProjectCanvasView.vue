@@ -25,6 +25,7 @@ import RefreshMenu from "@/components/canvas2/RefreshMenu.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
 import FinalsStudio from "@/components/canvas2/FinalsStudio.vue";
+import PartStudio from "@/components/canvas2/PartStudio.vue";
 import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import ShotList from "@/components/canvas2/ShotList.vue";
@@ -97,6 +98,8 @@ const confirmRecompose = ref(false);
 const grabbing = ref<{ index: number; version: number | null; frame?: number } | null>(null);
 /** 出正片：null = 没打开；{} = 全部样片；{ only } = 从某一镜进来 */
 const finishing = ref<{ only?: number } | null>(null);
+/** 正在选片段重拍的镜头 */
+const parting = ref<{ index: number; version: number } | null>(null);
 /** 正在并排对比的镜头下标 */
 const compareIndex = ref<number | null>(null);
 let fittedFor = "";
@@ -110,6 +113,7 @@ function resetLocal(): void {
   compareIndex.value = null;
   grabbing.value = null;
   finishing.value = null;
+  parting.value = null;
   seenCounts.clear();
   countsBaselineFor = "";
   fittedFor = "";
@@ -270,6 +274,7 @@ async function pickFrame(n: number): Promise<void> {
   if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
 }
 
+const partingShot = computed(() => shots.value.find((s) => s.index === parting.value?.index) ?? null);
 const grabbingShot = computed(() => shots.value.find((s) => s.index === grabbing.value?.index) ?? null);
 function openStudio(version: number | null, frame?: number): void {
   if (!selectedShot.value) return;
@@ -293,7 +298,7 @@ async function useGrabbed(index: number, n: number): Promise<void> {
 const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
 
 // 新版本生成完（项目不再忙）就自动打开并排对比：一次出了多版，或已通过的镜头重拍出了新版。
-// 审核中镜头的普通单版重拍不弹（直接在节点上看）。进页面时已有的版本只当基线，不弹。
+// 审核中镜头的普通单版重拍不弹（直接在节点上看），只重拍了片段的要弹：新版还没换上。进页面时已有的版本只当基线，不弹。
 const seenCounts = new Map<number, number>();
 let countsBaselineFor = "";
 watch(
@@ -320,7 +325,7 @@ watch(
       const shot = shots.value.find((x) => x.index === idx);
       // 批量更新已选用新版本，无需再弹出挑选窗口。
       if (shot?.currentVersion === n && project.value?.status === "completed") continue;
-      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing)) open = idx;
+      if (open == null && shot && n > prev && (n - prev >= 2 || !shot.isReviewing || shot.currentVersion !== n)) open = idx;
     }
     if (open != null) compareIndex.value = open;
   },
@@ -436,7 +441,7 @@ function onKeydown(e: KeyboardEvent): void {
   if (creating.value) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && canSearch.value) {
     e.preventDefault();
-    if (!productDraft.value && !finishing.value && !grabbing.value && compareIndex.value == null) openSearch();
+    if (!productDraft.value && !finishing.value && !grabbing.value && !parting.value && compareIndex.value == null) openSearch();
     return;
   }
   const t = e.target as HTMLElement | null;
@@ -449,7 +454,7 @@ function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") finishing.value = null;
     return;
   }
-  if (compareIndex.value != null || grabbing.value) return;
+  if (compareIndex.value != null || grabbing.value || parting.value) return;
   if (e.key === "Escape") {
     selectedNodeId.value = null;
     addingMaterial.value = false;
@@ -773,6 +778,7 @@ async function startGeneration(): Promise<void> {
           :final-made="!!finalUrl"
           :can-grab="!DEMO_MODE"
           @grab="(v) => openStudio(v)"
+          @part="(version) => { store.clearFeedback(); parting = { index: selectedShot!.index, version }; }"
           @unpick="pickFrame(0)"
           :drafts="!!project.video?.drafts"
           @finals="finishing = { only: selectedShot!.index }"
@@ -791,6 +797,7 @@ async function startGeneration(): Promise<void> {
       </div>
 
       <FinalsStudio v-if="finishing" :project-id="id" :shots="shots" :vertical="isVertical(aspectRatio)" :only="finishing.only" @close="finishing = null" />
+      <PartStudio v-if="partingShot" :key="partingShot.index" :project-id="id" :shot="partingShot" :version-n="parting!.version" :vertical="isVertical(aspectRatio)" @close="parting = null" />
       <FrameStudio
         v-if="grabbingShot"
         :key="grabbingShot.index"

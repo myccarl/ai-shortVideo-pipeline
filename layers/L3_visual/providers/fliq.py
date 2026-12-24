@@ -281,11 +281,14 @@ def _image_data_url(path: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(Path(path).read_bytes()).decode()}"
 
 
-def build_payload(*, prompt: str, image_path: str, spec: dict, generate_audio: bool, model: str = SEEDANCE25_MODEL) -> dict:
+def build_payload(*, prompt: str, image_path: str, spec: dict, generate_audio: bool, model: str = SEEDANCE25_MODEL,
+                  end_image_path: str | None = None) -> dict:
     content: list[dict] = []
     if prompt:
         content.append({"type": "text", "text": prompt})
     content.append({"type": "image_url", "image_url": {"url": _image_data_url(image_path)}, "role": "first_frame"})
+    if end_image_path:
+        content.append({"type": "image_url", "image_url": {"url": _image_data_url(end_image_path)}, "role": "last_frame"})
     return {
         "model": model,
         "content": content,
@@ -411,31 +414,34 @@ async def seedance25_image_to_video(
     output_path: str,
     duration_sec: int = 5,
     aspect_ratio: str = "9:16",
-    quality: str = "standard",  # "draft" = 480p 样片；其余分辨率由 FLIQ_RESOLUTION 决定，不按 quality 偷改
+    quality: str = "standard",  # "draft" = 480p 样片，"final" = 1080p；其余分辨率由 FLIQ_RESOLUTION 决定
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,  # noqa: ARG001 - Seedance 无运镜参数
     resolution: str | None = None,
     generate_audio: bool | None = None,
     timeout_sec: int | None = None,
     poll_interval_sec: float | None = None,
+    end_image_path: str | None = None,
 ) -> VideoResult:
     if not api_key():
         raise RuntimeError("未配置 FLIQ_API_KEY")
     cfg = _cfg()
     draft = quality == "draft"
-    res = TIER_RESOLUTION["draft"] if draft else resolution or default_resolution()
+    res = TIER_RESOLUTION.get(quality) or resolution or default_resolution()
     audio = bool(getattr(cfg, "fliq_generate_audio", False)) if generate_audio is None else bool(generate_audio)
     model = SEEDANCE25_MODEL
 
     spec = validate_spec(image_path, aspect_ratio=aspect_ratio, resolution=res,
                          duration_sec=duration_sec, ref_image_paths=ref_image_paths)
     fp = request_fingerprint(model=model, prompt=prompt, image_sha256=_sha256_file(image_path),
-                             spec=spec, generate_audio=audio, **({"draft": True} if draft else {}))
+                             spec=spec, generate_audio=audio, **({"draft": True} if draft else {}),
+                             **({"end_image": _sha256_file(end_image_path)} if end_image_path else {}))
     request = {k: spec[k] for k in ("resolution", "aspect_ratio", "ratio", "duration")} | {
         "generate_audio": audio, "prompt": prompt, "image_path": image_path, **({"draft": True} if draft else {})}
 
     def payload() -> dict:
-        body = build_payload(prompt=prompt, image_path=image_path, spec=spec, generate_audio=audio, model=model)
+        body = build_payload(prompt=prompt, image_path=image_path, spec=spec, generate_audio=audio, model=model,
+                             end_image_path=end_image_path)
         return {**body, "draft": True} if draft else body
 
     return await _run_task(output_path, fp=fp, model=model, request=request, spec=spec, payload=payload,

@@ -904,8 +904,13 @@ def _make_fake_provider(name: str):
         )
         draft = caps.drafts and kw.get("quality") == "draft"
         label = f"{'样片' if draft else 'CLIP'} #{idx}{' REGEN' if ctx.get('regen') else ''} · {dur}s"
+        if part := re.search(r"clip_(\d+)_part_", os.path.basename(kw["output_path"])):
+            label = f"PART #{int(part[1])} · {dur}s"
+            ctx = {"color": "#7A4B2A", "ff_source": "picked"}
         # 徽章一行放不下长名字，用 provider 短名
         hint_parts = [name, f"参考{len(refs)}"]
+        if kw.get("end_image_path"):
+            hint_parts.append("首尾帧")
         if ctx.get("candidate"):
             hint_parts.append(f"候选{ctx['candidate']}")
         if native:

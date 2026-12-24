@@ -54,6 +54,8 @@ const emit = defineEmits<{
   (e: "compare"): void;
   /** 从正在看的这一版里截一帧 */
   (e: "grab", version: number): void;
+  /** 只重拍正在看的这一版里的几秒 */
+  (e: "part", version: number): void;
   (e: "unpick"): void;
   (e: "finals"): void;
   (e: "purchase", note: string, candidates: number, confirmation: TakeConfirmation): void;
@@ -182,6 +184,9 @@ const inputSummary = computed(() => {
 /** 在用的是样片，而且没有在看别的版本 */
 const onDraft = computed(() => canShoot.value && usesDraft(props.shot) &&
   (props.versionN == null || props.versionN === props.shot.currentVersion));
+/** 样片画质不够，出了正片才能补拍片段 */
+const canReshootPart = computed(() => props.canGrab && canShoot.value &&
+  (viewedVersion.value ?? props.shot.versions.find((v) => v.n === props.shot.currentVersion))?.tier !== "draft" && props.shot.versions.length > 0);
 const canUseVersion = computed(() => canShoot.value && !!viewedVersion.value && viewedVersion.value.n !== props.shot.currentVersion);
 const unitCost = computed(() => props.shot.raw.estimated_cost_cny || 0);
 const cost = computed(() => unitCost.value * candidates.value);
@@ -283,6 +288,13 @@ function regenerate(): void {
         data-testid="cv-grab"
         @click="emit('grab', viewedVersion?.n ?? shot.currentVersion)"
       >{{ tx("截一帧") }}</button>
+      <button
+        v-if="canReshootPart"
+        type="button" :disabled="submitting"
+        class="border border-gold-500 px-3 py-1 text-neutral-800 hover:bg-gold-100 disabled:opacity-40"
+        data-testid="cv-part"
+        @click="emit('part', viewedVersion?.n ?? shot.currentVersion)"
+      >{{ tx("重拍片段") }}</button>
       <button
         v-if="shot.versions.length > 1"
         type="button"

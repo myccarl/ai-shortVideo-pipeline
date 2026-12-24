@@ -33,6 +33,7 @@ KIND_LABELS = {
     "experiment_batch": "实验批量渲染",
     "clip_regen": "重新生成镜头",
     "clip_reshoot": "已通过镜头重拍",
+    "clip_part": "片段重拍",
     "turnaround": "角色多视角",
     "ecom": "带货视频",
     "storyboard_preview": "分镜预览图",
