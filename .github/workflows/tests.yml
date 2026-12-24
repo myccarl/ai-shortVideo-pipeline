@@ -15,12 +15,13 @@ concurrency:
 
 jobs:
   backend:
-    name: backend (Python ${{ matrix.python }})
+    name: backend (Python ${{ matrix.python }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
       postgres:
-        image: postgres:16
+        # Only the web lane also runs the isolated PostgreSQL tests.
+        image: ${{ matrix.shard == 'web' && 'postgres:16' || '' }}
         env:
           POSTGRES_DB: pr51_review
           POSTGRES_PASSWORD: ci_only
@@ -34,6 +35,8 @@ jobs:
       matrix:
         # 3.11 = production Docker image, 3.12 = local development
         python: ["3.11", "3.12"]
+        # Run cross-stack contracts early and split the remaining modules by duration.
+        shard: [web, "1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     env:
       # Tests mock every paid API; no secrets are passed to this job.
       APP_LOG_DIR: ${{ github.workspace }}/.ci-logs
@@ -57,21 +60,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # Only these tests use the disposable database; keep the main suite's
-      # own database fixtures and offline provider configuration unchanged.
+      - name: pytest (${{ matrix.shard }})
+        run: >-
+          python -m pytest -m "not pg" -p scripts.ci_shards --ci-shard "${{ matrix.shard }}"
+          -v -p no:cacheprovider -rs --durations=30
+
+      # Only this step receives the database URL. Run it even if a web assertion fails.
       - name: PostgreSQL migration and purchase concurrency
+        if: ${{ !cancelled() && matrix.shard == 'web' }}
         env:
           REVIEW_ISOLATED: "1"
           WEB_FAKE_PIPELINE: "1"
-          DATABASE_URL: postgresql+asyncpg://postgres:ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pr51_review
+          DATABASE_URL: postgresql+asyncpg://postgres:ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/pr51_review
         run: |
           python -m alembic upgrade head
           python -m alembic downgrade 031
           python -m alembic upgrade head
           python -m pytest -m pg -v -p no:cacheprovider -rs --durations=10
-
-      - name: pytest
-        run: python -m pytest -v -p no:cacheprovider -rs --durations=30
 
   frontend:
     name: frontend (sl-vue)
