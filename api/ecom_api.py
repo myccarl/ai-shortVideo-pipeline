@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import os
 from typing import Any
 
@@ -20,16 +21,40 @@ from api.web_api import (
 from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
 from services.accounts import usage
-from services.ecom import library, web_jobs
+from pipeline.ecommerce_video.cost import CostLedger
+from services.ecom import library, offer_card, web_jobs
 from services.ecom.library import LibraryNotFound
 from services.ecom.web_jobs import EcomJobError
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/web/ecom", tags=["web-ecommerce"])
 
 
 class EcomImage(BaseModel):
     filename: str = Field(..., min_length=1, max_length=200)
     data_base64: str = Field(..., min_length=10)
+
+
+class OfferPoint(BaseModel):
+    key: str = Field(default="", max_length=40)
+    text: str = Field(default="", max_length=60)
+
+
+class OfferCardBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    points: list[OfferPoint] = Field(default_factory=list, max_length=6)
+    price: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=40)
+    cta: str = Field(default="", max_length=40)
+
+
+class SetOfferCardRequest(BaseModel):
+    offer_card: OfferCardBody | None = None  # None 表示去掉价格卡
+
+
+class DraftPointsRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    details: str = Field(default="", max_length=4000)
 
 
 class CreateEcomJobRequest(BaseModel):
@@ -46,6 +71,8 @@ class CreateEcomJobRequest(BaseModel):
     product_id: str | None = Field(default=None, max_length=20)
     # 品牌包：成片后自动加 logo 和片尾
     brand_kit_id: str | None = Field(default=None, max_length=20)
+    # 卖点价格卡：成片结尾接 5 秒动效
+    offer_card: OfferCardBody | None = None
 
 
 class ProductBody(BaseModel):
@@ -100,6 +127,15 @@ def _decode(images: list[EcomImage]) -> list[tuple[str, bytes]]:
     return out
 
 
+def _card_or_400(body: OfferCardBody) -> dict[str, Any]:
+    if reason := offer_card.unavailable_reason():
+        raise HTTPException(status_code=400, detail=reason)
+    try:
+        return offer_card.validate(body.model_dump())
+    except offer_card.OfferCardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _job_or_404(job_id: str) -> dict[str, Any]:
     detail = web_jobs.get_job(job_id)
     if detail is None:
@@ -121,6 +157,7 @@ async def ecom_options() -> dict[str, Any]:
         "default_budget_cny": float(get_settings().product_budget_cny),
         "max_budget_cny": web_jobs.HARD_BUDGET_CAP_CNY,
         "max_images": web_jobs.MAX_IMAGES,
+        "offer_card": {"unavailable": offer_card.unavailable_reason(), "seconds": offer_card.CARD_SEC},
         "fake_mode": include_fake,
     }
 
@@ -135,6 +172,7 @@ async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="商品库里没有这个商品（可能已删除）")
     if body.brand_kit_id:
         _kit_or_400(body.brand_kit_id)
+    card = _card_or_400(body.offer_card) if body.offer_card else None
     try:
         spec = web_jobs.validate_request(
             title=body.title,
@@ -155,7 +193,7 @@ async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
     # the whole budget is held for the month while the job runs, then settled to the real cost
     await _reserve_or_402("ecom", job_id, spec.budget_cny, title=spec.title)
     try:
-        web_jobs.create_job(spec, images, job_id=job_id)
+        web_jobs.create_job(spec, images, job_id=job_id, offer_card=card)
     except Exception:
         await usage.release("ecom", job_id)
         raise
@@ -249,11 +287,44 @@ async def apply_job_brand(job_id: str, body: ApplyBrandRequest) -> dict[str, Any
     detail = _job_or_404(job_id)
     if detail["status"] != "done":
         raise HTTPException(status_code=409, detail="成片完成后才能套用品牌包")
+    if web_jobs.is_card_busy(job_id):
+        raise HTTPException(status_code=409, detail="价格卡正在渲染，完成后再改")
     if body.brand_kit_id:
         _kit_or_400(body.brand_kit_id)
     problems = await web_jobs.apply_brand(job_id, body.brand_kit_id or None)
     if problems and any("失败" in p for p in problems):
         raise HTTPException(status_code=400, detail=problems[0])
+    return _job_or_404(job_id)
+
+
+@router.post("/offer-points", dependencies=[Depends(require_web_auth)])
+async def draft_offer_points(body: DraftPointsRequest) -> dict[str, Any]:
+    """Draft the price card's selling points from the seller's own text (one small model call)."""
+    ref = "points-" + web_jobs.new_job_id()
+    cost = CostLedger.llm_cost()
+    await _reserve_or_402("ecom", ref, cost, title="起草价格卡卖点")
+    try:
+        draft = await offer_card.draft_points(body.title.strip(), body.details.strip())
+    except offer_card.OfferCardError as exc:
+        await usage.settle("ecom", ref, cost)
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 - the user can still write the points by hand
+        await usage.release("ecom", ref)
+        log.warning("起草价格卡卖点失败：%s", exc)
+        raise HTTPException(status_code=502, detail="起草失败，请重试或自己填写")
+    await usage.settle("ecom", ref, cost)
+    return draft
+
+
+@router.post("/jobs/{job_id}/offer-card", dependencies=[Depends(require_web_auth)])
+async def set_job_offer_card(job_id: str, body: SetOfferCardRequest) -> dict[str, Any]:
+    """Add, change or remove the price card of a finished video (local, free)."""
+    detail = _job_or_404(job_id)
+    if detail["source"] != "web" or detail["status"] != "done":
+        raise HTTPException(status_code=409, detail="成片完成后才能改价格卡")
+    if web_jobs.is_card_busy(job_id):
+        raise HTTPException(status_code=409, detail="价格卡正在渲染，完成后再改")
+    await web_jobs.set_offer_card(job_id, _card_or_400(body.offer_card) if body.offer_card else None)
     return _job_or_404(job_id)
 
 

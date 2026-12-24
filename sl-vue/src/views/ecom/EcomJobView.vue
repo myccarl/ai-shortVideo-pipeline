@@ -4,13 +4,25 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { queueLabel } from "@/types/web";
-import { applyJobBrand, fetchEcomJob, listBrandKits, resumeEcomJob, saveJobAsProduct } from "@/api/ecomApi";
+import {
+  applyJobBrand,
+  fetchEcomJob,
+  fetchEcomOptions,
+  listBrandKits,
+  resumeEcomJob,
+  saveJobAsProduct,
+  setJobOfferCard,
+} from "@/api/ecomApi";
+import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
 import {
   SHOT_ROLE_LABELS,
   ecomStatusClass,
+  editableCard,
+  isCardReady,
   isEcomJobActive,
   type BrandKit,
   type EcomJobDetail,
+  type OfferCard,
 } from "@/types/ecom";
 
 const props = defineProps<{ id: string }>();
@@ -26,11 +38,45 @@ const savedProductId = ref("");
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 const active = computed(() => (job.value ? isEcomJobActive(job.value.status) : false));
+const rendering = computed(() => job.value?.status === "done" && job.value.offer_card?.status === "rendering");
+const cardOpen = ref(false);
+const card = ref(editableCard());
+const cardBlocked = ref("");
+const spec = (key: string) => String(job.value?.spec?.[key] ?? "");
+
+async function openCard(): Promise<void> {
+  card.value = editableCard(
+    job.value?.offer_card?.spec ?? { price: spec("price"), note: spec("price_note"), cta: spec("cta") },
+  );
+  cardOpen.value = true;
+  try {
+    cardBlocked.value = (await fetchEcomOptions()).offer_card?.unavailable ?? "";
+  } catch {
+    cardBlocked.value = ""; // 提交时后端还会再查一次
+  }
+}
+
+async function saveCard(next: OfferCard | null): Promise<void> {
+  busy.value = "card";
+  error.value = "";
+  try {
+    job.value = await setJobOfferCard(props.id, next);
+    cardOpen.value = false;
+    notice.value = next ? "" : tx("已去掉价格卡");
+    schedule();
+  } catch (err) {
+    error.value = extractApiError(err, tx("修改价格卡失败"));
+  } finally {
+    busy.value = "";
+  }
+}
+
 const costItems = computed(() => job.value?.cost?.items ?? []);
 // Before the pipeline records any cost, show the budget the user asked for.
 const budget = computed(() => Number(job.value?.cost?.budget ?? job.value?.spec?.budget_cny ?? 0));
 const warnings = computed(() => [
   ...(job.value?.video_problems ?? []).map((w) => tx("成片检查：{0}", [txServer(w)])),
+  ...(job.value?.offer_card?.status === "failed" ? [tx("价格卡：{0}", [txServer(job.value.offer_card.error)])] : []),
   ...(job.value?.asset_warnings ?? []),
   ...(job.value?.compliance_flags ?? []).map((w) => tx("合规提示：{0}", [txServer(w)])),
 ]);
@@ -47,12 +93,13 @@ async function load(): Promise<void> {
 
 function schedule(): void {
   if (timer) clearTimeout(timer);
-  if (active.value) timer = setTimeout(() => void load(), 3000);
+  if (active.value || rendering.value) timer = setTimeout(() => void load(), 3000);
 }
 
-// the branded video keeps its URL: bust the browser cache when the branding changes
+// the video keeps its URL: bust the browser cache when the branding or the price card changes
 const withVersion = (url: string) => {
-  const v = job.value?.branded?.applied_at;
+  const card = job.value?.offer_card;
+  const v = [job.value?.branded?.applied_at, card?.applied && !rendering.value ? card.updated_at : ""].filter(Boolean).join("_");
   return url && v ? `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(v)}` : url;
 };
 
@@ -198,7 +245,7 @@ onBeforeUnmount(() => {
             data-testid="ecom-original"
             class="block text-center text-xs text-neutral-500 hover:text-neutral-800"
           >
-            {{ tx("下载不带品牌的原片") }}
+            {{ job.offer_card?.applied ? tx("下载原片（不带价格卡和品牌）") : tx("下载不带品牌的原片") }}
           </a>
 
           <section v-if="job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="ecom-brand-panel">
@@ -213,7 +260,7 @@ onBeforeUnmount(() => {
               </select>
               <button
                 type="button"
-                :disabled="busy !== '' || brandChoice === (job.branded?.kit_id ?? '')"
+                :disabled="busy !== '' || rendering || brandChoice === (job.branded?.kit_id ?? '')"
                 data-testid="ecom-brand-apply"
                 class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-sm disabled:opacity-50"
                 @click="applyBrand"
@@ -231,6 +278,40 @@ onBeforeUnmount(() => {
             >
               {{ savedProductId ? tx("已存入商品库") : busy === "product" ? tx("保存中...") : tx("存入商品库") }}
             </button>
+          </section>
+
+          <section v-if="job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="offer-panel">
+            <div class="flex items-center justify-between gap-2 text-sm">
+              <span>
+                <span class="text-neutral-500">{{ tx("结尾价格卡：") }}</span>
+                <span class="font-medium text-neutral-900" data-testid="offer-state">{{
+                  rendering ? tx("渲染中…") : job.offer_card?.applied ? `¥${job.offer_card.spec.price}` : tx("未加")
+                }}</span>
+              </span>
+              <button v-if="!cardOpen" type="button" data-testid="offer-open" :disabled="busy !== '' || rendering" class="text-sm text-blue-700 hover:underline disabled:opacity-40" @click="openCard">
+                {{ job.offer_card ? tx("修改") : tx("加一张") }}
+              </button>
+            </div>
+            <p v-if="rendering" class="text-xs text-neutral-500">{{ tx("约半分钟到几分钟，完成后视频会自动换上。现在播放的还是上一版。") }}</p>
+            <template v-if="cardOpen">
+              <p v-if="cardBlocked" class="text-xs text-amber-700">{{ txServer(cardBlocked) }}</p>
+              <OfferCardForm v-model="card" :title="job.title" :details="spec('details')" :film-price="spec('price')" :disabled="busy !== ''" />
+              <div class="flex gap-2">
+                <button
+                  type="button"
+                  data-testid="offer-save"
+                  :disabled="busy !== '' || !!cardBlocked || !isCardReady(card)"
+                  class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:bg-neutral-300"
+                  @click="saveCard(card)"
+                >
+                  {{ tx("渲染并接到结尾") }}
+                </button>
+                <button type="button" class="px-3 py-1.5 text-sm text-neutral-500 hover:text-neutral-900" @click="cardOpen = false">{{ tx("取消") }}</button>
+              </div>
+              <button v-if="job.offer_card" type="button" data-testid="offer-remove" :disabled="busy !== ''" class="text-xs text-neutral-500 hover:text-rose-600" @click="saveCard(null)">
+                {{ tx("去掉价格卡") }}
+              </button>
+            </template>
           </section>
         </div>
 

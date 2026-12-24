@@ -16,6 +16,8 @@ import {
   listProjects,
   recomposeProject,
   reshootProjectClip,
+  composeFrame as composeFrameImage,
+  keepFrameAsMaterial,
   editFrame as editFrameImage,
   grabFrame as grabVideoFrame,
   makeFrameOptions,
@@ -34,6 +36,8 @@ import { filesToPayload } from "@/api/ecomApi";
 import type {
   CreateProjectPayload,
   MaterialDraft,
+  MaterialKind,
+  PictureRef,
   ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
@@ -481,6 +485,42 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  async function composeFrame(index: number, refs: PictureRef[], note: string): Promise<boolean> {
+    const project = currentProject.value;
+    if (!project || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await composeFrameImage(project.id, index, refs, note, project.frame_compose?.cost_cny ?? 0);
+      if (currentProject.value?.id === project.id) currentProject.value.status = res.status as WebProjectStatus;
+      progressMessage.value = tx("正在合成第 {0} 段的首帧...", [index + 1]);
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, tx("合成失败"));
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 存成素材；返回有没有放上画布，null = 没存成 */
+  async function keepFrame(index: number, n: number, kind: MaterialKind, title: string): Promise<boolean | null> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return null;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await keepFrameAsMaterial(project, index, n, kind, title);
+      if (currentProject.value?.id === project) currentProject.value = res.project;
+      return res.on_canvas;
+    } catch (err) {
+      error.value = extractApiError(err, tx("没能存成素材"));
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   async function pickFrame(index: number, n: number): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
@@ -655,6 +695,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     makeFrames,
     grabFrame,
     editFrame,
+    composeFrame,
+    keepFrame,
     present,
     pickFrame,
     recompose,

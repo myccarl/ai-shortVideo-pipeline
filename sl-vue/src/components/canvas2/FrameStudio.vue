@@ -3,6 +3,7 @@ import { tx, txServer } from "@/i18n";
 // 定格：从任意一版视频里截一帧，改好后当某一镜的首帧。截帧不花钱，改图按张计费，原图一直保留。
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
+import SaveMaterial from "./SaveMaterial.vue";
 import type { StudioShot } from "@/components/studio/studioTypes";
 import type { WebFrameOption } from "@/types/web";
 
@@ -116,6 +117,7 @@ function edit(): void {
 function origin(f: WebFrameOption): string {
   const o = f.origin;
   if (o?.type === "edit") return tx("由 #{0} 改成", [o.from]);
+  if (o?.type === "compose") return tx("由 {0} 张图合成", [o.refs.length]);
   if (o?.type === "grab") return tx("镜头 {0} · v{1} · {2} 秒", [props.shots.find((s) => s.index === o.shot)?.no ?? o.shot + 1, o.version, o.time.toFixed(2)]);
   return tx("生成的首帧");
 }
@@ -247,6 +249,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
           </div>
           <p v-else class="border-t border-white/15 pt-5 leading-6 text-amber-200">{{ tx("当前的图片模型不支持按原图修改，可以直接拿这张当首帧。") }}</p>
 
+          <SaveMaterial :key="`${targetIndex}-${frame.n}`" :index="targetIndex" :n="frame.n" :submitting="submitting" />
           <div class="space-y-2 md:mt-auto">
             <button type="button" :disabled="submitting || frame.stale" class="sheen w-full bg-gold-300 py-3 text-neutral-950 disabled:opacity-40" data-testid="cv-studio-use" @click="emit('use', targetIndex, frame.n)">
               {{ willReshoot ? tx("用它当首帧，去重拍镜头 {0}", [target.no]) : tx("用它当镜头 {0} 的首帧", [target.no]) }}

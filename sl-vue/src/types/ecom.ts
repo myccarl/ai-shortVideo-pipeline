@@ -21,6 +21,39 @@ export function isEcomJobActive(status: string): boolean {
   return status === "queued" || status === "running";
 }
 
+/** 卖点价格卡：成片结尾的 5 秒动效 */
+export interface OfferCard {
+  name: string;
+  points: { key: string; text: string }[];
+  price: string;
+  note: string;
+  cta: string;
+}
+
+export interface OfferCardState {
+  spec: OfferCard;
+  status: "waiting" | "rendering" | "done" | "failed";
+  error: string;
+  /** the video being served ends with a card (after a failed change: still the previous one) */
+  applied: boolean;
+  updated_at: string;
+}
+
+/** an editable copy, always with three point rows */
+export function editableCard(from?: Partial<OfferCard> | null): OfferCard {
+  return {
+    name: from?.name ?? "",
+    points: [0, 1, 2].map((i) => ({ key: from?.points?.[i]?.key ?? "", text: from?.points?.[i]?.text ?? "" })),
+    price: (from?.price ?? "").replace(/^[¥￥]\s*|\s*元$/g, ""),
+    note: from?.note ?? "",
+    cta: from?.cta ?? "",
+  };
+}
+
+export function isCardReady(card: OfferCard): boolean {
+  return card.points.some((p) => p.key.trim()) && /^\d{1,6}(\.\d{1,2})?$/.test(card.price.trim());
+}
+
 export interface EcomProvider {
   name: string;
   label: string;
@@ -39,6 +72,8 @@ export interface EcomOptions {
   max_budget_cny: number;
   max_images: number;
   fake_mode: boolean;
+  /** unavailable: why this server cannot draw price cards; empty when it can */
+  offer_card?: { unavailable: string; seconds: number };
 }
 
 export interface EcomImagePayload {
@@ -60,6 +95,8 @@ export interface CreateEcomJobPayload {
   product_id?: string | null;
   /** 品牌包：成片后自动加 logo 和片尾 */
   brand_kit_id?: string | null;
+  /** 结尾接卖点价格卡 */
+  offer_card?: OfferCard | null;
 }
 
 export interface EcomCostItem {
@@ -121,9 +158,10 @@ export interface EcomJobDetail extends Omit<EcomJobSummary, "percent"> {
   shots: EcomShot[];
   video_url: string;
   download_url: string;
-  /** set when the video is branded: the unbranded original */
+  /** set when the video carries a brand or a price card: the plain original */
   original_video_url?: string;
   branded?: { kit_id: string; kit_name: string; applied_at: string } | null;
+  offer_card?: OfferCardState | null;
   image_urls: string[];
 }
 

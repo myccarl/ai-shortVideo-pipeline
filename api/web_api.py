@@ -749,6 +749,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
             "shots": shots,
             "subjects": subjects.public(products, latest),
             "character": roles.public(review, person),
+            # how many pictures an opening image can be made from, and its price; null = not supported
+            "frame_compose": frame_edit.compose_offer(),
             "current_review_index": int(current_index) if (proj.status == "reviewing" and current_index is not None) else None,
             "final_video": final_video,
             # a shot of the finished video was switched to another take: the final video is old

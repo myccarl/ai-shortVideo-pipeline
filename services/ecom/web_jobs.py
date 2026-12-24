@@ -55,6 +55,7 @@ STAGES: tuple[tuple[str, str], ...] = (
 )
 
 _TASKS: dict[str, asyncio.Task] = {}
+_CARD_TASKS: dict[str, asyncio.Task] = {}  # price cards re-rendered on a finished video
 _FAKES_INSTALLED = False
 
 
@@ -212,7 +213,8 @@ def new_job_id() -> str:
     return "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
 
-def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: str | None = None) -> str:
+def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: str | None = None,
+               offer_card: dict | None = None) -> str:
     job_id = job_id or new_job_id()
     base = job_dir(job_id)
     upload = base / "upload"
@@ -231,6 +233,7 @@ def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: st
             "status": "queued",
             "spec": asdict(spec),
             "image_paths": paths,
+            "offer_card": {"spec": offer_card, "status": "waiting"} if offer_card else None,
             "error": "",
             "resumable": False,
             "created_at": _now(),
@@ -291,6 +294,8 @@ async def _run(job_id: str) -> None:
             _ensure_fakes()
             report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
         problems = _check_video(report.get("video"))
+        if state.get("offer_card"):
+            problems += await add_offer_card(job_id)
         if spec.brand_kit_id:
             problems += await apply_brand(job_id, spec.brand_kit_id)
         _update_state(job_id, status="done", video_problems=problems, finished_at=_now())
@@ -330,6 +335,105 @@ def _check_video(video: str | None) -> list[str]:
     return problems
 
 
+def _base_video(job_id: str) -> Path | None:
+    """The finished video before branding: with the price card when there is one."""
+    card = _read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {}
+    return (resolve_job_file(job_id, card.get("video"))
+            or resolve_job_file(job_id, _read_json(job_dir(job_id) / "report.json").get("video")))
+
+
+def _update_card(job_id: str, **fields: Any) -> dict:
+    card = dict(_read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {})
+    card.update(fields, updated_at=_now())
+    _update_state(job_id, offer_card=card)
+    return card
+
+
+async def add_offer_card(job_id: str) -> list[str]:
+    """Render the price card and join it to the video. Free (local); never fails the job:
+    on an error the video stays as it was and the reason is kept on the card."""
+    from services.ecom import offer_card
+
+    base = job_dir(job_id)
+    card = _update_card(job_id, status="rendering", error="")
+    state = _read_json(base / "web_job.json")
+    profile = job_profile(job_id)
+    out = base / f"final_card_{uuid.uuid4().hex[:8]}.mp4"  # a new name: the old one may be playing
+    try:
+        main = resolve_job_file(job_id, _read_json(base / "report.json").get("video"))
+        clean, hero = profile.get("clean_images") or [], int(profile.get("best_hero_image") or 0)
+        image = resolve_job_file(job_id, clean[hero] if 0 <= hero < len(clean) else None) or job_image_path(job_id, 0)
+        if main is None or image is None:
+            raise offer_card.OfferCardError("没有成片或商品图，做不了价格卡")
+        name = profile.get("name") or state["spec"]["title"]
+        clip = await offer_card.render_card(card["spec"], name, image, base / "offer_card")
+        seconds = await asyncio.to_thread(offer_card.join, main, clip, out)
+        problems = _check_video(str(out))
+    except asyncio.CancelledError:
+        _update_card(job_id, status="failed", error="渲染被中止，请重试")
+        raise
+    except Exception as exc:  # noqa: BLE001 - the video without the card is still delivered
+        log.warning("[电商网页] job=%s 价格卡失败：%s", job_id, exc, exc_info=True)
+        out.unlink(missing_ok=True)
+        known = isinstance(exc, offer_card.OfferCardError)
+        _update_card(job_id, status="failed", error=str(exc) if known else "渲染失败，请重试")
+        return []
+    old = resolve_job_file(job_id, card.get("video"))
+    _update_card(job_id, status="done", error="", video=str(out), duration_sec=seconds)
+    _remove_quietly(old)
+    return problems
+
+
+def _remove_quietly(path: Path | None) -> None:
+    try:
+        if path is not None:
+            path.unlink(missing_ok=True)
+    except OSError:  # Windows: still being played; harmless
+        pass
+
+
+def is_card_busy(job_id: str) -> bool:
+    task = _CARD_TASKS.get(job_id)
+    return task is not None and not task.done()
+
+
+async def _rebrand(job_id: str) -> None:
+    """Put the brand kit back on after the video underneath changed."""
+    branded = _read_json(job_dir(job_id) / "web_job.json").get("branded")
+    if not isinstance(branded, dict):
+        return
+    problems = await apply_brand(job_id, branded.get("kit_id"))
+    if any("失败" in p for p in problems):  # the old branded copy shows the old card
+        _update_state(job_id, branded=None)
+    _update_state(job_id, video_problems=problems)
+
+
+async def set_offer_card(job_id: str, spec: dict | None) -> None:
+    """Change the card of a finished video (rendered in the background), or take it off."""
+    if spec is None:
+        card = _read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {}
+        _update_state(job_id, offer_card=None)
+        _remove_quietly(resolve_job_file(job_id, card.get("video")))
+        await _rebrand(job_id)
+        return
+    _update_card(job_id, spec=spec, status="rendering", error="")
+    _CARD_TASKS[job_id] = asyncio.create_task(_run_card(job_id), name=f"ecom-card:{job_id}")
+
+
+async def _run_card(job_id: str) -> None:
+    from services.generation.gate import get_generation_queue
+
+    state = _read_json(job_dir(job_id) / "web_job.json")
+    try:
+        async with get_generation_queue().slot(f"ecom-card:{job_id}", state.get("workspace_id"), state["spec"]["title"]):
+            await add_offer_card(job_id)
+            if (_read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {}).get("status") == "done":
+                await _rebrand(job_id)
+    except asyncio.CancelledError:
+        _update_card(job_id, status="failed", error="渲染被中止，请重试")
+        raise
+
+
 async def apply_brand(job_id: str, kit_id: str | None) -> list[str]:
     """Brand the finished video (free: local ffmpeg). Returns problems; never fails the job.
 
@@ -339,7 +443,7 @@ async def apply_brand(job_id: str, kit_id: str | None) -> list[str]:
 
     base = job_dir(job_id)
     report = _read_json(base / "report.json")
-    video = resolve_job_file(job_id, report.get("video"))
+    video = _base_video(job_id)
     if video is None:
         return ["没有成片，无法套用品牌包"]
     if kit_id is None:
@@ -399,7 +503,7 @@ STATUS_LABELS = {
 }
 
 
-def _progress(manifest: dict) -> dict:
+def _progress(manifest: dict, card: dict | None = None) -> dict:
     steps = set(manifest.get("steps") or [])
     shots = (manifest.get("script") or {}).get("shots") or []
     total = len(shots)
@@ -416,20 +520,23 @@ def _progress(manifest: dict) -> dict:
         else:
             done, detail = key in steps, ""
         stages.append({"key": key, "label": label, "done": done, "detail": detail})
+    if card and card.get("status") != "failed":  # a failed card is a warning, not an unfinished step
+        stages.append({"key": "offer_card", "label": "渲染价格卡", "done": card.get("status") == "done", "detail": ""})
     finished = sum(1 for s in stages if s["done"])
     current = next((s["label"] for s in stages if not s["done"]), "")
     return {"stages": stages, "percent": round(100 * finished / len(stages)), "current": current}
 
 
-def _urls(job_id: str, report: dict, image_count: int, branded: dict | None) -> dict:
+def _urls(job_id: str, report: dict, image_count: int, branded: dict | None,
+          card: dict | None = None) -> dict:
     base = f"/api/v1/web/ecom/jobs/{job_id}"
     video = resolve_job_file(job_id, report.get("video"))
     cover = resolve_job_file(job_id, report.get("cover"))
-    has_branded = bool(branded and resolve_job_file(job_id, branded.get("video")))
+    changed = any(c and resolve_job_file(job_id, c.get("video")) for c in (branded, card))
     return {
         "video_url": f"{base}/video" if video else "",
         "download_url": f"{base}/video?download=1" if video else "",
-        "original_video_url": f"{base}/video?original=1" if has_branded else "",
+        "original_video_url": f"{base}/video?original=1" if changed else "",
         "cover_url": f"{base}/cover" if cover else "",
         "image_urls": [f"{base}/images/{i}" for i in range(image_count)],
     }
@@ -465,6 +572,10 @@ def get_job(job_id: str) -> dict | None:
     }
     image_paths = state.get("image_paths") or inp.get("image_paths") or []
     branded = state.get("branded") if isinstance(state.get("branded"), dict) else None
+    card = dict(state["offer_card"]) if isinstance(state.get("offer_card"), dict) else None
+    if card and card.get("status") == "rendering" and not is_card_busy(job_id) and status not in ACTIVE:
+        card.update(status="failed", error="渲染被中断，请重试")  # the server restarted meanwhile
+    has_card = bool(card and resolve_job_file(job_id, card.get("video")))
     cost = report.get("cost") or manifest.get("cost") or {}
     created = state.get("created_at") or datetime.fromtimestamp(base.stat().st_mtime, timezone.utc).isoformat(
         timespec="seconds"
@@ -481,9 +592,9 @@ def get_job(job_id: str) -> dict | None:
         "spec": spec,
         "created_at": created,
         "updated_at": state.get("updated_at", created),
-        "progress": _progress(manifest),
+        "progress": _progress(manifest, card),
         "cost": cost,
-        "duration_sec": report.get("duration_sec"),
+        "duration_sec": card.get("duration_sec") if card and has_card else report.get("duration_sec"),
         "playbook": report.get("playbook") or (manifest.get("profile") or {}).get("playbook", ""),
         "compliance_flags": report.get("compliance_flags", []),
         "claims_removed": report.get("claims_removed", manifest.get("claims_removed", [])),
@@ -494,7 +605,11 @@ def get_job(job_id: str) -> dict | None:
             {"kit_id": branded.get("kit_id"), "kit_name": branded.get("kit_name", ""),
              "applied_at": branded.get("applied_at")} if branded else None
         ),
-        **_urls(job_id, report, len(image_paths), branded),
+        "offer_card": (
+            {"spec": card.get("spec"), "status": card.get("status"), "error": card.get("error", ""),
+             "applied": has_card, "updated_at": card.get("updated_at", "")} if card else None
+        ),
+        **_urls(job_id, report, len(image_paths), branded, card),
     }
 
 
@@ -529,12 +644,14 @@ def job_image_path(job_id: str, index: int) -> Path | None:
 
 
 def report_file(job_id: str, kind: str, *, original: bool = False) -> Path | None:
-    """The finished video / cover; the branded copy when there is one, unless ``original``."""
+    """The finished video / cover; with its price card and brand when it has them, unless ``original``."""
     if not original:
         branded = _read_json(job_dir(job_id) / "web_job.json").get("branded")
         if isinstance(branded, dict):
             path = resolve_job_file(job_id, branded.get(kind))
             if path is not None:
                 return path
+        if kind == "video":
+            return _base_video(job_id)
     report = _read_json(job_dir(job_id) / "report.json")
     return resolve_job_file(job_id, report.get(kind))

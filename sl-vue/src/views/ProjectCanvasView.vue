@@ -26,6 +26,7 @@ import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
 import FinalsStudio from "@/components/canvas2/FinalsStudio.vue";
 import PartStudio from "@/components/canvas2/PartStudio.vue";
+import ComposeStudio from "@/components/canvas2/ComposeStudio.vue";
 import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import ShotList from "@/components/canvas2/ShotList.vue";
@@ -96,6 +97,8 @@ const confirmStart = ref(false);
 const confirmRecompose = ref(false);
 /** 定格：正在截哪个镜头的哪一版，或直接改哪一张首帧 */
 const grabbing = ref<{ index: number; version: number | null; frame?: number } | null>(null);
+/** 正在给哪个镜头合成首帧 */
+const composing = ref<number | null>(null);
 /** 出正片：null = 没打开；{} = 全部样片；{ only } = 从某一镜进来 */
 const finishing = ref<{ only?: number } | null>(null);
 /** 正在选片段重拍的镜头 */
@@ -112,6 +115,7 @@ function resetLocal(): void {
   productDraft.value = null;
   compareIndex.value = null;
   grabbing.value = null;
+  composing.value = null;
   finishing.value = null;
   parting.value = null;
   seenCounts.clear();
@@ -275,6 +279,7 @@ async function pickFrame(n: number): Promise<void> {
 }
 
 const partingShot = computed(() => shots.value.find((s) => s.index === parting.value?.index) ?? null);
+const composingShot = computed(() => shots.value.find((s) => s.index === composing.value) ?? null);
 const grabbingShot = computed(() => shots.value.find((s) => s.index === grabbing.value?.index) ?? null);
 function openStudio(version: number | null, frame?: number): void {
   if (!selectedShot.value) return;
@@ -290,6 +295,7 @@ async function useGrabbed(index: number, n: number): Promise<void> {
   const shot = shots.value.find((s) => s.index === index);
   if (!shot || !(await store.pickFrame(index, n))) return;
   grabbing.value = null;
+  composing.value = null;
   if (shot.isReviewing || shot.raw.reshootable) goShoot(index);
   else selectedNodeId.value = frameId(index);
   void fitShot(index);
@@ -441,7 +447,7 @@ function onKeydown(e: KeyboardEvent): void {
   if (creating.value) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && canSearch.value) {
     e.preventDefault();
-    if (!productDraft.value && !finishing.value && !grabbing.value && !parting.value && compareIndex.value == null) openSearch();
+    if (!productDraft.value && !finishing.value && !grabbing.value && composing.value == null && !parting.value && compareIndex.value == null) openSearch();
     return;
   }
   const t = e.target as HTMLElement | null;
@@ -454,7 +460,7 @@ function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") finishing.value = null;
     return;
   }
-  if (compareIndex.value != null || grabbing.value || parting.value) return;
+  if (compareIndex.value != null || grabbing.value || composing.value != null || parting.value) return;
   if (e.key === "Escape") {
     selectedNodeId.value = null;
     addingMaterial.value = false;
@@ -759,6 +765,8 @@ async function startGeneration(): Promise<void> {
           @make="makeFrames"
           @pick="pickFrame"
           @edit="(n) => openStudio(selectedShot!.versions.length ? selectedShot!.currentVersion : null, n)"
+          :can-compose="!!project.frame_compose && !DEMO_MODE"
+          @compose="store.clearFeedback(); composing = framePanelShot!.index"
           @shoot="goShoot(framePanelShot!.index)"
           @close="selectedNodeId = null"
         />
@@ -798,6 +806,13 @@ async function startGeneration(): Promise<void> {
 
       <FinalsStudio v-if="finishing" :project-id="id" :shots="shots" :vertical="isVertical(aspectRatio)" :only="finishing.only" @close="finishing = null" />
       <PartStudio v-if="partingShot" :key="partingShot.index" :project-id="id" :shot="partingShot" :version-n="parting!.version" :vertical="isVertical(aspectRatio)" @close="parting = null" />
+      <ComposeStudio
+        v-if="composingShot && project.frame_compose"
+        :key="composingShot.index"
+        :project-id="id" :shot="composingShot" :shots="shots" :character="project.character ?? null" :subjects="subjects"
+        :offer="project.frame_compose" :vertical="isVertical(aspectRatio)" :submitting="store.submitting || busy" :error="store.error"
+        @compose="store.composeFrame" @use="useGrabbed" @close="composing = null"
+      />
       <FrameStudio
         v-if="grabbingShot"
         :key="grabbingShot.index"

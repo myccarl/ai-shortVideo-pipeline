@@ -317,8 +317,11 @@ export interface WebFrameOption {
   note: string;
   cost_cny: number;
   /** 从视频里截的，或由另一张改成的；自动生成的没有 */
-  origin?: { type: "grab"; shot: number; version: number; time: number } | { type: "edit"; from: number } | null;
+  origin?: { type: "grab"; shot: number; version: number; time: number } | { type: "edit"; from: number } | { type: "compose"; refs: PictureRef[] } | null;
 }
+
+/** 合成时选的一张图：主角、项目里的商品/场景/道具，或任一镜头的首帧 */
+export type PictureRef = { type: "character" } | { type: "subject"; id: string } | { type: "frame"; shot: number; n: number };
 
 export type MaterialKind = "place" | "prop";
 
@@ -488,6 +491,8 @@ export interface WebProjectDetail extends WebProjectSummary {
   studio_selection?: {branch_id:string;revision:number;name:string;asset_id:string|null;whole:boolean} | null;
   subjects?: ProductSubject[];
   character?: ProjectCharacter | null;
+  /** 多图合成：最多几张、一张多少钱；null = 当前图片模型不支持 */
+  frame_compose?: { max_refs: number; cost_cny: number } | null;
   preferences: {
     style_name: string;
     character_key: string;

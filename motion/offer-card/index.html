@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh" data-composition-variables='[
+  {"id":"name","type":"string","label":"商品名","default":"手冲壶 · 温度计套装"},
+  {"id":"points","type":"string","label":"卖点，每行一条：重点|说明","default":"92–96℃|水温看得见\n细长壶嘴|水流稳，好控制\n哑光黑|放在哪里都好看"},
+  {"id":"price","type":"string","label":"价格","default":"199"},
+  {"id":"note","type":"string","label":"价格上方小字","default":"一套带走"},
+  {"id":"cta","type":"string","label":"行动文案","default":"点击下方小黄车"},
+  {"id":"image","type":"image","label":"商品图","default":"assets/product.jpg"},
+  {"id":"accent","type":"color","label":"强调色","default":"#e3c58f"}
+]'>
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, height=1920" />
+<title>商品卖点价格卡</title>
+<link rel="stylesheet" href="assets/noto-serif-sc.css" />
+<style>
+@font-face { font-family: "Bodoni Moda Variable"; src: url("assets/fonts/bodoni-moda-latin-opsz-normal.woff2") format("woff2"); font-weight: 400 900; font-display: block; }
+* { box-sizing: border-box; margin: 0; }
+body { margin: 0; background: #040914; }
+#root { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #040914; color: #f7f3ea; font-family: "Noto Serif SC Variable", serif; --ease: cubic-bezier(0.22, 1, 0.36, 1); }
+.clip { position: absolute; inset: 0; }
+
+/* 所有动画都用 CSS：时间只由延迟和时长决定，逐帧定位时结果不变 */
+@keyframes rise { from { opacity: 0; transform: translateY(46px); } to { opacity: 1; transform: none; } }
+@keyframes leave { to { opacity: 0; transform: translateY(-34px); } }
+@keyframes draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes push { from { transform: scale(1.0); } to { transform: scale(1.09); } }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
+@keyframes beam { from { transform: translateX(-900px) rotate(18deg); opacity: 0; } 35% { opacity: 1; } to { transform: translateX(1500px) rotate(18deg); opacity: 0; } }
+@keyframes roll { from { transform: translateY(0); } to { transform: translateY(var(--to)); } }
+@keyframes glow { 0% { opacity: 0; transform: scale(0.6); } 30% { opacity: 1; } 100% { opacity: 0.45; transform: scale(1); } }
+
+#photo { height: 1920px; top: -430px; bottom: auto; transform-origin: 50% 55%; animation: push 5s linear both; }
+#photo img { width: 100%; height: 100%; object-fit: cover; display: block; animation: reveal 0.9s ease-out both; }
+#shade { background: linear-gradient(to bottom, rgba(4, 9, 20, 0.15) 0, rgba(4, 9, 20, 0) 420px, rgba(4, 9, 20, 0) 700px, rgba(4, 9, 20, 0.86) 905px, #040914 985px); }
+#light { overflow: hidden; mix-blend-mode: screen; -webkit-mask-image: linear-gradient(#000 640px, transparent 930px); mask-image: linear-gradient(#000 640px, transparent 930px); }
+#light i { position: absolute; top: -300px; left: 0; width: 230px; height: 2600px; background: linear-gradient(90deg, transparent, rgba(214, 228, 255, 0.34), transparent); }
+#light i:nth-child(1) { animation: beam 1.5s 0.15s cubic-bezier(0.4, 0, 0.3, 1) both; }
+#light i:nth-child(2) { animation: beam 1.2s 2.75s cubic-bezier(0.4, 0, 0.3, 1) both; }
+
+.col { position: absolute; left: 84px; width: 840px; }
+#name { top: 1010px; font-size: 66px; font-weight: 600; letter-spacing: 0.04em; line-height: 1.25; white-space: nowrap; }
+#name span { display: inline-block; white-space: pre; animation: rise 0.7s var(--ease) both; }
+.rule { height: 2px; background: linear-gradient(90deg, var(--accent), rgba(255, 255, 255, 0.08)); transform-origin: left; }
+#lead { top: 1122px; animation: draw 0.9s 0.65s var(--ease) both; }
+
+#points { top: 1150px; animation: leave 0.35s 2.45s ease-in forwards; }
+.point { position: relative; display: flex; align-items: baseline; gap: 34px; height: 116px; padding-top: 24px; animation: rise 0.6s var(--ease) both; }
+.point b { flex: 0 0 330px; font-size: 62px; font-weight: 500; color: var(--accent); white-space: nowrap; }
+.point em { font-style: normal; font-size: 46px; color: #dfe5f0; white-space: nowrap; }
+.point .rule { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; opacity: 0.45; animation: draw 0.8s var(--ease) both; }
+
+#halo { position: absolute; left: -140px; top: 1080px; width: 1000px; height: 520px; background: radial-gradient(closest-side, rgba(227, 197, 143, 0.30), transparent); animation: glow 1.4s 3.45s ease-out both; }
+#price { top: 1158px; }
+#note { white-space: nowrap; min-height: 58px; font-size: 40px; color: #dfe5f0; letter-spacing: 0.12em; animation: rise 0.5s 2.75s var(--ease) both; }
+#amount { display: flex; align-items: flex-start; height: 290px; margin-top: 4px; color: var(--accent); font-family: "Bodoni Moda Variable", serif; font-weight: 600; font-variation-settings: "opsz" 22; animation: rise 0.5s 2.8s var(--ease) both; }
+#amount .yen { font-size: 110px; line-height: 1; margin: 48px 16px 0 0; }
+.reel { height: 290px; overflow: hidden; font-size: 290px; line-height: 290px; }
+.reel div { animation: roll var(--dur) 2.8s cubic-bezier(0.16, 0.9, 0.2, 1) both; }
+.reel span { display: block; height: 290px; text-align: center; }
+#cta { display: inline-block; position: relative; overflow: hidden; margin-top: 26px; padding: 24px 46px 28px; font-size: 44px; font-weight: 600; letter-spacing: 0.04em; color: #0a1224; background: var(--accent); animation: rise 0.6s 3.5s var(--ease) both; }
+#cta span { display: inline-block; white-space: nowrap; }
+#cta i { position: absolute; top: -60px; left: 0; width: 90px; height: 260px; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.75), transparent); animation: beam 1s 3.95s ease-in-out both; }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="offer" data-start="0" data-duration="5" data-width="1080" data-height="1920" data-fps="24" data-no-timeline>
+  <div id="photo" class="clip" data-start="0" data-duration="5" data-track-index="0"><img id="product" src="assets/product.jpg" data-var-src="image" alt="" /></div>
+  <div id="shade" class="clip" data-start="0" data-duration="5" data-track-index="1"></div>
+  <div id="light" class="clip" data-start="0" data-duration="5" data-track-index="2"><i></i><i></i></div>
+  <section id="copy" class="clip" data-start="0" data-duration="5" data-track-index="3">
+    <div id="halo"></div>
+    <h1 id="name" class="col"></h1>
+    <div id="lead" class="col rule"></div>
+    <div id="points" class="col"></div>
+    <div id="price" class="col">
+      <p id="note" data-var-text="note"></p>
+      <div id="amount"></div>
+      <p id="cta"><span data-var-text="cta"></span><i></i></p>
+    </div>
+  </section>
+  <audio id="bed" src="assets/chill_warm_pad.mp3" data-start="0" data-duration="5" data-track-index="10" data-volume="0.5"></audio>
+  <audio id="sweep" src="assets/whoosh.mp3" data-start="2.7" data-duration="0.6" data-track-index="11" data-volume="0.45"></audio>
+  <audio id="ding" src="assets/chime.mp3" data-start="3.55" data-duration="1" data-track-index="12" data-volume="0.55"></audio>
+</div>
+<script>
+const v = window.__hyperframes.getVariables();
+document.getElementById("root").style.setProperty("--accent", v.accent);
+const add = (parent, tag, text = "", cls = "") => {
+  const el = parent.appendChild(document.createElement(tag));
+  el.textContent = text; // 文案只当文字放进去，不会被当成代码
+  if (cls) el.className = cls;
+  return el;
+};
+/** 太长就缩小到放得下，不换行也不截断 */
+const fit = (el, width) => {
+  const size = parseFloat(getComputedStyle(el).fontSize);
+  if (el.scrollWidth > width) el.style.fontSize = `${Math.floor(size * width / el.scrollWidth)}px`;
+};
+
+const name = document.getElementById("name");
+[...v.name].forEach((c, i) => { add(name, "span", c).style.animationDelay = `${0.35 + i * 0.035}s`; });
+
+const points = document.getElementById("points");
+v.points.split("\n").filter(Boolean).slice(0, 3).forEach((line, i) => {
+  const [key, text = ""] = line.split("|");
+  const row = add(points, "div", "", "point");
+  const at = 0.85 + i * 0.28;
+  row.style.animationDelay = `${at}s`;
+  add(row, "b", key);
+  add(row, "em", text);
+  add(row, "div", "", "rule").style.animationDelay = `${at + 0.1}s`;
+});
+
+const amount = document.getElementById("amount");
+add(amount, "span", "¥", "yen");
+const chars = [...v.price];
+const size = Math.min(290, Math.floor(700 / (chars.length * 0.62)));
+chars.forEach((c, i) => {
+  const reel = add(amount, "div", "", "reel");
+  reel.style.fontSize = `${size}px`;
+  if (!/\d/.test(c)) { reel.style.width = `${size * 0.28}px`; add(reel, "span", c); return; }
+  reel.style.width = `${size * 0.62}px`;
+  const strip = add(reel, "div");
+  const steps = 10 + Number(c);
+  for (let d = 0; d <= steps; d++) add(strip, "span", String(d % 10));
+  strip.style.setProperty("--to", `${-290 * steps}px`);
+  strip.style.setProperty("--dur", `${0.75 + i * 0.16}s`);
+});
+// 商品图宽度铺满，按自己的比例定高度；画面上方露出约 1000px，偏高的图取中间偏上
+const photo = document.getElementById("product");
+const place = () => {
+  const box = document.getElementById("photo");
+  const h = Math.max(1000, 1080 * photo.naturalHeight / photo.naturalWidth);
+  box.style.height = `${h}px`;
+  box.style.top = `${-(h - 1000) * 0.467}px`;
+};
+if (photo.complete && photo.naturalWidth) place();
+photo.addEventListener("load", place);
+document.fonts.ready.then(() => {
+  fit(document.getElementById("note"), 840);
+  fit(document.querySelector("#cta span"), 740);
+  fit(name, 840);
+  document.querySelectorAll(".point b").forEach((el) => fit(el, 330));
+  document.querySelectorAll(".point em").forEach((el) => fit(el, 470));
+});
+</script>
+</body>
+</html>
