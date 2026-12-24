@@ -13,6 +13,8 @@ import { DEMO_MODE } from "@/demo/mode";
 import SceneArrangement from "@/components/canvas2/SceneArrangement.vue";
 import SubjectEdge from "@/components/canvas2/SubjectEdge.vue";
 import SubjectNode from "@/components/canvas2/SubjectNode.vue";
+import MaterialNode from "@/components/canvas2/MaterialNode.vue";
+import MaterialPanel from "@/components/canvas2/MaterialPanel.vue";
 import CharacterNode from "@/components/canvas2/CharacterNode.vue";
 import CharacterPanel from "@/components/canvas2/CharacterPanel.vue";
 import TextNode from "@/components/canvas2/TextNode.vue";
@@ -42,7 +44,7 @@ import { setVeto, type Stage } from "@/api/approval";
 import type { TakeConfirmation } from "@/types/web";
 import { buildAuthorizedAssetUrl, cancelTakes, extractApiError, projectCharacterUrl } from "@/api/webApi";
 import { CONNECTION_LABELS, useStudioProject } from "@/composables/useStudioProject";
-import type { UpdateShotPayload } from "@/types/web";
+import type { MaterialDraft, UpdateShotPayload } from "@/types/web";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
@@ -79,6 +81,7 @@ let fittedFor = "";
 
 function resetLocal(): void {
   creating.value = false;
+  addingMaterial.value = false;
   selectedNodeId.value = null;
   confirmStart.value = false;
   productDraft.value = null;
@@ -113,7 +116,26 @@ const aspectRatio = computed(() => {
   const style = store.options?.styles.find((s) => s.value === project.value?.preferences?.style_name);
   return style?.aspect_ratio || "9:16";
 });
-const products = computed(() => project.value?.subjects ?? []);
+const subjects = computed(() => project.value?.subjects ?? []);
+const products = computed(() => subjects.value.filter((s) => s.kind === "product"));
+/** 场景和道具 */
+const materials = computed(() => subjects.value.filter((s) => s.kind !== "product"));
+const addingMaterial = ref(false);
+const selectedMaterial = computed(() => materials.value.find((m) => subjectId(m.id) === selectedNodeId.value) ?? null);
+async function saveMaterial(draft: MaterialDraft): Promise<void> {
+  const adding = addingMaterial.value;
+  const id = await store.saveMaterialDraft(draft);
+  if (!id || !adding) return;
+  addingMaterial.value = false;
+  selectedNodeId.value = subjectId(id);
+}
+async function removeMaterial(): Promise<void> {
+  if (selectedMaterial.value && await store.removeMaterial(selectedMaterial.value.id)) selectedNodeId.value = null;
+}
+function openAddMaterial(): void {
+  selectedNodeId.value = null;
+  addingMaterial.value = true;
+}
 const character = computed(() => project.value?.character ?? null);
 const characterImage = computed(() => {
   const c = character.value;
@@ -124,6 +146,7 @@ const characterSelected = computed(() => !!character.value && selectedNodeId.val
 const legend = computed(() => [
   character.value && { color: "bg-blush-300", text: tx("人物") },
   products.value.length && { color: "bg-blue-300", text: tx("商品") },
+  materials.value.length && { color: "bg-emerald-300", text: tx("场景和道具") },
   shots.value.some((s) => s.raw.first_frame_source === "chain") && { color: "bg-slate-500", text: tx("接上一镜") },
   shots.value.some((s) => s.raw.character_stale || s.raw.subject_stale?.length) && { color: "bg-amber-400", text: tx("待更新") },
 ].filter((x): x is { color: string; text: string } => !!x));
@@ -140,11 +163,11 @@ async function saveProducts(): Promise<void> {
   }
 }
 function checkProducts(): void {
-  if ((products.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
+  if ((subjects.value.length || character.value) && !busy.value && !store.submitting) void store.loadProject(props.id, true);
 }
 
 const graph = computed(() =>
-  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: products.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
+  buildCanvasGraph({ character: character.value, characterImage: characterImage.value, subjects: subjects.value, shots: shots.value, finalUrl: finalUrl.value, aspectRatio: aspectRatio.value, positions }),
 );
 const nodes = computed(() => graph.value.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId.value })));
 
@@ -245,6 +268,7 @@ const PANEL_LIFT = 110;
 function focusShot(index: number): void {
   if (!shots.value.some((s) => s.index === index)) return;
   if (compact?.matches) showList.value = false;
+  addingMaterial.value = false;
   selectedNodeId.value = textId(index);
   void fitShot(index);
 }
@@ -277,6 +301,7 @@ watch(
 
 // ── 交互 ──
 function onNodeClick({ node }: NodeMouseEvent): void {
+  addingMaterial.value = false;
   selectedNodeId.value = node.id;
 }
 
@@ -300,7 +325,10 @@ function onKeydown(e: KeyboardEvent): void {
     return;
   }
   if (compareIndex.value != null) return;
-  if (e.key === "Escape") selectedNodeId.value = null;
+  if (e.key === "Escape") {
+    selectedNodeId.value = null;
+    addingMaterial.value = false;
+  }
   else if (e.key === "f" || e.key === "F") fitAll();
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     if (!shots.value.length) return;
@@ -489,7 +517,8 @@ async function startGeneration(): Promise<void> {
               <div class="flex flex-wrap items-center gap-1 text-[12px] text-neutral-900">
                 <span :class="['w-1.5 h-1.5 rounded-full', statusDotClass(s.status)]" />{{ tx("镜头 {0}", [s.no]) }}
                 <span class="text-neutral-500">{{ tx("· {0} 版", [s.versions.length]) }}</span>
-                <span v-if="s.raw.subject_stale?.length" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("商品旧图") }}</span>
+                <span v-if="s.raw.subject_stale?.some((i) => !i.startsWith('m_'))" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("商品旧图") }}</span>
+                <span v-if="s.raw.subject_stale?.some((i) => i.startsWith('m_'))" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("场景道具待更新") }}</span>
                 <span v-if="s.raw.character_stale" class="px-1.5 rounded bg-amber-100 text-amber-700 text-[10px]">{{ tx("旧定妆照") }}</span>
                 <span v-if="s.raw.chain_stale" class="px-1.5 rounded bg-rose-100 text-rose-600 text-[10px]" :title="tx('上一镜换了版本，这一镜接的还是旧结尾')">{{ tx("接不上") }}</span>
               </div>
@@ -512,11 +541,12 @@ async function startGeneration(): Promise<void> {
         class="cv-flow satin-flow"
         @node-click="onNodeClick"
         @node-drag-stop="onNodeDragStop"
-        @pane-click="selectedNodeId = null"
+        @pane-click="selectedNodeId = null; addingMaterial = false"
         @nodes-initialized="onNodesInitialized"
       >
         <template #edge-subject="p"><SubjectEdge v-bind="p" /></template>
         <template #node-subject="p"><SubjectNode :data="p.data" :selected="p.selected" /></template>
+        <template #node-material="p"><MaterialNode :data="p.data" :selected="p.selected" /></template>
         <template #node-character="p"><CharacterNode :data="p.data" :selected="p.selected" /></template>
         <template #node-text="p"><TextNode :data="p.data" :selected="p.selected" /></template>
         <template #node-frame="p"><FrameNode :data="p.data" :selected="p.selected" /></template>
@@ -524,7 +554,14 @@ async function startGeneration(): Promise<void> {
         <template #node-final="p"><FinalNode :data="p.data" :selected="p.selected" /></template>
       </VueFlow>
 
-      <button v-if="!showList && shots.length" type="button" class="absolute top-3 left-3 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
+      <div class="absolute left-3 top-3 flex gap-2 text-xs">
+        <button v-if="!showList && shots.length" type="button" class="px-3 py-1.5 rounded-sm bg-white border border-neutral-200 shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
+        <button
+          v-if="shots.length && !DEMO_MODE" type="button" :disabled="busy || store.submitting" data-testid="cv-add-material"
+          class="border border-gold-500 bg-neutral-900/80 px-3.5 py-1.5 tracking-wide text-gold-200 shadow-sm transition-colors hover:bg-gold-500 hover:text-neutral-900 disabled:opacity-40"
+          @click="openAddMaterial"
+        ><span class="hidden sm:inline">{{ tx("＋ 场景 / 道具") }}</span><span class="sm:hidden" :aria-label="tx('＋ 场景 / 道具')">＋</span></button>
+      </div>
 
       <!-- 右上：视图控制 -->
       <div class="absolute right-3 top-3 flex items-center gap-1 rounded-sm bg-white border border-neutral-200 shadow-sm px-1.5 py-1 text-xs text-neutral-700">
@@ -534,7 +571,7 @@ async function startGeneration(): Promise<void> {
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('全部显示（F）')" @click="fitAll">{{ tx("全部") }}</button>
         <button type="button" class="px-2 h-7 rounded-sm hover:bg-neutral-100" :title="tx('恢复默认排列')" data-testid="cv-reset-layout" @click="resetLayout">{{ tx("整理") }}</button>
       </div>
-      <div v-if="!selectedShot && !selectedProduct && !characterSelected" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+      <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
@@ -542,7 +579,16 @@ async function startGeneration(): Promise<void> {
       </div>
 
       <!-- 底部：选中镜头的生成面板 -->
-      <div v-if="characterSelected && character" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+      <div v-if="addingMaterial || selectedMaterial" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
+        <MaterialPanel
+          :key="addingMaterial ? 'new' : selectedMaterial!.id"
+          :material="addingMaterial ? null : selectedMaterial" :used-ids="materials.map((m) => m.id)" :shots="shots"
+          :submitting="store.submitting || busy"
+          @save="saveMaterial" @remove="removeMaterial" @focus="focusShot"
+          @close="addingMaterial = false; selectedNodeId = null"
+        />
+      </div>
+      <div v-else-if="characterSelected && character" class="absolute inset-x-3 bottom-3 z-10 flex justify-center pointer-events-none">
         <CharacterPanel
           :project-id="id" :character="character" :shots="shots"
           :completed="status === 'completed'" :submitting="store.submitting || busy"
@@ -585,7 +631,7 @@ async function startGeneration(): Promise<void> {
           @veto="setManual('video', $event)"
           @purchase="purchase"
           :shot="selectedShot"
-          :subjects="products"
+          :subjects="subjects"
           :version-n="selectedVersionN"
           :durations="durations"
           :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
@@ -632,6 +678,7 @@ async function startGeneration(): Promise<void> {
   border: 1px solid theme("colors.neutral.400");
 }
 .cv-flow .cv-handle-character { border-color: theme("colors.blush.600"); }
+.cv-flow .cv-handle-material { border-color: theme("colors.emerald.600"); }
 .cv-flow .cv-handle-product { border-color: theme("colors.blue.600"); }
 
 .cv-panel {
@@ -648,6 +695,7 @@ async function startGeneration(): Promise<void> {
 .cv-flow .edge-pending .vue-flow__edge-path { stroke: theme("colors.slate.600"); stroke-dasharray: 3 5; }
 .cv-flow .edge-character .vue-flow__edge-path { stroke: theme("colors.blush.300"); stroke-width: 1.3; }
 .cv-flow .edge-subject .vue-flow__edge-path { stroke: theme("colors.blue.300"); stroke-width: 1.3; }
+.cv-flow .edge-material .vue-flow__edge-path { stroke: theme("colors.emerald.300"); stroke-width: 1.3; }
 .cv-flow .edge-asset-stale .vue-flow__edge-path { stroke: theme("colors.amber.400"); stroke-width: 1.8; stroke-dasharray: 6 5; }
 .cv-flow .edge-chain .vue-flow__edge-path { stroke: theme("colors.slate.500"); stroke-width: 1.2; stroke-dasharray: 5 5; }
 .cv-flow .edge-chain .vue-flow__edge-text { fill: theme("colors.slate.200"); }
@@ -656,7 +704,7 @@ async function startGeneration(): Promise<void> {
 .cv-flow .vue-flow__edge-textbg { fill: theme("colors.neutral.900"); }
 
 /* 流光：借用连线自带的那条透明感应线，素材沿线流向镜头，镜头流向成片 */
-.cv-flow :is(.edge-final, .edge-current, .edge-character, .edge-subject):not(.edge-pending) .vue-flow__edge-interaction {
+.cv-flow :is(.edge-final, .edge-current, .edge-character, .edge-subject, .edge-material):not(.edge-pending) .vue-flow__edge-interaction {
   stroke: theme("colors.gold.200");
   stroke-opacity: 0.95;
   stroke-width: 2.4;
@@ -666,6 +714,7 @@ async function startGeneration(): Promise<void> {
 }
 .cv-flow .edge-character .vue-flow__edge-interaction { stroke: theme("colors.blush.100") !important; }
 .cv-flow .edge-subject .vue-flow__edge-interaction { stroke: theme("colors.blue.100") !important; }
+.cv-flow .edge-material .vue-flow__edge-interaction { stroke: theme("colors.emerald.100") !important; }
 .cv-flow .cv-node { animation: appear 0.7s ease-out backwards; }
 
 /* 正在拍的镜头：像显影一样有光扫过 */

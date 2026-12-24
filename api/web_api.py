@@ -63,6 +63,7 @@ from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_genera
 from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
+from services.generation.materials import is_material
 from services.generation import frame_batches, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
@@ -1364,6 +1365,8 @@ async def set_project_products(project_id: str, body: ProjectProductsRequest) ->
         payload = (await store.get(proj.conversation_id)).payload
         review = payload.get("prepared_storyboard")
         products = _product_snapshots(body.product_ids)
+        saved = (review or payload).get("subjects") or []
+        products += [s for s in saved if is_material(s["id"])]  # the project's places and props stay
         patch: dict[str, Any] = {"subjects": products}
         if review:
             subjects.replace(review, products)
@@ -2320,7 +2323,9 @@ def _refresh_plan(
     changes = graph.planned_changes(projection)
     items = []
     for i, clip in enumerate(review.get("enriched_clips") or []):
-        reasons = list(dict.fromkeys(r.kind for r in changes.get(f"shot:{i}", [])))
+        reasons = list(dict.fromkeys(
+            "material" if r.kind == "subject" and is_material(r.subject_id) else r.kind
+            for r in changes.get(f"shot:{i}", [])))
         if not reasons or not clip.get("versions"):
             continue
         # Narration is made once during composition. Chained shots reuse the tail frame.
@@ -2383,7 +2388,8 @@ async def _execute_refresh(orch: GenerationOrchestrator, cid: str, plan: dict, p
                 step = f"重拍镜头 {i + 1}"
                 reasons = item["reasons"]
                 note = next((text for kind, text in (
-                    ("subject", "换成商品的新图"), ("character", "换成角色的新定妆照"), ("script", "按新的画面描述重拍"),
+                    ("subject", "换成商品的新图"), ("character", "换成角色的新定妆照"),
+                    ("material", "按新的场景和道具重拍"), ("script", "按新的画面描述重拍"),
                 ) if kind in reasons), "")
                 made = await orch.reshoot_clip(
                     cid, i, note, rechain="chain" in reasons, batch_refresh=True,

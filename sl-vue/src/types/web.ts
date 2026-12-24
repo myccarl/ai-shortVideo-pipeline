@@ -143,8 +143,8 @@ export interface WebPlan {
   clips: WebPlanClip[];
 }
 
-/** 为什么要重做：接不上上一镜 / 旧商品图 / 旧定妆照 / 画面描述改了 / 成片 / 配音 / 字幕 */
-export type RefreshReason = "chain" | "subject" | "character" | "script" | "final" | "voice" | "captions";
+/** 为什么要重做：接不上上一镜 / 旧商品图 / 场景道具有更新 / 旧定妆照 / 画面描述改了 / 成片 / 配音 / 字幕 */
+export type RefreshReason = "chain" | "subject" | "material" | "character" | "script" | "final" | "voice" | "captions";
 
 /** 成片之后改文案（不花钱）；更新清单报出要重做的部分 */
 export interface EditScriptPayload {
@@ -280,9 +280,31 @@ export interface WebFrameOption {
   cost_cny: number;
 }
 
+export type MaterialKind = "place" | "prop";
+
+/** 工作区素材库里的场景或道具 */
+export interface WebMaterial {
+  id: string;
+  kind: MaterialKind;
+  title: string;
+  appearance: string;
+  image_count: number;
+  updated_at: string;
+}
+
+/** 没有 id = 新建；shots 不填 = 不改动（刚加进项目时由文案自动匹配） */
+export interface MaterialDraft {
+  id?: string;
+  kind: MaterialKind;
+  text?: { title: string; appearance: string };
+  files: File[];
+  shots?: number[];
+}
+
+/** 镜头引用的素材：商品、场景、道具，都冻结了选用时的版本 */
 export interface ProductSubject {
   id: string;
-  kind: "product";
+  kind: "product" | MaterialKind;
   title: string;
   appearance: string;
   version: string;

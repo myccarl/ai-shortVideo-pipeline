@@ -199,12 +199,22 @@ watch(
   () => { confirmingProduct.value = false; },
 );
 
+const GROUPS: { product: boolean; legend: string }[] = [
+  { product: true, legend: tx("用到的商品 · 也可以在画面描述里写 @商品标题") },
+  { product: false, legend: tx("场景和道具 · 也可以在画面描述里写 @名称") },
+];
+const refGroups = computed(() => GROUPS
+  .map((g) => ({ ...g, items: (props.subjects ?? []).filter((p) => (p.kind === "product") === g.product) }))
+  .filter((g) => g.items.length));
+const isMaterial = (id: string): boolean => id.startsWith("m_");
+const staleProducts = computed(() => !!props.shot.raw.subject_stale?.some((id) => !isMaterial(id)));
+const staleMaterials = computed(() => !!props.shot.raw.subject_stale?.some(isMaterial));
 const staleAsset = computed(() =>
-  [props.shot.raw.subject_stale?.length && tx("商品图"), props.shot.raw.character_stale && tx("定妆照")].filter(Boolean).join(tx("和")));
+  [staleProducts.value && tx("商品图"), props.shot.raw.character_stale && tx("定妆照")].filter(Boolean).join(tx("和")));
 
 function replaceProduct(): void {
-  // 重拍时商品和角色都会取最新的图，这里只是记录原因
-  const reason = props.shot.raw.subject_stale?.length ? "换成商品的新图" : "换成角色的新定妆照";
+  // 重拍时商品、角色、场景和道具都会取最新的图，这里只是记录原因（发给后端的固定说明，不翻译）
+  const reason = staleProducts.value ? "换成商品的新图" : props.shot.raw.character_stale ? "换成角色的新定妆照" : "按新的场景和道具重拍";
   if (openQuote(reason)) return;
   if (!confirmingProduct.value) {
     confirming.value = confirmingRechain.value = false;
@@ -266,9 +276,9 @@ function regenerate(): void {
           <textarea v-model="draft.visual" rows="3" class="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-[13px] resize-none focus:outline-none focus:border-blue-600" data-testid="cv-visual" />
         </label>
       </div>
-      <fieldset v-if="subjects?.length" class="flex flex-wrap items-center gap-2 text-xs">
-        <legend class="mb-1.5 text-neutral-500">{{ tx("用到的商品 · 也可以在画面描述里写 @商品标题") }}</legend>
-        <label v-for="p in subjects" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-600 bg-blue-50' : 'border-neutral-200']">
+      <fieldset v-for="g in refGroups" :key="g.legend" class="flex flex-wrap items-center gap-2 text-xs">
+        <legend class="mb-1.5 text-neutral-500">{{ g.legend }}</legend>
+        <label v-for="p in g.items" :key="p.id" :class="['flex items-center gap-2 rounded-lg border p-1.5 cursor-pointer', draft.refs.includes(p.id) ? 'border-blue-600 bg-blue-50' : 'border-neutral-200']">
           <input v-model="draft.refs" type="checkbox" class="accent-blue-600" :value="p.id" :data-testid="`cv-ref-${p.id}`" />
           <img :src="productImageUrl(p.id, p.latest_version)" class="h-7 w-7 rounded object-cover" alt="" />
           <span class="max-w-32 truncate" :title="p.title">{{ p.title }}</span>
@@ -344,9 +354,10 @@ function regenerate(): void {
       {{ tx("画面描述改过了，在用的这一版还是按旧描述拍的。可以在顶部的更新清单里重拍。") }}
     </div>
 
-    <div v-if="canShoot && staleAsset" class="flex items-center gap-2 rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" :data-testid="shot.raw.subject_stale?.length ? 'cv-subject-stale' : 'cv-character-stale'">
+    <div v-if="canShoot && (staleAsset || staleMaterials)" class="flex items-center gap-2 rounded-xl border border-amber-100 bg-amber-100 px-3 py-2 text-xs text-amber-700" :data-testid="shot.raw.subject_stale?.length ? 'cv-subject-stale' : 'cv-character-stale'">
       <div class="flex-1 leading-5">
-        <p>{{ tx("这个镜头用的是旧的{0}，可以按新图重拍。", [staleAsset]) }}</p>
+        <p v-if="staleAsset">{{ tx("这个镜头用的是旧的{0}，可以按新图重拍。", [staleAsset]) }}</p>
+        <p v-if="staleMaterials">{{ tx("场景或道具有更新，这个镜头还没拍进去。") }}</p>
         <p v-if="reshootable" class="text-[11px]">{{ tx("重拍后选用新版本，才会替换当前镜头。") }}</p>
       </div>
       <button

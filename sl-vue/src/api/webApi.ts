@@ -1,7 +1,10 @@
 import { tx, txServer } from "@/i18n";
 import axios from "axios";
 import client from "./client";
+import type { EcomImagePayload } from "@/types/ecom";
 import type {
+  MaterialKind,
+  WebMaterial,
   CharacterAssetItem,
   CharacterInput,
   CharacterLibraryItem,
@@ -86,7 +89,39 @@ export async function listProjects(limit = 50): Promise<WebProjectSummary[]> {
 }
 
 export function productImageUrl(id: string, version: string): string {
-  return buildAuthorizedAssetUrl(`/api/v1/web/ecom/products/${encodeURIComponent(id)}/images/0?v=${encodeURIComponent(version)}`);
+  // 场景和道具的编号以 m_ 开头，存在素材库里
+  const base = id.startsWith("m_") ? "/api/v1/web/materials" : "/api/v1/web/ecom/products";
+  return buildAuthorizedAssetUrl(`${base}/${encodeURIComponent(id)}/images/0?v=${encodeURIComponent(version)}`);
+}
+
+const MATERIALS = "/api/v1/web/materials";
+export async function listMaterials(): Promise<WebMaterial[]> {
+  return (await client.get<{ materials: WebMaterial[] }>(MATERIALS, { headers: authHeaders() })).data.materials;
+}
+
+export async function saveMaterial(
+  id: string | undefined, payload: { kind?: MaterialKind; title?: string; appearance?: string; images: EcomImagePayload[] },
+): Promise<WebMaterial> {
+  const options = { headers: authHeaders(), timeout: 120_000 };
+  return id
+    ? (await client.patch<WebMaterial>(`${MATERIALS}/${encodeURIComponent(id)}`, payload, options)).data
+    : (await client.post<WebMaterial>(MATERIALS, payload, options)).data;
+}
+
+export async function deleteMaterial(id: string): Promise<void> {
+  await client.delete(`${MATERIALS}/${encodeURIComponent(id)}`, { headers: authHeaders() });
+}
+
+const projectMaterial = (project: string, id: string): string =>
+  `/api/v1/web/projects/${encodeURIComponent(project)}/materials/${encodeURIComponent(id)}`;
+
+/** 把素材放进项目（已在项目里就取最新内容），并选定用它的镜头；不花钱 */
+export async function useProjectMaterial(project: string, id: string, shots?: number[]): Promise<WebProjectDetail> {
+  return (await client.put<WebProjectDetail>(projectMaterial(project, id), { shots: shots ?? null }, { headers: authHeaders() })).data;
+}
+
+export async function removeProjectMaterial(project: string, id: string): Promise<WebProjectDetail> {
+  return (await client.delete<WebProjectDetail>(projectMaterial(project, id), { headers: authHeaders() })).data;
 }
 
 export async function setProjectProducts(id: string, ids: string[]): Promise<WebProjectDetail> {

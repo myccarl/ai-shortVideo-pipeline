@@ -184,7 +184,7 @@ async def decide(orch, proj, batch, stage, revision, allowance, parent=None):
                 frame and clip.get("frame_pick") or not frame and clip.get("video_decision")):
             reason = "保留已有人工决定"
         if not reason:
-            reason, info = score(rows, stage, p.settings, subjects.selected(review, clip),
+            reason, info = score(rows, stage, p.settings, subjects.products(subjects.selected(review, clip)),
                                  review.get("character_ref_path"))
             details.update(info)
         if mode == "auto" and (fake or blind):
@@ -207,7 +207,8 @@ async def decide(orch, proj, batch, stage, revision, allowance, parent=None):
             await db.commit()
             winner = next(o for o in rows if o["n"] == details["chosen"])
             try:
-                await audited_pick(orch, proj, batch, stage, details, winner, subjects.selected(review, clip))
+                await audited_pick(orch, proj, batch, stage, details, winner,
+                                   subjects.products(subjects.selected(review, clip)))
                 action = "pass"
             except Exception:
                 logger.exception("Approval failed for batch %s", batch.id)

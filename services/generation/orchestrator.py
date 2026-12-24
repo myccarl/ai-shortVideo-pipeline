@@ -1338,7 +1338,7 @@ class GenerationOrchestrator:
         ref_image_paths = await self._character_ref_images(character, video_provider)
         products = session.get("subjects") or []
         for clip in enriched_clips:
-            clip["subject_refs"] = subjects.default_refs(products)
+            clip["subject_refs"] = subjects.default_refs(products, str(clip.get("scene_summary") or ""))
             if conversation_id.startswith("web:") and settings_mod.get_settings().take_budget_enabled:
                 clip["single_video"] = True
         review_state = {
@@ -1451,7 +1451,8 @@ class GenerationOrchestrator:
 
         cleaned_params = shot_params_mod.validate(shot_params) if shot_params is not None else None
 
-        refs = subjects.resolve_refs(review.get("subjects") or [], subject_refs, visual_prompt)
+        refs = subjects.resolve_refs(review.get("subjects") or [], subject_refs, visual_prompt,
+                                     clip.get("subject_refs"))
         if refs is not None and refs != clip.get("subject_refs", []):
             clip.pop("frame_pick", None)
             clip["subject_refs"] = refs
@@ -1903,7 +1904,7 @@ class GenerationOrchestrator:
     @staticmethod
     def _add_revision(clip: dict, note: str) -> None:
         # The canvas product and character buttons send these fixed action labels in the legacy note field.
-        if note in ("换成商品的新图", "换成角色的新定妆照"):
+        if note in ("换成商品的新图", "换成角色的新定妆照", "按新的场景和道具重拍"):
             return
         # A retake with a fixed opening image only changes the video prompt.
         keys = ("kling_prompt",) if clip.get("frame_pick") else ("image_prompt", "kling_prompt")

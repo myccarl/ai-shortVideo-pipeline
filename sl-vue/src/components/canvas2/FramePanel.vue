@@ -134,7 +134,7 @@ function make(): void {
       <p v-if="batch?.status === 'scoring'" role="status">{{ tx("首帧评分中，结果仅供参考…") }}</p>
       <p v-if="batch?.status === 'failed'" class="text-rose-700">{{ tx("本批生成失败，请检查参考图或稍后重试。") }}</p>
       <p v-if="batch?.failed?.length" class="text-rose-700">{{ tx("未生成图片 · #{0}，编号保留", [batch.failed.join(tx("、#"))]) }}</p>
-      <p v-if="shot.raw.frame_inputs_stale" class="text-amber-700">{{ tx("商品参考已变化，请先同步项目商品。历史图片仍可查看。") }}</p>
+      <p v-if="shot.raw.frame_inputs_stale" class="text-amber-700">{{ tx("参考图已变化，请先在画布上点开对应的商品或素材同步。历史图片仍可查看。") }}</p>
       <p v-if="pickable && shot.raw.frame_suggestion === 2" class="text-blue-700">{{ tx("试点建议选 2 张作对比，可自行调整。") }}</p>
       <label v-if="pickable && !options.length && shot.raw.selection_tracking && rank" class="flex gap-2 items-center text-neutral-700">
         <input v-model="blind" type="checkbox" data-testid="cv-blind" />

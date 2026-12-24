@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from services.generation.materials import is_material
+
 Kind = Literal["subject", "character", "chain", "final", "script", "voice", "captions"]
 # Inputs of the final cut besides the shots: made once per composition, from the narration.
 SOUNDTRACK: tuple[Kind, ...] = ("voice", "captions")
@@ -30,7 +32,7 @@ class Reason:
         if self.kind == "chain":
             return "接不上上一镜"
         if self.kind == "subject":
-            return "用的是旧商品图"
+            return "场景或道具有更新" if is_material(self.subject_id) else "用的是旧商品图"
         if self.kind == "character":
             return "用的是旧定妆照"
         if self.kind == "script":
@@ -63,6 +65,12 @@ def _digest(value: Any) -> str:
 def script_version(clip: dict) -> str:
     """What the shot is told to show. Re-shoot notes change the prompts, not this."""
     return _digest(str(clip.get("scene_summary") or "").strip())
+
+
+def used_version(used: dict, subject_id: str, shot: bool) -> str | None:
+    """A place or prop linked after the shot was made is not in the picture yet: "" flags it.
+    Products cannot be linked late, so a missing record there only means an old take."""
+    return used.get(subject_id) or ("" if shot and is_material(subject_id) else None)
 
 
 def soundtrack(review: dict) -> dict[str, str]:
@@ -119,7 +127,7 @@ def build(review: dict[str, Any], latest_subjects: dict[str, str], latest_charac
         for pid in clip.get("subject_refs", used) or []:
             source = f"subject:{pid}"
             g.nodes[source] = latest_subjects.get(pid)
-            g.edges.append(Edge(source, key, "subject", used.get(pid)))
+            g.edges.append(Edge(source, key, "subject", used_version(used, pid, bool(take))))
         if "final" in g.nodes:
             recorded = composed.get(str(number), composed.get(number)) if composed else None
             g.edges.append(Edge(key, "final", "final", int(recorded or 0) or None))

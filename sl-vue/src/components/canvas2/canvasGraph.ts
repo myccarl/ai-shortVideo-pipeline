@@ -100,6 +100,9 @@ export const FINAL_ID = "final";
 export const CHARACTER_ID = "character";
 const ASSET_X = -320;
 const CHARACTER_H = 410;
+/** 素材列里每种节点占的高度 */
+const ASSET_H = { product: 246, place: 206, prop: 122 } as const;
+const ASSET_ORDER = { product: 0, place: 1, prop: 2 } as const;
 
 /** 节点 id → 镜头下标（成片返回 null） */
 export function shotIndexOf(nodeId: string): number | null {
@@ -110,7 +113,7 @@ export function shotIndexOf(nodeId: string): number | null {
 export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeData>[]; edges: Edge[] } {
   const vertical = isVertical(input.aspectRatio);
   const videoW = vertical ? VIDEO_W_VERTICAL : VIDEO_W_LANDSCAPE;
-  const products = input.subjects ?? [];
+  const products = [...(input.subjects ?? [])].sort((a, b) => ASSET_ORDER[a.kind] - ASSET_ORDER[b.kind]);
   const rowH = (vertical ? 360 : 230) + (products.length || input.character ? 94 : 0);
   const saved = input.positions ?? {};
   const nodes: Node<CanvasNodeData>[] = [];
@@ -132,13 +135,18 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     });
   }
   const lane0 = input.character ? 1 : 0;
-  products.forEach((subject, i) => {
+  // 素材多了就把走线挤紧一点，不让它们压到文案和上一行
+  const assets = lane0 + products.length;
+  const laneOf = (i: number): number => (assets > 4 ? (i * 3) / (assets - 1) : i);
+  let assetY = lane0 * CHARACTER_H;
+  products.forEach((subject) => {
     const id = subjectId(subject.id);
     const count = input.shots.filter((s) => s.raw.subject_refs?.includes(subject.id)).length;
     nodes.push({
-      id, type: "subject", position: place(id, ASSET_X, lane0 * CHARACTER_H + i * 246),
+      id, type: subject.kind === "product" ? "subject" : "material", position: place(id, ASSET_X, assetY),
       data: { kind: "subject", subject, count },
     });
+    assetY += ASSET_H[subject.kind];
   });
 
   input.shots.forEach((shot, row) => {
@@ -184,18 +192,21 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
         label: stale ? tx("定妆照换了") : undefined,
       });
     }
+    // 一个镜头有几样场景道具要更新时，只标一次，免得标签叠在一起
+    const firstStale = products.find((p) => p.kind !== "product" && shot.raw.subject_stale?.includes(p.id))?.id;
     for (const [lane, product] of products.entries()) {
       if (!shot.raw.subject_refs?.includes(product.id)) continue;
       const stale = shot.raw.subject_stale?.includes(product.id);
+      const kind = product.kind === "product" ? "edge-subject" : "edge-material";
       edges.push({
         id: `product-${product.id}-${shot.index}`,
         source: subjectId(product.id),
         target: source,
         targetHandle: "asset",
         type: "subject",
-        data: { lane: lane + lane0 },
-        class: stale ? "edge-subject edge-subject-stale edge-asset-stale" : "edge-subject",
-        label: stale ? tx("商品换了图") : undefined,
+        data: { lane: laneOf(lane + lane0) },
+        class: stale ? `${kind} ${kind}-stale edge-asset-stale` : kind,
+        label: !stale ? undefined : product.kind === "product" ? tx("商品换了图") : product.id === firstStale ? tx("待更新") : undefined,
       });
     }
 

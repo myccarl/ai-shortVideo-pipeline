@@ -6,6 +6,9 @@ import {
   setProjectProducts,
   refreshProjectCharacter,
   refreshProjectProducts,
+  removeProjectMaterial,
+  saveMaterial,
+  useProjectMaterial,
   extractApiError,
   fetchProject,
   fetchWebOptions,
@@ -24,8 +27,10 @@ import {
   editShotScript,
   selectClipVersion,
 } from "@/api/webApi";
+import { filesToPayload } from "@/api/ecomApi";
 import type {
   CreateProjectPayload,
+  MaterialDraft,
   ReshootClipPayload,
   ReviewClipPayload,
   ScoreResponse,
@@ -173,6 +178,51 @@ export const useWebProjectStore = defineStore("webProject", () => {
       return true;
     } catch (err) {
       error.value = extractApiError(err, tx("更新项目商品失败"));
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  /** 新建 / 修改场景或道具并放进项目，返回素材 id；失败返回 null */
+  async function saveMaterialDraft(draft: MaterialDraft): Promise<string | null> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return null;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      let id = draft.id;
+      if (!id || draft.text || draft.files.length) {
+        const images = await filesToPayload(draft.files);
+        id = (await saveMaterial(id, { ...(id ? {} : { kind: draft.kind }), ...draft.text, images })).id;
+      }
+      const detail = await useProjectMaterial(project, id, draft.shots);
+      if (currentProject.value?.id !== project) return null;
+      currentProject.value = detail;
+      notice.value = detail.shots.some((s) => s.subject_stale?.includes(id))
+        ? tx("已保存。用到它的已拍镜头标成了待更新，重拍前会先报价")
+        : tx("已保存");
+      return id;
+    } catch (err) {
+      error.value = extractApiError(err, tx("保存失败"));
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function removeMaterial(materialId: string): Promise<boolean> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const detail = await removeProjectMaterial(project, materialId);
+      if (currentProject.value?.id !== project) return false;
+      currentProject.value = detail;
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, tx("移除失败"));
       return false;
     } finally {
       submitting.value = false;
@@ -536,6 +586,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     createNewProject,
     selectPlan,
     saveProducts,
+    saveMaterialDraft,
+    removeMaterial,
     syncCharacter,
     saveShot,
     editScript,
