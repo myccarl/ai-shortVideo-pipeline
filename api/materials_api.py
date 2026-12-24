@@ -74,14 +74,14 @@ async def get_material_image(material_id: str, index: int, request: Request) -> 
 
 
 @asynccontextmanager
-async def _editing(project_id: str):
+async def editing(project_id: str):
     """The project's storyboard, saved back when the block succeeds."""
     proj = await web_api._load_project_or_404(project_id)
     async with web_api.get_generation_queue().run(web_api._queue_ticket(project_id, uses_slot=False)):
         store = web_api._get_state_store()
         key, review = web_api._open_review((await store.get(proj.conversation_id)).payload)
         if not review:
-            raise HTTPException(status_code=400, detail="分镜出来后才能添加场景和道具")
+            raise HTTPException(status_code=400, detail="分镜出来后才能修改画布")
         yield proj, review
         await store.save(proj.conversation_id, **{key: review, "subjects": review.get("subjects") or []})
 
@@ -94,7 +94,7 @@ async def use_material(project_id: str, material_id: str, body: UseMaterialBody)
     """
     if not materials.is_material(material_id):
         raise HTTPException(status_code=404, detail="素材不存在")
-    async with _editing(project_id) as (proj, review):
+    async with editing(project_id) as (proj, review):
         items = review.get("subjects") or []
         if any(s["id"] == material_id for s in items):
             _run(subjects.refresh, review, [material_id])
@@ -111,7 +111,7 @@ async def use_material(project_id: str, material_id: str, body: UseMaterialBody)
 
 @router.delete("/projects/{project_id}/materials/{material_id}", dependencies=[Depends(require_web_auth)])
 async def remove_material(project_id: str, material_id: str) -> dict[str, Any]:
-    async with _editing(project_id) as (proj, review):
+    async with editing(project_id) as (proj, review):
         items = review.get("subjects") or []
         if not materials.is_material(material_id) or all(s["id"] != material_id for s in items):
             raise HTTPException(status_code=404, detail="素材不存在")

@@ -55,6 +55,7 @@ from layers.L4_audio.sfx import SFXItem, SFXPlan
 from layers.L4_audio.voiceover import TTSResult, WordTimestamp
 from layers.L7_optimization.critic_engine import VLCriticScore
 from layers.L7_optimization.quality_gate import QualityScore
+from services.generation import frame_edit
 
 log = logging.getLogger(__name__)
 
@@ -292,6 +293,16 @@ def _synthesize_image(
         output_path,
     ]
     subprocess.run(cmd_plain, capture_output=True, text=True, timeout=15, check=True)
+
+
+def _tint_image(source: str, output_path: str, color_hex: str) -> None:
+    """Stand-in for an image edit: the same picture in another tone, so the change is visible."""
+    from PIL import Image, ImageColor
+
+    with Image.open(source) as im:
+        base = im.convert("RGB")
+    tone = Image.new("RGB", base.size, ImageColor.getrgb("#" + color_hex.removeprefix("0x")))
+    Image.blend(base, tone, 0.35).save(output_path, "PNG")
 
 
 def _synthesize_speech_like_tts(
@@ -821,6 +832,10 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
     async def _fake_generate_image(prompt: str, output_path: str, **kwargs) -> ImageResult:
         # 角色三视图等直接调用文生图的地方，假管线下也不能花钱
         h = int(hashlib.md5(prompt.encode("utf-8")).hexdigest()[:6], 16)
+        source = kwargs.get("character_ref_path")
+        if prompt.startswith(frame_edit.EDIT_RULE) and source:
+            await asyncio.to_thread(_tint_image, source, output_path, _PALETTE[h % len(_PALETTE)])
+            return ImageResult(url="", local_path=output_path, model="fake-image")
         await asyncio.to_thread(
             _synthesize_image, output_path, color_hex=_PALETTE[h % len(_PALETTE)],
             label="FAKE IMAGE", scene_hint=prompt[:24],

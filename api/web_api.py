@@ -64,7 +64,7 @@ from services.generation.orchestrator import GenerationOrchestrator
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation.materials import is_material
-from services.generation import frame_batches, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
+from services.generation import frame_batches, frame_edit, frame_review, graph, graph_store, roles, selections, subjects, take_budget, take_review
 from sqlalchemy.exc import IntegrityError
 from services.generation.persistence import GenerationPersistence
 from services.generation.state import ConversationStateStore, get_state_store
@@ -473,6 +473,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
     batches = await frame_batches.latest(proj.id) if reviewing and review else {}
     take_batches = await take_budget.latest(proj.id) if take_budget.enabled() and review else {}
     policies = await approval_policy.projections(proj.id) if review else {}
+    editor_ready = frame_edit.editor_ready()
     pilot = {ws.strip() for ws in _get_settings().frame_pair_pilot_workspaces.split(",")}
     if review and isinstance(review.get("enriched_clips"), list):
         output_dir = str(review.get("output_dir") or "")
@@ -527,14 +528,17 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "artifact": not blind and bool(opt.get("artifact")),
                         "note": str(opt.get("note") or ""),
                         "cost_cny": float(opt.get("cost_cny") or 0),
+                        "origin": opt.get("origin"),
                     }
                 )
             frame_pick = int(clip.get("frame_pick") or 0)
             active_take = next((v for v in clip.get("versions", []) if v["n"] == clip.get("current_version")), {})
             frame_title = active_take.get("frame_title") or f"clip_{clip_no:02d}_first_frame.png"
             frame_asset = None if first_frame_source == "chain" else asset_by_title.get(frame_title)
+            used_pick = frame_edit.used_pick(active_take)
             if first_frame_source == "picked" or (frame_pick and status in ("pending", "dirty")):
-                frame_asset = option_asset_by_n.get(frame_pick)
+                # a finished take shows the image it was made from, not one picked since for a retake
+                frame_asset = option_asset_by_n.get(used_pick or frame_pick)
             if frame_asset is None and output_dir and first_frame_source not in ("chain", "picked"):
                 frame_path = os.path.join(output_dir, frame_title)
                 if os.path.isfile(frame_path):
@@ -633,6 +637,9 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     "frame_pick_stale": bool(frame_pick and not any(
                         o["n"] == frame_pick and not o["stale"] for o in frame_options_out)),
                     "frame_pick": frame_pick,
+                    # picked after the take in use was made: the next retake starts from it
+                    "frame_pick_next": bool(frame_pick and active_take and frame_pick != used_pick),
+                    "frame_editable": editor_ready,
                     "shot_params": dict(clip.get("shot_params") or {}),
                     "subject_refs": list(clip.get("subject_refs") or []),
                     "subject_stale": GenerationOrchestrator.subject_stale(review, idx, latest)
@@ -2764,14 +2771,17 @@ class FramePickRequest(SelectionRequest):
     n: int = Field(..., ge=0)  # 0 = back to automatic
 
 
-def _frame_review_or_400(payload: dict[str, Any], index: int) -> dict[str, Any]:
+def _frame_review_or_400(payload: dict[str, Any], index: int, *, picking: bool = False) -> dict[str, Any]:
     review = payload.get("prepared_storyboard") or payload.get("pending_visual_clip_review")
+    if picking:
+        # passed shots can be given another opening image for their next retake
+        review = review or payload.get("completed_review")
     if not review:
         raise HTTPException(status_code=400, detail="只有分镜就绪或审核中的项目可以挑首帧")
     clips = review.get("enriched_clips") or []
     if not 0 <= index < len(clips):
         raise HTTPException(status_code=404, detail=f"没有第 {index + 1} 段")
-    if payload.get("pending_visual_clip_review") and index < int(review.get("current_index", 0)):
+    if not picking and payload.get("pending_visual_clip_review") and index < int(review.get("current_index", 0)):
         raise HTTPException(status_code=400, detail=f"第 {index + 1} 段已经通过了，要换画面请用重拍")
     return review
 
@@ -2902,7 +2912,7 @@ async def pick_frame_option(project_id: str, index: int, body: FramePickRequest)
         except selections.Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         payload = (await _get_state_store().get(proj.conversation_id)).payload
-        review = _frame_review_or_400(payload, index)
+        review = _frame_review_or_400(payload, index, picking=True)
         options = review["enriched_clips"][index].get("frame_options") or []
         if body.candidate_id and not any(
             o.get("candidate_id") == body.candidate_id and o["n"] == body.n for o in options

@@ -15,6 +15,8 @@ import {
   listProjects,
   recomposeProject,
   reshootProjectClip,
+  editFrame as editFrameImage,
+  grabFrame as grabVideoFrame,
   makeFrameOptions,
   pickFrameOption,
   presentCandidates,
@@ -425,6 +427,43 @@ export const useWebProjectStore = defineStore("webProject", () => {
     }
   }
 
+  /** 截一帧放进镜头 index 的首帧里，返回它的编号 */
+  async function grabFrame(index: number, payload: { shot: number; version: number; time_sec: number }): Promise<number | null> {
+    const project = currentProject.value?.id;
+    if (!project || submitting.value) return null;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await grabVideoFrame(project, index, payload);
+      if (currentProject.value?.id !== project) return null;
+      currentProject.value = res.project;
+      return res.n;
+    } catch (err) {
+      error.value = extractApiError(err, tx("截帧失败"));
+      return null;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
+  async function editFrame(index: number, n: number, note: string): Promise<boolean> {
+    const project = currentProject.value;
+    if (!project || submitting.value) return false;
+    submitting.value = true;
+    clearFeedback();
+    try {
+      const res = await editFrameImage(project.id, index, n, note, project.shots[index]?.frame_unit_cost_cny ?? 0);
+      if (currentProject.value?.id === project.id) currentProject.value.status = res.status as WebProjectStatus;
+      progressMessage.value = tx("正在改第 {0} 段的首帧...", [index + 1]);
+      return true;
+    } catch (err) {
+      error.value = extractApiError(err, tx("改图失败"));
+      return false;
+    } finally {
+      submitting.value = false;
+    }
+  }
+
   async function pickFrame(index: number, n: number): Promise<boolean> {
     if (!currentProject.value) return false;
     submitting.value = true;
@@ -596,6 +635,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
     selectVersion,
     reshootClip,
     makeFrames,
+    grabFrame,
+    editFrame,
     present,
     pickFrame,
     recompose,

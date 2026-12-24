@@ -6,6 +6,7 @@ import { computed, ref, watch } from "vue";
 import ApprovalNotice from "./ApprovalNotice.vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import type { StudioShot } from "@/components/studio/studioTypes";
+import type { WebFrameOption } from "@/types/web";
 
 const props = defineProps<{
   shot: StudioShot;
@@ -19,6 +20,9 @@ const emit = defineEmits<{
   (e: "veto", value: boolean): void;
   (e: "present", index: number, stage: "frame", order: number[]): void;
   (e: "pick", n: number): void;
+  (e: "edit", n: number): void;
+  /** 已通过的镜头挑好首帧后，去视频节点重拍 */
+  (e: "shoot"): void;
   (e: "close"): void;
 }>();
 
@@ -45,6 +49,10 @@ watch(
 const options = computed(() => props.shot.raw.frame_options ?? []);
 const picked = computed(() => props.shot.raw.frame_pick ?? 0);
 const pickable = computed(() => !!props.shot.raw.frame_pickable);
+/** 已通过的镜头也能换首帧，下次重拍时用 */
+const choosable = computed(() => pickable.value || !!props.shot.raw.reshootable);
+const optionLabel = (o: WebFrameOption): string =>
+  o.origin?.type === "edit" ? tx("由 #{0} 改成", [o.origin.from]) : o.origin?.type === "grab" ? tx("视频截帧") : o.candidate_id ? tx("评审已关闭") : tx("旧版候选");
 const unit = computed(() => props.shot.raw.frame_unit_cost_cny ?? 0);
 const reviewUnit = computed(() => props.shot.raw.frame_review_unit_cny ?? 0);
 const cost = computed(() => (unit.value + reviewUnit.value) * count.value);
@@ -116,7 +124,7 @@ function make(): void {
       <span v-if="shot.raw.frame_pick_stale" class="text-rose-700">{{ tx("#{0} 已失效", [picked]) }}</span>
       <span v-else-if="picked">{{ tx("用第 {0} 张拍", [picked]) }}</span>
       <span v-else>{{ tx("自动出图") }}</span>
-      <button v-if="picked && pickable" type="button" class="text-blue-700" :disabled="submitting" @click="emit('pick', 0)">{{ tx("取消选择") }}</button>
+      <button v-if="picked && (pickable || shot.raw.frame_pick_next)" type="button" class="text-blue-700" :disabled="submitting" @click="emit('pick', 0)">{{ tx("取消选择") }}</button>
       <button type="button" class="ml-auto w-6 h-6 rounded-full hover:bg-neutral-100" :title="tx('关闭')" @click="emit('close')">✕</button>
     </div>
 
@@ -151,14 +159,17 @@ function make(): void {
     </div>
 
     <div v-if="options.length" class="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="cv-frame-options">
+      <div v-for="o in displayed" :key="o.candidate_id || o.n" class="relative flex min-w-0">
       <button
-        v-for="o in displayed"
-        :key="o.candidate_id || o.n"
+        v-if="shot.raw.frame_editable" type="button" :disabled="submitting" :data-testid="`cv-frame-edit-${o.n}`"
+        class="absolute left-1.5 top-7 z-10 bg-white/90 px-2 py-0.5 text-[11px] text-neutral-900 hover:bg-gold-200 disabled:opacity-40" @click="emit('edit', o.n)"
+      >{{ tx("改图") }}</button>
+      <button
         type="button"
-        :disabled="submitting || !pickable || o.stale"
+        :disabled="submitting || !choosable || o.stale"
         :aria-pressed="o.n === picked"
         :class="[
-          'relative min-w-0 flex flex-col rounded-xl overflow-hidden border-2 bg-neutral-50 text-left disabled:cursor-default focus-visible:outline-blue-600',
+          'relative w-full min-w-0 flex flex-col rounded-xl overflow-hidden border-2 bg-neutral-50 text-left disabled:cursor-default focus-visible:outline-blue-600',
           o.n === picked ? 'border-blue-600 ring-2 ring-blue-600/20' : 'border-transparent hover:border-black/20',
         ]"
         :title="o.note ? tx('补充：{0}', [o.note]) : ''"
@@ -183,10 +194,11 @@ function make(): void {
             <span v-if="o.evaluation.model === 'fixture'" class="block text-neutral-500">{{ tx("模拟评审") }}</span>
             <span v-if="o.evaluation.source === 'cache'" class="block">{{ tx("复用评审 · ¥0") }}</span>
           </template>
-          <span v-else>{{ o.candidate_id ? tx("评审已关闭") : tx("旧版候选") }}{{ o.artifact ? tx(" · 疑似有字") : "" }}</span>
+          <span v-else>{{ optionLabel(o) }}{{ o.artifact ? tx(" · 疑似有字") : "" }}</span>
           <span v-if="o.note" class="block">{{ tx("补充要求 · {0}", [o.note]) }}</span>
         </span>
       </button>
+      </div>
     </div>
     <details v-if="modern && rank && !shot.raw.frame_blind" class="text-[11px] text-neutral-700">
       <summary class="cursor-pointer">{{ tx("评分规则和评审费用") }}</summary>
@@ -226,6 +238,9 @@ function make(): void {
       >{{ confirming ? tx("确认出 {0} 张 · 约 ¥{1}", [count, cost.toFixed(2)]) : tx("{0} {1} 张 · 约 ¥{2}", [options.length ? tx("再出") : tx("出"), count, cost.toFixed(2)]) }}</button>
       <button v-if="confirming" type="button" class="px-2 py-1.5 rounded-sm text-xs text-neutral-700 hover:bg-neutral-100" @click="confirming = false">{{ tx("取消") }}</button>
     </div>
-    <div v-else class="text-[11px] text-neutral-500">{{ tx("这一镜已经通过，要换画面请选中它的视频节点重拍。") }}</div>
+    <div v-else class="flex flex-wrap items-center gap-3 text-xs text-neutral-500">
+      <span class="flex-1">{{ choosable ? tx("这一镜已经通过。点一张图，下次重拍就从它开始，挑选不花钱。") : tx("这一镜已经通过，要换画面请选中它的视频节点重拍。") }}</span>
+      <button v-if="shot.raw.frame_pick_next" type="button" class="bg-neutral-900 px-4 py-2 text-white" data-testid="cv-frame-shoot" @click="emit('shoot')">{{ tx("去重拍") }}</button>
+    </div>
   </div>
 </template>

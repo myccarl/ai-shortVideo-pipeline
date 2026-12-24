@@ -298,6 +298,24 @@ async def generate_first_frame_options(
     return records
 
 
+def extract_frame(video_path: str, time_sec: float, out_png: str) -> float:
+    """Save the picture at ``time_sec`` (the last one when past the end). Returns the time used."""
+    duration = float(_probe_clip_info(video_path).get("duration") or 0)
+    at = max(0.0, min(float(time_sec), duration))
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", video_path, "-frames:v", "1", out_png],
+            check=True, capture_output=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        log.warning("[截帧] %s @ %.2fs 失败：%s", video_path, at, exc)
+    if not os.path.isfile(out_png) and duration and at >= duration - 0.5:
+        extract_last_frame(video_path, out_png)  # nothing is decoded right at the end of some files
+    if not os.path.isfile(out_png):
+        raise RuntimeError("这一帧截不出来，换个时间点再试")
+    return at
+
+
 def _middle_frame(video_path: str, out_png: str) -> str | None:
     try:
         dur = _probe_clip_info(video_path).get("duration") or 2.0

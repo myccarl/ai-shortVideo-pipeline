@@ -770,4 +770,5 @@ IMAGE_BACKEND = ImageBackend(
     module=__name__,
     model_setting="wanyou_image_model",
     aliases=("lxmone", "lxmone.xyz", "lxmone_xyz"),
+    edits=lambda cfg: True,
 )

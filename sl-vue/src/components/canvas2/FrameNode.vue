@@ -12,6 +12,7 @@ defineProps<{ data: FrameNodeData; selected?: boolean }>();
     <div class="flex items-center gap-1 text-[11px] text-slate-300 mb-1.5">
       <span>{{ tx("首帧") }}</span>
       <span v-if="data.shot.raw.frame_pick_stale" class="ml-auto text-amber-300">{{ tx("#{0} 已过期", [data.picked]) }}</span>
+      <span v-else-if="data.shot.raw.frame_pick_next" class="ml-auto px-1.5 rounded-sm bg-gold-200 text-neutral-900" :data-testid="`cv-frame-next-${data.shot.index}`">{{ tx("#{0} 待重拍", [data.picked]) }}</span>
       <span v-else-if="data.picked" class="ml-auto px-1.5 rounded-sm bg-blue-100 text-blue-600" :data-testid="`cv-frame-picked-${data.shot.index}`">{{ tx("已挑 #{0}", [data.picked]) }}</span>
       <span v-else-if="data.optionCount" class="ml-auto px-1.5 rounded-sm bg-amber-100 text-amber-700">{{ tx("{0} 张待挑", [data.optionCount]) }}</span>
     </div>

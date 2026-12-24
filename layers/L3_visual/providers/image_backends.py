@@ -41,6 +41,8 @@ class ImageBackend:
     model_setting: str = ""
     aliases: tuple[str, ...] = field(default_factory=tuple)
     function: str = "text_to_image"
+    # Whether, with these settings, the reference image is really edited rather than ignored.
+    edits: Callable[[Any], bool] = lambda cfg: False
 
     def names(self) -> set[str]:
         return {self.name.strip().lower(), *(a.strip().lower() for a in self.aliases)}

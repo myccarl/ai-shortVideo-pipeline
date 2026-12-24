@@ -311,4 +311,5 @@ async def text_to_image(
 
 
 # Picked when VISUAL_IMAGE_PROVIDER=kling_image3 (the default; see providers/image_backends.py).
-IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"))
+IMAGE_BACKEND = ImageBackend(name="kling_image3", module=__name__, aliases=("kling3_image", "kling_image30"),
+                             edits=lambda cfg: True)

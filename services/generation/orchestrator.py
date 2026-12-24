@@ -34,7 +34,7 @@ import layers.L2_creative.rating_service as rating_mod
 import layers.L3_visual.image_to_video as i2v_mod
 import services.generation.cost as gen_cost
 import services.generation.shot_params as shot_params_mod
-from services.generation import cost_ledger, frame_batches, frame_review, graph, roles, selections, subjects
+from services.generation import cost_ledger, frame_batches, frame_edit, frame_review, graph, roles, selections, subjects
 from layers.L3_visual.providers import registry as video_registry
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -1904,7 +1904,7 @@ class GenerationOrchestrator:
     @staticmethod
     def _add_revision(clip: dict, note: str) -> None:
         # The canvas product and character buttons send these fixed action labels in the legacy note field.
-        if note in ("换成商品的新图", "换成角色的新定妆照", "按新的场景和道具重拍"):
+        if note in ("换成商品的新图", "换成角色的新定妆照", "按新的场景和道具重拍", "从选定的首帧重拍"):
             return
         # A retake with a fixed opening image only changes the video prompt.
         keys = ("kling_prompt",) if clip.get("frame_pick") else ("image_prompt", "kling_prompt")
@@ -2077,9 +2077,9 @@ class GenerationOrchestrator:
                 return path if path and os.path.isfile(path) else ""
         return ""
 
-    async def _frame_review(self, conversation_id: str) -> tuple[str, dict[str, Any]]:
+    async def _frame_review(self, conversation_id: str, *, finished: bool = False) -> tuple[str, dict[str, Any]]:
         state = await self.state_store.get(conversation_id)
-        for key in ("prepared_storyboard", "pending_visual_clip_review"):
+        for key in ("prepared_storyboard", "pending_visual_clip_review", *(["completed_review"] if finished else [])):
             review = state.payload.get(key)
             if review:
                 return key, review
@@ -2093,6 +2093,14 @@ class GenerationOrchestrator:
         if key == "pending_visual_clip_review" and index < int(review.get("current_index", 0)):
             raise ValueError(f"第 {index + 1} 段已经通过了，要换画面请用重拍")
         return clips[index]
+
+    @classmethod
+    def _check_frame_pickable(cls, key: str, review: dict[str, Any], index: int) -> dict[str, Any]:
+        """A shot already passed can be given another opening image too: its next retake starts from it."""
+        clips = review.get("enriched_clips") or []
+        if 0 <= index < len(clips) and clips[index].get("status") in ("locked", "done"):
+            return clips[index]
+        return cls._check_frame_changeable(key, review, index)
 
     @staticmethod
     def frame_options_cost(n: int) -> float:
@@ -2185,8 +2193,8 @@ class GenerationOrchestrator:
         Every pick is logged with the scores of the options shown, so automatic scoring can
         later be checked against what people actually chose.
         """
-        key, review = await self._frame_review(conversation_id)
-        clip = self._check_frame_changeable(key, review, index)
+        key, review = await self._frame_review(conversation_id, finished=True)
+        clip = self._check_frame_pickable(key, review, index)
         options = clip.get("frame_options") or []
         if n:
             target = next((o for o in options if int(o.get("n") or 0) == int(n)), None)
@@ -2194,6 +2202,8 @@ class GenerationOrchestrator:
                 raise ValueError(f"第 {index + 1} 段没有第 {n} 张首帧")
             if project_id:
                 frame_review.validate_pick(project_id, index, review, clip, n)
+            if target.get("origin"):
+                await frame_edit.check_usable(review, clip)
         if project_id and selections.enabled():
             clip["frame_decision"] = await selections.choose(
                 project_id, index, review, "frame", n, presentation=presentation, request=request, source=source)
@@ -2315,6 +2325,7 @@ class GenerationOrchestrator:
             if index == 0 or clip.get("first_frame_source") != "chain":
                 raise ValueError(f"第 {clip['clip_no']} 段不是接上一段结尾拍的")
             note = note or "接上一段新的结尾画面"
+            clip.pop("frame_pick", None)  # it starts from the previous shot, not from a picked image
         if not note:
             raise ValueError("重拍时请写清楚要怎么改")
         subjects.refresh(review, clip.get("subject_refs") or [])

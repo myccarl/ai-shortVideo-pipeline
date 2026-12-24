@@ -278,6 +278,8 @@ export interface WebFrameOption {
   artifact: boolean;
   note: string;
   cost_cny: number;
+  /** 从视频里截的，或由另一张改成的；自动生成的没有 */
+  origin?: { type: "grab"; shot: number; version: number; time: number } | { type: "edit"; from: number } | null;
 }
 
 export type MaterialKind = "place" | "prop";
@@ -390,6 +392,10 @@ export interface WebShot {
   } | null;
   /** 挑中的首帧编号（0 = 自动） */
   frame_pick?: number;
+  /** 挑的这张还没拍进在用的版本，下次重拍从它开始 */
+  frame_pick_next?: boolean;
+  /** 当前图片模型能按原图修改 */
+  frame_editable?: boolean;
   /** 还能出图 / 挑图：还没拍，或正在审核的这一镜 */
   frame_pickable?: boolean;
   /** 每张首帧的单价 */

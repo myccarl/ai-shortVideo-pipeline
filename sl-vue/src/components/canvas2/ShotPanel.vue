@@ -8,7 +8,7 @@ import ApprovalNotice from "./ApprovalNotice.vue";
 import TakeBudgetPanel from "./TakeBudgetPanel.vue";
 import TakeReceipt from "./TakeReceipt.vue";
 import type { TakeConfirmation } from "@/types/web";
-import { productImageUrl } from "@/api/webApi";
+import { buildAuthorizedAssetUrl, productImageUrl } from "@/api/webApi";
 import { visualOf } from "./canvasGraph";
 import { QUICK_HINTS, type StudioShot } from "@/components/studio/studioTypes";
 import {
@@ -35,6 +35,7 @@ const props = defineProps<{
   nextChained?: boolean;
   /** 已经出过成片：换版本后要重新合成才生效 */
   finalMade?: boolean;
+  canGrab?: boolean;
   /** 景别 / 角度构图 / 运镜的可选项（来自 /options） */
   shotParamOptions?: ShotParamOptions;
 }>();
@@ -49,6 +50,9 @@ const emit = defineEmits<{
   (e: "continue"): void;
   (e: "use-version", n: number): void;
   (e: "compare"): void;
+  /** 从正在看的这一版里截一帧 */
+  (e: "grab", version: number): void;
+  (e: "unpick"): void;
   (e: "purchase", note: string, candidates: number, confirmation: TakeConfirmation): void;
   (e: "present", index: number, stage: "video", order: number[]): void;
   (e: "close"): void;
@@ -84,6 +88,7 @@ function confirmPurchase(confirmation: TakeConfirmation) {
 watch(() => [props.shot.index, props.shot.currentVersion, props.shot.isReviewing, note.value].join("|"),
   () => { purchase.value = undefined; });
 const confirmingProduct = ref(false);
+const confirmingPick = ref(false);
 const savedRefs = computed(() => props.shot.raw.subject_refs ?? []);
 const refsDirty = computed(() => draft.refs.join() !== savedRefs.value.join());
 
@@ -196,7 +201,7 @@ function save(): void {
 watch(
   () => [props.shot.index, props.shot.currentVersion, reviewing.value, cost.value, candidates.value,
     props.shot.raw.subject_stale?.join(), props.shot.raw.character_stale, props.subjects?.map((p) => p.latest_version).join()].join("|"),
-  () => { confirmingProduct.value = false; },
+  () => { confirmingProduct.value = confirmingPick.value = false; },
 );
 
 const GROUPS: { product: boolean; legend: string }[] = [
@@ -226,6 +231,21 @@ function replaceProduct(): void {
   else emit("reshoot", reason, candidates.value);
 }
 
+/** 挑好、还没拍进去的首帧 */
+const nextFrame = computed(() => canShoot.value && props.shot.raw.frame_pick_next
+  ? props.shot.raw.frame_options?.find((o) => o.n === props.shot.raw.frame_pick) ?? null : null);
+function shootFromFrame(): void {
+  const reason = "从选定的首帧重拍"; // 发给后端的固定说明，不翻译
+  if (openQuote(reason)) return;
+  if (!confirmingPick.value) {
+    confirmingPick.value = true;
+    return;
+  }
+  confirmingPick.value = false;
+  if (reviewing.value) emit("regenerate", reason, candidates.value);
+  else emit("reshoot", reason, candidates.value);
+}
+
 function regenerate(): void {
   confirmingProduct.value = false;
   if (!note.value.trim() || openQuote(note.value.trim())) return;
@@ -246,20 +266,27 @@ function regenerate(): void {
     data-testid="cv-panel"
     @keydown.stop
   >
-    <div class="flex items-center gap-2 text-xs text-neutral-500">
-      <span class="font-serif text-xl text-neutral-900">{{ tx("镜头 {0}", [shot.no]) }}</span>
+    <div class="relative flex flex-wrap items-center gap-2 pr-9 text-xs text-neutral-500">
+      <span class="whitespace-nowrap font-serif text-xl text-neutral-900">{{ tx("镜头 {0}", [shot.no]) }}</span>
       <span>{{ formatClipStatus(shot.status) }}</span>
       <span v-if="viewedVersion">{{ tx("· 查看 v{0}", [viewedVersion.n]) }}<template v-if="viewedVersion.n === shot.currentVersion">{{ tx("（当前）") }}</template></span>
       <button
+        v-if="canGrab && shot.versions.length"
+        type="button" :disabled="submitting"
+        class="ml-auto border border-gold-500 px-3 py-1 text-neutral-800 hover:bg-gold-100 disabled:opacity-40"
+        data-testid="cv-grab"
+        @click="emit('grab', viewedVersion?.n ?? shot.currentVersion)"
+      >{{ tx("截一帧") }}</button>
+      <button
         v-if="shot.versions.length > 1"
         type="button"
-        class="ml-auto px-3 py-1 rounded-sm bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
+        :class="['px-3 py-1 rounded-sm bg-neutral-100 hover:bg-neutral-200 text-neutral-700', canGrab ? '' : 'ml-auto']"
         data-testid="cv-compare-open"
         @click="emit('compare')"
       >
         {{ tx("▦ 并排对比 {0} 版", [shot.versions.length]) }}
       </button>
-      <button type="button" :class="['w-7 h-7 rounded-full hover:bg-neutral-100', shot.versions.length > 1 ? '' : 'ml-auto']" :title="tx('关闭（Esc）')" @click="emit('close')">✕</button>
+      <button type="button" class="absolute right-0 top-0 h-7 w-7 rounded-full hover:bg-neutral-100" :title="tx('关闭（Esc）')" @click="emit('close')">✕</button>
     </div>
 
     <p v-if="inputSummary" class="text-xs text-neutral-500" data-testid="cv-inputs">{{ inputSummary }}</p>
@@ -368,6 +395,19 @@ function regenerate(): void {
       <button v-if="confirmingProduct" type="button" @click="confirmingProduct = false">{{ tx("取消") }}</button>
     </div>
 
+    <!-- 挑了新首帧：下次重拍从它开始 -->
+    <div v-if="nextFrame" class="flex items-center gap-3 border-y border-gold-300 py-2.5 text-xs text-neutral-700" data-testid="cv-next-frame">
+      <img :src="buildAuthorizedAssetUrl(nextFrame.url)" alt="" class="h-16 w-auto shrink-0" />
+      <p class="min-w-0 flex-1 leading-5">{{ tx("下次重拍从首帧 #{0} 开始。", [nextFrame.n]) }}<br />
+        <button type="button" class="text-neutral-500 underline underline-offset-2" :disabled="submitting" data-testid="cv-unpick" @click="emit('unpick')">{{ tx("不用这张") }}</button>
+      </p>
+      <button
+        type="button" :disabled="submitting" data-testid="cv-shoot-frame"
+        :class="['shrink-0 px-4 py-2 text-white disabled:opacity-40', confirmingPick ? 'bg-rose-600' : 'bg-neutral-900']" @click="shootFromFrame"
+      >{{ confirmingPick ? tx("确认重拍 {0} 版 · 约 ¥{1}", [candidates, cost.toFixed(2)]) : tx("从它开始重拍") }}</button>
+      <button v-if="confirmingPick" type="button" @click="confirmingPick = false">{{ tx("取消") }}</button>
+    </div>
+
     <!-- 上一镜换了版本，这一镜接的还是旧结尾 -->
     <div v-if="chainStale" class="flex items-center gap-2 rounded-xl bg-rose-100 border border-rose-100 px-3 py-2 text-[12px] text-rose-700" data-testid="cv-chain-stale">
       <span class="flex-1 leading-4">{{ tx("这一镜是接上一镜结尾画面拍的，上一镜换了版本，衔接处会跳。可以按新的结尾重拍，画面描述不变。") }}</span>
@@ -395,7 +435,7 @@ function regenerate(): void {
       </button>
     </div>
 
-    <div class="flex items-center gap-2 pt-1">
+    <div class="flex flex-wrap items-center gap-2 pt-1">
       <template v-if="editable">
         <select v-model.number="draft.duration" class="rounded-sm border border-neutral-200 px-3 py-1.5 text-xs bg-white" data-testid="cv-duration">
           <option v-for="d in durations" :key="d" :value="d">{{ tx("{0} 秒", [d]) }}</option>

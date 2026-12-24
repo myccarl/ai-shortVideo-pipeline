@@ -132,6 +132,8 @@ async def quote(project, review, index, action, note, count, retries, rechain=Fa
     person = await roles.latest(review)
     if roles.changed(review, person):
         pick = 0  # so does roles.refresh
+    if rechain:
+        pick = 0  # it starts from the previous shot, not from a picked image
     if pick:
         frame_review.validate_pick(project, index, review, clip, pick)
     chain = bool(index and (rechain or clip.get("first_frame_source") == "chain") and not pick)

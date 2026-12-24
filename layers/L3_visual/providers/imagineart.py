@@ -634,4 +634,6 @@ IMAGE_BACKEND = ImageBackend(
     module=__name__,
     model_setting="imagine_image_model",
     aliases=("imagine_art", "imagine-art"),
+    edits=lambda cfg: (cfg.imagine_image_model or DEFAULT_IMAGE_MODEL) == DEFAULT_IMAGE_MODEL
+    or cfg.imagine_image_model.endswith("-edit"),
 )

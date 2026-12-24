@@ -434,6 +434,20 @@ export async function makeFrameOptions(
   return resp.data;
 }
 
+/** 从某一版视频里截一帧，放进镜头 index 的首帧里，不花钱 */
+export async function grabFrame(
+  projectId: string, index: number, payload: { shot: number; version: number; time_sec: number },
+): Promise<{ n: number; project: WebProjectDetail }> {
+  return (await client.post<{ n: number; project: WebProjectDetail }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/grab`, payload)).data;
+}
+
+/** 按一句话改一张首帧，另出一张（计费一张图） */
+export async function editFrame(projectId: string, index: number, n: number, note: string, cost: number): Promise<{ status: string }> {
+  return (await client.post<{ status: string }>(
+    `/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/${n}/edit`, { note, estimated_cost_cny: cost })).data;
+}
+
 /** 用第 n 张首帧拍这一镜（0 = 回到自动），不花钱 */
 export async function pickFrameOption(projectId: string, index: number, n: number, candidateId?: string | null, presentation_id?: string): Promise<void> {
   await client.post(`/api/v1/web/projects/${encodeURIComponent(projectId)}/clips/${index}/frames/pick`, { n, candidate_id: candidateId, presentation_id, request_id: choiceKey() });

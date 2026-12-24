@@ -24,12 +24,14 @@ import FinalNode from "@/components/canvas2/FinalNode.vue";
 import RefreshMenu from "@/components/canvas2/RefreshMenu.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
+import FrameStudio from "@/components/canvas2/FrameStudio.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import { statusDotClass } from "@/components/canvas2/shotStatus";
 import {
   buildCanvasGraph,
   CHARACTER_ID,
   clearPositions,
+  frameId,
   isVertical,
   loadPositions,
   savePositions,
@@ -75,6 +77,8 @@ onUnmounted(() => compact?.removeEventListener("change", adaptList));
 const productDraft = ref<string[] | null>(null);
 const confirmStart = ref(false);
 const confirmRecompose = ref(false);
+/** 定格：正在截哪个镜头的哪一版，或直接改哪一张首帧 */
+const grabbing = ref<{ index: number; version: number | null; frame?: number } | null>(null);
 /** 正在并排对比的镜头下标 */
 const compareIndex = ref<number | null>(null);
 let fittedFor = "";
@@ -86,6 +90,7 @@ function resetLocal(): void {
   confirmStart.value = false;
   productDraft.value = null;
   compareIndex.value = null;
+  grabbing.value = null;
   seenCounts.clear();
   countsBaselineFor = "";
   fittedFor = "";
@@ -212,6 +217,26 @@ async function pickFrame(n: number): Promise<void> {
   if (selectedShot.value) await store.pickFrame(selectedShot.value.index, n);
 }
 
+const grabbingShot = computed(() => shots.value.find((s) => s.index === grabbing.value?.index) ?? null);
+function openStudio(version: number | null, frame?: number): void {
+  if (!selectedShot.value) return;
+  store.clearFeedback();
+  grabbing.value = { index: selectedShot.value.index, version, frame };
+}
+function goShoot(index: number): void {
+  const shot = shots.value.find((s) => s.index === index);
+  if (shot) selectedNodeId.value = videoId(index, shot.versions.length ? shot.currentVersion : null);
+}
+/** 挑它当首帧：已经拍过的镜头带到重拍面板，没拍的停在首帧节点 */
+async function useGrabbed(index: number, n: number): Promise<void> {
+  const shot = shots.value.find((s) => s.index === index);
+  if (!shot || !(await store.pickFrame(index, n))) return;
+  grabbing.value = null;
+  if (shot.isReviewing || shot.raw.reshootable) goShoot(index);
+  else selectedNodeId.value = frameId(index);
+  void fitShot(index);
+}
+
 const compareShot = computed(() => (compareIndex.value == null ? null : shots.value.find((s) => s.index === compareIndex.value) ?? null));
 
 // 新版本生成完（项目不再忙）就自动打开并排对比：一次出了多版，或已通过的镜头重拍出了新版。
@@ -324,7 +349,7 @@ function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") productDraft.value = null;
     return;
   }
-  if (compareIndex.value != null) return;
+  if (compareIndex.value != null || grabbing.value) return;
   if (e.key === "Escape") {
     selectedNodeId.value = null;
     addingMaterial.value = false;
@@ -622,6 +647,8 @@ async function startGeneration(): Promise<void> {
           @veto="setManual('frame', $event)"
           @make="makeFrames"
           @pick="pickFrame"
+          @edit="(n) => openStudio(selectedShot!.versions.length ? selectedShot!.currentVersion : null, n)"
+          @shoot="goShoot(framePanelShot!.index)"
           @close="selectedNodeId = null"
         />
       </div>
@@ -638,6 +665,9 @@ async function startGeneration(): Promise<void> {
           :submitting="store.submitting || busy"
           :next-chained="nextChained(selectedShot.index)"
           :final-made="!!finalUrl"
+          :can-grab="!DEMO_MODE"
+          @grab="(v) => openStudio(v)"
+          @unpick="pickFrame(0)"
           :shot-param-options="store.options?.shot_params"
           @save="saveShot"
           @edit-script="(p) => store.editScript(selectedShot!.index, p)"
@@ -652,6 +682,13 @@ async function startGeneration(): Promise<void> {
         />
       </div>
 
+      <FrameStudio
+        v-if="grabbingShot"
+        :key="grabbingShot.index"
+        :shot="grabbingShot" :shots="shots" :version-n="grabbing!.version" :frame-n="grabbing!.frame"
+        :vertical="isVertical(aspectRatio)" :submitting="store.submitting || busy" :error="store.error"
+        @grab="store.grabFrame" @edit="store.editFrame" @use="useGrabbed" @close="grabbing = null"
+      />
       <CompareOverlay
         v-if="compareShot"
         :shot="compareShot"

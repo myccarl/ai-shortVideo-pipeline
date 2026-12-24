@@ -106,7 +106,7 @@ class Media:
 def build_app(output_dir: Path):
     import db.connection as db_connection
     import services.generation.web_notifier as web_notifier_mod
-    from api import account_api, clip_api, ecom_api, materials_api, storyboard_api, web_api
+    from api import account_api, clip_api, ecom_api, frames_api, materials_api, storyboard_api, web_api
     from config.settings import get_settings
     from services.generation import state as state_mod
     from services.generation.fakes import install_fake_pipeline
@@ -135,7 +135,7 @@ def build_app(output_dir: Path):
 
     app = FastAPI()
     for r in (web_api.router, storyboard_api.router, clip_api.router, account_api.router, ecom_api.router,
-              materials_api.router):
+              materials_api.router, frames_api.router):
         app.include_router(r)
     return app
 
