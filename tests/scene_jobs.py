@@ -37,7 +37,7 @@ async def seed(factory, root, sample, pid=PID, fresh=False):
         for i in range(3):
             path = directory / f"{i}.mp4"
             shutil.copyfile(sample / "shot.mp4", path)
-            db.add(WebAsset(project_id=pid, kind="video", rel_path=str(path.relative_to(root))))
+            db.add(WebAsset(project_id=pid, kind="video", rel_path=path.relative_to(root).as_posix()))
             c = dict(
                 clip_no=i + 1,
                 duration_sec=4,
@@ -59,7 +59,7 @@ async def seed(factory, root, sample, pid=PID, fresh=False):
             elif i != 1:
                 pic = directory / f"{i}.png"
                 pic.write_bytes(frame)
-                db.add(WebAsset(project_id=pid, kind="image", rel_path=str(pic.relative_to(root))))
+                db.add(WebAsset(project_id=pid, kind="image", rel_path=pic.relative_to(root).as_posix()))
                 c.update(frame_options=[dict(n=1, path=str(pic))], frame_pick=1)
                 take.update(first_frame_source="picked", visual={"frame_pick": 1})
             c["versions"] = [take]
