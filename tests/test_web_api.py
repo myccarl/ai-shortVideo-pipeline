@@ -324,7 +324,8 @@ def test_clip_status_enum_matches_frontend():
         re.S,
     )
     assert match is not None, "CLIP_STATUS_LABELS not found in sl-vue/src/types/web.ts"
-    fe_map = dict(re.findall(r'(\w+):\s*"([^"]+)"', match.group(1)))
+    # Compare the Chinese source labels passed to the frontend translation helper.
+    fe_map = dict(re.findall(r'(\w+):\s*tx\(\s*"([^"]+)"\s*\)', match.group(1)))
     assert fe_map == CLIP_STATUS_LABELS
 
 
