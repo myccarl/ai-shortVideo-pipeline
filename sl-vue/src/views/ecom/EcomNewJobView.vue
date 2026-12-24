@@ -4,7 +4,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { createEcomJob, fetchEcomOptions, filesToPayload, listBrandKits, listProducts } from "@/api/ecomApi";
-import type { BrandKit, EcomOptions, EcomProduct } from "@/types/ecom";
+import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
+import { editableCard, isCardReady, type BrandKit, type EcomOptions, type EcomProduct } from "@/types/ecom";
 
 const ACCEPT = ["image/jpeg", "image/png", "image/webp"];
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -29,6 +30,19 @@ const form = reactive({
   provider: "",
   budget: 15,
 });
+const withCard = ref(false);
+const card = ref(editableCard());
+const cardBlocked = computed(() => options.value?.offer_card?.unavailable ?? "");
+
+/** 打开时带入上面已填的价格和引导语，之后各改各的 */
+function toggleCard(on: boolean): void {
+  withCard.value = on;
+  if (!on) return;
+  const top = editableCard({ price: form.price, note: form.price_note, cta: form.cta });
+  card.value.price ||= top.price;
+  card.value.note ||= top.note;
+  card.value.cta ||= top.cta;
+}
 const files = ref<{ file: File; url: string }[]>([]);
 
 const maxImages = computed(() => options.value?.max_images ?? 6);
@@ -42,6 +56,7 @@ const canSubmit = computed(
     form.title.trim().length > 0 &&
     (files.value.length > 0 || !!product.value) &&
     !submitting.value &&
+    (!withCard.value || isCardReady(card.value)) &&
     form.budget > 0,
 );
 
@@ -133,6 +148,7 @@ async function submit(): Promise<void> {
       images: product.value ? [] : await filesToPayload(files.value.map((f) => f.file)),
       product_id: product.value?.id ?? null,
       brand_kit_id: brandKitId.value || null,
+      offer_card: withCard.value ? card.value : null,
     });
     await router.push({ name: "ecom-job", params: { id: job.job_id } });
   } catch (err) {
@@ -296,6 +312,27 @@ async function submit(): Promise<void> {
           </span>
         </label>
       </div>
+
+      <section class="rounded-xl border border-neutral-200 p-4 space-y-4">
+        <label class="flex items-start gap-3" :class="cardBlocked ? 'opacity-60' : 'cursor-pointer'">
+          <input
+            type="checkbox"
+            :checked="withCard"
+            :disabled="!options || !!cardBlocked"
+            data-testid="offer-toggle"
+            class="mt-1 accent-neutral-900"
+            @change="toggleCard(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="space-y-0.5">
+            <span class="block text-sm font-medium text-neutral-800">{{ tx("结尾加卖点价格卡") }}</span>
+            <span class="block text-xs text-neutral-500">
+              {{ cardBlocked ? txServer(cardBlocked) : tx("成片后接 5 秒动效：商品亮相、卖点逐条出现、价格滚动。本机渲染，约多等半分钟到几分钟，不额外花钱。") }}
+            </span>
+          </span>
+        </label>
+        <OfferCardForm v-if="withCard" v-model="card" :title="form.title" :details="form.details" :film-price="form.price" />
+        <p v-if="withCard && !isCardReady(card)" class="text-xs text-neutral-500">{{ tx("至少写一条卖点和价格，才能开始生成。") }}</p>
+      </section>
 
       <div class="flex justify-end">
         <button

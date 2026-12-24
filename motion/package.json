@@ -1,0 +1,7 @@
+{
+  "name": "motion-cards",
+  "private": true,
+  "description": "Trial: product motion cards rendered from HTML with HyperFrames",
+  "dependencies": { "hyperframes": "0.10.57" },
+  "engines": { "node": ">=22.19.0" }
+}

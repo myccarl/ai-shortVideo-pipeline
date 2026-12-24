@@ -19,6 +19,8 @@ vi.mock("@/api/ecomApi", () => ({
   listProducts: vi.fn(async () => []),
   listBrandKits: vi.fn(async () => ({ brand_kits: [], logo_positions: [] })),
   applyJobBrand: vi.fn(),
+  setJobOfferCard: vi.fn(),
+  draftOfferPoints: vi.fn(),
   saveJobAsProduct: vi.fn(),
 }));
 vi.mock("@/api/webApi", () => ({
@@ -267,6 +269,74 @@ describe("EcomJobView brand & product actions", () => {
     const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
     await flushPromises();
     expect(wrapper.find('[data-testid="ecom-brand-panel"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("offer card", () => {
+  const CARD = {
+    name: "榨汁杯",
+    points: [{ key: "6 叶刀头", text: "打得更细" }],
+    price: "199",
+    note: "到手价",
+    cta: "点击下方小黄车",
+  };
+
+  it("drafts points, asks for a price, then sends the card with the job", async () => {
+    vi.mocked(ecomApi.createEcomJob).mockClear();
+    vi.mocked(ecomApi.createEcomJob).mockResolvedValue(detail({ status: "queued" }));
+    vi.mocked(ecomApi.draftOfferPoints).mockResolvedValue({ name: CARD.name, points: CARD.points });
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    await wrapper.get('[data-testid="ecom-title"]').setValue("便携榨汁杯");
+    const input = wrapper.get('[data-testid="ecom-images"]');
+    Object.defineProperty(input.element, "files", { value: [new File(["x"], "a.png", { type: "image/png" })], configurable: true });
+    await input.trigger("change");
+    await wrapper.get('[data-testid="offer-toggle"]').setValue(true);
+    expect(wrapper.get('[data-testid="ecom-submit"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-testid="offer-draft"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-testid="offer-key-0"]').element as HTMLInputElement).value).toBe("6 叶刀头");
+    expect(wrapper.get('[data-testid="ecom-submit"]').attributes("disabled")).toBeDefined(); // 价格只能由人填
+    await wrapper.get('[data-testid="offer-price"]').setValue("199");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    const sent = vi.mocked(ecomApi.createEcomJob).mock.calls[0][0].offer_card;
+    expect(sent?.price).toBe("199");
+    expect(sent?.points[0]).toEqual(CARD.points[0]);
+    wrapper.unmount();
+  });
+
+  it("is off, with the reason, where cards cannot be rendered", async () => {
+    vi.mocked(ecomApi.fetchEcomOptions).mockResolvedValue({
+      ...OPTIONS,
+      offer_card: { unavailable: "价格卡需要服务器装有 Chrome", seconds: 5 },
+    });
+    const wrapper = mount(EcomNewJobView);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="offer-toggle"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("价格卡需要服务器装有 Chrome");
+    wrapper.unmount();
+  });
+
+  it("changes the card of a finished video and shows a failed render", async () => {
+    const state = { spec: CARD, status: "failed" as const, error: "渲染失败，请重试", applied: true, updated_at: "t1" };
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail({ offer_card: state, spec: { price: "¥199.0" } }));
+    vi.mocked(ecomApi.setJobOfferCard).mockResolvedValue(
+      detail({ offer_card: { ...state, status: "rendering", error: "" } }),
+    );
+    const wrapper = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("价格卡：渲染失败，请重试");
+    await wrapper.get('[data-testid="offer-open"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="offer-price-clash"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="offer-price"]').setValue("159");
+    expect(wrapper.get('[data-testid="offer-price-clash"]').text()).toContain("¥199.0");
+    await wrapper.get('[data-testid="offer-save"]').trigger("click");
+    await flushPromises();
+    expect(vi.mocked(ecomApi.setJobOfferCard).mock.calls[0][1]?.price).toBe("159");
+    expect(wrapper.get('[data-testid="offer-state"]').text()).toBe("渲染中…");
     wrapper.unmount();
   });
 });

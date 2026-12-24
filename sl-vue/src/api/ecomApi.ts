@@ -11,6 +11,7 @@ import type {
   EcomJobDetail,
   EcomJobSummary,
   EcomOptions,
+  OfferCard,
 } from "@/types/ecom";
 
 const BASE = "/api/v1/web/ecom";
@@ -66,6 +67,20 @@ export async function applyJobBrand(jobId: string, brandKitId: string | null): P
       timeout: 180_000,
     })
   ).data;
+}
+
+/** null 表示去掉价格卡；改卡在后台渲染，之后轮询作业详情 */
+export async function setJobOfferCard(jobId: string, card: OfferCard | null): Promise<EcomJobDetail> {
+  return (
+    await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/offer-card`, { offer_card: card }, {
+      headers: authHeaders(),
+      timeout: 180_000,
+    })
+  ).data;
+}
+
+export async function draftOfferPoints(title: string, details: string): Promise<Pick<OfferCard, "name" | "points">> {
+  return (await client.post(`${BASE}/offer-points`, { title, details }, { headers: authHeaders(), timeout: 60_000 })).data;
 }
 
 export async function saveJobAsProduct(jobId: string): Promise<EcomProduct> {
