@@ -349,6 +349,8 @@ async def localize_media(client: httpx.AsyncClient, h: dict[str, str], snap: dic
                 built.append(f"{W}/materials/{s['id']}/images/0" if s["id"].startswith("m_") else f"{E}/products/{s['id']}/images/0")
         elif key == f"GET {W}/materials":
             built += [f"{W}/materials/{m['id']}/images/0" for m in detail["materials"]]
+        elif key == f"GET {E}/products":
+            built += [f"{E}/products/{p['id']}/images/0" for p in detail["products"]]
     snap["media"] = {path: await fetch(path) for path in built}
     if missing := [p for p, to in snap["media"].items() if p == to]:
         raise SystemExit(f"no picture for {missing}")

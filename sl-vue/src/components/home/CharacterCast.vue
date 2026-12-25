@@ -39,7 +39,7 @@ onMounted(async () => {
       >
         <span :class="['relative block aspect-[3/4] overflow-hidden bg-neutral-200', modelValue === c.key ? 'outline outline-2 outline-offset-[-2px] outline-gold-500' : '']">
           <img v-for="(src, i) in seen[c.key] ? c.images : c.images.slice(0, 1)" :key="src" :src="src" :alt="i ? '' : c.name" loading="lazy" class="absolute inset-0 h-full w-full object-cover object-top" />
-          <span v-if="!compact" class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-neutral-950/80 to-transparent px-4 pb-4 pt-16 text-white">
+          <span v-if="!compact" class="film absolute inset-x-0 bottom-0 bg-gradient-to-t from-neutral-950/80 to-transparent px-4 pb-4 pt-16 text-white">
             <span class="block font-serif text-2xl">{{ c.name }}</span>
             <span class="pick mt-1 block text-sm text-gold-200">{{ tx("让 TA 出镜 →") }}</span>
           </span>

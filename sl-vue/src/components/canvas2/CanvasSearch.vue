@@ -39,7 +39,7 @@ function onKey(e: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="absolute inset-0 z-30 flex justify-center bg-neutral-950/50 px-3 pt-[9vh]" @click.self="emit('close')" @keydown="onKey">
+  <div class="absolute inset-0 z-30 flex justify-center bg-ink/70 px-3 pt-[9vh]" @click.self="emit('close')" @keydown="onKey">
     <section role="dialog" :aria-label="tx('搜索画布')" class="cv-search flex max-h-[62vh] w-full max-w-xl flex-col self-start border-t border-gold-500 bg-white text-neutral-900 shadow-2xl" data-testid="cv-search">
       <div class="flex items-center gap-3 border-b border-neutral-200 px-5">
         <input

@@ -27,7 +27,7 @@ onBeforeUnmount(() => window.removeEventListener("auth:required", toLogin));
   <div class="min-h-screen flex flex-col">
     <div
       v-if="DEMO_MODE"
-      class="bg-neutral-900 text-white text-xs sm:text-sm px-4 py-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
+      class="film bg-neutral-900 text-white text-xs sm:text-sm px-4 py-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
       data-testid="demo-banner"
     >
       <span>{{ tx("在线演示 · 数据为示例，只能浏览，不会真的生成") }}</span>

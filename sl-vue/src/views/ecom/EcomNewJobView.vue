@@ -232,7 +232,7 @@ async function submit(): Promise<void> {
             <img :src="f.url" :alt="f.file.name" class="w-full h-full object-cover" />
             <button
               type="button"
-              class="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/60 text-white text-xs"
+              class="absolute top-1 right-1 w-6 h-6 rounded-full film bg-black/60 text-white text-xs"
               :aria-label="tx('移除 {0}', [f.file.name])"
               @click="removeFile(i)"
             >
@@ -339,7 +339,7 @@ async function submit(): Promise<void> {
           type="submit"
           data-testid="ecom-submit"
           :disabled="!canSubmit"
-          class="px-5 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:bg-neutral-300 text-white text-sm font-medium"
+          class="px-5 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:bg-neutral-200 disabled:text-neutral-500 text-white text-sm font-medium"
         >
           {{ submitting ? tx("提交中...") : tx("开始生成") }}
         </button>

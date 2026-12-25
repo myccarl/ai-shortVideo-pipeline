@@ -213,8 +213,8 @@ function change(o: Order, action: "select" | "resume" | "cancel") {
 </template>
 
 <style scoped>
-.jobs button, .jobs select { border: 1px solid #c8c9d1; border-radius: 2px; padding: .35rem .55rem; background: white; max-width: 100%; }
-.jobs button:hover { border-color: #24427a; }
-.jobs button.confirm { background: #16305f; color: white; }
+.jobs button, .jobs select { border: 1px solid theme("colors.neutral.300"); border-radius: 2px; padding: .35rem .55rem; background: theme("colors.white"); max-width: 100%; }
+.jobs button:hover { border-color: theme("colors.blue.600"); }
+.jobs button.confirm { background: theme("colors.blue.700"); color: theme("colors.white"); }
 .jobs button:disabled { opacity: .55; cursor: default; }
 </style>
