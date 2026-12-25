@@ -7,22 +7,22 @@ signed-in customer, then saves every response the pages read:
     sl-vue/public/demo-data/snapshot.json        {"GET /api/v1/web/projects": {...}, ...}
     sl-vue/public/demo-data/demo-assets/*        images and videos those responses point to
 
-The fake pipeline draws placeholder frames, so for a good-looking demo pass real material:
---images (jpg/png, used for character photos, product photos and every recorded image) and
---videos (mp4, used for every recorded video). They are assigned in turn, sorted by name.
+The fake pipeline draws placeholder frames, so the shots of the scripted projects below show the
+stills and clips in scripts/demo/media/ instead (samples this pipeline made earlier). Everything
+else, such as the product video and its price card, is what the pipeline really rendered.
+The price card needs Node, Chrome and `cd motion && npm ci --ignore-scripts`.
 
-    .venv/bin/python scripts/demo/record_snapshot.py --images media/stills --videos media/clips
+    .venv/bin/python scripts/demo/record_snapshot.py
 """
 from __future__ import annotations
 
-import argparse
 import asyncio
 import base64
 import hashlib
-import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -39,68 +39,106 @@ from fastapi import FastAPI
 W = "/api/v1/web"
 E = f"{W}/ecom"
 OUT = ROOT / "sl-vue" / "public" / "demo-data"
+MEDIA = Path(__file__).resolve().parent / "media"
 URL_KEYS = ("url", "urls")
 MEDIA_PREFIXES = ("/api/v1/web/assets/", "/api/v1/web/character-assets/", "/api/v1/web/ecom/")
 DEMO_PASSWORD = "demo-only-" + base64.urlsafe_b64encode(os.urandom(9)).decode()
 
+CAFE = "35 岁辞职去大理开咖啡馆，一年后她怎么样了"
+COFFEE = "一杯手冲咖啡是怎么做出来的"
 PROJECTS = [
-    # (theme, how far to take it)
-    ("一杯手冲咖啡是怎么做出来的", "done"),
-    ("35 岁辞职去大理开咖啡馆，一年后她怎么样了", "reviewing"),
-    ("城市夜跑：给自己的 30 分钟", "planned"),
+    # (theme, how far to take it, lead character)
+    (COFFEE, "reviewing", None),
+    ("城市夜跑：给自己的 30 分钟", "planned", None),
+    (CAFE, "done", "林知秋"),
 ]
+# theme -> shots: (place, what we see, narration, media file)
+SCRIPTS = {
+    CAFE: [
+        ("深夜公寓", "台灯下，她低头看着手机，迟迟没有拨出去", "辞职那天深夜，她给妈妈打了一个电话。", "night-phone"),
+        ("湖边露台", "云层很低，她系着围裙站在露台上", "电话那头很久才说：想好了，就去吧。", "terrace"),
+        ("湖边露台", "夕阳落在脸上，镜头慢慢推近", "35 岁，她一个人去了大理。", "close-up"),
+        ("咖啡馆", "细水流绕圈注入滤杯，咖啡粉慢慢鼓起", "开店第一天，磨豆、烧水、手冲，全靠自己。", "pour"),
+        ("咖啡馆", "傍晚的窗边，她望着空荡荡的店", "第一个月，一天只卖出三杯。", "window"),
+        ("咖啡馆", "晨光里，一杯刚做好的咖啡放在木桌上", "一年后，这杯咖啡有了每天都来的人。", "cup"),
+    ],
+    COFFEE: [
+        ("深色台面", "手冲壶和温度计在一束光里", "一杯好咖啡，先从水温开始。", "kettle"),
+        ("吧台", "滤杯放在电子秤上，数字慢慢跳动", "粉和水的比例，差一克味道就不同。", "scale"),
+        ("吧台", "水流绕圈注入，粉层鼓起气泡", "第一次注水只要三十秒，让它先醒一醒。", "pour"),
+        ("窗边", "晨光里，一杯刚做好的咖啡", "最后这一口，就是你的早晨。", "cup"),
+    ],
+}
+# theme -> places and props on the canvas: (kind, title, appearance, media file, shots)
+MATERIALS = {
+    CAFE: [
+        ("place", "湖边露台", "傍晚的湖面，远山，旧木桌", "lake", [1, 2]),
+        ("place", "窗边咖啡馆", "木窗、绿植、暖色晨光", "cup", [3, 4, 5]),
+        ("prop", "手冲壶", "哑光黑，细长壶嘴", "kettle", [3]),
+    ],
+}
 CHARACTERS = [
-    ("林知夏", "28岁女性，齐肩黑发，米白色西装，干练知性，财经主持人气质", "财经与科技栏目主持"),
-    ("陈屿", "32岁男性，短发，深灰毛衣，温和沉稳，纪录片旁白气质", "人文纪录片讲述者"),
+    ("林知秋", "35岁女性，黑色短发微乱，米白衬衫，深蓝围裙，安静坚定", "大理咖啡馆店主", "linzhiqiu"),
+    ("林晚", "33岁女性，黑色长发低马尾，白衬衫，牛仔围裙，温和从容", "湖边小店主理人", "linwan"),
 ]
 PRODUCT = {
-    "title": "澜境 修护精华液 30ml",
-    "details": "积雪草+神经酰胺双重修护，舒缓泛红；轻薄水润不黏腻；敏感肌可用",
+    "title": "云岭手冲壶 600ml",
+    "details": "304 不锈钢壶身；细长壶嘴，水流稳定；600ml 容量，一次冲两杯",
     "price": "¥199",
     "price_note": "到手价",
     "cta": "点击下方链接",
     "category": "hard_goods",
 }
-BRAND = {"name": "澜境 LANJING", "slogan": "让肌肤回到平静", "color": "#1f3a5f", "end_card": True}
+# the product video's lines: (what is said, short text on screen)
+PRODUCT_LINES = [
+    ("手冲总是忽浓忽淡？先看看你的水流。", "水流稳了吗"),
+    ("细长壶嘴，水流又细又稳，新手也好控制。", "细长壶嘴"),
+    ("304 不锈钢壶身，结实耐用。", "304 不锈钢"),
+    ("早上在家冲一杯，周末带去露营也合适。", "在家露营都能用"),
+    ("600 毫升容量，一次刚好冲两杯。", "一次冲两杯"),
+    ("喜欢的话，点击下方链接带走。", ""),
+]
+OFFER = {
+    "points": [{"key": "304 不锈钢", "text": "壶身结实耐用"}, {"key": "细长壶嘴", "text": "水流稳，好控制"}, {"key": "600ml", "text": "一次冲两杯"}],
+    "price": "199", "note": "到手价", "cta": "点击下方链接",
+}
+BRAND = {"name": "云岭 YUNLING", "slogan": "慢一点，刚刚好", "color": "#17213a", "end_card": True}
 
 
-def _placeholder_png() -> bytes:
-    from PIL import Image
-
-    img = Image.new("RGB", (720, 1280), (31, 58, 95))
-    from io import BytesIO
-
-    buf = BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
+def upload(name: str) -> dict[str, str]:
+    path = next(p for p in (MEDIA / f"{name}.jpg", MEDIA / f"{name}.png") if p.is_file())
+    return {"filename": path.name, "data_base64": base64.b64encode(path.read_bytes()).decode()}
 
 
-class Media:
-    """Real material to put in place of the fake pipeline's placeholder frames."""
+def use_scripts() -> None:
+    """Let the fake writer hand out the scripted storyboards for the topics that have one."""
+    import layers.L2_creative.chains as chains
 
-    def __init__(self, images: Path | None, videos: Path | None) -> None:
-        pick = lambda d, exts: sorted(p for p in d.iterdir() if p.suffix.lower() in exts) if d else []
-        self.images = pick(images, {".jpg", ".jpeg", ".png", ".webp"})
-        self.videos = pick(videos, {".mp4"})
-        self._img = itertools.cycle(self.images) if self.images else None
-        self._vid = itertools.cycle(self.videos) if self.videos else None
+    fallback = chains.lobster_evaluate
 
-    def image(self) -> tuple[str, bytes]:
-        if self._img is None:
-            return "placeholder.png", _placeholder_png()
-        p = next(self._img)
-        return p.name, p.read_bytes()
+    async def evaluate(review: str) -> dict[str, Any]:
+        result = await fallback(review)
+        for theme, shots in SCRIPTS.items():
+            if theme in review:
+                clips = [{"clip_no": i, "duration_sec": 5, "scene_id": f"scene_{i}", "location": place, "scene_summary": scene,
+                          "narration_segment": line, "reason": ""} for i, (place, scene, line, _) in enumerate(shots, 1)]
+                result["plans"][0].update(clips=clips, total_duration_sec=5 * len(clips), angle=f"{theme} · 一个人的故事" if theme == CAFE else f"{theme} · 四步讲清楚")
+        return result
 
-    def data_url(self) -> dict[str, str]:
-        name, raw = self.image()
-        return {"filename": name, "data_base64": base64.b64encode(raw).decode()}
+    chains.lobster_evaluate = evaluate
 
-    def replace(self, kind: str) -> tuple[bytes, str] | None:
-        cycle = self._img if kind == "image" else self._vid
-        if cycle is None:
-            return None
-        p = next(cycle)
-        return p.read_bytes(), p.suffix.lower()
+    import pipeline.ecommerce_video.fakes as product_fakes
+
+    generic = product_fakes._fake_script_json
+
+    def script(prompt: str) -> str:
+        data = json.loads(generic(prompt))
+        data["hook_title"] = "手冲好喝的秘密"
+        for shot, (said, shown) in zip(data["shots"], PRODUCT_LINES, strict=True):
+            shot.update(narration=said, onscreen_text=shown)
+        return json.dumps(data, ensure_ascii=False)
+
+    product_fakes._fake_script_json = script
 
 
 def build_app(output_dir: Path):
@@ -132,6 +170,7 @@ def build_app(output_dir: Path):
     web_api.get_event_broadcaster = lambda: broadcaster
     get_settings().output_dir = output_dir
     install_fake_pipeline(force=True)
+    use_scripts()
 
     app = FastAPI()
     for r in (web_api.router, storyboard_api.router, clip_api.router, account_api.router, ecom_api.router,
@@ -146,7 +185,7 @@ async def ok(resp: httpx.Response, *codes: int) -> Any:
     return resp.json() if resp.content else None
 
 
-async def walk(client: httpx.AsyncClient, media: Media) -> dict[str, str]:
+async def walk(client: httpx.AsyncClient) -> dict[str, str]:
     """Create the demo customer's data; return the sign-in header."""
     from services.accounts import store as accounts
 
@@ -155,17 +194,21 @@ async def walk(client: httpx.AsyncClient, media: Media) -> dict[str, str]:
     login = await ok(await client.post(f"{W}/auth/login", json={"username": "demo", "password": DEMO_PASSWORD}))
     h = {"Authorization": f"Bearer {login['token']}"}
 
-    for name, tags, desc in CHARACTERS:
+    leads: dict[str, str] = {}
+    for name, tags, desc, picture in CHARACTERS:
         c = await ok(await client.post(f"{W}/characters", headers=h, json={"display_name": name, "visual_tags": tags, "description": desc}))
-        for view in ("front", "three_quarter"):
-            await ok(await client.post(f"{W}/characters/{c['key']}/assets", headers=h, json={"view": view, **media.data_url()}))
+        leads[name] = c["key"]
+        await ok(await client.post(f"{W}/characters/{c['key']}/assets", headers=h, json={"view": "front", **upload(picture)}))
 
-    for theme, until in PROJECTS:
-        p = await ok(await client.post(f"{W}/projects", headers=h, json={"theme": theme, "mode": "vertical"}))
+    for theme, until, lead in PROJECTS:
+        p = await ok(await client.post(f"{W}/projects", headers=h, json={"theme": theme, "mode": "vertical", "character": leads.get(lead or "")}))
         pid = p["id"]
         if until == "planned":
             continue
         await ok(await client.post(f"{W}/projects/{pid}/plans/1/select", headers=h))
+        for kind, title, look, picture, shots in MATERIALS.get(theme, []):
+            m = await ok(await client.post(f"{W}/materials", headers=h, json={"kind": kind, "title": title, "appearance": look, "images": [upload(picture)]}))
+            await ok(await client.put(f"{W}/projects/{pid}/materials/{m['id']}", headers=h, json={"shots": shots}))
         await ok(await client.post(f"{W}/projects/{pid}/generate", headers=h))
         await ok(await client.post(f"{W}/projects/{pid}/clips/0/review", headers=h, json={"action": "regenerate", "note": "镜头推进更柔和，光线更暖", "hints": ["运镜太快"]}))
         await ok(await client.post(f"{W}/projects/{pid}/clips/0/review", headers=h, json={"action": "continue"}))
@@ -177,15 +220,16 @@ async def walk(client: httpx.AsyncClient, media: Media) -> dict[str, str]:
         await ok(await client.post(f"{W}/projects/{pid}/score", headers=h, json={"score": 9}))
 
     kit = await ok(await client.post(f"{E}/brand-kits", headers=h, json={**BRAND, "is_default": True}))
-    logo = media.data_url()
-    await client.post(f"{E}/brand-kits/{kit['id']}/logo", headers=h, json=logo)
-    prod = await ok(await client.post(f"{E}/products", headers=h, json={**PRODUCT, "images": [media.data_url(), media.data_url()]}))
-    job = await ok(await client.post(f"{E}/jobs", headers=h, json={"product_id": prod["id"], "title": PRODUCT["title"], "budget_cny": 15, "brand_kit_id": kit["id"]}))
+    await ok(await client.post(f"{E}/brand-kits/{kit['id']}/logo", headers=h, json=upload("logo")))
+    prod = await ok(await client.post(f"{E}/products", headers=h, json={**PRODUCT, "images": [upload("kettle"), upload("pour")]}))
+    job = await ok(await client.post(f"{E}/jobs", headers=h, json={"product_id": prod["id"], "title": PRODUCT["title"], "budget_cny": 5, "brand_kit_id": kit["id"], "offer_card": OFFER}))
     for _ in range(600):
         st = await ok(await client.get(f"{E}/jobs/{job['job_id']}", headers=h))
         if st["status"] not in ("queued", "running"):
             break
         await asyncio.sleep(0.2)
+    if st["status"] != "done" or (st["offer_card"] or {}).get("status") != "done" or not st["branded"]:
+        raise SystemExit(f"product video not finished: {st['status']} {st['error']} {st['offer_card']} {st['branded']}")
     return h
 
 
@@ -199,7 +243,7 @@ async def record(client: httpx.AsyncClient, h: dict[str, str]) -> dict[str, Any]
             return r.json()
         return None
 
-    for path in (f"{W}/auth/me", f"{W}/usage", f"{W}/options", f"{W}/characters", f"{E}/options",
+    for path in (f"{W}/auth/me", f"{W}/usage", f"{W}/options", f"{W}/characters", f"{W}/materials", f"{E}/options",
                  f"{E}/products", f"{E}/brand-kits", f"{W}/admin/users"):
         await get(path)
     for p in (await get(f"{W}/projects") or {}).get("items", []):
@@ -216,26 +260,66 @@ async def record(client: httpx.AsyncClient, h: dict[str, str]) -> dict[str, Any]
     return snap
 
 
-async def localize_media(client: httpx.AsyncClient, h: dict[str, str], snap: dict[str, Any], media: Media) -> int:
+def scripted_media(snap: dict[str, Any]) -> dict[str, Path]:
+    """Which file in scripts/demo/media stands in for each placeholder of a scripted project."""
+    use: dict[str, Path] = {}
+
+    def put(url: str | None, name: str) -> None:
+        if url:
+            use[url.split("?")[0]] = MEDIA / name
+
+    for key, detail in snap.items():
+        shots = SCRIPTS.get(detail.get("theme", "")) if isinstance(detail, dict) and "shots" in detail else None
+        if not shots:
+            continue
+        for shot, (*_, name) in zip(detail["shots"], shots):
+            put(shot.get("preview_url"), f"{name}.mp4")
+            put(shot.get("first_frame_url"), f"{name}.jpg")
+            for v in shot.get("versions") or []:
+                put(v.get("url"), f"{name}.mp4")
+            for f in shot.get("frame_options") or []:
+                put(f.get("url"), f"{name}.jpg")
+        if detail.get("final_video"):
+            for field, name in (("url", "final-dali.mp4"), ("download_url", "final-dali.mp4"), ("cover_url", "close-up.jpg")):
+                put(detail["final_video"].get(field), name)
+            put(detail.get("cover_url"), "close-up.jpg")
+    return use
+
+
+def shrink(body: bytes, ext: str) -> tuple[bytes, str]:
+    """Rendered videos and frames are far larger than a web demo needs."""
+    args = {".mp4": ["-vf", "scale=540:-2", "-c:v", "libx264", "-preset", "slow", "-crf", "28", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"],
+            ".png": ["-vf", "scale='min(540,iw)':-2", "-q:v", "4"]}.get(ext)
+    if not args or (ext == ".png" and len(body) < 60_000):
+        return body, ext
+    out_ext = ".jpg" if ext == ".png" else ext
+    with tempfile.TemporaryDirectory() as tmp:
+        src, out = Path(tmp) / f"in{ext}", Path(tmp) / f"out{out_ext}"
+        src.write_bytes(body)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), *args, str(out)], check=True)
+        return out.read_bytes(), out_ext
+
+
+async def localize_media(client: httpx.AsyncClient, h: dict[str, str], snap: dict[str, Any]) -> int:
     """Copy every image/video the snapshot points to into demo-assets/ and point the URLs there."""
     assets = OUT / "demo-assets"
     saved: dict[str, str] = {}
+    scripted = scripted_media(snap)
 
     async def fetch(url: str) -> str:
         path = url.split("?")[0]
         if path in saved:
             return saved[path]
-        r = await client.get(path, headers=h)
-        if r.status_code != 200:
-            return url
-        ctype = r.headers.get("content-type", "").split(";")[0]
-        kind = "video" if ctype.startswith("video/") else "image" if ctype.startswith("image/") else ""
-        body, ext = r.content, {"video/mp4": ".mp4", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(ctype, "")
-        if kind:
-            swap = media.replace(kind)
-            if swap:
-                body, ext = swap
-        name = hashlib.sha1(path.encode()).hexdigest()[:16] + ext
+        if path in scripted:
+            body, ext = scripted[path].read_bytes(), scripted[path].suffix
+        else:
+            r = await client.get(path, headers=h)
+            if r.status_code != 200:
+                return url
+            ctype = r.headers.get("content-type", "").split(";")[0]
+            ext = {"video/mp4": ".mp4", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(ctype, "")
+            body, ext = await asyncio.to_thread(shrink, r.content, ext)
+        name = hashlib.sha1(body).hexdigest()[:16] + ext  # named by content: the same picture is stored once
         (assets / name).write_bytes(body)
         saved[path] = f"demo-assets/{name}"
         return saved[path]
@@ -255,7 +339,20 @@ async def localize_media(client: httpx.AsyncClient, h: dict[str, str], snap: dic
         return node
 
     await visit(snap)
-    return len(saved)
+    # The canvas builds these addresses itself, so they are looked up by path (sl-vue/src/demo/mode.ts).
+    built = []
+    for key, detail in snap.items():
+        if isinstance(detail, dict) and "subjects" in detail:
+            if (detail.get("character") or {}).get("has_image"):
+                built.append(f"{W}/projects/{detail['id']}/character/image")
+            for s in detail["subjects"]:
+                built.append(f"{W}/materials/{s['id']}/images/0" if s["id"].startswith("m_") else f"{E}/products/{s['id']}/images/0")
+        elif key == f"GET {W}/materials":
+            built += [f"{W}/materials/{m['id']}/images/0" for m in detail["materials"]]
+    snap["media"] = {path: await fetch(path) for path in built}
+    if missing := [p for p, to in snap["media"].items() if p == to]:
+        raise SystemExit(f"no picture for {missing}")
+    return len({*saved.values()})
 
 
 def tidy_titles(snap: dict[str, Any]) -> None:
@@ -281,19 +378,18 @@ def tidy_titles(snap: dict[str, Any]) -> None:
             value["title"] = by_storyboard[sb]
 
 
-async def main(args: argparse.Namespace) -> None:
-    media = Media(args.images, args.videos)
+async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         app = build_app(Path(tmp))
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
         async with httpx.AsyncClient(transport=transport, base_url="http://demo") as client:
-            h = await walk(client, media)
+            h = await walk(client)
             snap = await record(client, h)
             tidy_titles(snap)
             if OUT.exists():
                 shutil.rmtree(OUT)
             (OUT / "demo-assets").mkdir(parents=True)
-            n = await localize_media(client, h, snap, media)
+            n = await localize_media(client, h, snap)
     text = json.dumps(snap, ensure_ascii=False, indent=1)
     text = text.replace(DEMO_PASSWORD, "")
     (OUT / "snapshot.json").write_text(text, encoding="utf-8")
@@ -301,7 +397,4 @@ async def main(args: argparse.Namespace) -> None:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--images", type=Path, help="folder of jpg/png stills to use instead of placeholders")
-    ap.add_argument("--videos", type=Path, help="folder of mp4 clips to use instead of placeholders")
-    asyncio.run(main(ap.parse_args()))
+    asyncio.run(main())

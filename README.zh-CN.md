@@ -4,10 +4,10 @@
 
 <h3>开源的 AI 短视频工厂：一句选题，出一条能发布的成片</h3>
 
-<p>自己的角色 · 带货成片与品牌包 · 逐镜头审核重生成 · 每一分钱可追溯 · 多客户工作区</p>
+<p>一张画布管整部片子 · 自己的角色、场景和道具 · 带货成片、品牌包和价格卡 · 逐镜头重拍 · 每一分钱可追溯</p>
 
-[![在线体验](https://img.shields.io/badge/在线体验-打开工作台-f5c26b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![官网](https://img.shields.io/badge/官网-作品与介绍-8f7cff?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/)
+[![在线体验](https://img.shields.io/badge/在线体验-打开工作台-d6bd88?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![官网](https://img.shields.io/badge/官网-作品与介绍-0c1730?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
@@ -29,16 +29,30 @@
 | <img src="site/media/still-coffee.jpg" width="200" alt="手冲咖啡关键帧"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="林知秋定妆照"> | <img src="site/media/still-linwan.jpg" width="200" alt="林晚定妆照"> |
 <!-- SHOWCASE:END -->
 
+## 🎨 画布
+
+<p align="center"><img src="site/media/canvas.jpg" alt="画布：主角、场景和道具连到每个镜头" width="100%"></p>
+
+整部片子摊开在一张画布上。主角、场景和道具都和用到它们的镜头连着线，换掉其中一个，只有相关的镜头会提示重拍。
+
+| | |
+|---|---|
+| **主角、场景、道具**<br>在素材库里存一次，每个项目都能用。 | **多图合成首帧**<br>最多选十张图，写一句怎么摆，确认价格后合成这个镜头的第一帧。 |
+| **定格改图**<br>从任意一版里免费截一帧，一句话改好，再从这一帧重新开拍。 | **只重拍几秒**<br>只重做圈出的那一段，其余画面和声音保留。可灵 3.0 和 Seedance 2.5 可以重拍任意位置。 |
+| **先样片，后正片**<br>先出 480p 样片，满意的再出 1080p。仅支持 Seedance 2.5，尚未用付费调用实测。 | **分组、搜索、小地图**<br>镜头按段收起，台词、地点、备注都能搜到并直接跳过去。 |
+
 ## ✨ 为什么用它
 
 | | |
 |---|---|
-| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、价格牌、logo 与片尾，卖点逐条合规校验。 |
+| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、logo 与片尾，结尾可加 5 秒价格卡，卖点逐条合规校验。 |
 | 🎞️ **逐镜头审核**<br>每段生成完先审，不满意写一句意见只重做这一段，历史版本随时切回。 | 💰 **成本看得见**<br>开拍前估价，每个镜头、每次配音都记账；单片预算、每月额度，超了就停。 |
 | 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **模型随便换**<br>默认可灵 4.0 Flash 视频 + Image 4.0 关键帧；Seedance 及多家聚合平台按配置切换并自动兜底，不支持的参数直接报错。 |
 | ✍️ **先调研再写稿**<br>写稿前先整理素材卡（事实、数字、真实案例），只用有把握的内容；主编审稿按具体性、信息量、新意打分，去掉套话。 | ⏱️ **音画对齐**<br>先把每段旁白合成出来量真实时长，再定每个镜头多长，画面不再比配音短一截。 |
 
-<p align="center"><img src="docs/media/workbench.png" alt="工作台" width="92%"></p>
+<p align="center"><img src="site/media/workbench.jpg" alt="工作台首页" width="92%"></p>
+
+工作台（包括后端返回的提示）可以在页头切换中文和英文；视频本身的文案和配音目前仍是中文。
 
 ## 🆚 和常见方案比
 
@@ -101,6 +115,9 @@ alembic upgrade head
 
 # 2. 启动后端 FastAPI（本地联调可加 WEB_FAKE_PIPELINE=1 开启假管线模式，无需外部 API Key）
 WEB_FAKE_PIPELINE=1 uvicorn main_v2:app --host 0.0.0.0 --port 8000 --reload
+# 账号：客户用用户名和密码登录，每个客户一个工作区，可设每月额度。先创建第一个管理员（只需一次）：
+#   python scripts/create_account.py --username <用户名> --admin
+# 之后在「客户管理」页面添加客户和账号。
 # 安全说明：未设置 WEB_ACCESS_TOKEN 时仅放行本机回环地址（127.0.0.1 / ::1），非本机访问一律返回 401。
 # 局域网/生产环境部署时请在服务端设置 WEB_ACCESS_TOKEN，并在页面右上角「访问令牌」按钮中输入（仅存于浏览器 localStorage）。
 # 切勿在生产构建中配置 VITE_WEB_ACCESS_TOKEN（Vite 会将 VITE_* 变量打入前端 JS 产物，该变量仅供本机开发使用）。
@@ -156,7 +173,8 @@ npm run dev
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
 - **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
-- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
+- **画布**：主角、场景、道具可复用，多图合成首帧，定格改图，片段重拍，先样片后正片，镜头分组、搜索和小地图（见 [画布](#-画布)）
+- **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌，结尾可选价格卡），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
 - **发布数据回流**：把创作者后台导出的作品数据（抖音 / 视频号，`.xlsx` / `.csv`）直接发给飞书机器人，按标题对应到生成的视频，自动标记爆款，反哺选题（L1）和爆款结构库（L2）。见 [`docs/metrics-import.md`](docs/metrics-import.md)
 - **生产化能力**：SSE 实时进度、单段重生成、滚动日志归档
 
@@ -209,6 +227,8 @@ myAiVideos/
 ├── integrations/         外部模型客户端封装
 ├── services/             与渠道无关的服务：生成编排、角色资产、发布数据回流、网页带货任务
 ├── pipeline/             独立的带货视频管线（ecommerce_video、product_video）
+├── motion/               价格卡动效（HyperFrames，见 motion/README.md）
+├── site/                 官网（GitHub Pages）
 ├── skills/               智能体技能（短视频分镜）
 ├── layers/               七层管线主体
 │   ├── L1_trending/      选题：热搜抓取与排序
@@ -311,6 +331,7 @@ python scripts/make_ecom_video.py --fake \
 - 失败、等待视频接口返回、或服务重启中断的任务有「继续生成」按钮，从中断处续跑，已生成的付费镜头不重复扣费。
 - 命令行脚本做的任务也会列出（只读）。同一时间只跑一个生成任务，与普通视频项目共用。
 - 开 `WEB_FAKE_PIPELINE=1` 时全流程在本机零成本跑通。
+- 结尾可选卖点价格卡：5 秒动效，最多三条卖点，价格滚动定格，在本机渲染，不另花钱。需要 Node 22.19+、Chrome，并执行 `cd motion && npm ci --ignore-scripts`；缺少时该选项会关闭并说明原因。Docker 镜像已包含这三样，重新构建即可（`docker compose build orchestrator`）。
 - 接口：`/api/v1/web/ecom`（`options`、`jobs`、`jobs/{id}`、`jobs/{id}/resume`、`jobs/{id}/video`）。
 
 ### 导入发布数据（`scripts/import_metrics.py`）
@@ -344,13 +365,14 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 `site/` 是官网首页，工作台以只读演示模式（`VITE_DEMO=1`）打包在 `demo/` 下，数据是用假管线录好的一份快照，不连后端、不花钱。推到 main 后由 `.github/workflows/pages.yml` 自动发布；第一次需要在仓库 Settings → Pages 把 Source 设为「GitHub Actions」。
 
 ```bash
-# 重新录演示数据（可用真实素材替换占位画面）
-python scripts/demo/record_snapshot.py --images <图片目录> --videos <视频目录>
+# 重新录演示数据，示例画面在 scripts/demo/media/
+# 需要价格卡的运行环境：Node 22.19+、Chrome，以及 cd motion && npm ci --ignore-scripts
+python scripts/demo/record_snapshot.py
 # 本地预览演示模式
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-首页作品墙读取 `site/media/showcase.json`（`[{"src": "media/a.mp4", "poster": "media/a.jpg", "tag": "知识科普", "title": "…"}]`），第一条同时作为首屏视频。
+首页作品墙读取 `site/media/showcase.json`（`src`、`poster`、`tag`、`title`，英文页用 `tag_en` / `title_en`），第一条同时作为首屏视频。首页有中英文两版（`?lang=zh` / `?lang=en`）。
 
 ## 贡献
 
