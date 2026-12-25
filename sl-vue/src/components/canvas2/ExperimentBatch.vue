@@ -1123,7 +1123,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-panel {
-  border-top: 1px solid #e2e1e5;
+  border-top: 1px solid theme("colors.neutral.200");
   padding-top: 12px;
   display: flex;
   flex-direction: column;
@@ -1158,8 +1158,8 @@ onBeforeUnmount(() => {
 }
 .quote-box,
 .active-batch {
-  background: #f8f7f8;
-  border: 1px solid #e2e1e5;
+  background: theme("colors.neutral.50");
+  border: 1px solid theme("colors.neutral.200");
   border-radius: 2px;
   padding: 10px;
   display: flex;
@@ -1185,7 +1185,7 @@ onBeforeUnmount(() => {
 }
 .mini-table th,
 .mini-table td {
-  border-bottom: 1px solid #e2e1e5;
+  border-bottom: 1px solid theme("colors.neutral.200");
   padding: 5px 6px;
   text-align: left;
   white-space: nowrap;
@@ -1196,8 +1196,8 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .out-card {
-  background: #ffffff;
-  border: 1px solid #c8c9d1;
+  background: theme("colors.white");
+  border: 1px solid theme("colors.neutral.300");
   border-radius: 2px;
   padding: 8px;
   display: flex;
@@ -1214,16 +1214,16 @@ onBeforeUnmount(() => {
   width: 100%;
   max-height: 220px;
   border-radius: 2px;
-  background: #0c1730;
+  background: theme("colors.neutral.900");
 }
 .tiny {
   font-size: 11px;
 }
 .ok-inline {
-  color: #1e4b3e;
+  color: theme("colors.emerald.700");
 }
 .muted {
-  color: #434c60;
+  color: theme("colors.neutral.600");
   font-size: 12px;
 }
 .badge {
@@ -1232,18 +1232,18 @@ onBeforeUnmount(() => {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 2px;
-  background: #e2e1e5;
-  color: #0c1730;
+  background: theme("colors.neutral.200");
+  color: theme("colors.neutral.900");
 }
 .badge.sim {
-  background: #f7e9d8;
-  color: #633814;
-  border: 1px solid #dcae7e;
+  background: theme("colors.amber.100");
+  color: theme("colors.amber.800");
+  border: 1px solid theme("colors.amber.300");
 }
 .primary {
-  background: #16305f;
-  color: #ffffff;
-  border: 1px solid #16305f;
+  background: theme("colors.blue.700");
+  color: theme("colors.white");
+  border: 1px solid theme("colors.blue.700");
   border-radius: 2px;
   padding: 7px 14px;
   font-size: 13px;
@@ -1255,9 +1255,9 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .outline {
-  background: #ffffff;
-  color: #0c1730;
-  border: 1px solid #c8c9d1;
+  background: theme("colors.white");
+  color: theme("colors.neutral.900");
+  border: 1px solid theme("colors.neutral.300");
   border-radius: 2px;
   padding: 6px 12px;
   font-size: 13px;
@@ -1268,27 +1268,27 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .err {
-  color: #781f36;
-  background: #fbf1f3;
-  border: 1px solid #e9c0c9;
+  color: theme("colors.rose.700");
+  background: theme("colors.rose.50");
+  border: 1px solid theme("colors.rose.200");
   border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;
   margin: 0;
 }
 .warn {
-  color: #633814;
-  background: #fcf5ed;
-  border: 1px solid #ecd0b0;
+  color: theme("colors.amber.800");
+  background: theme("colors.amber.50");
+  border: 1px solid theme("colors.amber.200");
   border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;
   margin: 0;
 }
 .ok {
-  color: #173b31;
-  background: #eff5f2;
-  border: 1px solid #bed6cb;
+  color: theme("colors.emerald.800");
+  background: theme("colors.emerald.50");
+  border: 1px solid theme("colors.emerald.200");
   border-radius: 2px;
   padding: 8px 10px;
   font-size: 12px;

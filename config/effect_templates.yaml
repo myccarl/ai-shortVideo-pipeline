@@ -1,0 +1,143 @@
+# 特效模板：一张图（转场要两张）加一个模板，直接出一段视频。
+# prompt 是发给视频模型的英文描述；camera 只给支持运镜参数的模型用，其他模型会自动改成文字描述。
+# 新增模板后，在 sl-vue/src/assets/effects/ 放同名的 <id>.mp4 和 <id>.webp 作为动态预览。
+categories:
+  - {id: camera, title: 运镜}
+  - {id: light, title: 光效氛围}
+  - {id: transition, title: 转场}
+  - {id: product, title: 商品展示}
+
+templates:
+  - id: push_in
+    category: camera
+    title: 推近眼神
+    hint: 镜头慢慢靠近，情绪一点点压上来
+    camera: {type: simple, config: {zoom: 5}}
+    prompt: Slow cinematic push-in from a medium shot to a tight close-up on the subject's eyes. Shallow depth of field, the background melts into soft bokeh. The subject breathes and blinks naturally.
+  - id: orbit
+    category: camera
+    title: 环绕主角
+    hint: 镜头绕着人走，背景跟着流动
+    camera: {type: simple, config: {horizontal: 6}}
+    prompt: The camera orbits smoothly around the subject in a wide arc while the subject stays centered and almost still. Strong parallax between the subject and the background, rim light sliding across the face.
+  - id: dolly_zoom
+    category: camera
+    title: 希区柯克变焦
+    hint: 人不动，身后的空间突然拉开
+    prompt: Dolly zoom (vertigo effect). The subject keeps exactly the same size in frame while the background dramatically stretches and rushes away behind them. Tense, surreal, cinematic.
+  - id: crash_zoom
+    category: camera
+    title: 急速推镜
+    hint: 一下冲到脸上，适合开场和反转
+    prompt: Sudden crash zoom that snaps from a medium shot to an extreme close-up of the subject in a split second, with motion blur during the move, then holds steady. The subject reacts with a sharp look at the camera.
+  - id: crane_up
+    category: camera
+    title: 摇臂升起
+    hint: 从低处升到高处，场面一下打开
+    camera: {type: simple, config: {vertical: 6}}
+    prompt: Crane shot. The camera starts low near the subject and rises high into the air while tilting down, gradually revealing the whole surroundings. Smooth, epic, cinematic scale.
+  - id: whip_pan
+    category: camera
+    title: 甩镜切换
+    hint: 飞快一甩，从这张图甩到下一张
+    two_images: true
+    prompt: The camera whips sideways at very high speed with heavy horizontal motion blur, and lands precisely on the final scene, settling with a tiny overshoot.
+
+  - id: neon
+    category: light
+    title: 霓虹夜色
+    hint: 粉紫和青蓝的灯光在脸上流动
+    prompt: Night city atmosphere. Magenta and cyan neon signs flicker and sweep across the subject, wet reflections and colorful bokeh in the background. Moody cyberpunk color grade, subtle head movement.
+  - id: golden_hour
+    category: light
+    title: 落日逆光
+    hint: 阳光从身后漫过来，头发发着光
+    prompt: Golden hour backlight. Warm low sun flares behind the subject, light rays drift through the frame, hair glows and moves gently in the breeze, floating dust particles. Dreamy, warm film look.
+  - id: rain_window
+    category: light
+    title: 雨夜玻璃
+    hint: 隔着挂满雨珠的窗，看见里面的人
+    prompt: Seen through a rain-covered window at night. Raindrops slide down the glass and bend the light, the subject behind it is softly lit, blurred city lights outside. Quiet, melancholic, slow.
+  - id: first_snow
+    category: light
+    title: 初雪
+    hint: 大片雪花安静地落下来
+    prompt: Gentle snowfall. Large soft snowflakes drift down at different depths in front of and behind the subject, cold blue ambient light with warm lamps in the distance, visible breath, slow and peaceful.
+  - id: embers
+    category: light
+    title: 火星飞扬
+    hint: 暗红的火光里，火星往上飘
+    prompt: Dramatic dark scene lit by an off-screen fire. Glowing embers and sparks rise around the subject, orange light flickers on the face, thin smoke drifts in the background. Intense, heroic mood.
+  - id: morning_fog
+    category: light
+    title: 晨雾漫过
+    hint: 薄雾缓缓流动，远处慢慢看不清
+    prompt: Layers of soft morning fog roll slowly through the scene, partially covering and revealing the view. Pale sunlight glows through the mist. Calm, poetic, almost no camera movement.
+  - id: old_film
+    category: light
+    title: 老电影
+    hint: 黑白颗粒、划痕和轻微的抖动
+    prompt: Vintage 1940s black-and-white film. Heavy grain, light scratches, gentle gate weave and flickering exposure. The subject turns slowly and looks into the distance, soft classic Hollywood lighting.
+
+  - id: burn
+    category: transition
+    title: 燃烧转场
+    hint: 画面烧开一个洞，露出下一幕
+    two_images: true
+    prompt: The first scene burns away like a photograph on fire. A glowing orange edge eats through the image from the center outwards and reveals the final scene behind it, with embers and a little smoke.
+  - id: ink
+    category: transition
+    title: 水墨晕开
+    hint: 墨在水里散开，新画面浮出来
+    two_images: true
+    prompt: Black ink blooms in clear water over the first scene, spreading in soft organic tendrils, and the final scene emerges inside the ink. Elegant, slow, painterly transition.
+  - id: glitch
+    category: transition
+    title: 故障切换
+    hint: 信号错乱几下，人已经换了
+    two_images: true
+    prompt: Digital glitch transition. The image breaks into horizontal blocks with RGB split, scan lines and datamosh for a moment, then snaps into the final scene. Fast and rhythmic.
+  - id: shatter
+    category: transition
+    title: 碎裂重组
+    hint: 画面碎成一片片，后面是新的一幕
+    two_images: true
+    prompt: The first scene cracks like a sheet of glass and shatters into pieces that fall and spin towards the camera in slow motion, revealing the final scene behind it.
+  - id: light_leak
+    category: transition
+    title: 漏光转场
+    hint: 一片暖光漫过去，场景就换了
+    two_images: true
+    prompt: A warm orange film light leak washes across the frame until it is almost white, and as the light fades the final scene is revealed. Nostalgic, soft, analog film feeling.
+
+  - id: light_sweep
+    category: product
+    title: 流光扫过
+    hint: 一道光从产品表面滑过去
+    prompt: Premium product commercial. The product stands still while a narrow strip light slides slowly across its surface, revealing the contours and material. Dark studio background, crisp reflections, no change to the product's shape, color or logo.
+  - id: spotlight
+    category: product
+    title: 聚光登场
+    hint: 全黑里亮起一束光，主角是它
+    prompt: Product reveal. The scene starts in near darkness, then a single spotlight fades in from above and lights up the product, fine dust floating in the beam. The product keeps its exact shape, color and logo.
+  - id: splash
+    category: product
+    title: 水花飞溅
+    hint: 慢动作的水珠围着产品绽开
+    prompt: Slow-motion beverage commercial. Crystal clear water splashes and droplets burst around the product, each drop catching the light, ripples on the surface. The product stays sharp and unchanged in the center.
+  - id: petals
+    category: product
+    title: 花瓣飘落
+    hint: 柔光里花瓣轻轻落在产品旁边
+    prompt: Soft beauty commercial. Pink flower petals fall slowly around the product in gentle diffused light, some passing out of focus close to the lens. Elegant and delicate, the product stays still and unchanged.
+  - id: cold_mist
+    category: product
+    title: 冷雾登场
+    hint: 贴地的白雾涌过来，质感拉满
+    prompt: Luxury product shot. Dense cold mist flows low along the surface and curls around the base of the product, blue-white backlight glowing through it. Slow, mysterious, the product stays unchanged.
+  - id: macro
+    category: product
+    title: 微距游走
+    hint: 贴着表面走一圈，细节全看清
+    camera: {type: simple, config: {horizontal: 3, zoom: 3}}
+    prompt: Extreme macro shot gliding slowly over the product's surface, showing texture and fine details with a very shallow depth of field, focus racking from front to back. The product stays unchanged.

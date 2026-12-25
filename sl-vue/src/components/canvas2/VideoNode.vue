@@ -53,7 +53,7 @@ defineProps<{ data: VideoNodeData; selected?: boolean }>();
       <!-- 通过的版本标为定稿 -->
       <span v-if="data.version && data.isCurrent && data.shot.status === 'locked'" class="absolute left-0 top-3 bg-gold-300 px-2.5 py-1 font-serif text-[12px] tracking-[0.2em] text-neutral-950" :title="tx('已锁定')">{{ tx("定稿") }}</span>
       <span v-else-if="data.version && data.isCurrent" class="absolute left-2 top-2 rounded-sm bg-white/90 px-1.5 py-0.5 text-[11px] text-neutral-900">{{ tx("当前") }}</span>
-      <span v-if="data.version && data.version.costCny > 0" class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/55 text-white text-[10px]">¥{{ data.version.costCny.toFixed(2) }}</span>
+      <span v-if="data.version && data.version.costCny > 0" class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded film bg-black/55 text-white text-[10px]">¥{{ data.version.costCny.toFixed(2) }}</span>
     </div>
     <Handle type="target" :position="Position.Left" />
     <Handle type="source" :position="Position.Right" />

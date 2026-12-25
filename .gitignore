@@ -69,6 +69,7 @@ data/logs/*.log*
 # website samples and the online demo ship their (small, compressed) media
 !site/media/*.mp4
 !sl-vue/public/demo-data/demo-assets/*.mp4
+!sl-vue/src/assets/**/*.mp4
 
 # Private pending image receipts
 *.pixelrouter.json

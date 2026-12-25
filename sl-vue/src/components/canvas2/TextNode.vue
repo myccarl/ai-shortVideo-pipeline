@@ -11,7 +11,7 @@ defineProps<{ data: TextNodeData; selected?: boolean }>();
 
 <template>
   <div
-    :class="['cv-node w-[260px] bg-white px-5 pb-5 pt-4 text-left shadow-lg', selected ? 'outline outline-1 outline-offset-[5px] outline-gold-500' : '']"
+    :class="['cv-node night w-[260px] border border-white/15 bg-white px-5 pb-5 pt-4 text-left shadow-lg', selected ? 'outline outline-1 outline-offset-[5px] outline-gold-500' : '']"
     :data-testid="`cv-text-${data.shot.index}`"
   >
     <div class="flex items-baseline gap-2 border-b border-gold-300 pb-2 text-[12px] text-neutral-500">

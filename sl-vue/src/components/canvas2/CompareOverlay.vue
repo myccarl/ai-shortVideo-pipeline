@@ -104,7 +104,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
 </script>
 
 <template>
-  <div class="absolute inset-0 z-30 bg-neutral-900/85 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
+  <div class="film absolute inset-0 z-30 bg-neutral-950/90 backdrop-blur-sm flex flex-col" data-testid="cv-compare" @click.self="emit('close')">
     <div class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-3 text-white">
       <div class="text-sm font-semibold">{{ tx("镜头 {0} · 并排对比", [shot.no]) }}</div>
       <div class="flex rounded-sm bg-white/10 p-0.5 text-xs">
@@ -154,7 +154,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
           @click="pick(v.n)"
         >
           <video :controls="scope === 'all' && shot.raw.take_budget_enabled" @click="scope === 'all' && shot.raw.take_budget_enabled && $event.stopPropagation()" :ref="(el) => setPlayer(el, i)" :src="v.url" class="w-full h-full object-contain" muted loop playsinline preload="auto" />
-          <span class="absolute top-2 left-2 w-6 h-6 rounded-full bg-black/60 text-white text-xs flex items-center justify-center">{{ i + 1 }}</span>
+          <span class="absolute top-2 left-2 w-6 h-6 rounded-full film bg-black/60 text-white text-xs flex items-center justify-center">{{ i + 1 }}</span>
           <span v-if="v.n === shot.currentVersion" class="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px]">{{ tx("当前") }}</span>
         </button>
         <div class="flex items-center gap-2 text-xs text-white/80">

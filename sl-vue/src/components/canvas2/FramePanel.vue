@@ -181,7 +181,7 @@ function make(): void {
         @click="emit('pick', o.n === picked ? 0 : o.n)"
       >
         <img :src="buildAuthorizedAssetUrl(o.url)" :alt="tx('首帧 #') + o.n" class="w-full aspect-square object-contain block bg-neutral-100" draggable="false" />
-        <span class="absolute left-1 top-1 px-1.5 rounded-sm bg-black/55 text-white text-[10px]">#{{ o.n }}</span>
+        <span class="absolute left-1 top-1 px-1.5 rounded-sm film bg-black/55 text-white text-[10px]">#{{ o.n }}</span>
         <span v-if="o.n === picked" class="absolute right-1 top-1 px-1.5 rounded-sm bg-neutral-900 text-white text-[10px]">{{ tx("已挑") }}</span>
         <span v-else-if="o.n === bestN" class="absolute right-1 top-1 px-1.5 rounded-sm bg-emerald-700 text-white text-[10px]">{{ modern ? tx("推荐") : tx("旧版推荐") }}</span>
         <span class="w-full px-2 py-1.5 text-[11px] leading-relaxed text-neutral-700 break-words">

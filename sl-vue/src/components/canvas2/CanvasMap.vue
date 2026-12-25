@@ -43,7 +43,7 @@ function start(e: PointerEvent): void {
 <template>
   <svg
     v-if="boxes.length" :width="W" :height="H" :viewBox="`${frame.x} ${frame.y} ${frame.w} ${frame.h}`" role="img" :aria-label="tx('小地图：点一下移到那里')"
-    class="cursor-crosshair touch-none border border-gold-500/50 bg-neutral-950/80" data-testid="cv-map"
+    class="film cursor-crosshair touch-none border border-gold-500/50 bg-neutral-950/80" data-testid="cv-map"
     @pointerdown="start" @pointermove="held && moveTo($event)" @pointerup="held = null" @pointercancel="held = null"
   >
     <rect

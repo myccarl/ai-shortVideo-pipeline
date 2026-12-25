@@ -18,7 +18,7 @@ export default {
     extend: {
       colors: {
         ...palette,
-        canvas: { bg: palette.pearl, node: "#ffffff", border: palette.neutral[200], dirty: palette.rose[600], locked: palette.emerald[600] },
+        canvas: { bg: palette.ink, node: palette.white, border: palette.neutral[200], dirty: palette.rose[600], locked: palette.emerald[600] },
       },
       fontFamily: {
         sans: ['"PingFang SC"', '"Microsoft YaHei"', "system-ui", "sans-serif"],

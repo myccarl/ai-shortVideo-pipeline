@@ -555,7 +555,7 @@ async function startGeneration(): Promise<void> {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 flex flex-col bg-pearl text-neutral-900 outline-none">
+  <div class="fixed inset-0 z-40 flex flex-col bg-ink text-neutral-900 outline-none">
     <SceneStudio v-if="creating && project && (project.scene_studio_enabled || DEMO_MODE)" :key="project.id"
       :project="project" :demo="DEMO_MODE" :event="sceneEvent" :connection="connectionState" :initial-branch="entryBranch" @close="exitStudio" />
     <!-- 顶栏 -->
@@ -622,7 +622,7 @@ async function startGeneration(): Promise<void> {
         <button type="button" class="hidden sm:block px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-700" @click="router.push({ name: 'workbench', params: { id } })">{{ tx("工作台") }}</button>
       </div>
     </div>
-    <div v-if="productDraft" class="absolute inset-0 z-30 flex items-center justify-center bg-black/25 p-4" @click.self="productDraft = null">
+    <div v-if="productDraft" class="absolute inset-0 z-30 flex items-center justify-center bg-ink/70 p-4" @click.self="productDraft = null">
       <section role="dialog" :aria-label="tx('项目商品')" class="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl">
         <ProductPicker v-model="productDraft" />
         <p v-if="shots.length" class="mt-3 text-xs text-amber-700">{{ tx("增减商品会重新分配镜头引用。已生成的首帧会保留，商品变化的镜头要重新挑选。") }}</p>
@@ -696,7 +696,7 @@ async function startGeneration(): Promise<void> {
         <button v-if="!showList && shots.length" type="button" class="px-3 py-1.5 rounded-sm bg-white border border-neutral-200 shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
         <button
           v-if="shots.length && !DEMO_MODE" type="button" :disabled="busy || store.submitting" data-testid="cv-add-material"
-          class="border border-gold-500 bg-neutral-900/80 px-3.5 py-1.5 tracking-wide text-gold-200 shadow-sm transition-colors hover:bg-gold-500 hover:text-neutral-900 disabled:opacity-40"
+          class="film border border-gold-500 bg-neutral-900/80 px-3.5 py-1.5 tracking-wide text-gold-200 shadow-sm transition-colors hover:bg-gold-500 hover:text-neutral-900 disabled:opacity-40"
           @click="openAddMaterial"
         ><span class="hidden sm:inline">{{ tx("＋ 场景 / 道具") }}</span><span class="sm:hidden" :aria-label="tx('＋ 场景 / 道具')">＋</span></button>
       </div>
@@ -713,7 +713,7 @@ async function startGeneration(): Promise<void> {
       </div>
       <CanvasMap v-if="showMap" class="absolute right-3 top-14 z-[5] hidden md:block" :flow-id="FLOW_ID" :selected-id="selectedNodeId" />
       <CanvasSearch v-if="searching" :input="{ shots, subjects, character, groups }" @go="goTo" @close="searching = false" />
-      <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+      <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="film pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
@@ -844,7 +844,7 @@ async function startGeneration(): Promise<void> {
 .cv-flow .vue-flow__handle {
   width: 6px;
   height: 6px;
-  background: #fff;
+  background: theme("colors.white");
   border: 1px solid theme("colors.neutral.400");
 }
 .cv-flow .cv-handle-character { border-color: theme("colors.blush.600"); }
@@ -854,7 +854,7 @@ async function startGeneration(): Promise<void> {
 .cv-panel {
   pointer-events: auto;
   border-top: 1px solid theme("colors.gold.500");
-  background: #fff;
+  background: theme("colors.white");
   box-shadow: theme("boxShadow.2xl");
 }
 
