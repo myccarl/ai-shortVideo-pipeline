@@ -1,29 +1,20 @@
 <script setup lang="ts">
 import LoopClip from "./LoopClip.vue";
-import closeUp from "@/assets/wall/close-up.mp4";
-import closeUpPoster from "@/assets/wall/close-up.webp";
+import { effectMedia } from "@/components/effects/media";
 import cup from "@/assets/wall/cup.mp4";
 import cupPoster from "@/assets/wall/cup.webp";
 import kettle from "@/assets/wall/kettle.mp4";
 import kettlePoster from "@/assets/wall/kettle.webp";
-import nightPhone from "@/assets/wall/night-phone.mp4";
-import nightPhonePoster from "@/assets/wall/night-phone.webp";
-import pour from "@/assets/wall/pour.mp4";
-import pourPoster from "@/assets/wall/pour.webp";
-import terrace from "@/assets/wall/terrace.mp4";
-import terracePoster from "@/assets/wall/terrace.webp";
-import windowSeat from "@/assets/wall/window.mp4";
-import windowSeatPoster from "@/assets/wall/window.webp";
 
 /** 首屏背景：一排斜切的竖屏镜头同时在放，悬停的那条展开。窄屏只留前几条。 */
 const strips = [
+  effectMedia("embers"),
+  effectMedia("neon"),
   { src: kettle, poster: kettlePoster },
-  { src: closeUp, poster: closeUpPoster },
-  { src: pour, poster: pourPoster },
-  { src: nightPhone, poster: nightPhonePoster },
+  effectMedia("first_snow"),
   { src: cup, poster: cupPoster },
-  { src: terrace, poster: terracePoster },
-  { src: windowSeat, poster: windowSeatPoster },
+  effectMedia("golden_hour"),
+  effectMedia("cold_mist"),
 ];
 </script>
 

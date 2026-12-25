@@ -34,6 +34,7 @@ async function signOut(): Promise<void> {
     <nav v-if="auth.me" class="nav order-last -mx-5 flex w-screen items-center gap-x-6 overflow-x-auto px-5 text-sm font-medium whitespace-nowrap md:-mx-8 md:px-8 lg:order-none lg:mx-0 lg:w-auto lg:min-w-0 lg:flex-1 lg:px-0">
       <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
       <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
+      <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
       <RouterLink to="/characters" class="nav-link">{{ tx("角色库") }}</RouterLink>
       <RouterLink to="/ecom" class="nav-link">{{ tx("带货视频") }}</RouterLink>
       <RouterLink to="/tools" class="nav-link">{{ tx("画布入口") }}</RouterLink>

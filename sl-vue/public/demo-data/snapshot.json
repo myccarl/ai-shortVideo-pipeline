@@ -1641,6 +1641,363 @@
    }
   ]
  },
+ "GET /api/v1/web/effects/templates": {
+  "categories": [
+   {
+    "id": "camera",
+    "title": "运镜"
+   },
+   {
+    "id": "light",
+    "title": "光效氛围"
+   },
+   {
+    "id": "transition",
+    "title": "转场"
+   },
+   {
+    "id": "product",
+    "title": "商品展示"
+   }
+  ],
+  "templates": [
+   {
+    "id": "push_in",
+    "category": "camera",
+    "title": "推近眼神",
+    "hint": "镜头慢慢靠近，情绪一点点压上来",
+    "two_images": false
+   },
+   {
+    "id": "orbit",
+    "category": "camera",
+    "title": "环绕主角",
+    "hint": "镜头绕着人走，背景跟着流动",
+    "two_images": false
+   },
+   {
+    "id": "dolly_zoom",
+    "category": "camera",
+    "title": "希区柯克变焦",
+    "hint": "人不动，身后的空间突然拉开",
+    "two_images": false
+   },
+   {
+    "id": "crash_zoom",
+    "category": "camera",
+    "title": "急速推镜",
+    "hint": "一下冲到脸上，适合开场和反转",
+    "two_images": false
+   },
+   {
+    "id": "crane_up",
+    "category": "camera",
+    "title": "摇臂升起",
+    "hint": "从低处升到高处，场面一下打开",
+    "two_images": false
+   },
+   {
+    "id": "whip_pan",
+    "category": "camera",
+    "title": "甩镜切换",
+    "hint": "飞快一甩，从这张图甩到下一张",
+    "two_images": true
+   },
+   {
+    "id": "neon",
+    "category": "light",
+    "title": "霓虹夜色",
+    "hint": "粉紫和青蓝的灯光在脸上流动",
+    "two_images": false
+   },
+   {
+    "id": "golden_hour",
+    "category": "light",
+    "title": "落日逆光",
+    "hint": "阳光从身后漫过来，头发发着光",
+    "two_images": false
+   },
+   {
+    "id": "rain_window",
+    "category": "light",
+    "title": "雨夜玻璃",
+    "hint": "隔着挂满雨珠的窗，看见里面的人",
+    "two_images": false
+   },
+   {
+    "id": "first_snow",
+    "category": "light",
+    "title": "初雪",
+    "hint": "大片雪花安静地落下来",
+    "two_images": false
+   },
+   {
+    "id": "embers",
+    "category": "light",
+    "title": "火星飞扬",
+    "hint": "暗红的火光里，火星往上飘",
+    "two_images": false
+   },
+   {
+    "id": "morning_fog",
+    "category": "light",
+    "title": "晨雾漫过",
+    "hint": "薄雾缓缓流动，远处慢慢看不清",
+    "two_images": false
+   },
+   {
+    "id": "old_film",
+    "category": "light",
+    "title": "老电影",
+    "hint": "黑白颗粒、划痕和轻微的抖动",
+    "two_images": false
+   },
+   {
+    "id": "burn",
+    "category": "transition",
+    "title": "燃烧转场",
+    "hint": "画面烧开一个洞，露出下一幕",
+    "two_images": true
+   },
+   {
+    "id": "ink",
+    "category": "transition",
+    "title": "水墨晕开",
+    "hint": "墨在水里散开，新画面浮出来",
+    "two_images": true
+   },
+   {
+    "id": "glitch",
+    "category": "transition",
+    "title": "故障切换",
+    "hint": "信号错乱几下，人已经换了",
+    "two_images": true
+   },
+   {
+    "id": "shatter",
+    "category": "transition",
+    "title": "碎裂重组",
+    "hint": "画面碎成一片片，后面是新的一幕",
+    "two_images": true
+   },
+   {
+    "id": "light_leak",
+    "category": "transition",
+    "title": "漏光转场",
+    "hint": "一片暖光漫过去，场景就换了",
+    "two_images": true
+   },
+   {
+    "id": "light_sweep",
+    "category": "product",
+    "title": "流光扫过",
+    "hint": "一道光从产品表面滑过去",
+    "two_images": false
+   },
+   {
+    "id": "spotlight",
+    "category": "product",
+    "title": "聚光登场",
+    "hint": "全黑里亮起一束光，主角是它",
+    "two_images": false
+   },
+   {
+    "id": "splash",
+    "category": "product",
+    "title": "水花飞溅",
+    "hint": "慢动作的水珠围着产品绽开",
+    "two_images": false
+   },
+   {
+    "id": "petals",
+    "category": "product",
+    "title": "花瓣飘落",
+    "hint": "柔光里花瓣轻轻落在产品旁边",
+    "two_images": false
+   },
+   {
+    "id": "cold_mist",
+    "category": "product",
+    "title": "冷雾登场",
+    "hint": "贴地的白雾涌过来，质感拉满",
+    "two_images": false
+   },
+   {
+    "id": "macro",
+    "category": "product",
+    "title": "微距游走",
+    "hint": "贴着表面走一圈，细节全看清",
+    "two_images": false
+   }
+  ],
+  "providers": [
+   {
+    "name": "kling",
+    "label": "可灵 2.5 Turbo（旧版接口）",
+    "available": true,
+    "price_verified": true,
+    "native_audio": "none",
+    "two_images": false,
+    "prices": {
+     "5": 1.51,
+     "10": 3.02
+    }
+   },
+   {
+    "name": "kling3",
+    "label": "可灵 3.0",
+    "available": true,
+    "price_verified": true,
+    "native_audio": "optional",
+    "two_images": true,
+    "prices": {
+     "4": 2.42,
+     "5": 3.02,
+     "6": 3.63,
+     "7": 4.23,
+     "8": 4.84,
+     "9": 5.44,
+     "10": 6.05
+    }
+   },
+   {
+    "name": "kling4_flash",
+    "label": "可灵 4.0 Flash（Omni）",
+    "available": true,
+    "price_verified": true,
+    "native_audio": "always",
+    "two_images": false,
+    "prices": {
+     "4": 2.4,
+     "5": 3.0,
+     "6": 3.6,
+     "7": 4.2,
+     "8": 4.8,
+     "9": 5.4,
+     "10": 6.0
+    }
+   },
+   {
+    "name": "atlascloud",
+    "label": "Seedance 2.0 Fast（Atlas Cloud）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "4": 2.33,
+     "5": 2.92,
+     "6": 3.5,
+     "7": 4.08,
+     "8": 4.67,
+     "9": 5.25,
+     "10": 5.83
+    }
+   },
+   {
+    "name": "muapi",
+    "label": "Seedance 2.0（MuAPI 中转）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "4": 2.4,
+     "5": 3.0,
+     "6": 3.6,
+     "7": 4.2,
+     "8": 4.8,
+     "9": 5.4,
+     "10": 6.0
+    }
+   },
+   {
+    "name": "uberllm",
+    "label": "Seedance 2.0（UberLLM 中转）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "5": 3.0,
+     "10": 6.0
+    }
+   },
+   {
+    "name": "fliq",
+    "label": "Seedance 2.5（Fliq）",
+    "available": true,
+    "price_verified": true,
+    "native_audio": "optional",
+    "two_images": true,
+    "prices": {
+     "4": 6.66,
+     "5": 8.32,
+     "6": 9.98,
+     "7": 11.65,
+     "8": 13.31,
+     "9": 14.98,
+     "10": 16.64
+    }
+   },
+   {
+    "name": "openrouter",
+    "label": "OpenRouter（多模型聚合）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "4": 2.88,
+     "5": 3.6,
+     "6": 4.32,
+     "7": 5.04,
+     "8": 5.76,
+     "9": 6.48,
+     "10": 7.2
+    }
+   },
+   {
+    "name": "wanyou",
+    "label": "万有引力 API（lxmone.xyz 多模型聚合）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "4": 2.0,
+     "5": 2.5,
+     "6": 3.0,
+     "7": 3.5,
+     "8": 4.0,
+     "9": 4.5,
+     "10": 5.0
+    }
+   },
+   {
+    "name": "imagineart",
+    "label": "ImagineArt（Seedance / Kling 等多模型聚合）",
+    "available": true,
+    "price_verified": false,
+    "native_audio": "optional",
+    "two_images": false,
+    "prices": {
+     "4": 3.74,
+     "5": 4.68,
+     "6": 5.62,
+     "7": 6.55,
+     "8": 7.49,
+     "9": 8.42,
+     "10": 9.36
+    }
+   }
+  ],
+  "default_provider": "kling4_flash",
+  "fake_mode": true
+ },
+ "GET /api/v1/web/effects/jobs": {
+  "jobs": []
+ },
  "GET /api/v1/web/admin/users": {
   "users": [
    {

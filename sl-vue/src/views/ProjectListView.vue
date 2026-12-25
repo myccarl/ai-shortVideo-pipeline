@@ -4,6 +4,7 @@ import { onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import CharacterCast from "@/components/home/CharacterCast.vue";
+import EffectReel from "@/components/home/EffectReel.vue";
 import FilmCurtain from "@/components/home/FilmCurtain.vue";
 import LoopClip from "@/components/home/LoopClip.vue";
 import ShowcaseReel from "@/components/home/ShowcaseReel.vue";
@@ -77,6 +78,13 @@ const MODE_LABELS: Record<string, string> = {
         </div>
       </form>
     </section>
+
+    <EffectReel class="pt-14 md:pt-20">
+      <div class="band mb-8 flex flex-wrap items-end justify-between gap-x-8 gap-y-3 md:mb-10">
+        <h2 class="title">{{ tx("选个效果，直接开拍") }}</h2>
+        <RouterLink to="/effects" class="border-b border-gold-300 pb-0.5 text-white hover:text-gold-200">{{ tx("看全部效果") }}</RouterLink>
+      </div>
+    </EffectReel>
 
     <section class="band pt-20 md:pt-28">
       <div class="mb-8 flex flex-wrap items-end justify-between gap-4 md:mb-10">
