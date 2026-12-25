@@ -2,7 +2,11 @@
 .git
 __pycache__
 *.pyc
-node_modules/
+**/node_modules/
+motion/renders/
+.claude/
+.local-run/
+.venv/
 venv/
 tests/
 cookies/
