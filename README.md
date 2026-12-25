@@ -311,7 +311,7 @@ Output goes to `output/ecommerce/<job_id>/` (`final.mp4`, `cover.jpg`, `report.j
 - A job that failed, is still waiting on the video API, or was cut off by a server restart has a **继续生成** button; it resumes from where it stopped without paying again for finished clips.
 - Jobs made with the command-line script are listed too (read-only). Only one generation runs at a time, shared with regular projects.
 - With `WEB_FAKE_PIPELINE=1` the whole flow runs locally at zero cost.
-- Optional closing price card (卖点价格卡): 5 seconds of motion graphics with up to three selling points and a rolling price, drawn on this machine at no extra cost. It needs Node 22.19+, Chrome and `cd motion && npm ci --ignore-scripts`; without them the option is switched off and says why. The Docker image does not include them yet.
+- Optional closing price card (卖点价格卡): 5 seconds of motion graphics with up to three selling points and a rolling price, drawn on this machine at no extra cost. It needs Node 22.19+, Chrome and `cd motion && npm ci --ignore-scripts`; without them the option is switched off and says why. The Docker image already includes all three; rebuild it to get them (`docker compose build orchestrator`).
 - API: `/api/v1/web/ecom` (`options`, `jobs`, `jobs/{id}`, `jobs/{id}/resume`, `jobs/{id}/video`).
 
 ### Import post-publish metrics (`scripts/import_metrics.py`)
