@@ -1,5 +1,5 @@
 import axios, { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
-import { DEMO_READ_ONLY_MESSAGE } from "./mode";
+import { DEMO_READ_ONLY_MESSAGE, setDemoMedia } from "./mode";
 
 type Snapshot = Record<string, unknown>;
 
@@ -9,6 +9,9 @@ function loadSnapshot(): Promise<Snapshot> {
   snapshot ??= fetch(`${import.meta.env.BASE_URL}demo-data/snapshot.json`).then((r) => {
     if (!r.ok) throw new Error(`演示数据加载失败（${r.status}）`);
     return r.json() as Promise<Snapshot>;
+  }).then((data) => {
+    setDemoMedia((data.media ?? {}) as Record<string, string>);
+    return data;
   });
   return snapshot;
 }
@@ -40,6 +43,8 @@ export const demoAdapter: AxiosAdapter = async (config) => {
   // signing in and out always works, as the demo administrator
   if (path.endsWith("/auth/login")) return respond(config, 200, { token: "demo", me: data["GET /api/v1/web/auth/me"] });
   if (path.endsWith("/auth/logout")) return respond(config, 200, { ok: true });
+  // the canvas notes which takes it showed; there is nothing to keep here, and no reason to complain
+  if (path.endsWith("/presentations")) return respond(config, 200, {});
   fail(config, 403, DEMO_READ_ONLY_MESSAGE);
 };
 
@@ -50,8 +55,11 @@ export function installDemo(...instances: { defaults: { adapter?: unknown } }[])
   class SilentEventSource {
     onmessage = null;
     onerror = null;
-    onopen = null;
+    onopen: (() => void) | null = null;
     readyState = 1;
+    constructor() {
+      setTimeout(() => this.onopen?.());
+    }
     addEventListener(): void {}
     removeEventListener(): void {}
     close(): void {}

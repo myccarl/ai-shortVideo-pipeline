@@ -1,75 +1,75 @@
 {
  "GET /api/v1/web/auth/me": {
   "me": {
-   "user_id": "u_7250369e94",
+   "user_id": "u_a1b86c318e",
    "username": "demo",
    "display_name": "林岚",
    "is_admin": true,
    "via_token": false,
    "workspace": {
-    "id": "w_3af85a9421",
+    "id": "w_babe7f9050",
     "name": "星曜文化传媒"
    }
   },
   "usage": {
    "month": "2026-12",
-   "spent_cny": 29.4,
+   "spent_cny": 40.15,
    "budget_cny": 3000.0,
-   "remaining_cny": 2970.6
+   "remaining_cny": 2959.85
   }
  },
  "GET /api/v1/web/usage": {
   "usage": {
    "month": "2026-12",
-   "spent_cny": 29.4,
+   "spent_cny": 40.15,
    "budget_cny": 3000.0,
-   "remaining_cny": 2970.6
+   "remaining_cny": 2959.85
   },
   "charges": [
    {
     "kind": "ecom",
     "kind_label": "带货视频",
-    "ref_id": "web-20261217-001900-576dc5",
-    "title": "澜境 修护精华液 30ml",
-    "amount_cny": 13.94,
+    "ref_id": "web-20261224-231123-336cfb",
+    "title": "云岭手冲壶 600ml",
+    "amount_cny": 3.75,
     "status": "settled",
-    "created_at": "2026-12-17T08:19:00.907765+00:00"
+    "created_at": "2026-12-25T07:11:23.576913+00:00"
    },
    {
     "kind": "clip_regen",
     "kind_label": "重新生成镜头",
-    "ref_id": "E880F0392BA1446D",
-    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-    "amount_cny": 2.86,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:19:00.612162+00:00"
+    "ref_id": "a3dc730e90ab4badad37b5f06d972d4c",
+    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+    "amount_cny": 3.7,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:11.445167+00:00"
    },
    {
     "kind": "project",
     "kind_label": "视频项目",
-    "ref_id": "E880F0392BA1446D",
-    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-    "amount_cny": 4.87,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:19:00.509453+00:00"
+    "ref_id": "42566fa11b4d432faa4e973274f6ed79",
+    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+    "amount_cny": 17.71,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:10.802069+00:00"
    },
    {
     "kind": "clip_regen",
     "kind_label": "重新生成镜头",
-    "ref_id": "195EC3DC2F694059",
-    "title": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-    "amount_cny": 2.86,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:18:59.261269+00:00"
+    "ref_id": "c3fc3cd3a2a94cf7901fcde9099de3b6",
+    "title": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+    "amount_cny": 3.1,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:08.575856+00:00"
    },
    {
     "kind": "project",
     "kind_label": "视频项目",
-    "ref_id": "195EC3DC2F694059",
-    "title": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-    "amount_cny": 4.87,
+    "ref_id": "29b81f144c354b609b9f6b2636ebf78c",
+    "title": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+    "amount_cny": 11.89,
     "status": "reserved",
-    "created_at": "2026-12-17T08:18:59.137666+00:00"
+    "created_at": "2026-12-25T07:11:07.884614+00:00"
    }
   ]
  },
@@ -160,16 +160,16 @@
     "builtin": true
    },
    {
-    "value": "c_ecb4038a88",
-    "label": "林知夏",
-    "description": "财经与科技栏目主持",
+    "value": "c_cfd13f728f",
+    "label": "林知秋",
+    "description": "大理咖啡馆店主",
     "has_ref": true,
     "builtin": false
    },
    {
-    "value": "c_120dcffb13",
-    "label": "陈屿",
-    "description": "人文纪录片讲述者",
+    "value": "c_58a153342d",
+    "label": "林晚",
+    "description": "湖边小店主理人",
     "has_ref": true,
     "builtin": false
    }
@@ -284,13 +284,20 @@
     "verified": true,
     "price_verified": true,
     "doc_url": "https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
-    "notes": "新版接口，API Key 鉴权；多镜头本轮未启用；多参考需 Element（未接入）",
+    "notes": "新版接口使用 API Key 鉴权。多参考需 Element，暂未接入。",
     "experimental": false,
     "fake": false,
     "strict_spec": false,
     "min_duration": 3,
     "max_duration": 15,
     "cost_cny_per_sec": 0.6048,
+    "scene": {
+     "documented": true,
+     "adapter": "offline_only",
+     "price_verified": false,
+     "purchasable": false,
+     "reason": "原生整场未开放，账号权限和整场价格待核实。目前仅支持逐镜生成。"
+    },
     "available": true
    },
    {
@@ -469,6 +476,10 @@
     "experimental": false,
     "fake": false,
     "strict_spec": true,
+    "drafts": {
+     "draft_cny_per_sec": 0.7402,
+     "final_cny_per_sec": 4.0939
+    },
     "min_duration": 4,
     "max_duration": 30,
     "cost_cny_per_sec": 1.6639,
@@ -559,11 +570,125 @@
     "max_duration": 15,
     "cost_cny_per_sec": 0.5,
     "available": true
+   },
+   {
+    "name": "imagineart",
+    "label": "ImagineArt（Seedance / Kling 等多模型聚合）",
+    "model": "seedance-2.0-frames",
+    "durations": [
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "max_ref_images": 0,
+    "native_audio": "optional",
+    "multi_shot": false,
+    "camera_control": false,
+    "verified": false,
+    "price_verified": false,
+    "doc_url": "https://platform.imagine.art/docs",
+    "notes": "首帧图生视频，默认 seedance-2.0-frames，可在 IMAGINE_VIDEO_MODEL 换 Kling 等同 key 模型；按 GET /models 声明的 inputs 组装请求，不支持的规格直接报错；任务 ID 落盘，轮询/下载失败重跑时续接原任务；单价为保守估算（默认 720p 按 $0.13/秒预留，未经真实账单校准，按账单校准 IMAGINE_USD_PER_SEC）",
+    "experimental": false,
+    "fake": false,
+    "strict_spec": true,
+    "min_duration": 4,
+    "max_duration": 15,
+    "cost_cny_per_sec": 0.936,
+    "available": true
    }
   ],
   "default_video_provider": "kling4_flash",
   "narration_chars_per_sec": 8.2,
-  "budget_cny": 0.0
+  "budget_cny": 0.0,
+  "shot_params": {
+   "size": [
+    {
+     "value": "wide",
+     "label": "远景"
+    },
+    {
+     "value": "full",
+     "label": "全景"
+    },
+    {
+     "value": "medium",
+     "label": "中景"
+    },
+    {
+     "value": "close",
+     "label": "近景"
+    },
+    {
+     "value": "detail",
+     "label": "特写"
+    }
+   ],
+   "angle": [
+    {
+     "value": "eye",
+     "label": "平视"
+    },
+    {
+     "value": "high",
+     "label": "俯拍"
+    },
+    {
+     "value": "low",
+     "label": "仰拍"
+    },
+    {
+     "value": "top",
+     "label": "顶拍平铺"
+    },
+    {
+     "value": "center",
+     "label": "居中对称"
+    },
+    {
+     "value": "thirds",
+     "label": "三分构图"
+    }
+   ],
+   "move": [
+    {
+     "value": "static",
+     "label": "固定"
+    },
+    {
+     "value": "push_in",
+     "label": "推近"
+    },
+    {
+     "value": "pull_out",
+     "label": "拉远"
+    },
+    {
+     "value": "pan_left",
+     "label": "左摇"
+    },
+    {
+     "value": "pan_right",
+     "label": "右摇"
+    },
+    {
+     "value": "orbit",
+     "label": "环绕"
+    },
+    {
+     "value": "follow",
+     "label": "跟拍"
+    }
+   ]
+  }
  },
  "GET /api/v1/web/characters": {
   "characters": [
@@ -616,7 +741,7 @@
     "usable": true,
     "assets": [
      {
-      "id": "035A9A42E44542FF",
+      "id": "1232806100054D85",
       "character_key": "su_wan",
       "view": "front",
       "view_label": "正面",
@@ -624,12 +749,12 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/4fd1962a120f6521.jpg"
+      "url": "demo-assets/9089309dd82dbc1c.jpg"
      },
      {
-      "id": "F1DFC1110F9D4082",
+      "id": "A1A81DA88F214EF1",
       "character_key": "su_wan",
       "view": "side",
       "view_label": "侧面",
@@ -637,9 +762,9 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/99d2e6dd8208bd79.jpg"
+      "url": "demo-assets/ed324b1ce5791c89.jpg"
      }
     ],
     "enabled_count": 2,
@@ -692,7 +817,7 @@
     "usable": true,
     "assets": [
      {
-      "id": "DDD2058E4B7D4561",
+      "id": "3A01D32FD32148E9",
       "character_key": "lin_yue",
       "view": "front",
       "view_label": "正面",
@@ -700,12 +825,12 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/611127eb059aee1d.jpg"
+      "url": "demo-assets/74a76e769ba445a6.jpg"
      },
      {
-      "id": "44CB55B310224C56",
+      "id": "22EF691DA4954635",
       "character_key": "lin_yue",
       "view": "side",
       "view_label": "侧面",
@@ -713,9 +838,9 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/bf7580c40fe54fdc.jpg"
+      "url": "demo-assets/999fbf96aac90f81.jpg"
      }
     ],
     "enabled_count": 2,
@@ -769,7 +894,7 @@
     "usable": true,
     "assets": [
      {
-      "id": "50F2871B49374791",
+      "id": "5F61671A12BC48E2",
       "character_key": "chen_xing",
       "view": "front",
       "view_label": "正面",
@@ -777,12 +902,12 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/0ff012ab9cc6e870.jpg"
+      "url": "demo-assets/ba2665ec7be62fdd.jpg"
      },
      {
-      "id": "3BF33C9830AA46D4",
+      "id": "5D598A9B53AE4310",
       "character_key": "chen_xing",
       "view": "side",
       "view_label": "侧面",
@@ -790,9 +915,9 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/ab848112d733fee5.jpg"
+      "url": "demo-assets/5e4c1ab28a8947e8.jpg"
      }
     ],
     "enabled_count": 2,
@@ -845,7 +970,7 @@
     "usable": true,
     "assets": [
      {
-      "id": "A0B2CC47864249C1",
+      "id": "D691090B3CCA49E0",
       "character_key": "ye_cheng",
       "view": "front",
       "view_label": "正面",
@@ -853,12 +978,12 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/59a97caa6b8467d5.jpg"
+      "url": "demo-assets/23d17cf685dbcb39.jpg"
      },
      {
-      "id": "95B484E3D0484E42",
+      "id": "C61CC69C0E0F4C8B",
       "character_key": "ye_cheng",
       "view": "side",
       "view_label": "侧面",
@@ -866,19 +991,19 @@
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:19:18",
+      "created_at": "2026-12-25T07:12:49",
       "exists": true,
-      "url": "demo-assets/9f44e379adb5d844.jpg"
+      "url": "demo-assets/f017dc3f29111662.jpg"
      }
     ],
     "enabled_count": 2,
     "db_available": true
    },
    {
-    "key": "c_ecb4038a88",
-    "display_name": "林知夏",
-    "description": "财经与科技栏目主持",
-    "visual_tags": "28岁女性，齐肩黑发，米白色西装，干练知性，财经主持人气质",
+    "key": "c_cfd13f728f",
+    "display_name": "林知秋",
+    "description": "大理咖啡馆店主",
+    "visual_tags": "35岁女性，黑色短发微乱，米白衬衫，深蓝围裙，安静坚定",
     "profile": {
      "identity": {
       "age": "",
@@ -912,40 +1037,27 @@
     "usable": true,
     "assets": [
      {
-      "id": "C8D45F62054F45CA",
-      "character_key": "c_ecb4038a88",
+      "id": "00C3311468874FA5",
+      "character_key": "c_cfd13f728f",
       "view": "front",
       "view_label": "正面",
       "source": "upload",
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:18:59",
+      "created_at": "2026-12-25T07:11:07",
       "exists": true,
-      "url": "demo-assets/4d990e4d6dc45b55.jpg"
-     },
-     {
-      "id": "F4C158CF33B84238",
-      "character_key": "c_ecb4038a88",
-      "view": "three_quarter",
-      "view_label": "3/4 侧",
-      "source": "upload",
-      "enabled": true,
-      "provider_element_ids": {},
-      "note": "",
-      "created_at": "2026-12-17T08:18:59",
-      "exists": true,
-      "url": "demo-assets/34fcbf5846259bc1.jpg"
+      "url": "demo-assets/6ce8a34c4967ae4d.jpg"
      }
     ],
-    "enabled_count": 2,
+    "enabled_count": 1,
     "db_available": true
    },
    {
-    "key": "c_120dcffb13",
-    "display_name": "陈屿",
-    "description": "人文纪录片讲述者",
-    "visual_tags": "32岁男性，短发，深灰毛衣，温和沉稳，纪录片旁白气质",
+    "key": "c_58a153342d",
+    "display_name": "林晚",
+    "description": "湖边小店主理人",
+    "visual_tags": "33岁女性，黑色长发低马尾，白衬衫，牛仔围裙，温和从容",
     "profile": {
      "identity": {
       "age": "",
@@ -979,33 +1091,20 @@
     "usable": true,
     "assets": [
      {
-      "id": "FF14E0D19D7D4C3C",
-      "character_key": "c_120dcffb13",
+      "id": "0C36559D58F34D9D",
+      "character_key": "c_58a153342d",
       "view": "front",
       "view_label": "正面",
       "source": "upload",
       "enabled": true,
       "provider_element_ids": {},
       "note": "",
-      "created_at": "2026-12-17T08:18:59",
+      "created_at": "2026-12-25T07:11:07",
       "exists": true,
-      "url": "demo-assets/c5fd59366bbb8a21.jpg"
-     },
-     {
-      "id": "D7971E65F3E0492F",
-      "character_key": "c_120dcffb13",
-      "view": "three_quarter",
-      "view_label": "3/4 侧",
-      "source": "upload",
-      "enabled": true,
-      "provider_element_ids": {},
-      "note": "",
-      "created_at": "2026-12-17T08:18:59",
-      "exists": true,
-      "url": "demo-assets/fd674876b6cabec3.jpg"
+      "url": "demo-assets/5fff6a79cf5b2af9.jpg"
      }
     ],
-    "enabled_count": 2,
+    "enabled_count": 1,
     "db_available": true
    }
   ],
@@ -1050,6 +1149,37 @@
    }
   ],
   "image_cost_cny": 0.2
+ },
+ "GET /api/v1/web/materials": {
+  "materials": [
+   {
+    "id": "m_0cbe4194dc",
+    "kind": "prop",
+    "title": "手冲壶",
+    "appearance": "哑光黑，细长壶嘴",
+    "created_at": "2026-12-25T07:11:10+00:00",
+    "updated_at": "2026-12-25T07:11:10+00:00",
+    "image_count": 1
+   },
+   {
+    "id": "m_3e2db4b1c6",
+    "kind": "place",
+    "title": "湖边露台",
+    "appearance": "傍晚的湖面，远山，旧木桌",
+    "created_at": "2026-12-25T07:11:10+00:00",
+    "updated_at": "2026-12-25T07:11:10+00:00",
+    "image_count": 1
+   },
+   {
+    "id": "m_c7c2b4015b",
+    "kind": "place",
+    "title": "窗边咖啡馆",
+    "appearance": "木窗、绿植、暖色晨光",
+    "created_at": "2026-12-25T07:11:10+00:00",
+    "updated_at": "2026-12-25T07:11:10+00:00",
+    "image_count": 1
+   }
+  ]
  },
  "GET /api/v1/web/ecom/options": {
   "video_providers": [
@@ -1103,13 +1233,20 @@
     "verified": true,
     "price_verified": true,
     "doc_url": "https://kling.ai/document-api/api/video/3-0-omni/image-to-video",
-    "notes": "新版接口，API Key 鉴权；多镜头本轮未启用；多参考需 Element（未接入）",
+    "notes": "新版接口使用 API Key 鉴权。多参考需 Element，暂未接入。",
     "experimental": false,
     "fake": false,
     "strict_spec": false,
     "min_duration": 3,
     "max_duration": 15,
     "cost_cny_per_sec": 0.6048,
+    "scene": {
+     "documented": true,
+     "adapter": "offline_only",
+     "price_verified": false,
+     "purchasable": false,
+     "reason": "原生整场未开放，账号权限和整场价格待核实。目前仅支持逐镜生成。"
+    },
     "available": true
    },
    {
@@ -1288,6 +1425,10 @@
     "experimental": false,
     "fake": false,
     "strict_spec": true,
+    "drafts": {
+     "draft_cny_per_sec": 0.7402,
+     "final_cny_per_sec": 4.0939
+    },
     "min_duration": 4,
     "max_duration": 30,
     "cost_cny_per_sec": 1.6639,
@@ -1378,6 +1519,40 @@
     "max_duration": 15,
     "cost_cny_per_sec": 0.5,
     "available": true
+   },
+   {
+    "name": "imagineart",
+    "label": "ImagineArt（Seedance / Kling 等多模型聚合）",
+    "model": "seedance-2.0-frames",
+    "durations": [
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "max_ref_images": 0,
+    "native_audio": "optional",
+    "multi_shot": false,
+    "camera_control": false,
+    "verified": false,
+    "price_verified": false,
+    "doc_url": "https://platform.imagine.art/docs",
+    "notes": "首帧图生视频，默认 seedance-2.0-frames，可在 IMAGINE_VIDEO_MODEL 换 Kling 等同 key 模型；按 GET /models 声明的 inputs 组装请求，不支持的规格直接报错；任务 ID 落盘，轮询/下载失败重跑时续接原任务；单价为保守估算（默认 720p 按 $0.13/秒预留，未经真实账单校准，按账单校准 IMAGINE_USD_PER_SEC）",
+    "experimental": false,
+    "fake": false,
+    "strict_spec": true,
+    "min_duration": 4,
+    "max_duration": 15,
+    "cost_cny_per_sec": 0.936,
+    "available": true
    }
   ],
   "default_video_provider": "kling4_flash",
@@ -1398,14 +1573,18 @@
   "default_budget_cny": 15.0,
   "max_budget_cny": 50.0,
   "max_images": 6,
+  "offer_card": {
+   "unavailable": "",
+   "seconds": 5
+  },
   "fake_mode": true
  },
  "GET /api/v1/web/ecom/products": {
   "products": [
    {
-    "id": "p_763868bd57",
-    "title": "澜境 修护精华液 30ml",
-    "details": "积雪草+神经酰胺双重修护，舒缓泛红；轻薄水润不黏腻；敏感肌可用",
+    "id": "p_5c6baafd1b",
+    "title": "云岭手冲壶 600ml",
+    "details": "304 不锈钢壶身；细长壶嘴，水流稳定；600ml 容量，一次冲两杯",
     "price": "¥199",
     "price_note": "到手价",
     "cta": "点击下方链接",
@@ -1415,32 +1594,32 @@
     "source_job_id": null,
     "image_count": 2,
     "image_urls": [
-     "demo-assets/4a110eb2110742be.jpg",
-     "demo-assets/de613c38e0e3aa16.jpg"
+     "demo-assets/572c2a41309c46de.jpg",
+     "demo-assets/195b3f3671c99d59.jpg"
     ],
-    "created_at": "2026-12-17T08:19:00+00:00",
-    "updated_at": "2026-12-17T08:19:00+00:00"
+    "created_at": "2026-12-25T07:11:23+00:00",
+    "updated_at": "2026-12-25T07:11:23+00:00"
    }
   ]
  },
  "GET /api/v1/web/ecom/brand-kits": {
   "brand_kits": [
    {
-    "id": "b_90b57e0376",
-    "name": "澜境 LANJING",
+    "id": "b_efd4cdd9ee",
+    "name": "云岭 YUNLING",
     "logo_position": "top_right",
     "logo_scale": 0.18,
     "logo_opacity": 0.9,
-    "color": "#1f3a5f",
-    "slogan": "让肌肤回到平静",
+    "color": "#17213a",
+    "slogan": "慢一点，刚刚好",
     "end_card": true,
     "end_card_sec": 2.0,
     "is_default": true,
-    "created_at": "2026-12-17T08:19:00+00:00",
-    "updated_at": "2026-12-17T08:19:00+00:00",
+    "created_at": "2026-12-25T07:11:23+00:00",
+    "updated_at": "2026-12-25T07:11:23+00:00",
     "has_logo": true,
-    "logo_url": "demo-assets/742c85c609c3484c.jpg",
-    "preview_url": "demo-assets/7dce05daf1e16363.jpg"
+    "logo_url": "demo-assets/fceb379031d117e6.png",
+    "preview_url": "demo-assets/d9b3514daecc7c01.png"
    }
   ],
   "logo_positions": [
@@ -1465,890 +1644,90 @@
  "GET /api/v1/web/admin/users": {
   "users": [
    {
-    "id": "u_7250369e94",
+    "id": "u_a1b86c318e",
     "username": "demo",
     "display_name": "林岚",
-    "workspace_id": "w_3af85a9421",
+    "workspace_id": "w_babe7f9050",
     "workspace_name": "星曜文化传媒",
     "is_admin": true,
     "disabled": false,
-    "created_at": "2026-12-17T08:18:59+00:00",
-    "last_login_at": "2026-12-17T08:18:59.089082+00:00"
+    "created_at": "2026-12-25T07:11:07+00:00",
+    "last_login_at": "2026-12-25T07:11:07.600933+00:00"
    }
   ]
  },
  "GET /api/v1/web/projects": {
   "items": [
    {
-    "id": "E880F0392BA1446D",
-    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-    "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-    "mode": "vertical",
-    "status": "reviewing",
-    "conversation_id": "web:E880F0392BA1446D",
-    "storyboard_id": "FF888CBC0B5E4966",
-    "last_video_id": null,
-    "cover_asset_id": "",
-    "cover_url": "",
-    "error": "",
-    "queue": null,
-    "created_at": "2026-12-17T08:19:00",
-    "updated_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": "C6EB46CA6C824345",
+    "id": "E76FED5A265E48F3",
     "title": "城市夜跑：给自己的 30 分钟",
     "theme": "城市夜跑：给自己的 30 分钟",
     "mode": "vertical",
     "status": "planned",
-    "conversation_id": "web:C6EB46CA6C824345",
+    "conversation_id": "web:E76FED5A265E48F3",
     "storyboard_id": null,
     "last_video_id": null,
     "cover_asset_id": "",
     "cover_url": "",
     "error": "",
     "queue": null,
-    "created_at": "2026-12-17T08:19:00",
-    "updated_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10",
+    "updated_at": "2026-12-25T07:11:10"
    },
    {
-    "id": "195EC3DC2F694059",
+    "id": "A64DBE8D9F44497E",
+    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+    "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+    "mode": "vertical",
+    "status": "completed",
+    "conversation_id": "web:A64DBE8D9F44497E",
+    "storyboard_id": "C67917878D45468C",
+    "last_video_id": "AC93412091",
+    "cover_asset_id": "D494A1F7EBEF4926",
+    "cover_url": "demo-assets/54629ad77691a85a.jpg",
+    "error": "",
+    "queue": null,
+    "created_at": "2026-12-25T07:11:10",
+    "updated_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": "FB968D68179A4582",
     "title": "一杯手冲咖啡是怎么做出来的",
     "theme": "一杯手冲咖啡是怎么做出来的",
     "mode": "vertical",
-    "status": "completed",
-    "conversation_id": "web:195EC3DC2F694059",
-    "storyboard_id": "BD64A60795E64EAA",
-    "last_video_id": "671B9208F3",
-    "cover_asset_id": "B7C8A736718A4A30",
-    "cover_url": "demo-assets/ff10befc97d66e7c.jpg",
+    "status": "reviewing",
+    "conversation_id": "web:FB968D68179A4582",
+    "storyboard_id": "A6E1C9F375724D45",
+    "last_video_id": null,
+    "cover_asset_id": "",
+    "cover_url": "",
     "error": "",
     "queue": null,
-    "created_at": "2026-12-17T08:18:59",
-    "updated_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:07",
+    "updated_at": "2026-12-25T07:11:10"
    }
   ]
  },
- "GET /api/v1/web/projects/E880F0392BA1446D": {
-  "id": "E880F0392BA1446D",
-  "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-  "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-  "mode": "vertical",
-  "status": "reviewing",
-  "conversation_id": "web:E880F0392BA1446D",
-  "storyboard_id": "FF888CBC0B5E4966",
-  "last_video_id": null,
-  "cover_asset_id": "",
-  "cover_url": "",
-  "error": "",
-  "queue": null,
-  "created_at": "2026-12-17T08:19:00",
-  "updated_at": "2026-12-17T08:19:00",
-  "preferences": {
-   "style_name": "hot_news_commentary",
-   "character_key": "",
-   "skill_id": ""
-  },
-  "plans": [
-   {
-    "choice": 1,
-    "angle": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-    "total_duration_sec": 10.0,
-    "clip_count": 2,
-    "quality": "standard",
-    "quality_reason": "标准短视频解说节奏（跨场景切换）",
-    "narration_summary": "三秒看懂，35 岁辞职去大理开为何突然火出圈。 掌握这个思路，普通人也能快速上手。",
-    "estimated_cost_cny": 6.67,
-    "clips": [
-     {
-      "clip_no": 1,
-      "duration_sec": 5,
-      "scene_summary": "开场镜头：城市霓虹聚焦「35 岁辞职去大理开」核心悬念",
-      "narration_segment": "三秒看懂，35 岁辞职去大理开为何突然火出圈。"
-     },
-     {
-      "clip_no": 2,
-      "duration_sec": 5,
-      "scene_summary": "收尾镜头：工作室创作者演示「35 岁辞职去大理开」落地效果",
-      "narration_segment": "掌握这个思路，普通人也能快速上手。"
-     }
-    ]
-   },
-   {
-    "choice": 2,
-    "angle": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·深度趋势洞察（换场景+同场景连镜）",
-    "total_duration_sec": 15.0,
-    "clip_count": 3,
-    "quality": "standard",
-    "quality_reason": "三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧",
-    "narration_summary": "很多人以为，35 岁辞职去大理开只是短期风口。 但真正的变化，已经发生在底层流程里。 越早建立工作流，越能拿到先发红利。",
-    "estimated_cost_cny": 9.88,
-    "clips": [
-     {
-      "clip_no": 1,
-      "duration_sec": 5,
-      "scene_summary": "数据大屏演播室特写，展示行业关键拐点",
-      "narration_segment": "很多人以为，35 岁辞职去大理开只是短期风口。"
-     },
-     {
-      "clip_no": 2,
-      "duration_sec": 5,
-      "scene_summary": "切换到创作者工作台近景，拆解日常流程变化",
-      "narration_segment": "但真正的变化，已经发生在底层流程里。"
-     },
-     {
-      "clip_no": 3,
-      "duration_sec": 5,
-      "scene_summary": "创作者工作台延续镜头缓缓拉远，定格成果",
-      "narration_segment": "越早建立工作流，越能拿到先发红利。"
-     }
-    ]
-   }
-  ],
-  "selected_choice": 1,
-  "shots": [
-   {
-    "versions": [
-     {
-      "n": 1,
-      "note": "初版",
-      "hints": [],
-      "cost_cny": 2.61,
-      "created_at": "2026-12-17T00:19:00",
-      "url": "demo-assets/70eff2b4a87de71a.mp4"
-     },
-     {
-      "n": 2,
-      "note": "镜头推进更柔和，光线更暖",
-      "hints": [
-       "运镜太快"
-      ],
-      "cost_cny": 2.61,
-      "created_at": "2026-12-17T00:19:00",
-      "url": "demo-assets/e4313150b62b740d.mp4"
-     }
-    ],
-    "current_version": 2,
-    "index": 0,
-    "clip_no": 1,
-    "clip_id": "B750C7DE4268441C",
-    "narration_segment": "三秒看懂，35 岁辞职去大理开为何突然火出圈。",
-    "narration_limit": 32,
-    "scene_summary": "开场镜头：城市霓虹聚焦「35 岁辞职去大理开」核心悬念",
-    "image_prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「physical visual cue 岁辞职去大理开」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-    "kling_prompt": "smooth camera movement across shot physical visual cue: 开场镜头：城市霓虹聚焦「physical visual cue 岁辞职去大理开」核心悬念, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-    "duration_sec": 4,
-    "status": "locked",
-    "regen_count": 1,
-    "dirty_reason": "镜头推进更柔和，光线更暖",
-    "editable": false,
-    "preview_asset_id": "9A34B094F2F94F2D",
-    "preview_url": "demo-assets/8909b1945af1c789.mp4",
-    "estimated_cost_cny": 2.61
-   },
-   {
-    "versions": [
-     {
-      "n": 1,
-      "note": "初版",
-      "hints": [],
-      "cost_cny": 2.01,
-      "created_at": "2026-12-17T00:19:00",
-      "url": "demo-assets/efcc3a13186e4717.mp4"
-     }
-    ],
-    "current_version": 1,
-    "index": 1,
-    "clip_no": 2,
-    "clip_id": "B15A607CA3EC4105",
-    "narration_segment": "掌握这个思路，普通人也能快速上手。",
-    "narration_limit": 24,
-    "scene_summary": "收尾镜头：工作室创作者演示「35 岁辞职去大理开」落地效果",
-    "image_prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「physical visual cue 岁辞职去大理开」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "kling_prompt": "smooth camera movement across shot physical visual cue: 收尾镜头：工作室创作者演示「physical visual cue 岁辞职去大理开」落地效果, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "duration_sec": 3,
-    "status": "waiting_review",
-    "regen_count": 0,
-    "dirty_reason": "",
-    "editable": false,
-    "preview_asset_id": "0522DD17A4344B1D",
-    "preview_url": "demo-assets/f1d45eb234407c9c.mp4",
-    "estimated_cost_cny": 2.01
-   }
-  ],
-  "current_review_index": 1,
-  "final_video": null,
-  "cost": {
-   "estimated_total_cny": 4.62,
-   "spent_cny": 7.23,
-   "budget_cny": 0.0,
-   "over_budget": false,
-   "price_verified": true
-  },
-  "video": {
-   "name": "kling4_flash",
-   "label": "可灵 4.0 Flash（Omni）",
-   "model": "kling-4.0-flash",
-   "durations": [
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-    9,
-    10,
-    11,
-    12,
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    19,
-    20
-   ],
-   "max_ref_images": 9,
-   "native_audio": "always",
-   "multi_shot": false,
-   "camera_control": false,
-   "verified": true,
-   "price_verified": true,
-   "doc_url": "https://kling.ai/document-api/api/video/4-0-flash/video-omni",
-   "notes": "首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
-   "experimental": false,
-   "fake": false,
-   "strict_spec": false,
-   "min_duration": 3,
-   "max_duration": 20,
-   "cost_cny_per_sec": 0.6,
-   "available": true,
-   "ref_images": 0
-  },
-  "events": [
-   {
-    "id": 46,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "script",
-     "progress": 10,
-     "message": "开始创作（mode=vertical）",
-     "status": "scripting",
-     "data": {}
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 47,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "scripting",
-     "message": "开始创作（mode=vertical）"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 48,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "「热搜解说」模式启动，主题：35 岁辞职去大理开咖啡馆，一年后她怎么样了..."
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 49,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "解说稿审核完成：\n解说稿草稿（热搜解说）：35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-     "long": true
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 50,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "解说视频制作方案\n\n== 方案1：35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解 （总时长 10秒）\n  片段1：5秒 | 开场镜头：城市霓虹聚焦「35 岁辞职去大理开」核心悬念 | 旁白：三秒看懂，35 岁辞职去大理开为何突然火出圈。...\n        - 强钩子开场\n  片段2：5秒 | 收尾镜头：工作室创作者演示「35 岁辞职去大理开」落地效果 | 旁白：掌握这个思路，普通人也能快速上手。...\n        - 明确行动结论\n  画质：standard | 原因：标准短视频解说节奏（跨场景切换）\n  费用：¥2.40（2段）\n\n== 方案2：35 岁辞职去大理开咖啡馆，一年后她怎么样了·深度趋势洞察（换场景+同场景连镜） （总时长 15秒）\n  片段1：5秒 | 数据大屏演播室特写，展示行业关键拐点 | 旁白：很多人以为，35 岁辞职去大理开只是短期风口。...\n        - 制造反差\n  片段2：5秒 | 切换到创作者工作台近景，拆解日常流程变化 | 旁白：但真正的变化，已经发生在底层流程里。...\n        - 换场景展开（fresh）\n  片段3：5秒 | 创作者工作台延续镜头缓缓拉远，定格成果 | 旁白：越早建立工作流，越能拿到先发红利。...\n        - 同场景承接尾帧（chain）\n  画质：standard | 原因：三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧\n  费用：¥3.60（3段）\n\n共 2 条方案 / 5 段配图片段\n预估总费用：¥6.00\n\n请在左侧方案卡片中点击「选用此方案」进入分镜编辑。也可发「确认 2」或「确认 3」指定生成方案"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 51,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "script",
-     "progress": 100,
-     "message": "脚本方案已生成",
-     "status": "planned",
-     "data": {}
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 52,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "planned",
-     "message": "脚本方案已生成"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 53,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "确认方案1（35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解，10秒），开始生成..."
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 54,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "confirm",
-     "progress": 15,
-     "message": "确认方案 1",
-     "status": "scripting",
-     "data": {}
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 55,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "scripting",
-     "message": "确认方案 1"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 56,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "🎯 Hook 变体（前3秒文案）：\n\n⭐ 推荐【数据冲击型】\n  3秒看懂这个新趋势背后的核心逻辑\n  → 强开场\n\n  变体2【悬念型】\n  为什么90%的人还没注意到这个变化？\n  → 引发好奇\n\n选用方案时系统将自动应用推荐 Hook。"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 57,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "📐 P3 时长规划（先估 TTS 再选视频档）：\n  clip 1: 23 字 → 估 TTS 3.07s → 选 4s 视频\n  clip 2: 17 字 → 估 TTS 2.27s → 选 3s 视频"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 58,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "storyboard_ready",
-     "progress": 20,
-     "message": "分镜已就绪",
-     "status": "storyboard_ready",
-     "data": {
-      "storyboard_id": "FF888CBC0B5E4966",
-      "total_clips": 2
-     }
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 59,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "storyboard_ready",
-     "message": "分镜已就绪"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 60,
-    "project_id": "E880F0392BA1446D",
-    "type": "message",
-    "payload": {
-     "text": "开始生成视频（2 段，预计 3-10 分钟）..."
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 61,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "generating",
-     "progress": 22,
-     "message": "开始生成第 1/2 段",
-     "status": "generating",
-     "data": {}
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 62,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "generating",
-     "message": "开始生成第 1/2 段"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 63,
-    "project_id": "E880F0392BA1446D",
-    "type": "file",
-    "payload": {
-     "asset_id": "9A34B094F2F94F2D",
-     "url": "demo-assets/8909b1945af1c789.mp4",
-     "kind": "video",
-     "title": "clip_01_preview.mp4",
-     "caption": "片段 1/2 已生成（🔒 锁定 0 / ⏳ 待审 2）\n━━━━━━━━━━━━━━\n📝 旁白（23 字）：三秒看懂，35 岁辞职去大理开为何突然火出圈。\n⏱️ 视频 4s / 估 TTS 3.07s\n💰 本段 ¥2.61 / 累计 ¥2.61\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 64,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "clip",
-     "progress": 45,
-     "message": "片段 1/2 已生成",
-     "status": "reviewing",
-     "data": {
-      "clip_index": 1,
-      "clip_no": 1
-     }
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 65,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "reviewing",
-     "message": "片段 1/2 已生成"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 66,
-    "project_id": "E880F0392BA1446D",
-    "type": "user",
-    "payload": {
-     "text": "@镜头1 镜头推进更柔和，光线更暖",
-     "clip_index": 0,
-     "action": "regenerate",
-     "hints": [
-      "运镜太快"
-     ]
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 67,
-    "project_id": "E880F0392BA1446D",
-    "type": "file",
-    "payload": {
-     "asset_id": "9A34B094F2F94F2D",
-     "url": "demo-assets/8909b1945af1c789.mp4",
-     "kind": "video",
-     "title": "clip_01_preview.mp4",
-     "caption": "片段 1/2 已生成（🔒 锁定 0 / ⏳ 待审 2）\n━━━━━━━━━━━━━━\n📝 旁白（23 字）：三秒看懂，35 岁辞职去大理开为何突然火出圈。\n⏱️ 视频 4s / 估 TTS 3.07s\n💰 本段 ¥2.61 / 累计 ¥5.22\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 68,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "clip",
-     "progress": 45,
-     "message": "片段 1/2 已生成",
-     "status": "reviewing",
-     "data": {
-      "clip_index": 1,
-      "clip_no": 1
-     }
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 69,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "reviewing",
-     "message": "片段 1/2 已生成"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 70,
-    "project_id": "E880F0392BA1446D",
-    "type": "user",
-    "payload": {
-     "text": "@镜头1 用这版",
-     "clip_index": 0,
-     "action": "continue",
-     "hints": []
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 71,
-    "project_id": "E880F0392BA1446D",
-    "type": "file",
-    "payload": {
-     "asset_id": "0522DD17A4344B1D",
-     "url": "demo-assets/f1d45eb234407c9c.mp4",
-     "kind": "video",
-     "title": "clip_02_preview.mp4",
-     "caption": "片段 2/2 已生成（🔒 锁定 1 / ⏳ 待审 1）\n━━━━━━━━━━━━━━\n📝 旁白（17 字）：掌握这个思路，普通人也能快速上手。\n⏱️ 视频 3s / 估 TTS 2.27s\n💰 本段 ¥2.01 / 累计 ¥7.23\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 72,
-    "project_id": "E880F0392BA1446D",
-    "type": "progress",
-    "payload": {
-     "stage": "clip",
-     "progress": 70,
-     "message": "片段 2/2 已生成",
-     "status": "reviewing",
-     "data": {
-      "clip_index": 2,
-      "clip_no": 2
-     }
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 73,
-    "project_id": "E880F0392BA1446D",
-    "type": "status",
-    "payload": {
-     "status": "reviewing",
-     "message": "片段 2/2 已生成"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   }
-  ]
- },
- "GET /api/v1/web/projects/E880F0392BA1446D/estimate": {
-  "provider": "kling4_flash",
-  "clips": [
-   {
-    "clip_no": 1,
-    "provider": "kling4_flash",
-    "duration_sec": 4,
-    "video": 2.4,
-    "first_frames": 0.2,
-    "tts": 0.0115,
-    "total": 2.61
-   },
-   {
-    "clip_no": 2,
-    "provider": "kling4_flash",
-    "duration_sec": 3,
-    "video": 1.8,
-    "first_frames": 0.2,
-    "tts": 0.0085,
-    "total": 2.01
-   }
-  ],
-  "postprod": 0.25,
-  "total": 4.87,
-  "budget": 0.0,
-  "price_verified": true,
-  "over_budget": false,
-  "video": {
-   "name": "kling4_flash",
-   "label": "可灵 4.0 Flash（Omni）",
-   "model": "kling-4.0-flash",
-   "durations": [
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-    9,
-    10,
-    11,
-    12,
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    19,
-    20
-   ],
-   "max_ref_images": 9,
-   "native_audio": "always",
-   "multi_shot": false,
-   "camera_control": false,
-   "verified": true,
-   "price_verified": true,
-   "doc_url": "https://kling.ai/document-api/api/video/4-0-flash/video-omni",
-   "notes": "首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
-   "experimental": false,
-   "fake": false,
-   "strict_spec": false,
-   "min_duration": 3,
-   "max_duration": 20,
-   "cost_cny_per_sec": 0.6,
-   "available": true
-  },
-  "spent_cny": 7.23
- },
- "GET /api/v1/storyboards/FF888CBC0B5E4966": {
-  "id": "FF888CBC0B5E4966",
-  "plan_id": null,
-  "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-  "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-  "style_name": "hot_news_commentary",
-  "status": "in_progress",
-  "metadata": {
-   "choice_idx": 1,
-   "source": "hot_news_commentary",
-   "skill_id": "",
-   "operator": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-   "conversation_id": "web:E880F0392BA1446D",
-   "generation_session_id": "B95A318CD3AA4F27"
-  },
-  "clips": [
-   {
-    "id": "B750C7DE4268441C",
-    "seq": 1,
-    "prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「physical visual cue 岁辞职去大理开」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-    "narration_segment": "三秒看懂，35 岁辞职去大理开为何突然火出圈。",
-    "duration_sec": 4,
-    "video_url": "demo-assets/8909b1945af1c789.mp4",
-    "status": "locked",
-    "r_metadata": null
-   },
-   {
-    "id": "B15A607CA3EC4105",
-    "seq": 2,
-    "prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「physical visual cue 岁辞职去大理开」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "narration_segment": "掌握这个思路，普通人也能快速上手。",
-    "duration_sec": 3,
-    "video_url": "demo-assets/f1d45eb234407c9c.mp4",
-    "status": "waiting_review",
-    "r_metadata": null
-   }
-  ],
-  "frames": [],
-  "source": "db",
-  "clip_nodes": [
-   {
-    "clip_id": "B750C7DE4268441C",
-    "seq": 1,
-    "preview": {
-     "first_frame_url": "demo-assets/6d30c15512502b01.jpg",
-     "video_url": "demo-assets/8909b1945af1c789.mp4",
-     "tail_frame_url": "demo-assets/d38284df848eb220.jpg"
-    },
-    "text": {
-     "narration_segment": "三秒看懂，35 岁辞职去大理开为何突然火出圈。",
-     "visual_prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「physical visual cue 岁辞职去大理开」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-     "kling_prompt": "smooth camera movement across shot physical visual cue: 开场镜头：城市霓虹聚焦「physical visual cue 岁辞职去大理开」核心悬念, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-     "character_id": null,
-     "environment_id": null
-    },
-    "timeline": {
-     "target_video_sec": 4,
-     "actual_video_sec": 0.09,
-     "est_tts_sec": 3.07,
-     "drift_sec": -2.98
-    },
-    "review": {
-     "status": "locked",
-     "regen_count": 1,
-     "locked_at": null,
-     "dirty_reason": "镜头推进更柔和，光线更暖",
-     "last_hints": []
-    },
-    "ops": {
-     "can_continue": false,
-     "can_regenerate": true,
-     "can_replace_first_frame": false,
-     "can_replace_tail_frame": false,
-     "can_edit_prompt": false,
-     "can_cancel": true
-    },
-    "cost": {
-     "clip_cny": 2.61,
-     "regen_count": 1,
-     "regen_total_cny": 2.61,
-     "cost_breakdown": {
-      "video": 2.61
-     },
-     "risk_warning": "本段成本 ¥2.61 偏高（可灵 pro 模式或重生成多次）"
-    },
-    "dependencies": {
-     "depends_on": [],
-     "blocking_for": [],
-     "chain_from_tail": false
-    }
-   },
-   {
-    "clip_id": "B15A607CA3EC4105",
-    "seq": 2,
-    "preview": {
-     "first_frame_url": "demo-assets/1cd0752354927b1c.jpg",
-     "video_url": "demo-assets/f1d45eb234407c9c.mp4",
-     "tail_frame_url": ""
-    },
-    "text": {
-     "narration_segment": "掌握这个思路，普通人也能快速上手。",
-     "visual_prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「physical visual cue 岁辞职去大理开」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-     "kling_prompt": "smooth camera movement across shot physical visual cue: 收尾镜头：工作室创作者演示「physical visual cue 岁辞职去大理开」落地效果, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-     "character_id": null,
-     "environment_id": null
-    },
-    "timeline": {
-     "target_video_sec": 3,
-     "actual_video_sec": 0.08,
-     "est_tts_sec": 2.27,
-     "drift_sec": -2.18
-    },
-    "review": {
-     "status": "waiting_review",
-     "regen_count": 0,
-     "locked_at": null,
-     "dirty_reason": "",
-     "last_hints": []
-    },
-    "ops": {
-     "can_continue": true,
-     "can_regenerate": true,
-     "can_replace_first_frame": true,
-     "can_replace_tail_frame": true,
-     "can_edit_prompt": true,
-     "can_cancel": true
-    },
-    "cost": {
-     "clip_cny": 2.01,
-     "regen_count": 0,
-     "regen_total_cny": 0.0,
-     "cost_breakdown": {
-      "video": 2.01
-     },
-     "risk_warning": "本段成本 ¥2.01 偏高（可灵 pro 模式或重生成多次）"
-    },
-    "dependencies": {
-     "depends_on": [],
-     "blocking_for": [],
-     "chain_from_tail": false
-    }
-   }
-  ],
-  "cost_summary": {
-   "clip_count": 2,
-   "session_total_cny": 4.62,
-   "regen_total_cny": 2.61,
-   "est_remaining_cny": 0.0,
-   "cost_per_clip_avg": 2.31,
-   "warnings": [
-    "重生成成本占比 56% > 50%，考虑接受当前结果"
-   ]
-  }
- },
- "GET /api/v1/storyboards/FF888CBC0B5E4966/events": [
-  {
-   "id": 7,
-   "session_id": "B95A318CD3AA4F27",
-   "stage": "session",
-   "decision": "created",
-   "clip_index": null,
-   "comment": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
-   "hints": null,
-   "event_metadata": null,
-   "created_at": "2026-12-17T08:19:00"
-  },
-  {
-   "id": 8,
-   "session_id": "B95A318CD3AA4F27",
-   "stage": "storyboard",
-   "decision": "locked",
-   "clip_index": null,
-   "comment": "FF888CBC0B5E4966",
-   "hints": null,
-   "event_metadata": null,
-   "created_at": "2026-12-17T08:19:00"
-  },
-  {
-   "id": 9,
-   "session_id": "B95A318CD3AA4F27",
-   "stage": "clip",
-   "decision": "regen",
-   "clip_index": 1,
-   "comment": "镜头推进更柔和，光线更暖",
-   "hints": [
-    "运镜太快"
-   ],
-   "event_metadata": {
-    "regen_count": 0,
-    "duration_sec": 4
-   },
-   "created_at": "2026-12-17T08:19:00"
-  },
-  {
-   "id": 10,
-   "session_id": "B95A318CD3AA4F27",
-   "stage": "clip",
-   "decision": "continue",
-   "clip_index": 1,
-   "comment": "",
-   "hints": [],
-   "event_metadata": {
-    "regen_count": 1,
-    "duration_sec": 4
-   },
-   "created_at": "2026-12-17T08:19:00"
-  }
- ],
- "GET /api/v1/web/projects/C6EB46CA6C824345": {
-  "id": "C6EB46CA6C824345",
+ "GET /api/v1/web/projects/E76FED5A265E48F3": {
+  "id": "E76FED5A265E48F3",
   "title": "城市夜跑：给自己的 30 分钟",
   "theme": "城市夜跑：给自己的 30 分钟",
   "mode": "vertical",
   "status": "planned",
-  "conversation_id": "web:C6EB46CA6C824345",
+  "conversation_id": "web:E76FED5A265E48F3",
   "storyboard_id": null,
   "last_video_id": null,
   "cover_asset_id": "",
   "cover_url": "",
   "error": "",
   "queue": null,
-  "created_at": "2026-12-17T08:19:00",
-  "updated_at": "2026-12-17T08:19:00",
+  "created_at": "2026-12-25T07:11:10",
+  "updated_at": "2026-12-25T07:11:10",
+  "scene_graph_enabled": false,
+  "scene_render_enabled": false,
+  "scene_studio_enabled": false,
+  "experiments_enabled": false,
+  "studio_selection": null,
   "preferences": {
    "style_name": "hot_news_commentary",
    "character_key": "",
@@ -2412,8 +1791,17 @@
   ],
   "selected_choice": null,
   "shots": [],
+  "subjects": [],
+  "character": null,
+  "frame_compose": {
+   "max_refs": 10,
+   "cost_cny": 0.4
+  },
   "current_review_index": null,
   "final_video": null,
+  "final_stale": false,
+  "final_stale_reasons": [],
+  "recompose_cost_cny": 0.0,
   "cost": {
    "estimated_total_cny": 0,
    "spent_cny": 0,
@@ -2464,8 +1852,8 @@
   },
   "events": [
    {
-    "id": 74,
-    "project_id": "C6EB46CA6C824345",
+    "id": 30,
+    "project_id": "E76FED5A265E48F3",
     "type": "progress",
     "payload": {
      "stage": "script",
@@ -2474,49 +1862,49 @@
      "status": "scripting",
      "data": {}
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 75,
-    "project_id": "C6EB46CA6C824345",
+    "id": 31,
+    "project_id": "E76FED5A265E48F3",
     "type": "status",
     "payload": {
      "status": "scripting",
      "message": "开始创作（mode=vertical）"
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 76,
-    "project_id": "C6EB46CA6C824345",
+    "id": 32,
+    "project_id": "E76FED5A265E48F3",
     "type": "message",
     "payload": {
      "text": "「热搜解说」模式启动，主题：城市夜跑：给自己的 30 分钟..."
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 77,
-    "project_id": "C6EB46CA6C824345",
+    "id": 33,
+    "project_id": "E76FED5A265E48F3",
     "type": "message",
     "payload": {
      "text": "解说稿审核完成：\n解说稿草稿（热搜解说）：城市夜跑：给自己的 30 分钟",
      "long": true
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 78,
-    "project_id": "C6EB46CA6C824345",
+    "id": 34,
+    "project_id": "E76FED5A265E48F3",
     "type": "message",
     "payload": {
      "text": "解说视频制作方案\n\n== 方案1：给自己的 30 分钟·快节奏核心拆解 （总时长 10秒）\n  片段1：5秒 | 开场镜头：城市霓虹聚焦「给自己的 30 分钟」核心悬念 | 旁白：三秒看懂，给自己的 30 分钟为何突然火出圈。...\n        - 强钩子开场\n  片段2：5秒 | 收尾镜头：工作室创作者演示「给自己的 30 分钟」落地效果 | 旁白：掌握这个思路，普通人也能快速上手。...\n        - 明确行动结论\n  画质：standard | 原因：标准短视频解说节奏（跨场景切换）\n  费用：¥2.40（2段）\n\n== 方案2：给自己的 30 分钟·深度趋势洞察（换场景+同场景连镜） （总时长 15秒）\n  片段1：5秒 | 数据大屏演播室特写，展示行业关键拐点 | 旁白：很多人以为，给自己的 30 分钟只是短期风口。...\n        - 制造反差\n  片段2：5秒 | 切换到创作者工作台近景，拆解日常流程变化 | 旁白：但真正的变化，已经发生在底层流程里。...\n        - 换场景展开（fresh）\n  片段3：5秒 | 创作者工作台延续镜头缓缓拉远，定格成果 | 旁白：越早建立工作流，越能拿到先发红利。...\n        - 同场景承接尾帧（chain）\n  画质：standard | 原因：三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧\n  费用：¥3.60（3段）\n\n共 2 条方案 / 5 段配图片段\n预估总费用：¥6.00\n\n请在左侧方案卡片中点击「选用此方案」进入分镜编辑。也可发「确认 2」或「确认 3」指定生成方案"
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 79,
-    "project_id": "C6EB46CA6C824345",
+    "id": 35,
+    "project_id": "E76FED5A265E48F3",
     "type": "progress",
     "payload": {
      "stage": "script",
@@ -2525,35 +1913,2316 @@
      "status": "planned",
      "data": {}
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
-    "id": 80,
-    "project_id": "C6EB46CA6C824345",
+    "id": 36,
+    "project_id": "E76FED5A265E48F3",
     "type": "status",
     "payload": {
      "status": "planned",
      "message": "脚本方案已生成"
     },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    }
   ]
  },
- "GET /api/v1/web/projects/195EC3DC2F694059": {
-  "id": "195EC3DC2F694059",
+ "GET /api/v1/web/projects/A64DBE8D9F44497E": {
+  "id": "A64DBE8D9F44497E",
+  "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+  "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+  "mode": "vertical",
+  "status": "completed",
+  "conversation_id": "web:A64DBE8D9F44497E",
+  "storyboard_id": "C67917878D45468C",
+  "last_video_id": "AC93412091",
+  "cover_asset_id": "D494A1F7EBEF4926",
+  "cover_url": "demo-assets/54629ad77691a85a.jpg",
+  "error": "",
+  "queue": null,
+  "created_at": "2026-12-25T07:11:10",
+  "updated_at": "2026-12-25T07:11:23",
+  "scene_graph_enabled": false,
+  "scene_render_enabled": false,
+  "scene_studio_enabled": false,
+  "experiments_enabled": false,
+  "studio_selection": null,
+  "preferences": {
+   "style_name": "hot_news_commentary",
+   "character_key": "c_cfd13f728f",
+   "skill_id": ""
+  },
+  "plans": [
+   {
+    "choice": 1,
+    "angle": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+    "total_duration_sec": 30.0,
+    "clip_count": 6,
+    "quality": "standard",
+    "quality_reason": "标准短视频解说节奏（跨场景切换）",
+    "narration_summary": "辞职那天深夜，她给妈妈打了一个电话。 电话那头很久才说：想好了，就去吧。 35 岁，她一个人去了大理。 开店第一天，磨豆、烧水、手冲，全靠自己。 第一个月，一天只卖出三杯。 一年后，这杯咖啡有了每天都来的人。",
+    "estimated_cost_cny": 19.51,
+    "clips": [
+     {
+      "clip_no": 1,
+      "duration_sec": 5,
+      "scene_summary": "台灯下，她低头看着手机，迟迟没有拨出去",
+      "narration_segment": "辞职那天深夜，她给妈妈打了一个电话。"
+     },
+     {
+      "clip_no": 2,
+      "duration_sec": 5,
+      "scene_summary": "云层很低，她系着围裙站在露台上",
+      "narration_segment": "电话那头很久才说：想好了，就去吧。"
+     },
+     {
+      "clip_no": 3,
+      "duration_sec": 5,
+      "scene_summary": "夕阳落在脸上，镜头慢慢推近",
+      "narration_segment": "35 岁，她一个人去了大理。"
+     },
+     {
+      "clip_no": 4,
+      "duration_sec": 5,
+      "scene_summary": "细水流绕圈注入滤杯，咖啡粉慢慢鼓起",
+      "narration_segment": "开店第一天，磨豆、烧水、手冲，全靠自己。"
+     },
+     {
+      "clip_no": 5,
+      "duration_sec": 5,
+      "scene_summary": "傍晚的窗边，她望着空荡荡的店",
+      "narration_segment": "第一个月，一天只卖出三杯。"
+     },
+     {
+      "clip_no": 6,
+      "duration_sec": 5,
+      "scene_summary": "晨光里，一杯刚做好的咖啡放在木桌上",
+      "narration_segment": "一年后，这杯咖啡有了每天都来的人。"
+     }
+    ]
+   },
+   {
+    "choice": 2,
+    "angle": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·深度趋势洞察（换场景+同场景连镜）",
+    "total_duration_sec": 15.0,
+    "clip_count": 3,
+    "quality": "standard",
+    "quality_reason": "三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧",
+    "narration_summary": "很多人以为，35 岁辞职去大理开只是短期风口。 但真正的变化，已经发生在底层流程里。 越早建立工作流，越能拿到先发红利。",
+    "estimated_cost_cny": 9.88,
+    "clips": [
+     {
+      "clip_no": 1,
+      "duration_sec": 5,
+      "scene_summary": "数据大屏演播室特写，展示行业关键拐点",
+      "narration_segment": "很多人以为，35 岁辞职去大理开只是短期风口。"
+     },
+     {
+      "clip_no": 2,
+      "duration_sec": 5,
+      "scene_summary": "切换到创作者工作台近景，拆解日常流程变化",
+      "narration_segment": "但真正的变化，已经发生在底层流程里。"
+     },
+     {
+      "clip_no": 3,
+      "duration_sec": 5,
+      "scene_summary": "创作者工作台延续镜头缓缓拉远，定格成果",
+      "narration_segment": "越早建立工作流，越能拿到先发红利。"
+     }
+    ]
+   }
+  ],
+  "selected_choice": 1,
+  "shots": [
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 3.21,
+      "created_at": "2026-12-24T23:11:11",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "0fe418bfbe98b38a",
+       "first_frame": "fresh",
+       "ref_count": 1
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/51cc79c915338f1b.mp4"
+     },
+     {
+      "n": 2,
+      "note": "镜头推进更柔和，光线更暖",
+      "hints": [
+       "运镜太快"
+      ],
+      "cost_cny": 3.7,
+      "created_at": "2026-12-24T23:11:12",
+      "batch": "a3dc730e90ab4badad37b5f06d972d4c",
+      "slot": 1,
+      "comparison_id": "415f87d3bfc8ac9e58ee382cf54c8b111e74b7c29889dcf49c516ac3ebc6a370",
+      "blind": false,
+      "evaluation": {
+       "rule_version": "take-4c-v1",
+       "model": "fixture",
+       "status": "eligible",
+       "total": 76.0,
+       "chain": false,
+       "start": 76,
+       "middle": 76,
+       "end": 76,
+       "continuity": null,
+       "artifact": false,
+       "reason": "三帧核对完成"
+      },
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "26a9e9f11e839711",
+       "first_frame": "fresh",
+       "ref_count": 1
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/51cc79c915338f1b.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": {
+     "batch_id": "a3dc730e90ab4badad37b5f06d972d4c",
+     "request_id": "35efd0590e4c4913a622444f4303d48e",
+     "index": 0,
+     "status": "done",
+     "quote": {
+      "action": "regenerate",
+      "rechain": false,
+      "index": 0,
+      "candidates": 1,
+      "retries_per_take": 0,
+      "max_video_calls": 1,
+      "provider": "kling4_flash",
+      "model": "kling-4.0-flash",
+      "quality": "standard",
+      "duration_sec": 5,
+      "image_model": "kling_image3/4.0",
+      "input_hash": "322154fab5a3e8e85a0b9883fbc2470dce677aca619627479a970f4863108dee",
+      "source": "fresh",
+      "picked": 0,
+      "chained_from": null,
+      "image_cny": 0.2,
+      "video_cny": 3.0,
+      "review_cny": 0.5,
+      "retry_cny": 0.0,
+      "compose_cny": 0,
+      "later_compose_cny": 0.3,
+      "spent_cny": 3.21,
+      "reserved_cny": 14.5,
+      "total_cny": 3.7,
+      "rates": {
+       "image": 0.2,
+       "video": 3.0,
+       "image_check": 0.25,
+       "review": 0.25
+      },
+      "project_remaining_cny": null,
+      "quote_id": "a31751babe41573339a1890b73d2c1fb4bea4d78167b269a5bafa13fb49b2a9d",
+      "workspace_remaining_cny": 2967.3,
+      "affordable": true,
+      "confirmed_cny": 3.7,
+      "restore": "reviewing"
+     },
+     "receipts": [
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "image",
+       "state": "returned",
+       "amount_cny": 0.2,
+       "id": "a3dc730e90ab4badad37b5f06d972d4c-1-0-image",
+       "actual_cny": null,
+       "simulated": true
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "image_check",
+       "state": "returned",
+       "amount_cny": 0.25,
+       "id": "a3dc730e90ab4badad37b5f06d972d4c-1-0-image_check",
+       "actual_cny": null,
+       "simulated": true
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "video",
+       "state": "returned",
+       "amount_cny": 3.0,
+       "id": "a3dc730e90ab4badad37b5f06d972d4c-1-0-video",
+       "actual_cny": null,
+       "simulated": true,
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash"
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "review",
+       "state": "returned",
+       "amount_cny": 0.25,
+       "id": "a3dc730e90ab4badad37b5f06d972d4c-1-0-review",
+       "actual_cny": null,
+       "simulated": true
+      }
+     ],
+     "versions": [
+      {
+       "slot": 1,
+       "n": 2,
+       "candidate_id": "06ab43ccc3884f19b48bbe2e82ca488b"
+      }
+     ],
+     "failed": [],
+     "settled_cny": 3.7,
+     "released_cny": 0.0,
+     "billing_status": "settled"
+    },
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 2,
+    "index": 0,
+    "clip_no": 1,
+    "clip_id": "042BEBF5F96B482C",
+    "narration_segment": "辞职那天深夜，她给妈妈打了一个电话。",
+    "narration_limit": 40,
+    "scene_summary": "台灯下，她低头看着手机，迟迟没有拨出去",
+    "location": "深夜公寓",
+    "image_prompt": "cinematic shot physical visual cue: 台灯下，她低头看着手机，迟迟没有拨出去, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 台灯下，她低头看着手机，迟迟没有拨出去, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "duration_sec": 5,
+    "status": "locked",
+    "regen_count": 1,
+    "dirty_reason": "镜头推进更柔和，光线更暖",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "867CECF0044C46C0",
+    "preview_url": "demo-assets/51cc79c915338f1b.mp4",
+    "first_frame_url": "demo-assets/5eb5f1867359c1bc.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 3.21
+   },
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 3.21,
+      "created_at": "2026-12-24T23:11:12",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "265ea7eeb8def0ca",
+       "first_frame": "fresh",
+       "ref_count": 2
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/747a33c0ad27c36e.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
+    "index": 1,
+    "clip_no": 2,
+    "clip_id": "12ADC5317A8C46A8",
+    "narration_segment": "电话那头很久才说：想好了，就去吧。",
+    "narration_limit": 40,
+    "scene_summary": "云层很低，她系着围裙站在露台上",
+    "location": "湖边露台",
+    "image_prompt": "cinematic shot physical visual cue: 云层很低，她系着围裙站在露台上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 云层很低，她系着围裙站在露台上, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 5,
+    "status": "locked",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "2E048A46BCD54750",
+    "preview_url": "demo-assets/747a33c0ad27c36e.mp4",
+    "first_frame_url": "demo-assets/cb22526673018983.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [
+     "m_3e2db4b1c6"
+    ],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 3.21
+   },
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 2.61,
+      "created_at": "2026-12-24T23:11:13",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "8865e43fd3330ba1",
+       "first_frame": "fresh",
+       "ref_count": 2
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/3b829f5e25282854.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
+    "index": 2,
+    "clip_no": 3,
+    "clip_id": "20BAC440281A409D",
+    "narration_segment": "35 岁，她一个人去了大理。",
+    "narration_limit": 32,
+    "scene_summary": "夕阳落在脸上，镜头慢慢推近",
+    "location": "湖边露台",
+    "image_prompt": "cinematic shot physical visual cue: 夕阳落在脸上，镜头慢慢推近, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 夕阳落在脸上，镜头慢慢推近, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 4,
+    "status": "locked",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "96588C6AB8D9435C",
+    "preview_url": "demo-assets/3b829f5e25282854.mp4",
+    "first_frame_url": "demo-assets/54629ad77691a85a.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [
+     "m_3e2db4b1c6"
+    ],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 2.61
+   },
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 3.21,
+      "created_at": "2026-12-24T23:11:14",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "dc48cb2494ea4fbb",
+       "first_frame": "fresh",
+       "ref_count": 3
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/5ca5703da892c739.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
+    "index": 3,
+    "clip_no": 4,
+    "clip_id": "B0E783A1283840BD",
+    "narration_segment": "开店第一天，磨豆、烧水、手冲，全靠自己。",
+    "narration_limit": 40,
+    "scene_summary": "细水流绕圈注入滤杯，咖啡粉慢慢鼓起",
+    "location": "咖啡馆",
+    "image_prompt": "cinematic shot physical visual cue: 细水流绕圈注入滤杯，咖啡粉慢慢鼓起, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 细水流绕圈注入滤杯，咖啡粉慢慢鼓起, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 5,
+    "status": "locked",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "4FF53F407AC041F8",
+    "preview_url": "demo-assets/5ca5703da892c739.mp4",
+    "first_frame_url": "demo-assets/195b3f3671c99d59.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [
+     "m_c7c2b4015b",
+     "m_0cbe4194dc"
+    ],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 3.21
+   },
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 2.61,
+      "created_at": "2026-12-24T23:11:14",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "cfca4c57e980f728",
+       "first_frame": "fresh",
+       "ref_count": 2
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/0c45d9bada3e2810.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
+    "index": 4,
+    "clip_no": 5,
+    "clip_id": "60534EBB199646D7",
+    "narration_segment": "第一个月，一天只卖出三杯。",
+    "narration_limit": 32,
+    "scene_summary": "傍晚的窗边，她望着空荡荡的店",
+    "location": "咖啡馆",
+    "image_prompt": "cinematic shot physical visual cue: 傍晚的窗边，她望着空荡荡的店, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 傍晚的窗边，她望着空荡荡的店, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 4,
+    "status": "locked",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "014698747BFF418D",
+    "preview_url": "demo-assets/0c45d9bada3e2810.mp4",
+    "first_frame_url": "demo-assets/f70ebf06913e46fe.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [
+     "m_c7c2b4015b"
+    ],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 2.61
+   },
+   {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 2.61,
+      "created_at": "2026-12-24T23:11:15",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "371598a1b3144f12",
+       "first_frame": "fresh",
+       "ref_count": 2
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/336733857d1bc5e8.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
+    "index": 5,
+    "clip_no": 6,
+    "clip_id": "5384A38D8C8E4131",
+    "narration_segment": "一年后，这杯咖啡有了每天都来的人。",
+    "narration_limit": 32,
+    "scene_summary": "晨光里，一杯刚做好的咖啡放在木桌上",
+    "location": "咖啡馆",
+    "image_prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡放在木桌上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 晨光里，一杯刚做好的咖啡放在木桌上, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 4,
+    "status": "locked",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": false,
+    "reshootable": true,
+    "script_editable": true,
+    "script_stale": false,
+    "preview_asset_id": "B2473D6B06BC46F6",
+    "preview_url": "demo-assets/336733857d1bc5e8.mp4",
+    "first_frame_url": "demo-assets/161e5a6e6afdb6ac.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.75,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [
+     "m_c7c2b4015b"
+    ],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
+    "estimated_cost_cny": 2.61
+   }
+  ],
+  "subjects": [
+   {
+    "id": "m_3e2db4b1c6",
+    "kind": "place",
+    "title": "湖边露台",
+    "appearance": "傍晚的湖面，远山，旧木桌",
+    "version": "eaca1cafe52e95df595ae2be9f083516ab0d45dba91e028c68660e0de9cf4543",
+    "latest_version": "eaca1cafe52e95df595ae2be9f083516ab0d45dba91e028c68660e0de9cf4543",
+    "stale": false
+   },
+   {
+    "id": "m_c7c2b4015b",
+    "kind": "place",
+    "title": "窗边咖啡馆",
+    "appearance": "木窗、绿植、暖色晨光",
+    "version": "dcd4821c93a2e65270684bc27c2487f6638371cab59a0693cf7c66d4c26de5cb",
+    "latest_version": "dcd4821c93a2e65270684bc27c2487f6638371cab59a0693cf7c66d4c26de5cb",
+    "stale": false
+   },
+   {
+    "id": "m_0cbe4194dc",
+    "kind": "prop",
+    "title": "手冲壶",
+    "appearance": "哑光黑，细长壶嘴",
+    "version": "163c83618d87a95c02fd920ad7bf775004841db0b744e35c7f4a1c8a27bff730",
+    "latest_version": "163c83618d87a95c02fd920ad7bf775004841db0b744e35c7f4a1c8a27bff730",
+    "stale": false
+   }
+  ],
+  "character": {
+   "key": "c_cfd13f728f",
+   "title": "林知秋",
+   "description": "大理咖啡馆店主",
+   "one_off": false,
+   "has_image": true,
+   "version": "deaf0f936b548bc8",
+   "latest_version": "deaf0f936b548bc8",
+   "stale": false
+  },
+  "frame_compose": {
+   "max_refs": 10,
+   "cost_cny": 0.4
+  },
+  "current_review_index": null,
+  "final_video": {
+   "video_id": "AC93412091",
+   "asset_id": "5F31878FC8594C84",
+   "url": "demo-assets/40afab48bae5957e.mp4",
+   "download_url": "demo-assets/40afab48bae5957e.mp4",
+   "cover_asset_id": "D494A1F7EBEF4926",
+   "cover_url": "demo-assets/54629ad77691a85a.jpg",
+   "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了：3秒看懂核心逻辑",
+   "tags": [
+    "AI工作台",
+    "短视频",
+    "干货分享"
+   ],
+   "quality_score": 86.0,
+   "final_score": 9,
+   "pending_score": false,
+   "quality_report": {
+    "warning_count": 0,
+    "warnings": [],
+    "metrics": {
+     "clip_providers": {
+      "clip_1": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 1,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_2": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_3": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      },
+      "clip_4": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 3,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_5": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      },
+      "clip_6": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      }
+     },
+     "total_clips": 6,
+     "succeeded_clips": 6,
+     "hard_cuts_on_chained_shots": 0,
+     "transition_type": "fade (0.30s)",
+     "video_duration_after_transitions_sec": 25.597,
+     "voiceover_sec": 25.55,
+     "bgm_mood": "赛博/科技",
+     "duration_sec": 25.54,
+     "av_drift_sec": -0.05,
+     "caption_count": 10,
+     "caption_source": "tts_timestamps",
+     "loudness_lufs": -14.0,
+     "true_peak_db": -2.2,
+     "file_size_mb": 0.81,
+     "content_quality_score": 88.0,
+     "vl_critic_score": 86.0
+    }
+   }
+  },
+  "final_stale": false,
+  "final_stale_reasons": [],
+  "recompose_cost_cny": 0.3,
+  "cost": {
+   "estimated_total_cny": 17.46,
+   "spent_cny": 21.41,
+   "budget_cny": 0.0,
+   "over_budget": false,
+   "price_verified": true
+  },
+  "video": {
+   "name": "kling4_flash",
+   "label": "可灵 4.0 Flash（Omni）",
+   "model": "kling-4.0-flash",
+   "durations": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20
+   ],
+   "max_ref_images": 9,
+   "native_audio": "always",
+   "multi_shot": false,
+   "camera_control": false,
+   "verified": true,
+   "price_verified": true,
+   "doc_url": "https://kling.ai/document-api/api/video/4-0-flash/video-omni",
+   "notes": "首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
+   "experimental": false,
+   "fake": false,
+   "strict_spec": false,
+   "min_duration": 3,
+   "max_duration": 20,
+   "cost_cny_per_sec": 0.6,
+   "available": true,
+   "ref_images": 1
+  },
+  "events": [
+   {
+    "id": 37,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "script",
+     "progress": 10,
+     "message": "开始创作（mode=vertical）",
+     "status": "scripting",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 38,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "scripting",
+     "message": "开始创作（mode=vertical）"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 39,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "「热搜解说」模式启动，主题：35 岁辞职去大理开咖啡馆，一年后她怎么样了..."
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 40,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "解说稿审核完成：\n解说稿草稿（热搜解说）：35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+     "long": true
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 41,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "解说视频制作方案\n\n== 方案1：35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事 （总时长 30秒）\n  片段1：5秒 | 台灯下，她低头看着手机，迟迟没有拨出去 | 旁白：辞职那天深夜，她给妈妈打了一个电话。...\n        - \n  片段2：5秒 | 云层很低，她系着围裙站在露台上 | 旁白：电话那头很久才说：想好了，就去吧。...\n        - \n  片段3：5秒 | 夕阳落在脸上，镜头慢慢推近 | 旁白：35 岁，她一个人去了大理。...\n        - \n  片段4：5秒 | 细水流绕圈注入滤杯，咖啡粉慢慢鼓起 | 旁白：开店第一天，磨豆、烧水、手冲，全靠自己。...\n        - \n  片段5：5秒 | 傍晚的窗边，她望着空荡荡的店 | 旁白：第一个月，一天只卖出三杯。...\n        - \n  片段6：5秒 | 晨光里，一杯刚做好的咖啡放在木桌上 | 旁白：一年后，这杯咖啡有了每天都来的人。...\n        - \n  画质：standard | 原因：标准短视频解说节奏（跨场景切换）\n  费用：¥7.20（6段）\n\n== 方案2：35 岁辞职去大理开咖啡馆，一年后她怎么样了·深度趋势洞察（换场景+同场景连镜） （总时长 15秒）\n  片段1：5秒 | 数据大屏演播室特写，展示行业关键拐点 | 旁白：很多人以为，35 岁辞职去大理开只是短期风口。...\n        - 制造反差\n  片段2：5秒 | 切换到创作者工作台近景，拆解日常流程变化 | 旁白：但真正的变化，已经发生在底层流程里。...\n        - 换场景展开（fresh）\n  片段3：5秒 | 创作者工作台延续镜头缓缓拉远，定格成果 | 旁白：越早建立工作流，越能拿到先发红利。...\n        - 同场景承接尾帧（chain）\n  画质：standard | 原因：三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧\n  费用：¥3.60（3段）\n\n共 2 条方案 / 9 段配图片段\n预估总费用：¥10.80\n\n请在左侧方案卡片中点击「选用此方案」进入分镜编辑。也可发「确认 2」或「确认 3」指定生成方案"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 42,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "script",
+     "progress": 100,
+     "message": "脚本方案已生成",
+     "status": "planned",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 43,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "planned",
+     "message": "脚本方案已生成"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 44,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "确认方案1（35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事，角色：林知秋，30秒），开始生成..."
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 45,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "confirm",
+     "progress": 15,
+     "message": "确认方案 1",
+     "status": "scripting",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 46,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "scripting",
+     "message": "确认方案 1"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 47,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "🎯 Hook 变体（前3秒文案）：\n\n⭐ 推荐【数据冲击型】\n  3秒看懂这个新趋势背后的核心逻辑\n  → 强开场\n\n  变体2【悬念型】\n  为什么90%的人还没注意到这个变化？\n  → 引发好奇\n\n选用方案时系统将自动应用推荐 Hook。"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 48,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "📐 P3 时长规划（先估 TTS 再选视频档）：\n  clip 1: 18 字 → 估 TTS 4.05s → 选 5s 视频\n  clip 2: 17 字 → 估 TTS 3.84s → 选 5s 视频\n  clip 3: 14 字 → 估 TTS 3.22s → 选 4s 视频\n  clip 4: 20 字 → 估 TTS 4.47s → 选 5s 视频\n  clip 5: 13 字 → 估 TTS 3.01s → 选 4s 视频\n  clip 6: 17 字 → 估 TTS 3.54s → 选 4s 视频"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 49,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "storyboard_ready",
+     "progress": 20,
+     "message": "分镜已就绪",
+     "status": "storyboard_ready",
+     "data": {
+      "storyboard_id": "C67917878D45468C",
+      "total_clips": 6
+     }
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 50,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "storyboard_ready",
+     "message": "分镜已就绪"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 51,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "开始生成视频（6 段，预计 3-10 分钟）..."
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 52,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "generating",
+     "progress": 22,
+     "message": "开始生成第 1/6 段",
+     "status": "generating",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 53,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "generating",
+     "message": "开始生成第 1/6 段"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 54,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "867CECF0044C46C0",
+     "url": "demo-assets/51cc79c915338f1b.mp4",
+     "kind": "video",
+     "title": "clip_01_preview.mp4",
+     "caption": "片段 1/6 已生成（🔒 锁定 0 / ⏳ 待审 6）\n━━━━━━━━━━━━━━\n📝 旁白（18 字）：辞职那天深夜，她给妈妈打了一个电话。\n⏱️ 视频 5s / 估 TTS 2.40s\n💰 本段 ¥3.21 / 累计 ¥3.21\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 55,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 28,
+     "message": "片段 1/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 1,
+      "clip_no": 1
+     }
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 56,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 1/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 57,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头1 镜头推进更柔和，光线更暖",
+     "hints": [
+      "运镜太快"
+     ],
+     "clip_index": 0,
+     "action": "regenerate",
+     "batch_id": "a3dc730e90ab4badad37b5f06d972d4c"
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 58,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "generating",
+     "progress": 50,
+     "message": "正在拍摄第 1/1 版",
+     "status": "generating",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 59,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "generating",
+     "message": "正在拍摄第 1/1 版"
+    },
+    "created_at": "2026-12-25T07:11:11"
+   },
+   {
+    "id": 60,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "镜头 1 重拍成功 1/1 版"
+    },
+    "created_at": "2026-12-25T07:11:12"
+   },
+   {
+    "id": 61,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头1 用这版",
+     "clip_index": 0,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:12"
+   },
+   {
+    "id": 62,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "2E048A46BCD54750",
+     "url": "demo-assets/747a33c0ad27c36e.mp4",
+     "kind": "video",
+     "title": "clip_02_preview.mp4",
+     "caption": "片段 2/6 已生成（🔒 锁定 1 / ⏳ 待审 5）\n━━━━━━━━━━━━━━\n📝 旁白（17 字）：电话那头很久才说：想好了，就去吧。\n⏱️ 视频 5s / 估 TTS 2.27s\n💰 本段 ¥3.21 / 累计 ¥10.12\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:12"
+   },
+   {
+    "id": 63,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 36,
+     "message": "片段 2/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 2,
+      "clip_no": 2
+     }
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 64,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 2/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 65,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头2 用这版",
+     "clip_index": 1,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 66,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "96588C6AB8D9435C",
+     "url": "demo-assets/3b829f5e25282854.mp4",
+     "kind": "video",
+     "title": "clip_03_preview.mp4",
+     "caption": "片段 3/6 已生成（🔒 锁定 2 / ⏳ 待审 4）\n━━━━━━━━━━━━━━\n📝 旁白（14 字）：35 岁，她一个人去了大理。\n⏱️ 视频 4s / 估 TTS 1.87s\n💰 本段 ¥2.61 / 累计 ¥12.73\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 67,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 45,
+     "message": "片段 3/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 3,
+      "clip_no": 3
+     }
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 68,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 3/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 69,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头3 用这版",
+     "clip_index": 2,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:13"
+   },
+   {
+    "id": 70,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "4FF53F407AC041F8",
+     "url": "demo-assets/5ca5703da892c739.mp4",
+     "kind": "video",
+     "title": "clip_04_preview.mp4",
+     "caption": "片段 4/6 已生成（🔒 锁定 3 / ⏳ 待审 3）\n━━━━━━━━━━━━━━\n📝 旁白（20 字）：开店第一天，磨豆、烧水、手冲，全靠自己。\n⏱️ 视频 5s / 估 TTS 2.67s\n💰 本段 ¥3.21 / 累计 ¥15.94\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 71,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 53,
+     "message": "片段 4/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 4,
+      "clip_no": 4
+     }
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 72,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 4/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 73,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头4 用这版",
+     "clip_index": 3,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 74,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "014698747BFF418D",
+     "url": "demo-assets/0c45d9bada3e2810.mp4",
+     "kind": "video",
+     "title": "clip_05_preview.mp4",
+     "caption": "片段 5/6 已生成（🔒 锁定 4 / ⏳ 待审 2）\n━━━━━━━━━━━━━━\n📝 旁白（13 字）：第一个月，一天只卖出三杯。\n⏱️ 视频 4s / 估 TTS 1.73s\n💰 本段 ¥2.61 / 累计 ¥18.55\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 75,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 61,
+     "message": "片段 5/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 5,
+      "clip_no": 5
+     }
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 76,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 5/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 77,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头5 用这版",
+     "clip_index": 4,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:14"
+   },
+   {
+    "id": 78,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "B2473D6B06BC46F6",
+     "url": "demo-assets/336733857d1bc5e8.mp4",
+     "kind": "video",
+     "title": "clip_06_preview.mp4",
+     "caption": "片段 6/6 已生成（🔒 锁定 5 / ⏳ 待审 1）\n━━━━━━━━━━━━━━\n📝 旁白（17 字）：一年后，这杯咖啡有了每天都来的人。\n⏱️ 视频 4s / 估 TTS 2.27s\n💰 本段 ¥2.61 / 累计 ¥21.16\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:15"
+   },
+   {
+    "id": 79,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "clip",
+     "progress": 70,
+     "message": "片段 6/6 已生成",
+     "status": "reviewing",
+     "data": {
+      "clip_index": 6,
+      "clip_no": 6
+     }
+    },
+    "created_at": "2026-12-25T07:11:15"
+   },
+   {
+    "id": 80,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "片段 6/6 已生成"
+    },
+    "created_at": "2026-12-25T07:11:15"
+   },
+   {
+    "id": 81,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "user",
+    "payload": {
+     "text": "@镜头6 用这版",
+     "clip_index": 5,
+     "action": "continue",
+     "hints": []
+    },
+    "created_at": "2026-12-25T07:11:15"
+   },
+   {
+    "id": 82,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "视觉片段已全部确认，开始配音、字幕和最终成片..."
+    },
+    "created_at": "2026-12-25T07:11:17"
+   },
+   {
+    "id": 83,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "postprod",
+     "progress": 75,
+     "message": "开始音频与后期处理",
+     "status": "postprod",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:17"
+   },
+   {
+    "id": 84,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "postprod",
+     "message": "开始音频与后期处理"
+    },
+    "created_at": "2026-12-25T07:11:17"
+   },
+   {
+    "id": 85,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "音画同步：✅ 视频 25.60s / 配音 25.55s / 漂移 -0.05s (pass)"
+    },
+    "created_at": "2026-12-25T07:11:21"
+   },
+   {
+    "id": 86,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "质量评分：88/100  ✅ 通过质量关卡\n\n  开场钩子   █████████░ 90\n  内容质量   ████████░░ 88\n  叙事结构   ████████░░ 86\n  配图匹配   ████████░░ 88\n  爆款潜力   ████████░░ 88"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 87,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "VL 成片质检：86/100（通过，已看 6 帧，约 ¥0.25）\n  真实感: 86\n  镜头变化: 86"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 88,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "5F31878FC8594C84",
+     "url": "demo-assets/40afab48bae5957e.mp4",
+     "kind": "video",
+     "title": "方案1.mp4",
+     "caption": "",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 89,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "file",
+    "payload": {
+     "asset_id": "D494A1F7EBEF4926",
+     "url": "demo-assets/54629ad77691a85a.jpg",
+     "kind": "image",
+     "title": "封面_1.jpg",
+     "caption": "",
+     "mime_type": "image/jpeg"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 90,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "【标题】35 岁辞职去大理开咖啡馆，一年后她怎么样了：3秒看懂核心逻辑"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 91,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "【话题】#AI工作台 #短视频 #干货分享"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 92,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "视频生成完成（0.8MB，6/6 段成功）。视频ID：AC93412091。已添加 AI 配音。BGM: 赛博/科技。已生成封面。"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 93,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "📹 视频已就绪\n\n标题：35 岁辞职去大理开咖啡馆，一年后她怎么样了：3秒看懂核心逻辑\n标签：#AI工作台 #短视频 #干货分享\n视频：final_compressed.mp4\n封面：cover.jpg\n\n可在左侧成片区直接播放或下载成片 MP4。"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 94,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "视频已完成，请在左侧评分栏为本次效果打 1–10 分（≥6 分将自动沉淀到创作偏好库）。"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 95,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "progress",
+    "payload": {
+     "stage": "completed",
+     "progress": 100,
+     "message": "成片已完成",
+     "status": "completed",
+     "data": {
+      "video_id": "AC93412091"
+     }
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 96,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "status",
+    "payload": {
+     "status": "completed",
+     "message": "成片已完成"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   },
+   {
+    "id": 97,
+    "project_id": "A64DBE8D9F44497E",
+    "type": "message",
+    "payload": {
+     "text": "⭐ 评分 9/10 已记入偏好库（memory=5E537914C02A）。下次类似生成会参考。"
+    },
+    "created_at": "2026-12-25T07:11:23"
+   }
+  ]
+ },
+ "GET /api/v1/storyboards/C67917878D45468C": {
+  "id": "C67917878D45468C",
+  "plan_id": null,
+  "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+  "theme": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+  "style_name": "hot_news_commentary",
+  "status": "completed",
+  "metadata": {
+   "choice_idx": 1,
+   "source": "hot_news_commentary",
+   "skill_id": "",
+   "operator": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+   "conversation_id": "web:A64DBE8D9F44497E",
+   "generation_session_id": "AC85348DE74048F0",
+   "quality_report": {
+    "warning_count": 0,
+    "warnings": [],
+    "metrics": {
+     "clip_providers": {
+      "clip_1": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 1,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_2": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_3": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      },
+      "clip_4": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5.0,
+       "ref_images": 3,
+       "native_audio": true,
+       "cost_cny": 3.0
+      },
+      "clip_5": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      },
+      "clip_6": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4.0,
+       "ref_images": 2,
+       "native_audio": true,
+       "cost_cny": 2.4
+      }
+     },
+     "total_clips": 6,
+     "succeeded_clips": 6,
+     "hard_cuts_on_chained_shots": 0,
+     "transition_type": "fade (0.30s)",
+     "video_duration_after_transitions_sec": 25.597,
+     "voiceover_sec": 25.55,
+     "bgm_mood": "赛博/科技",
+     "duration_sec": 25.54,
+     "av_drift_sec": -0.05,
+     "caption_count": 10,
+     "caption_source": "tts_timestamps",
+     "loudness_lufs": -14.0,
+     "true_peak_db": -2.2,
+     "file_size_mb": 0.81,
+     "content_quality_score": 88.0,
+     "vl_critic_score": 86.0
+    }
+   }
+  },
+  "clips": [
+   {
+    "id": "042BEBF5F96B482C",
+    "seq": 1,
+    "prompt": "cinematic shot physical visual cue: 台灯下，她低头看着手机，迟迟没有拨出去, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "narration_segment": "辞职那天深夜，她给妈妈打了一个电话。",
+    "duration_sec": 5,
+    "video_url": "demo-assets/51cc79c915338f1b.mp4",
+    "status": "locked",
+    "r_metadata": null
+   },
+   {
+    "id": "12ADC5317A8C46A8",
+    "seq": 2,
+    "prompt": "cinematic shot physical visual cue: 云层很低，她系着围裙站在露台上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "电话那头很久才说：想好了，就去吧。",
+    "duration_sec": 5,
+    "video_url": "demo-assets/747a33c0ad27c36e.mp4",
+    "status": "locked",
+    "r_metadata": null
+   },
+   {
+    "id": "20BAC440281A409D",
+    "seq": 3,
+    "prompt": "cinematic shot physical visual cue: 夕阳落在脸上，镜头慢慢推近, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "35 岁，她一个人去了大理。",
+    "duration_sec": 4,
+    "video_url": "demo-assets/3b829f5e25282854.mp4",
+    "status": "locked",
+    "r_metadata": null
+   },
+   {
+    "id": "B0E783A1283840BD",
+    "seq": 4,
+    "prompt": "cinematic shot physical visual cue: 细水流绕圈注入滤杯，咖啡粉慢慢鼓起, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "开店第一天，磨豆、烧水、手冲，全靠自己。",
+    "duration_sec": 5,
+    "video_url": "demo-assets/5ca5703da892c739.mp4",
+    "status": "locked",
+    "r_metadata": null
+   },
+   {
+    "id": "60534EBB199646D7",
+    "seq": 5,
+    "prompt": "cinematic shot physical visual cue: 傍晚的窗边，她望着空荡荡的店, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "第一个月，一天只卖出三杯。",
+    "duration_sec": 4,
+    "video_url": "demo-assets/0c45d9bada3e2810.mp4",
+    "status": "locked",
+    "r_metadata": null
+   },
+   {
+    "id": "5384A38D8C8E4131",
+    "seq": 6,
+    "prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡放在木桌上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "一年后，这杯咖啡有了每天都来的人。",
+    "duration_sec": 4,
+    "video_url": "demo-assets/336733857d1bc5e8.mp4",
+    "status": "locked",
+    "r_metadata": null
+   }
+  ],
+  "frames": [],
+  "source": "db",
+  "clip_nodes": [
+   {
+    "clip_id": "042BEBF5F96B482C",
+    "seq": 1,
+    "preview": {
+     "first_frame_url": "demo-assets/5eb5f1867359c1bc.jpg",
+     "video_url": "demo-assets/51cc79c915338f1b.mp4",
+     "tail_frame_url": "demo-assets/aa2b3a4ec254f533.png"
+    },
+    "text": {
+     "narration_segment": "辞职那天深夜，她给妈妈打了一个电话。",
+     "visual_prompt": "cinematic shot physical visual cue: 台灯下，她低头看着手机，迟迟没有拨出去, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 台灯下，她低头看着手机，迟迟没有拨出去, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 5,
+     "actual_video_sec": 0.88,
+     "est_tts_sec": 2.4,
+     "drift_sec": -1.52
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 1,
+     "locked_at": null,
+     "dirty_reason": "镜头推进更柔和，光线更暖",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 3.7,
+     "regen_count": 1,
+     "regen_total_cny": 3.7,
+     "cost_breakdown": {
+      "video": 3.7
+     },
+     "risk_warning": "本段成本 ¥3.70 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "12ADC5317A8C46A8",
+    "seq": 2,
+    "preview": {
+     "first_frame_url": "demo-assets/cb22526673018983.jpg",
+     "video_url": "demo-assets/747a33c0ad27c36e.mp4",
+     "tail_frame_url": "demo-assets/58690bbe815efd9c.png"
+    },
+    "text": {
+     "narration_segment": "电话那头很久才说：想好了，就去吧。",
+     "visual_prompt": "cinematic shot physical visual cue: 云层很低，她系着围裙站在露台上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 云层很低，她系着围裙站在露台上, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 5,
+     "actual_video_sec": 0.41,
+     "est_tts_sec": 2.27,
+     "drift_sec": -1.86
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 3.21,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {
+      "video": 3.21
+     },
+     "risk_warning": "本段成本 ¥3.21 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "20BAC440281A409D",
+    "seq": 3,
+    "preview": {
+     "first_frame_url": "demo-assets/54629ad77691a85a.jpg",
+     "video_url": "demo-assets/3b829f5e25282854.mp4",
+     "tail_frame_url": "demo-assets/3acd21618e45868a.png"
+    },
+    "text": {
+     "narration_segment": "35 岁，她一个人去了大理。",
+     "visual_prompt": "cinematic shot physical visual cue: 夕阳落在脸上，镜头慢慢推近, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 夕阳落在脸上，镜头慢慢推近, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 4,
+     "actual_video_sec": 0.38,
+     "est_tts_sec": 1.87,
+     "drift_sec": -1.49
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 2.61,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {
+      "video": 2.61
+     },
+     "risk_warning": "本段成本 ¥2.61 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "B0E783A1283840BD",
+    "seq": 4,
+    "preview": {
+     "first_frame_url": "demo-assets/195b3f3671c99d59.jpg",
+     "video_url": "demo-assets/5ca5703da892c739.mp4",
+     "tail_frame_url": "demo-assets/6bc4c94e997383ca.png"
+    },
+    "text": {
+     "narration_segment": "开店第一天，磨豆、烧水、手冲，全靠自己。",
+     "visual_prompt": "cinematic shot physical visual cue: 细水流绕圈注入滤杯，咖啡粉慢慢鼓起, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 细水流绕圈注入滤杯，咖啡粉慢慢鼓起, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 5,
+     "actual_video_sec": 0.41,
+     "est_tts_sec": 2.67,
+     "drift_sec": -2.26
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 3.21,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {
+      "video": 3.21
+     },
+     "risk_warning": "本段成本 ¥3.21 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "60534EBB199646D7",
+    "seq": 5,
+    "preview": {
+     "first_frame_url": "demo-assets/f70ebf06913e46fe.jpg",
+     "video_url": "demo-assets/0c45d9bada3e2810.mp4",
+     "tail_frame_url": "demo-assets/f0131af8123ac93f.png"
+    },
+    "text": {
+     "narration_segment": "第一个月，一天只卖出三杯。",
+     "visual_prompt": "cinematic shot physical visual cue: 傍晚的窗边，她望着空荡荡的店, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 傍晚的窗边，她望着空荡荡的店, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 4,
+     "actual_video_sec": 0.38,
+     "est_tts_sec": 1.73,
+     "drift_sec": -1.36
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 2.61,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {
+      "video": 2.61
+     },
+     "risk_warning": "本段成本 ¥2.61 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "5384A38D8C8E4131",
+    "seq": 6,
+    "preview": {
+     "first_frame_url": "demo-assets/161e5a6e6afdb6ac.jpg",
+     "video_url": "demo-assets/336733857d1bc5e8.mp4",
+     "tail_frame_url": ""
+    },
+    "text": {
+     "narration_segment": "一年后，这杯咖啡有了每天都来的人。",
+     "visual_prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡放在木桌上, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 晨光里，一杯刚做好的咖啡放在木桌上, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 4,
+     "actual_video_sec": 0.38,
+     "est_tts_sec": 2.27,
+     "drift_sec": -1.89
+    },
+    "review": {
+     "status": "locked",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": false,
+     "can_regenerate": true,
+     "can_replace_first_frame": false,
+     "can_replace_tail_frame": false,
+     "can_edit_prompt": false,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 2.61,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {
+      "video": 2.61
+     },
+     "risk_warning": "本段成本 ¥2.61 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   }
+  ],
+  "cost_summary": {
+   "clip_count": 6,
+   "session_total_cny": 17.95,
+   "regen_total_cny": 3.7,
+   "est_remaining_cny": 0.0,
+   "cost_per_clip_avg": 2.99,
+   "warnings": [
+    "本视频累计成本 ¥17.95 已超 ¥10 阈值"
+   ]
+  }
+ },
+ "GET /api/v1/storyboards/C67917878D45468C/events": [
+  {
+   "id": 5,
+   "session_id": "AC85348DE74048F0",
+   "stage": "session",
+   "decision": "created",
+   "clip_index": null,
+   "comment": "35 岁辞职去大理开咖啡馆，一年后她怎么样了",
+   "hints": null,
+   "event_metadata": null,
+   "created_at": "2026-12-25T07:11:10"
+  },
+  {
+   "id": 6,
+   "session_id": "AC85348DE74048F0",
+   "stage": "character",
+   "decision": "locked",
+   "clip_index": null,
+   "comment": "c_cfd13f728f",
+   "hints": null,
+   "event_metadata": null,
+   "created_at": "2026-12-25T07:11:10"
+  },
+  {
+   "id": 7,
+   "session_id": "AC85348DE74048F0",
+   "stage": "storyboard",
+   "decision": "locked",
+   "clip_index": null,
+   "comment": "C67917878D45468C",
+   "hints": null,
+   "event_metadata": null,
+   "created_at": "2026-12-25T07:11:10"
+  },
+  {
+   "id": 8,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "regen",
+   "clip_index": 1,
+   "comment": "镜头推进更柔和，光线更暖",
+   "hints": [
+    "运镜太快"
+   ],
+   "event_metadata": {
+    "regen_count": 0,
+    "batch_id": "a3dc730e90ab4badad37b5f06d972d4c"
+   },
+   "created_at": "2026-12-25T07:11:11"
+  },
+  {
+   "id": 9,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 1,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 1,
+    "duration_sec": 5
+   },
+   "created_at": "2026-12-25T07:11:12"
+  },
+  {
+   "id": 10,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 2,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 0,
+    "duration_sec": 5
+   },
+   "created_at": "2026-12-25T07:11:13"
+  },
+  {
+   "id": 11,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 3,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 0,
+    "duration_sec": 4
+   },
+   "created_at": "2026-12-25T07:11:13"
+  },
+  {
+   "id": 12,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 4,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 0,
+    "duration_sec": 5
+   },
+   "created_at": "2026-12-25T07:11:14"
+  },
+  {
+   "id": 13,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 5,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 0,
+    "duration_sec": 4
+   },
+   "created_at": "2026-12-25T07:11:14"
+  },
+  {
+   "id": 14,
+   "session_id": "AC85348DE74048F0",
+   "stage": "clip",
+   "decision": "continue",
+   "clip_index": 6,
+   "comment": "",
+   "hints": [],
+   "event_metadata": {
+    "regen_count": 0,
+    "duration_sec": 4
+   },
+   "created_at": "2026-12-25T07:11:15"
+  },
+  {
+   "id": 15,
+   "session_id": "AC85348DE74048F0",
+   "stage": "final",
+   "decision": "completed",
+   "clip_index": null,
+   "comment": "",
+   "hints": null,
+   "event_metadata": null,
+   "created_at": "2026-12-25T07:11:23"
+  }
+ ],
+ "GET /api/v1/web/projects/FB968D68179A4582": {
+  "id": "FB968D68179A4582",
   "title": "一杯手冲咖啡是怎么做出来的",
   "theme": "一杯手冲咖啡是怎么做出来的",
   "mode": "vertical",
-  "status": "completed",
-  "conversation_id": "web:195EC3DC2F694059",
-  "storyboard_id": "BD64A60795E64EAA",
-  "last_video_id": "671B9208F3",
-  "cover_asset_id": "B7C8A736718A4A30",
-  "cover_url": "demo-assets/ff10befc97d66e7c.jpg",
+  "status": "reviewing",
+  "conversation_id": "web:FB968D68179A4582",
+  "storyboard_id": "A6E1C9F375724D45",
+  "last_video_id": null,
+  "cover_asset_id": "",
+  "cover_url": "",
   "error": "",
   "queue": null,
-  "created_at": "2026-12-17T08:18:59",
-  "updated_at": "2026-12-17T08:19:00",
+  "created_at": "2026-12-25T07:11:07",
+  "updated_at": "2026-12-25T07:11:10",
+  "scene_graph_enabled": false,
+  "scene_render_enabled": false,
+  "scene_studio_enabled": false,
+  "experiments_enabled": false,
+  "studio_selection": null,
   "preferences": {
    "style_name": "hot_news_commentary",
    "character_key": "",
@@ -2562,25 +4231,37 @@
   "plans": [
    {
     "choice": 1,
-    "angle": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-    "total_duration_sec": 10.0,
-    "clip_count": 2,
+    "angle": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+    "total_duration_sec": 20.0,
+    "clip_count": 4,
     "quality": "standard",
     "quality_reason": "标准短视频解说节奏（跨场景切换）",
-    "narration_summary": "三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。 掌握这个思路，普通人也能快速上手。",
-    "estimated_cost_cny": 6.67,
+    "narration_summary": "一杯好咖啡，先从水温开始。 粉和水的比例，差一克味道就不同。 第一次注水只要三十秒，让它先醒一醒。 最后这一口，就是你的早晨。",
+    "estimated_cost_cny": 13.09,
     "clips": [
      {
       "clip_no": 1,
       "duration_sec": 5,
-      "scene_summary": "开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念",
-      "narration_segment": "三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。"
+      "scene_summary": "手冲壶和温度计在一束光里",
+      "narration_segment": "一杯好咖啡，先从水温开始。"
      },
      {
       "clip_no": 2,
       "duration_sec": 5,
-      "scene_summary": "收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果",
-      "narration_segment": "掌握这个思路，普通人也能快速上手。"
+      "scene_summary": "滤杯放在电子秤上，数字慢慢跳动",
+      "narration_segment": "粉和水的比例，差一克味道就不同。"
+     },
+     {
+      "clip_no": 3,
+      "duration_sec": 5,
+      "scene_summary": "水流绕圈注入，粉层鼓起气泡",
+      "narration_segment": "第一次注水只要三十秒，让它先醒一醒。"
+     },
+     {
+      "clip_no": 4,
+      "duration_sec": 5,
+      "scene_summary": "晨光里，一杯刚做好的咖啡",
+      "narration_segment": "最后这一口，就是你的早晨。"
      }
     ]
    },
@@ -2615,105 +4296,439 @@
     ]
    }
   ],
-  "selected_choice": null,
+  "selected_choice": 1,
   "shots": [
    {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 2.61,
+      "created_at": "2026-12-24T23:11:08",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "d7b1ebb8e8f8bf05",
+       "first_frame": "fresh",
+       "ref_count": 0
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/2e723958638c62b4.mp4"
+     },
+     {
+      "n": 2,
+      "note": "镜头推进更柔和，光线更暖",
+      "hints": [
+       "运镜太快"
+      ],
+      "cost_cny": 3.1,
+      "created_at": "2026-12-24T23:11:09",
+      "batch": "c3fc3cd3a2a94cf7901fcde9099de3b6",
+      "slot": 1,
+      "comparison_id": "67f31dd0bf697fa54fe2b1eace677541e802d69aa374201f83ac7ed6a935b352",
+      "blind": false,
+      "evaluation": {
+       "rule_version": "take-4c-v1",
+       "model": "fixture",
+       "status": "eligible",
+       "total": 76.0,
+       "chain": false,
+       "start": 76,
+       "middle": 76,
+       "end": 76,
+       "continuity": null,
+       "artifact": false,
+       "reason": "三帧核对完成"
+      },
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 4,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "b25aae9bfbddd654",
+       "first_frame": "fresh",
+       "ref_count": 0
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/2e723958638c62b4.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": {
+     "batch_id": "c3fc3cd3a2a94cf7901fcde9099de3b6",
+     "request_id": "4b4f89e4b24f40a0be026b129670b7b8",
+     "index": 0,
+     "status": "done",
+     "quote": {
+      "action": "regenerate",
+      "rechain": false,
+      "index": 0,
+      "candidates": 1,
+      "retries_per_take": 0,
+      "max_video_calls": 1,
+      "provider": "kling4_flash",
+      "model": "kling-4.0-flash",
+      "quality": "standard",
+      "duration_sec": 4,
+      "image_model": "kling_image3/4.0",
+      "input_hash": "ec97fea46eadee95731c027991cdebbaf1b0d0075378884a83f2ace4c151755f",
+      "source": "fresh",
+      "picked": 0,
+      "chained_from": null,
+      "image_cny": 0.2,
+      "video_cny": 2.4,
+      "review_cny": 0.5,
+      "retry_cny": 0.0,
+      "compose_cny": 0,
+      "later_compose_cny": 0.28,
+      "spent_cny": 2.61,
+      "reserved_cny": 9.28,
+      "total_cny": 3.1,
+      "rates": {
+       "image": 0.2,
+       "video": 2.4,
+       "image_check": 0.25,
+       "review": 0.25
+      },
+      "project_remaining_cny": null,
+      "quote_id": "716071da700d8d50188f9ef85400e94ec3e3ead97cbe0735c8308b4c058c8e3b",
+      "workspace_remaining_cny": 2988.11,
+      "affordable": true,
+      "confirmed_cny": 3.1,
+      "restore": "reviewing"
+     },
+     "receipts": [
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "image",
+       "state": "returned",
+       "amount_cny": 0.2,
+       "id": "c3fc3cd3a2a94cf7901fcde9099de3b6-1-0-image",
+       "actual_cny": null,
+       "simulated": true
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "image_check",
+       "state": "returned",
+       "amount_cny": 0.25,
+       "id": "c3fc3cd3a2a94cf7901fcde9099de3b6-1-0-image_check",
+       "actual_cny": null,
+       "simulated": true
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "video",
+       "state": "returned",
+       "amount_cny": 2.4,
+       "id": "c3fc3cd3a2a94cf7901fcde9099de3b6-1-0-video",
+       "actual_cny": null,
+       "simulated": true,
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash"
+      },
+      {
+       "slot": 1,
+       "retry": 0,
+       "kind": "review",
+       "state": "returned",
+       "amount_cny": 0.25,
+       "id": "c3fc3cd3a2a94cf7901fcde9099de3b6-1-0-review",
+       "actual_cny": null,
+       "simulated": true
+      }
+     ],
+     "versions": [
+      {
+       "slot": 1,
+       "n": 2,
+       "candidate_id": "54e414ed6a014df0a5aa33fc29d20afa"
+      }
+     ],
+     "failed": [],
+     "settled_cny": 3.1,
+     "released_cny": 0.0,
+     "billing_status": "settled"
+    },
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 2,
     "index": 0,
     "clip_no": 1,
-    "clip_id": "3CC8A52B596F40CC",
-    "narration_segment": "三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。",
-    "narration_limit": 30,
-    "scene_summary": "",
-    "image_prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-    "kling_prompt": "smooth camera movement across shot physical visual cue: 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "clip_id": "D8C7B050B4CE44B3",
+    "narration_segment": "一杯好咖啡，先从水温开始。",
+    "narration_limit": 32,
+    "scene_summary": "手冲壶和温度计在一束光里",
+    "location": "深色台面",
+    "image_prompt": "cinematic shot physical visual cue: 手冲壶和温度计在一束光里, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 手冲壶和温度计在一束光里, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
     "duration_sec": 4,
     "status": "locked",
     "regen_count": 1,
     "dirty_reason": "镜头推进更柔和，光线更暖",
     "editable": false,
-    "preview_asset_id": "A46F573E7B4F4EDF",
-    "preview_url": "demo-assets/7e372f72d286952e.mp4",
+    "reshootable": true,
+    "script_editable": false,
+    "script_stale": false,
+    "preview_asset_id": "BC3CC42B532D4402",
+    "preview_url": "demo-assets/2e723958638c62b4.mp4",
+    "first_frame_url": "demo-assets/572c2a41309c46de.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.5,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": false,
+    "chain_stale": false,
     "estimated_cost_cny": 2.61
    },
    {
+    "versions": [
+     {
+      "n": 1,
+      "note": "初版",
+      "hints": [],
+      "cost_cny": 3.21,
+      "created_at": "2026-12-24T23:11:10",
+      "batch": "",
+      "slot": null,
+      "comparison_id": null,
+      "blind": false,
+      "evaluation": null,
+      "retries": 0,
+      "first_frame_source": "fresh",
+      "chained_from": null,
+      "inputs": {
+       "provider": "kling4_flash",
+       "model": "fake:kling-4.0-flash",
+       "duration_sec": 5,
+       "quality": "standard",
+       "shot_params": {},
+       "prompt_hash": "32f73ab484c2bb13",
+       "first_frame": "fresh",
+       "ref_count": 0
+      },
+      "tier": "",
+      "draft_of": null,
+      "part": null,
+      "draft_expires_at": null,
+      "url": "demo-assets/a6d9aaf60ba1cfe6.mp4"
+     }
+    ],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 1,
     "index": 1,
     "clip_no": 2,
-    "clip_id": "F6BB2D8B1A184A1B",
-    "narration_segment": "掌握这个思路，普通人也能快速上手。",
-    "narration_limit": 30,
-    "scene_summary": "",
-    "image_prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "kling_prompt": "smooth camera movement across shot physical visual cue: 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "duration_sec": 3,
-    "status": "locked",
+    "clip_id": "207CBBE69E5B4C0B",
+    "narration_segment": "粉和水的比例，差一克味道就不同。",
+    "narration_limit": 40,
+    "scene_summary": "滤杯放在电子秤上，数字慢慢跳动",
+    "location": "吧台",
+    "image_prompt": "cinematic shot physical visual cue: 滤杯放在电子秤上，数字慢慢跳动, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 滤杯放在电子秤上，数字慢慢跳动, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 5,
+    "status": "waiting_review",
     "regen_count": 0,
     "dirty_reason": "",
     "editable": false,
-    "preview_asset_id": "87402D62F23546EF",
-    "preview_url": "demo-assets/663b1188991b0c33.mp4",
-    "estimated_cost_cny": 2.01
+    "reshootable": false,
+    "script_editable": false,
+    "script_stale": false,
+    "preview_asset_id": "6510570E1336475D",
+    "preview_url": "demo-assets/a6d9aaf60ba1cfe6.mp4",
+    "first_frame_url": "demo-assets/474227dc250b4bfa.jpg",
+    "first_frame_source": "fresh",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.5,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": true,
+    "chain_stale": false,
+    "estimated_cost_cny": 3.21
+   },
+   {
+    "versions": [],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 0,
+    "index": 2,
+    "clip_no": 3,
+    "clip_id": "DB7F1572B8BA43A4",
+    "narration_segment": "第一次注水只要三十秒，让它先醒一醒。",
+    "narration_limit": 40,
+    "scene_summary": "水流绕圈注入，粉层鼓起气泡",
+    "location": "吧台",
+    "image_prompt": "cinematic shot physical visual cue: 水流绕圈注入，粉层鼓起气泡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 水流绕圈注入，粉层鼓起气泡, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 5,
+    "status": "pending",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": true,
+    "reshootable": false,
+    "script_editable": false,
+    "script_stale": false,
+    "preview_asset_id": "",
+    "preview_url": "",
+    "first_frame_url": "",
+    "first_frame_source": "",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.5,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": true,
+    "chain_stale": false,
+    "estimated_cost_cny": 3.21
+   },
+   {
+    "versions": [],
+    "take_budget_enabled": true,
+    "take_batch": null,
+    "approval": {},
+    "take_ranking": {},
+    "frame_suggestion": 1,
+    "current_version": 0,
+    "index": 3,
+    "clip_no": 4,
+    "clip_id": "21337A0225DE4B38",
+    "narration_segment": "最后这一口，就是你的早晨。",
+    "narration_limit": 32,
+    "scene_summary": "晨光里，一杯刚做好的咖啡",
+    "location": "窗边",
+    "image_prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "kling_prompt": "smooth camera movement across shot physical visual cue: 晨光里，一杯刚做好的咖啡, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "duration_sec": 4,
+    "status": "pending",
+    "regen_count": 0,
+    "dirty_reason": "",
+    "editable": true,
+    "reshootable": false,
+    "script_editable": false,
+    "script_stale": false,
+    "preview_asset_id": "",
+    "preview_url": "",
+    "first_frame_url": "",
+    "first_frame_source": "",
+    "frame_options": [],
+    "frame_batch": null,
+    "frame_review_unit_cny": 0.5,
+    "selection_tracking": true,
+    "frame_blind": false,
+    "frame_ranking": {
+     "order": [],
+     "recommended": null,
+     "tied": []
+    },
+    "frame_inputs_stale": false,
+    "frame_pick_stale": false,
+    "frame_pick": 0,
+    "frame_pick_next": false,
+    "frame_editable": true,
+    "shot_params": {},
+    "subject_refs": [],
+    "subject_stale": [],
+    "character_stale": false,
+    "frame_unit_cost_cny": 0.2,
+    "frame_pickable": true,
+    "chain_stale": false,
+    "estimated_cost_cny": 2.61
    }
   ],
-  "current_review_index": null,
-  "final_video": {
-   "video_id": "671B9208F3",
-   "asset_id": "62AA244013BC4EEC",
-   "url": "demo-assets/f5aef8416752d8ad.mp4",
-   "download_url": "demo-assets/f5aef8416752d8ad.mp4",
-   "cover_asset_id": "B7C8A736718A4A30",
-   "cover_url": "demo-assets/ff10befc97d66e7c.jpg",
-   "title": "一杯手冲咖啡是怎么做出来的：3秒看懂核心逻辑",
-   "tags": [
-    "AI工作台",
-    "短视频",
-    "干货分享"
-   ],
-   "quality_score": 86.0,
-   "final_score": 9,
-   "pending_score": false,
-   "quality_report": {
-    "warning_count": 0,
-    "warnings": [],
-    "metrics": {
-     "clip_providers": {
-      "clip_1": {
-       "provider": "kling4_flash",
-       "model": "fake:kling-4.0-flash",
-       "duration_sec": 4.0,
-       "ref_images": 0,
-       "native_audio": true,
-       "cost_cny": 2.4
-      },
-      "clip_2": {
-       "provider": "kling4_flash",
-       "model": "fake:kling-4.0-flash",
-       "duration_sec": 3.0,
-       "ref_images": 0,
-       "native_audio": true,
-       "cost_cny": 1.8
-      }
-     },
-     "total_clips": 2,
-     "succeeded_clips": 2,
-     "transition_type": "fade (0.30s)",
-     "video_duration_after_transitions_sec": 6.708,
-     "voiceover_sec": 6.66,
-     "bgm_mood": "赛博/科技",
-     "duration_sec": 6.66,
-     "av_drift_sec": -0.05,
-     "caption_count": 4,
-     "caption_source": "tts_timestamps",
-     "loudness_lufs": -13.9,
-     "true_peak_db": -4.0,
-     "file_size_mb": 0.17,
-     "content_quality_score": 88.0,
-     "vl_critic_score": 86.0
-    }
-   }
+  "subjects": [],
+  "character": null,
+  "frame_compose": {
+   "max_refs": 10,
+   "cost_cny": 0.4
   },
+  "current_review_index": 1,
+  "final_video": null,
+  "final_stale": false,
+  "final_stale_reasons": [],
+  "recompose_cost_cny": 0.0,
   "cost": {
-   "estimated_total_cny": 4.62,
-   "spent_cny": 7.23,
+   "estimated_total_cny": 11.64,
+   "spent_cny": 8.92,
    "budget_cny": 0.0,
    "over_budget": false,
    "price_verified": true
@@ -2762,7 +4777,7 @@
   "events": [
    {
     "id": 1,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "script",
@@ -2771,49 +4786,49 @@
      "status": "scripting",
      "data": {}
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 2,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
      "status": "scripting",
      "message": "开始创作（mode=vertical）"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 3,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "message",
     "payload": {
      "text": "「热搜解说」模式启动，主题：一杯手冲咖啡是怎么做出来的..."
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 4,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "message",
     "payload": {
      "text": "解说稿审核完成：\n解说稿草稿（热搜解说）：一杯手冲咖啡是怎么做出来的",
      "long": true
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 5,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "message",
     "payload": {
-     "text": "解说视频制作方案\n\n== 方案1：一杯手冲咖啡是怎么做出来的·快节奏核心拆解 （总时长 10秒）\n  片段1：5秒 | 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念 | 旁白：三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。...\n        - 强钩子开场\n  片段2：5秒 | 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果 | 旁白：掌握这个思路，普通人也能快速上手。...\n        - 明确行动结论\n  画质：standard | 原因：标准短视频解说节奏（跨场景切换）\n  费用：¥2.40（2段）\n\n== 方案2：一杯手冲咖啡是怎么做出来的·深度趋势洞察（换场景+同场景连镜） （总时长 15秒）\n  片段1：5秒 | 数据大屏演播室特写，展示行业关键拐点 | 旁白：很多人以为，一杯手冲咖啡是怎么做只是短期风口。...\n        - 制造反差\n  片段2：5秒 | 切换到创作者工作台近景，拆解日常流程变化 | 旁白：但真正的变化，已经发生在底层流程里。...\n        - 换场景展开（fresh）\n  片段3：5秒 | 创作者工作台延续镜头缓缓拉远，定格成果 | 旁白：越早建立工作流，越能拿到先发红利。...\n        - 同场景承接尾帧（chain）\n  画质：standard | 原因：三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧\n  费用：¥3.60（3段）\n\n共 2 条方案 / 5 段配图片段\n预估总费用：¥6.00\n\n请在左侧方案卡片中点击「选用此方案」进入分镜编辑。也可发「确认 2」或「确认 3」指定生成方案"
+     "text": "解说视频制作方案\n\n== 方案1：一杯手冲咖啡是怎么做出来的 · 四步讲清楚 （总时长 20秒）\n  片段1：5秒 | 手冲壶和温度计在一束光里 | 旁白：一杯好咖啡，先从水温开始。...\n        - \n  片段2：5秒 | 滤杯放在电子秤上，数字慢慢跳动 | 旁白：粉和水的比例，差一克味道就不同。...\n        - \n  片段3：5秒 | 水流绕圈注入，粉层鼓起气泡 | 旁白：第一次注水只要三十秒，让它先醒一醒。...\n        - \n  片段4：5秒 | 晨光里，一杯刚做好的咖啡 | 旁白：最后这一口，就是你的早晨。...\n        - \n  画质：standard | 原因：标准短视频解说节奏（跨场景切换）\n  费用：¥4.80（4段）\n\n== 方案2：一杯手冲咖啡是怎么做出来的·深度趋势洞察（换场景+同场景连镜） （总时长 15秒）\n  片段1：5秒 | 数据大屏演播室特写，展示行业关键拐点 | 旁白：很多人以为，一杯手冲咖啡是怎么做只是短期风口。...\n        - 制造反差\n  片段2：5秒 | 切换到创作者工作台近景，拆解日常流程变化 | 旁白：但真正的变化，已经发生在底层流程里。...\n        - 换场景展开（fresh）\n  片段3：5秒 | 创作者工作台延续镜头缓缓拉远，定格成果 | 旁白：越早建立工作流，越能拿到先发红利。...\n        - 同场景承接尾帧（chain）\n  画质：standard | 原因：三段式结构：第 2 段换场景 fresh，第 3 段同场景 chain 尾帧\n  费用：¥3.60（3段）\n\n共 2 条方案 / 7 段配图片段\n预估总费用：¥8.40\n\n请在左侧方案卡片中点击「选用此方案」进入分镜编辑。也可发「确认 2」或「确认 3」指定生成方案"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 6,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "script",
@@ -2822,30 +4837,39 @@
      "status": "planned",
      "data": {}
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 7,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
      "status": "planned",
      "message": "脚本方案已生成"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 8,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "message",
     "payload": {
-     "text": "确认方案1（一杯手冲咖啡是怎么做出来的·快节奏核心拆解，10秒），开始生成..."
+     "text": "选角：这条选题用物件和场景来讲，不放固定出镜人物"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 9,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
+    "type": "message",
+    "payload": {
+     "text": "确认方案1（一杯手冲咖啡是怎么做出来的 · 四步讲清楚，20秒），开始生成..."
+    },
+    "created_at": "2026-12-25T07:11:07"
+   },
+   {
+    "id": 10,
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "confirm",
@@ -2854,39 +4878,39 @@
      "status": "scripting",
      "data": {}
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
-    "id": 10,
-    "project_id": "195EC3DC2F694059",
+    "id": 11,
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
      "status": "scripting",
      "message": "确认方案 1"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
-    "id": 11,
-    "project_id": "195EC3DC2F694059",
+    "id": 12,
+    "project_id": "FB968D68179A4582",
     "type": "message",
     "payload": {
      "text": "🎯 Hook 变体（前3秒文案）：\n\n⭐ 推荐【数据冲击型】\n  3秒看懂这个新趋势背后的核心逻辑\n  → 强开场\n\n  变体2【悬念型】\n  为什么90%的人还没注意到这个变化？\n  → 引发好奇\n\n选用方案时系统将自动应用推荐 Hook。"
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 12,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "📐 P3 时长规划（先估 TTS 再选视频档）：\n  clip 1: 23 字 → 估 TTS 3.07s → 选 4s 视频\n  clip 2: 17 字 → 估 TTS 2.27s → 选 3s 视频"
-    },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 13,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
+    "type": "message",
+    "payload": {
+     "text": "📐 P3 时长规划（先估 TTS 再选视频档）：\n  clip 1: 13 字 → 估 TTS 3.01s → 选 4s 视频\n  clip 2: 16 字 → 估 TTS 3.63s → 选 5s 视频\n  clip 3: 18 字 → 估 TTS 4.05s → 选 5s 视频\n  clip 4: 13 字 → 估 TTS 2.71s → 选 4s 视频"
+    },
+    "created_at": "2026-12-25T07:11:07"
+   },
+   {
+    "id": 14,
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "storyboard_ready",
@@ -2894,151 +4918,145 @@
      "message": "分镜已就绪",
      "status": "storyboard_ready",
      "data": {
-      "storyboard_id": "BD64A60795E64EAA",
-      "total_clips": 2
+      "storyboard_id": "A6E1C9F375724D45",
+      "total_clips": 4
      }
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
-    "id": 14,
-    "project_id": "195EC3DC2F694059",
+    "id": 15,
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
      "status": "storyboard_ready",
      "message": "分镜已就绪"
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 15,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "开始生成视频（2 段，预计 3-10 分钟）..."
-    },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 16,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
+    "type": "message",
+    "payload": {
+     "text": "开始生成视频（4 段，预计 3-10 分钟）..."
+    },
+    "created_at": "2026-12-25T07:11:07"
+   },
+   {
+    "id": 17,
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "generating",
      "progress": 22,
-     "message": "开始生成第 1/2 段",
+     "message": "开始生成第 1/4 段",
      "status": "generating",
      "data": {}
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 17,
-    "project_id": "195EC3DC2F694059",
-    "type": "status",
-    "payload": {
-     "status": "generating",
-     "message": "开始生成第 1/2 段"
-    },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 18,
-    "project_id": "195EC3DC2F694059",
-    "type": "file",
+    "project_id": "FB968D68179A4582",
+    "type": "status",
     "payload": {
-     "asset_id": "A46F573E7B4F4EDF",
-     "url": "demo-assets/7e372f72d286952e.mp4",
-     "kind": "video",
-     "title": "clip_01_preview.mp4",
-     "caption": "片段 1/2 已生成（🔒 锁定 0 / ⏳ 待审 2）\n━━━━━━━━━━━━━━\n📝 旁白（23 字）：三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。\n⏱️ 视频 4s / 估 TTS 3.07s\n💰 本段 ¥2.61 / 累计 ¥2.61\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
+     "status": "generating",
+     "message": "开始生成第 1/4 段"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:07"
    },
    {
     "id": 19,
-    "project_id": "195EC3DC2F694059",
-    "type": "progress",
+    "project_id": "FB968D68179A4582",
+    "type": "file",
     "payload": {
-     "stage": "clip",
-     "progress": 45,
-     "message": "片段 1/2 已生成",
-     "status": "reviewing",
-     "data": {
-      "clip_index": 1,
-      "clip_no": 1
-     }
+     "asset_id": "BC3CC42B532D4402",
+     "url": "demo-assets/2e723958638c62b4.mp4",
+     "kind": "video",
+     "title": "clip_01_preview.mp4",
+     "caption": "片段 1/4 已生成（🔒 锁定 0 / ⏳ 待审 4）\n━━━━━━━━━━━━━━\n📝 旁白（13 字）：一杯好咖啡，先从水温开始。\n⏱️ 视频 4s / 估 TTS 1.73s\n💰 本段 ¥2.61 / 累计 ¥2.61\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:08"
    },
    {
     "id": 20,
-    "project_id": "195EC3DC2F694059",
-    "type": "status",
-    "payload": {
-     "status": "reviewing",
-     "message": "片段 1/2 已生成"
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 21,
-    "project_id": "195EC3DC2F694059",
-    "type": "user",
-    "payload": {
-     "text": "@镜头1 镜头推进更柔和，光线更暖",
-     "clip_index": 0,
-     "action": "regenerate",
-     "hints": [
-      "运镜太快"
-     ]
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 22,
-    "project_id": "195EC3DC2F694059",
-    "type": "file",
-    "payload": {
-     "asset_id": "A46F573E7B4F4EDF",
-     "url": "demo-assets/7e372f72d286952e.mp4",
-     "kind": "video",
-     "title": "clip_01_preview.mp4",
-     "caption": "片段 1/2 已生成（🔒 锁定 0 / ⏳ 待审 2）\n━━━━━━━━━━━━━━\n📝 旁白（23 字）：三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。\n⏱️ 视频 4s / 估 TTS 3.07s\n💰 本段 ¥2.61 / 累计 ¥5.22\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 23,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "clip",
-     "progress": 45,
-     "message": "片段 1/2 已生成",
+     "progress": 32,
+     "message": "片段 1/4 已生成",
      "status": "reviewing",
      "data": {
       "clip_index": 1,
       "clip_no": 1
      }
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:08"
    },
    {
-    "id": 24,
-    "project_id": "195EC3DC2F694059",
+    "id": 21,
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
      "status": "reviewing",
-     "message": "片段 1/2 已生成"
+     "message": "片段 1/4 已生成"
     },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:08"
+   },
+   {
+    "id": 22,
+    "project_id": "FB968D68179A4582",
+    "type": "user",
+    "payload": {
+     "text": "@镜头1 镜头推进更柔和，光线更暖",
+     "hints": [
+      "运镜太快"
+     ],
+     "clip_index": 0,
+     "action": "regenerate",
+     "batch_id": "c3fc3cd3a2a94cf7901fcde9099de3b6"
+    },
+    "created_at": "2026-12-25T07:11:08"
+   },
+   {
+    "id": 23,
+    "project_id": "FB968D68179A4582",
+    "type": "progress",
+    "payload": {
+     "stage": "generating",
+     "progress": 50,
+     "message": "正在拍摄第 1/1 版",
+     "status": "generating",
+     "data": {}
+    },
+    "created_at": "2026-12-25T07:11:08"
+   },
+   {
+    "id": 24,
+    "project_id": "FB968D68179A4582",
+    "type": "status",
+    "payload": {
+     "status": "generating",
+     "message": "正在拍摄第 1/1 版"
+    },
+    "created_at": "2026-12-25T07:11:08"
    },
    {
     "id": 25,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
+    "type": "status",
+    "payload": {
+     "status": "reviewing",
+     "message": "镜头 1 重拍成功 1/1 版"
+    },
+    "created_at": "2026-12-25T07:11:09"
+   },
+   {
+    "id": 26,
+    "project_id": "FB968D68179A4582",
     "type": "user",
     "payload": {
      "text": "@镜头1 用这版",
@@ -3046,301 +5064,191 @@
      "action": "continue",
      "hints": []
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 26,
-    "project_id": "195EC3DC2F694059",
-    "type": "file",
-    "payload": {
-     "asset_id": "87402D62F23546EF",
-     "url": "demo-assets/663b1188991b0c33.mp4",
-     "kind": "video",
-     "title": "clip_02_preview.mp4",
-     "caption": "片段 2/2 已生成（🔒 锁定 1 / ⏳ 待审 1）\n━━━━━━━━━━━━━━\n📝 旁白（17 字）：掌握这个思路，普通人也能快速上手。\n⏱️ 视频 3s / 估 TTS 2.27s\n💰 本段 ¥2.01 / 累计 ¥7.23\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:09"
    },
    {
     "id": 27,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
+    "type": "file",
+    "payload": {
+     "asset_id": "6510570E1336475D",
+     "url": "demo-assets/a6d9aaf60ba1cfe6.mp4",
+     "kind": "video",
+     "title": "clip_02_preview.mp4",
+     "caption": "片段 2/4 已生成（🔒 锁定 1 / ⏳ 待审 3）\n━━━━━━━━━━━━━━\n📝 旁白（16 字）：粉和水的比例，差一克味道就不同。\n⏱️ 视频 5s / 估 TTS 2.13s\n💰 本段 ¥3.21 / 累计 ¥8.92\n━━━━━━━━━━━━━━\n请在左侧审核面板点击「1.继续」「2.重新生成」或「3.取消」。",
+     "mime_type": "video/mp4"
+    },
+    "created_at": "2026-12-25T07:11:10"
+   },
+   {
+    "id": 28,
+    "project_id": "FB968D68179A4582",
     "type": "progress",
     "payload": {
      "stage": "clip",
-     "progress": 70,
-     "message": "片段 2/2 已生成",
+     "progress": 45,
+     "message": "片段 2/4 已生成",
      "status": "reviewing",
      "data": {
       "clip_index": 2,
       "clip_no": 2
      }
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 28,
-    "project_id": "195EC3DC2F694059",
-    "type": "status",
-    "payload": {
-     "status": "reviewing",
-     "message": "片段 2/2 已生成"
-    },
-    "created_at": "2026-12-17T08:18:59"
+    "created_at": "2026-12-25T07:11:10"
    },
    {
     "id": 29,
-    "project_id": "195EC3DC2F694059",
-    "type": "user",
-    "payload": {
-     "text": "@镜头2 用这版",
-     "clip_index": 1,
-     "action": "continue",
-     "hints": []
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 30,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "视觉片段已全部确认，开始配音、字幕和最终成片..."
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 31,
-    "project_id": "195EC3DC2F694059",
-    "type": "progress",
-    "payload": {
-     "stage": "postprod",
-     "progress": 75,
-     "message": "开始音频与后期处理",
-     "status": "postprod",
-     "data": {}
-    },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 32,
-    "project_id": "195EC3DC2F694059",
+    "project_id": "FB968D68179A4582",
     "type": "status",
     "payload": {
-     "status": "postprod",
-     "message": "开始音频与后期处理"
+     "status": "reviewing",
+     "message": "片段 2/4 已生成"
     },
-    "created_at": "2026-12-17T08:18:59"
-   },
-   {
-    "id": 33,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "音画同步：✅ 视频 6.71s / 配音 6.66s / 漂移 -0.05s (pass)"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 34,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "质量评分：88/100  ✅ 通过质量关卡\n\n  开场钩子   █████████░ 90\n  内容质量   ████████░░ 88\n  叙事结构   ████████░░ 86\n  配图匹配   ████████░░ 88\n  爆款潜力   ████████░░ 88"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 35,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "VL 成片质检：86/100（通过，已看 6 帧，约 ¥0.25）\n  真实感: 86\n  镜头变化: 86"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 36,
-    "project_id": "195EC3DC2F694059",
-    "type": "file",
-    "payload": {
-     "asset_id": "62AA244013BC4EEC",
-     "url": "demo-assets/f5aef8416752d8ad.mp4",
-     "kind": "video",
-     "title": "方案1.mp4",
-     "caption": "",
-     "mime_type": "video/mp4"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 37,
-    "project_id": "195EC3DC2F694059",
-    "type": "file",
-    "payload": {
-     "asset_id": "B7C8A736718A4A30",
-     "url": "demo-assets/ff10befc97d66e7c.jpg",
-     "kind": "image",
-     "title": "封面_1.jpg",
-     "caption": "",
-     "mime_type": "image/jpeg"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 38,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "【标题】一杯手冲咖啡是怎么做出来的：3秒看懂核心逻辑"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 39,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "【话题】#AI工作台 #短视频 #干货分享"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 40,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "视频生成完成（0.2MB，2/2 段成功）。视频ID：671B9208F3。已添加 AI 配音。BGM: 赛博/科技。已生成封面。"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 41,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "📹 视频已就绪\n\n标题：一杯手冲咖啡是怎么做出来的：3秒看懂核心逻辑\n标签：#AI工作台 #短视频 #干货分享\n视频：final_compressed.mp4\n封面：cover.jpg\n\n可在左侧成片区直接播放或下载成片 MP4。"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 42,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "视频已完成，请在左侧评分栏为本次效果打 1–10 分（≥6 分将自动沉淀到创作偏好库）。"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 43,
-    "project_id": "195EC3DC2F694059",
-    "type": "progress",
-    "payload": {
-     "stage": "completed",
-     "progress": 100,
-     "message": "成片已完成",
-     "status": "completed",
-     "data": {
-      "video_id": "671B9208F3"
-     }
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 44,
-    "project_id": "195EC3DC2F694059",
-    "type": "status",
-    "payload": {
-     "status": "completed",
-     "message": "成片已完成"
-    },
-    "created_at": "2026-12-17T08:19:00"
-   },
-   {
-    "id": 45,
-    "project_id": "195EC3DC2F694059",
-    "type": "message",
-    "payload": {
-     "text": "⭐ 评分 9/10 已记入偏好库（memory=A67EB2343629）。下次类似生成会参考。"
-    },
-    "created_at": "2026-12-17T08:19:00"
+    "created_at": "2026-12-25T07:11:10"
    }
   ]
  },
- "GET /api/v1/storyboards/BD64A60795E64EAA": {
-  "id": "BD64A60795E64EAA",
+ "GET /api/v1/web/projects/FB968D68179A4582/estimate": {
+  "provider": "kling4_flash",
+  "clips": [
+   {
+    "clip_no": 1,
+    "provider": "kling4_flash",
+    "duration_sec": 4,
+    "video": 2.4,
+    "first_frames": 0.2,
+    "tts": 0.0065,
+    "total": 2.61
+   },
+   {
+    "clip_no": 2,
+    "provider": "kling4_flash",
+    "duration_sec": 5,
+    "video": 3.0,
+    "first_frames": 0.2,
+    "tts": 0.008,
+    "total": 3.21
+   },
+   {
+    "clip_no": 3,
+    "provider": "kling4_flash",
+    "duration_sec": 5,
+    "video": 3.0,
+    "first_frames": 0.2,
+    "tts": 0.009,
+    "total": 3.21
+   },
+   {
+    "clip_no": 4,
+    "provider": "kling4_flash",
+    "duration_sec": 4,
+    "video": 2.4,
+    "first_frames": 0.2,
+    "tts": 0.0065,
+    "total": 2.61
+   }
+  ],
+  "postprod": 0.25,
+  "total": 11.89,
+  "budget": 0.0,
+  "price_verified": true,
+  "over_budget": false,
+  "video": {
+   "name": "kling4_flash",
+   "label": "可灵 4.0 Flash（Omni）",
+   "model": "kling-4.0-flash",
+   "durations": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20
+   ],
+   "max_ref_images": 9,
+   "native_audio": "always",
+   "multi_shot": false,
+   "camera_control": false,
+   "verified": true,
+   "price_verified": true,
+   "doc_url": "https://kling.ai/document-api/api/video/4-0-flash/video-omni",
+   "notes": "首帧 + 最多 9 张参考图；只有 720p；总是生成原生音频",
+   "experimental": false,
+   "fake": false,
+   "strict_spec": false,
+   "min_duration": 3,
+   "max_duration": 20,
+   "cost_cny_per_sec": 0.6,
+   "available": true
+  },
+  "spent_cny": 8.92
+ },
+ "GET /api/v1/storyboards/A6E1C9F375724D45": {
+  "id": "A6E1C9F375724D45",
   "plan_id": null,
   "title": "一杯手冲咖啡是怎么做出来的",
   "theme": "一杯手冲咖啡是怎么做出来的",
   "style_name": "hot_news_commentary",
-  "status": "completed",
+  "status": "in_progress",
   "metadata": {
    "choice_idx": 1,
    "source": "hot_news_commentary",
    "skill_id": "",
-   "operator": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-   "conversation_id": "web:195EC3DC2F694059",
-   "generation_session_id": "E50F015EBEF24A05",
-   "quality_report": {
-    "warning_count": 0,
-    "warnings": [],
-    "metrics": {
-     "clip_providers": {
-      "clip_1": {
-       "provider": "kling4_flash",
-       "model": "fake:kling-4.0-flash",
-       "duration_sec": 4.0,
-       "ref_images": 0,
-       "native_audio": true,
-       "cost_cny": 2.4
-      },
-      "clip_2": {
-       "provider": "kling4_flash",
-       "model": "fake:kling-4.0-flash",
-       "duration_sec": 3.0,
-       "ref_images": 0,
-       "native_audio": true,
-       "cost_cny": 1.8
-      }
-     },
-     "total_clips": 2,
-     "succeeded_clips": 2,
-     "transition_type": "fade (0.30s)",
-     "video_duration_after_transitions_sec": 6.708,
-     "voiceover_sec": 6.66,
-     "bgm_mood": "赛博/科技",
-     "duration_sec": 6.66,
-     "av_drift_sec": -0.05,
-     "caption_count": 4,
-     "caption_source": "tts_timestamps",
-     "loudness_lufs": -13.9,
-     "true_peak_db": -4.0,
-     "file_size_mb": 0.17,
-     "content_quality_score": 88.0,
-     "vl_critic_score": 86.0
-    }
-   }
+   "operator": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+   "conversation_id": "web:FB968D68179A4582",
+   "generation_session_id": "D8AEAC595CC74B48"
   },
   "clips": [
    {
-    "id": "3CC8A52B596F40CC",
+    "id": "D8C7B050B4CE44B3",
     "seq": 1,
-    "prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-    "narration_segment": "三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。",
+    "prompt": "cinematic shot physical visual cue: 手冲壶和温度计在一束光里, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+    "narration_segment": "一杯好咖啡，先从水温开始。",
     "duration_sec": 4,
-    "video_url": "demo-assets/7e372f72d286952e.mp4",
+    "video_url": "demo-assets/2e723958638c62b4.mp4",
     "status": "locked",
     "r_metadata": null
    },
    {
-    "id": "F6BB2D8B1A184A1B",
+    "id": "207CBBE69E5B4C0B",
     "seq": 2,
-    "prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-    "narration_segment": "掌握这个思路，普通人也能快速上手。",
-    "duration_sec": 3,
-    "video_url": "demo-assets/663b1188991b0c33.mp4",
-    "status": "locked",
+    "prompt": "cinematic shot physical visual cue: 滤杯放在电子秤上，数字慢慢跳动, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "粉和水的比例，差一克味道就不同。",
+    "duration_sec": 5,
+    "video_url": "demo-assets/a6d9aaf60ba1cfe6.mp4",
+    "status": "waiting_review",
+    "r_metadata": null
+   },
+   {
+    "id": "DB7F1572B8BA43A4",
+    "seq": 3,
+    "prompt": "cinematic shot physical visual cue: 水流绕圈注入，粉层鼓起气泡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "第一次注水只要三十秒，让它先醒一醒。",
+    "duration_sec": 5,
+    "video_url": "",
+    "status": "pending",
+    "r_metadata": null
+   },
+   {
+    "id": "21337A0225DE4B38",
+    "seq": 4,
+    "prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+    "narration_segment": "最后这一口，就是你的早晨。",
+    "duration_sec": 4,
+    "video_url": "",
+    "status": "pending",
     "r_metadata": null
    }
   ],
@@ -3348,25 +5256,25 @@
   "source": "db",
   "clip_nodes": [
    {
-    "clip_id": "3CC8A52B596F40CC",
+    "clip_id": "D8C7B050B4CE44B3",
     "seq": 1,
     "preview": {
-     "first_frame_url": "demo-assets/de2df69b6c45b30b.jpg",
-     "video_url": "demo-assets/7e372f72d286952e.mp4",
-     "tail_frame_url": "demo-assets/4502b2e9caa79e83.jpg"
+     "first_frame_url": "demo-assets/572c2a41309c46de.jpg",
+     "video_url": "demo-assets/2e723958638c62b4.mp4",
+     "tail_frame_url": "demo-assets/b400509bf9756a1c.png"
     },
     "text": {
-     "narration_segment": "三秒看懂，一杯手冲咖啡是怎么做为何突然火出圈。",
-     "visual_prompt": "cinematic shot physical visual cue: 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
-     "kling_prompt": "smooth camera movement across shot physical visual cue: 开场镜头：城市霓虹聚焦「一杯手冲咖啡是怎么做」核心悬念, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+     "narration_segment": "一杯好咖啡，先从水温开始。",
+     "visual_prompt": "cinematic shot physical visual cue: 手冲壶和温度计在一束光里, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 手冲壶和温度计在一束光里, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words, user revision: 镜头推进更柔和，光线更暖",
      "character_id": null,
      "environment_id": null
     },
     "timeline": {
      "target_video_sec": 4,
-     "actual_video_sec": 0.09,
-     "est_tts_sec": 3.07,
-     "drift_sec": -2.98
+     "actual_video_sec": 0.89,
+     "est_tts_sec": 1.73,
+     "drift_sec": -0.84
     },
     "review": {
      "status": "locked",
@@ -3384,13 +5292,13 @@
      "can_cancel": true
     },
     "cost": {
-     "clip_cny": 2.61,
+     "clip_cny": 3.1,
      "regen_count": 1,
-     "regen_total_cny": 2.61,
+     "regen_total_cny": 3.1,
      "cost_breakdown": {
-      "video": 2.61
+      "video": 3.1
      },
-     "risk_warning": "本段成本 ¥2.61 偏高（可灵 pro 模式或重生成多次）"
+     "risk_warning": "本段成本 ¥3.10 偏高（可灵 pro 模式或重生成多次）"
     },
     "dependencies": {
      "depends_on": [],
@@ -3399,49 +5307,147 @@
     }
    },
    {
-    "clip_id": "F6BB2D8B1A184A1B",
+    "clip_id": "207CBBE69E5B4C0B",
     "seq": 2,
     "preview": {
-     "first_frame_url": "demo-assets/7a06c02e2c7adb42.jpg",
-     "video_url": "demo-assets/663b1188991b0c33.mp4",
+     "first_frame_url": "demo-assets/474227dc250b4bfa.jpg",
+     "video_url": "demo-assets/a6d9aaf60ba1cfe6.mp4",
      "tail_frame_url": ""
     },
     "text": {
-     "narration_segment": "掌握这个思路，普通人也能快速上手。",
-     "visual_prompt": "cinematic shot physical visual cue: 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
-     "kling_prompt": "smooth camera movement across shot physical visual cue: 收尾镜头：工作室创作者演示「一杯手冲咖啡是怎么做」落地效果, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "narration_segment": "粉和水的比例，差一克味道就不同。",
+     "visual_prompt": "cinematic shot physical visual cue: 滤杯放在电子秤上，数字慢慢跳动, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 滤杯放在电子秤上，数字慢慢跳动, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
      "character_id": null,
      "environment_id": null
     },
     "timeline": {
-     "target_video_sec": 3,
-     "actual_video_sec": 0.08,
-     "est_tts_sec": 2.27,
-     "drift_sec": -2.18
+     "target_video_sec": 5,
+     "actual_video_sec": 0.42,
+     "est_tts_sec": 2.13,
+     "drift_sec": -1.71
     },
     "review": {
-     "status": "locked",
+     "status": "waiting_review",
      "regen_count": 0,
      "locked_at": null,
      "dirty_reason": "",
      "last_hints": []
     },
     "ops": {
-     "can_continue": false,
+     "can_continue": true,
      "can_regenerate": true,
-     "can_replace_first_frame": false,
-     "can_replace_tail_frame": false,
-     "can_edit_prompt": false,
+     "can_replace_first_frame": true,
+     "can_replace_tail_frame": true,
+     "can_edit_prompt": true,
      "can_cancel": true
     },
     "cost": {
-     "clip_cny": 2.01,
+     "clip_cny": 3.21,
      "regen_count": 0,
      "regen_total_cny": 0.0,
      "cost_breakdown": {
-      "video": 2.01
+      "video": 3.21
      },
-     "risk_warning": "本段成本 ¥2.01 偏高（可灵 pro 模式或重生成多次）"
+     "risk_warning": "本段成本 ¥3.21 偏高（可灵 pro 模式或重生成多次）"
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "DB7F1572B8BA43A4",
+    "seq": 3,
+    "preview": {
+     "first_frame_url": "",
+     "video_url": "",
+     "tail_frame_url": ""
+    },
+    "text": {
+     "narration_segment": "第一次注水只要三十秒，让它先醒一醒。",
+     "visual_prompt": "cinematic shot physical visual cue: 水流绕圈注入，粉层鼓起气泡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 水流绕圈注入，粉层鼓起气泡, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 5,
+     "actual_video_sec": 5.0,
+     "est_tts_sec": 2.4,
+     "drift_sec": 2.6
+    },
+    "review": {
+     "status": "pending",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": true,
+     "can_regenerate": true,
+     "can_replace_first_frame": true,
+     "can_replace_tail_frame": true,
+     "can_edit_prompt": true,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 0.0,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {},
+     "risk_warning": ""
+    },
+    "dependencies": {
+     "depends_on": [],
+     "blocking_for": [],
+     "chain_from_tail": false
+    }
+   },
+   {
+    "clip_id": "21337A0225DE4B38",
+    "seq": 4,
+    "preview": {
+     "first_frame_url": "",
+     "video_url": "",
+     "tail_frame_url": ""
+    },
+    "text": {
+     "narration_segment": "最后这一口，就是你的早晨。",
+     "visual_prompt": "cinematic shot physical visual cue: 晨光里，一杯刚做好的咖啡, soft rim lighting, vertical physical visual cue editorial, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "kling_prompt": "smooth camera movement across shot physical visual cue: 晨光里，一杯刚做好的咖啡, no readable text, no letters, no numbers, no subtitles, no captions, no UI words, no screen text, no logos, no brand marks, no pseudo text, no gibberish letters, no mirrored text, no reversed text, no misspelled words",
+     "character_id": null,
+     "environment_id": null
+    },
+    "timeline": {
+     "target_video_sec": 4,
+     "actual_video_sec": 4.0,
+     "est_tts_sec": 1.73,
+     "drift_sec": 2.27
+    },
+    "review": {
+     "status": "pending",
+     "regen_count": 0,
+     "locked_at": null,
+     "dirty_reason": "",
+     "last_hints": []
+    },
+    "ops": {
+     "can_continue": true,
+     "can_regenerate": true,
+     "can_replace_first_frame": true,
+     "can_replace_tail_frame": true,
+     "can_edit_prompt": true,
+     "can_cancel": true
+    },
+    "cost": {
+     "clip_cny": 0.0,
+     "regen_count": 0,
+     "regen_total_cny": 0.0,
+     "cost_breakdown": {},
+     "risk_warning": ""
     },
     "dependencies": {
      "depends_on": [],
@@ -3451,42 +5457,40 @@
    }
   ],
   "cost_summary": {
-   "clip_count": 2,
-   "session_total_cny": 4.62,
-   "regen_total_cny": 2.61,
-   "est_remaining_cny": 0.0,
-   "cost_per_clip_avg": 2.31,
-   "warnings": [
-    "重生成成本占比 56% > 50%，考虑接受当前结果"
-   ]
+   "clip_count": 4,
+   "session_total_cny": 6.31,
+   "regen_total_cny": 3.1,
+   "est_remaining_cny": 1.2,
+   "cost_per_clip_avg": 1.58,
+   "warnings": []
   }
  },
- "GET /api/v1/storyboards/BD64A60795E64EAA/events": [
+ "GET /api/v1/storyboards/A6E1C9F375724D45/events": [
   {
    "id": 1,
-   "session_id": "E50F015EBEF24A05",
+   "session_id": "D8AEAC595CC74B48",
    "stage": "session",
    "decision": "created",
    "clip_index": null,
    "comment": "一杯手冲咖啡是怎么做出来的",
    "hints": null,
    "event_metadata": null,
-   "created_at": "2026-12-17T08:18:59"
+   "created_at": "2026-12-25T07:11:07"
   },
   {
    "id": 2,
-   "session_id": "E50F015EBEF24A05",
+   "session_id": "D8AEAC595CC74B48",
    "stage": "storyboard",
    "decision": "locked",
    "clip_index": null,
-   "comment": "BD64A60795E64EAA",
+   "comment": "A6E1C9F375724D45",
    "hints": null,
    "event_metadata": null,
-   "created_at": "2026-12-17T08:18:59"
+   "created_at": "2026-12-25T07:11:07"
   },
   {
    "id": 3,
-   "session_id": "E50F015EBEF24A05",
+   "session_id": "D8AEAC595CC74B48",
    "stage": "clip",
    "decision": "regen",
    "clip_index": 1,
@@ -3496,13 +5500,13 @@
    ],
    "event_metadata": {
     "regen_count": 0,
-    "duration_sec": 4
+    "batch_id": "c3fc3cd3a2a94cf7901fcde9099de3b6"
    },
-   "created_at": "2026-12-17T08:18:59"
+   "created_at": "2026-12-25T07:11:08"
   },
   {
    "id": 4,
-   "session_id": "E50F015EBEF24A05",
+   "session_id": "D8AEAC595CC74B48",
    "stage": "clip",
    "decision": "continue",
    "clip_index": 1,
@@ -3512,55 +5516,30 @@
     "regen_count": 1,
     "duration_sec": 4
    },
-   "created_at": "2026-12-17T08:18:59"
-  },
-  {
-   "id": 5,
-   "session_id": "E50F015EBEF24A05",
-   "stage": "clip",
-   "decision": "continue",
-   "clip_index": 2,
-   "comment": "",
-   "hints": [],
-   "event_metadata": {
-    "regen_count": 0,
-    "duration_sec": 3
-   },
-   "created_at": "2026-12-17T08:18:59"
-  },
-  {
-   "id": 6,
-   "session_id": "E50F015EBEF24A05",
-   "stage": "final",
-   "decision": "completed",
-   "clip_index": null,
-   "comment": "",
-   "hints": null,
-   "event_metadata": null,
-   "created_at": "2026-12-17T08:19:00"
+   "created_at": "2026-12-25T07:11:09"
   }
  ],
  "GET /api/v1/web/ecom/jobs": {
   "jobs": [
    {
-    "job_id": "web-20261217-001900-576dc5",
+    "job_id": "web-20261224-231123-336cfb",
     "source": "web",
     "status": "done",
     "status_label": "已完成",
     "queue": null,
     "resumable": false,
-    "title": "澜境 修护精华液 30ml",
-    "created_at": "2026-12-17T08:19:00+00:00",
-    "updated_at": "2026-12-17T08:19:18+00:00",
-    "cover_url": "demo-assets/aa2545f6cbf2416a.jpg",
-    "duration_sec": 32.504,
+    "title": "云岭手冲壶 600ml",
+    "created_at": "2026-12-25T07:11:23+00:00",
+    "updated_at": "2026-12-25T07:12:49+00:00",
+    "cover_url": "demo-assets/8b98362d28ad486c.jpg",
+    "duration_sec": 39.87,
     "cost": {
-     "total": 13.9445,
-     "budget": 15.0,
+     "total": 3.75,
+     "budget": 5.0,
      "by_kind": {
       "llm": 0.1,
-      "tts": 0.0445,
-      "video": 13.8
+      "tts": 0.05,
+      "video": 3.6
      },
      "items": [
       {
@@ -3580,13 +5559,18 @@
       },
       {
        "kind": "tts",
-       "amount": 0.006,
+       "amount": 0.0085,
+       "note": "shot0 口播"
+      },
+      {
+       "kind": "tts",
+       "amount": 0.0095,
        "note": "shot1 口播"
       },
       {
        "kind": "tts",
-       "amount": 0.0085,
-       "note": "shot0 口播"
+       "amount": 0.009,
+       "note": "shot3 口播"
       },
       {
        "kind": "tts",
@@ -3595,37 +5579,17 @@
       },
       {
        "kind": "tts",
-       "amount": 0.0055,
-       "note": "shot3 口播"
-      },
-      {
-       "kind": "tts",
-       "amount": 0.01,
-       "note": "shot4 口播"
-      },
-      {
-       "kind": "tts",
        "amount": 0.007,
        "note": "shot5 口播"
       },
       {
-       "kind": "video",
-       "amount": 3.0,
-       "note": "shot1 图生视频 第1次（预估）"
+       "kind": "tts",
+       "amount": 0.0085,
+       "note": "shot4 口播"
       },
       {
        "kind": "video",
        "amount": 3.6,
-       "note": "shot2 图生视频 第1次（预估）"
-      },
-      {
-       "kind": "video",
-       "amount": 3.0,
-       "note": "shot3 图生视频 第1次（预估）"
-      },
-      {
-       "kind": "video",
-       "amount": 4.2,
        "note": "shot4 图生视频 第1次（预估）"
       }
      ]
@@ -3634,33 +5598,33 @@
    }
   ]
  },
- "GET /api/v1/web/ecom/jobs/web-20261217-001900-576dc5": {
-  "job_id": "web-20261217-001900-576dc5",
+ "GET /api/v1/web/ecom/jobs/web-20261224-231123-336cfb": {
+  "job_id": "web-20261224-231123-336cfb",
   "source": "web",
   "status": "done",
   "status_label": "已完成",
   "queue": null,
   "resumable": false,
   "error": "",
-  "title": "澜境 修护精华液 30ml",
+  "title": "云岭手冲壶 600ml",
   "spec": {
-   "title": "澜境 修护精华液 30ml",
-   "details": "澜境 修护精华液 30ml",
+   "title": "云岭手冲壶 600ml",
+   "details": "云岭手冲壶 600ml",
    "price": "",
    "price_note": "",
    "cta": "点击下方小黄车",
    "category": "",
    "provider": null,
-   "budget_cny": 15.0,
+   "budget_cny": 5.0,
    "image_names": [
     "img0.jpg",
     "img1.jpg"
    ],
-   "product_id": "p_763868bd57",
-   "brand_kit_id": "b_90b57e0376"
+   "product_id": "p_5c6baafd1b",
+   "brand_kit_id": "b_efd4cdd9ee"
   },
-  "created_at": "2026-12-17T08:19:00+00:00",
-  "updated_at": "2026-12-17T08:19:18+00:00",
+  "created_at": "2026-12-25T07:11:23+00:00",
+  "updated_at": "2026-12-25T07:12:49+00:00",
   "progress": {
    "stages": [
     {
@@ -3710,18 +5674,24 @@
      "label": "后期合成",
      "done": true,
      "detail": ""
+    },
+    {
+     "key": "offer_card",
+     "label": "渲染价格卡",
+     "done": true,
+     "detail": ""
     }
    ],
    "percent": 100,
    "current": ""
   },
   "cost": {
-   "total": 13.9445,
-   "budget": 15.0,
+   "total": 3.75,
+   "budget": 5.0,
    "by_kind": {
     "llm": 0.1,
-    "tts": 0.0445,
-    "video": 13.8
+    "tts": 0.05,
+    "video": 3.6
    },
    "items": [
     {
@@ -3741,13 +5711,18 @@
     },
     {
      "kind": "tts",
-     "amount": 0.006,
+     "amount": 0.0085,
+     "note": "shot0 口播"
+    },
+    {
+     "kind": "tts",
+     "amount": 0.0095,
      "note": "shot1 口播"
     },
     {
      "kind": "tts",
-     "amount": 0.0085,
-     "note": "shot0 口播"
+     "amount": 0.009,
+     "note": "shot3 口播"
     },
     {
      "kind": "tts",
@@ -3756,42 +5731,22 @@
     },
     {
      "kind": "tts",
-     "amount": 0.0055,
-     "note": "shot3 口播"
-    },
-    {
-     "kind": "tts",
-     "amount": 0.01,
-     "note": "shot4 口播"
-    },
-    {
-     "kind": "tts",
      "amount": 0.007,
      "note": "shot5 口播"
     },
     {
-     "kind": "video",
-     "amount": 3.0,
-     "note": "shot1 图生视频 第1次（预估）"
+     "kind": "tts",
+     "amount": 0.0085,
+     "note": "shot4 口播"
     },
     {
      "kind": "video",
      "amount": 3.6,
-     "note": "shot2 图生视频 第1次（预估）"
-    },
-    {
-     "kind": "video",
-     "amount": 3.0,
-     "note": "shot3 图生视频 第1次（预估）"
-    },
-    {
-     "kind": "video",
-     "amount": 4.2,
      "note": "shot4 图生视频 第1次（预估）"
     }
    ]
   },
-  "duration_sec": 32.504,
+  "duration_sec": 39.87,
   "playbook": "hard_goods",
   "compliance_flags": [],
   "claims_removed": [],
@@ -3803,7 +5758,7 @@
     "role": "hook",
     "type": "hero",
     "part": "",
-    "narration": "冬天爬山腿冷的，一定要看这条裤子。",
+    "narration": "手冲总是忽浓忽淡？先看看你的水流。",
     "consistency": null,
     "attempts": 0,
     "fallback": "budget_ken_burns"
@@ -3813,37 +5768,37 @@
     "role": "selling_point",
     "type": "hero",
     "part": "",
-    "narration": "澜境，一上身就感觉暖和。",
-    "consistency": 8.5,
-    "attempts": 1,
-    "fallback": ""
+    "narration": "细长壶嘴，水流又细又稳，新手也好控制。",
+    "consistency": null,
+    "attempts": 0,
+    "fallback": "budget_ken_burns"
    },
    {
     "index": 2,
     "role": "selling_point",
     "type": "hero",
     "part": "",
-    "narration": "侧边拉链口袋，手机钥匙不会掉。",
-    "consistency": 8.5,
-    "attempts": 1,
-    "fallback": ""
+    "narration": "304 不锈钢壶身，结实耐用。",
+    "consistency": null,
+    "attempts": 0,
+    "fallback": "budget_ken_burns"
    },
    {
     "index": 3,
     "role": "selling_point",
     "type": "hero",
     "part": "",
-    "narration": "爬山穿它，通勤也穿它。",
-    "consistency": 8.5,
-    "attempts": 1,
-    "fallback": ""
+    "narration": "早上在家冲一杯，周末带去露营也合适。",
+    "consistency": null,
+    "attempts": 0,
+    "fallback": "budget_ken_burns"
    },
    {
     "index": 4,
     "role": "selling_point",
     "type": "hero",
     "part": "",
-    "narration": "修护精华液版型不挑腿型，高个矮个都好看。",
+    "narration": "600 毫升容量，一次刚好冲两杯。",
     "consistency": 8.5,
     "attempts": 1,
     "fallback": ""
@@ -3853,24 +5808,50 @@
     "role": "cta",
     "type": "cta",
     "part": "",
-    "narration": "喜欢的话，点下方小黄车带走。",
+    "narration": "喜欢的话，点击下方链接带走。",
     "consistency": null,
     "attempts": 0,
     "fallback": ""
    }
   ],
   "branded": {
-   "kit_id": "b_90b57e0376",
-   "kit_name": "澜境 LANJING",
-   "applied_at": "2026-12-17T08:19:18+00:00"
+   "kit_id": "b_efd4cdd9ee",
+   "kit_name": "云岭 YUNLING",
+   "applied_at": "2026-12-25T07:12:49+00:00"
   },
-  "video_url": "demo-assets/8e6f4df970f1b29c.mp4",
-  "download_url": "demo-assets/8e6f4df970f1b29c.mp4",
-  "original_video_url": "demo-assets/8e6f4df970f1b29c.mp4",
-  "cover_url": "demo-assets/aa2545f6cbf2416a.jpg",
+  "offer_card": {
+   "spec": {
+    "points": [
+     {
+      "key": "304 不锈钢",
+      "text": "壶身结实耐用"
+     },
+     {
+      "key": "细长壶嘴",
+      "text": "水流稳，好控制"
+     },
+     {
+      "key": "600ml",
+      "text": "一次冲两杯"
+     }
+    ],
+    "price": "199",
+    "name": "",
+    "note": "到手价",
+    "cta": "点击下方链接"
+   },
+   "status": "done",
+   "error": "",
+   "applied": true,
+   "updated_at": "2026-12-25T07:12:39+00:00"
+  },
+  "video_url": "demo-assets/4727885e637e31ae.mp4",
+  "download_url": "demo-assets/4727885e637e31ae.mp4",
+  "original_video_url": "demo-assets/4727885e637e31ae.mp4",
+  "cover_url": "demo-assets/8b98362d28ad486c.jpg",
   "image_urls": [
-   "demo-assets/78d25d84d652add9.jpg",
-   "demo-assets/7222852ca0f000a7.jpg"
+   "demo-assets/572c2a41309c46de.jpg",
+   "demo-assets/195b3f3671c99d59.jpg"
   ]
  },
  "GET /api/v1/web/admin/workspaces": {
@@ -3879,21 +5860,23 @@
     "id": "default",
     "name": "默认工作区",
     "monthly_budget_cny": null,
+    "budget_version": 0,
     "disabled": false,
     "is_default": true,
     "members": 0,
-    "created_at": "2026-12-17T08:18:59+00:00",
+    "created_at": "2026-12-25T07:11:07+00:00",
     "spent_cny": 0.0
    },
    {
-    "id": "w_3af85a9421",
+    "id": "w_babe7f9050",
     "name": "星曜文化传媒",
     "monthly_budget_cny": 3000.0,
+    "budget_version": 0,
     "disabled": false,
     "is_default": false,
     "members": 1,
-    "created_at": "2026-12-17T08:18:59+00:00",
-    "spent_cny": 29.4
+    "created_at": "2026-12-25T07:11:07+00:00",
+    "spent_cny": 40.15
    }
   ],
   "month": "2026-12"
@@ -3907,59 +5890,65 @@
   },
   "charges": []
  },
- "GET /api/v1/web/admin/workspaces/w_3af85a9421/charges": {
+ "GET /api/v1/web/admin/workspaces/w_babe7f9050/charges": {
   "usage": {
    "month": "2026-12",
-   "spent_cny": 29.4,
+   "spent_cny": 40.15,
    "budget_cny": 3000.0,
-   "remaining_cny": 2970.6
+   "remaining_cny": 2959.85
   },
   "charges": [
    {
     "kind": "ecom",
     "kind_label": "带货视频",
-    "ref_id": "web-20261217-001900-576dc5",
-    "title": "澜境 修护精华液 30ml",
-    "amount_cny": 13.94,
+    "ref_id": "web-20261224-231123-336cfb",
+    "title": "云岭手冲壶 600ml",
+    "amount_cny": 3.75,
     "status": "settled",
-    "created_at": "2026-12-17T08:19:00.907765+00:00"
+    "created_at": "2026-12-25T07:11:23.576913+00:00"
    },
    {
     "kind": "clip_regen",
     "kind_label": "重新生成镜头",
-    "ref_id": "E880F0392BA1446D",
-    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-    "amount_cny": 2.86,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:19:00.612162+00:00"
+    "ref_id": "a3dc730e90ab4badad37b5f06d972d4c",
+    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+    "amount_cny": 3.7,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:11.445167+00:00"
    },
    {
     "kind": "project",
     "kind_label": "视频项目",
-    "ref_id": "E880F0392BA1446D",
-    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了·快节奏核心拆解",
-    "amount_cny": 4.87,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:19:00.509453+00:00"
+    "ref_id": "42566fa11b4d432faa4e973274f6ed79",
+    "title": "35 岁辞职去大理开咖啡馆，一年后她怎么样了 · 一个人的故事",
+    "amount_cny": 17.71,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:10.802069+00:00"
    },
    {
     "kind": "clip_regen",
     "kind_label": "重新生成镜头",
-    "ref_id": "195EC3DC2F694059",
-    "title": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-    "amount_cny": 2.86,
-    "status": "reserved",
-    "created_at": "2026-12-17T08:18:59.261269+00:00"
+    "ref_id": "c3fc3cd3a2a94cf7901fcde9099de3b6",
+    "title": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+    "amount_cny": 3.1,
+    "status": "settled",
+    "created_at": "2026-12-25T07:11:08.575856+00:00"
    },
    {
     "kind": "project",
     "kind_label": "视频项目",
-    "ref_id": "195EC3DC2F694059",
-    "title": "一杯手冲咖啡是怎么做出来的·快节奏核心拆解",
-    "amount_cny": 4.87,
+    "ref_id": "29b81f144c354b609b9f6b2636ebf78c",
+    "title": "一杯手冲咖啡是怎么做出来的 · 四步讲清楚",
+    "amount_cny": 11.89,
     "status": "reserved",
-    "created_at": "2026-12-17T08:18:59.137666+00:00"
+    "created_at": "2026-12-25T07:11:07.884614+00:00"
    }
   ]
+ },
+ "media": {
+  "/api/v1/web/materials/m_0cbe4194dc/images/0": "demo-assets/572c2a41309c46de.jpg",
+  "/api/v1/web/materials/m_3e2db4b1c6/images/0": "demo-assets/138ad4113ed98282.jpg",
+  "/api/v1/web/materials/m_c7c2b4015b/images/0": "demo-assets/161e5a6e6afdb6ac.jpg",
+  "/api/v1/web/projects/A64DBE8D9F44497E/character/image": "demo-assets/6ce8a34c4967ae4d.jpg"
  }
 }

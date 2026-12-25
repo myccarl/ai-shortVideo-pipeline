@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["site/**", "sl-vue/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "sl-vue/**", "motion/offer-card/assets/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,12 @@ jobs:
           npm ci
           npx vite build --outDir ../_site/demo
       - name: Add the landing page
-        run: cp -R site/. _site/
+        run: |
+          cp -R site/. _site/
+          # the serif type is shared with the price card; font-display: block would hide text while loading
+          mkdir -p _site/type
+          cp -R motion/offer-card/assets/fonts _site/type/fonts
+          sed 's/font-display: block/font-display: swap/' motion/offer-card/assets/noto-serif-sc.css > _site/type/noto-serif-sc.css
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

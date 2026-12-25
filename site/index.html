@@ -4,217 +4,215 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>myAiVideos · 开源的 AI 短视频工厂</title>
-<meta name="description" content="一句选题，生成可发布的短视频：自有角色、带货成片、逐段审核、多客户额度。开源、可私有部署。">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230b0d12'/><path d='M12 9l12 7-12 7z' fill='%23f5c26b'/></svg>">
+<meta name="description" content="一句选题，生成可发布的短视频。在画布上安排主角、场景和道具，逐镜头审核重拍；商品图直接出带货视频。开源、可私有部署。">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230c1730'/><path d='M12 9l12 7-12 7z' fill='%23d6bd88'/></svg>">
+<link rel="stylesheet" href="type/noto-serif-sc.css">
+<!-- Chinese is written in the page; data-en holds the English for the same element. ?lang=en|zh picks one. -->
 <style>
+  @font-face { font-family: "Bodoni Moda"; src: url(type/fonts/bodoni-moda-latin-opsz-normal.woff2) format("woff2"); font-weight: 400 900; font-display: swap; }
   :root {
-    --bg: #07080c;
-    --panel: #0e1117;
-    --line: rgba(255,255,255,.08);
-    --text: #eceef2;
-    --muted: #8b93a3;
-    --gold: #f5c26b;
-    --violet: #8f7cff;
-    --radius: 18px;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --ink: #0c1730; --deep: #070e20; --pearl: #f5f4f5; --gold: #d6bd88; --gold-ink: #75592d;
+    --muted: #596274; --on-navy: #c3cadb; --line: #e2e1e5; --line-navy: rgba(214, 189, 136, .22);
+    --serif: "Bodoni Moda", "Noto Serif SC Variable", "Songti SC", Georgia, serif;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html { scroll-behavior: smooth; }
-  body { background: var(--bg); color: var(--text); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  body { background: var(--pearl); color: var(--ink); line-height: 1.7; -webkit-font-smoothing: antialiased; }
   a { color: inherit; text-decoration: none; }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+  img, video { display: block; max-width: 100%; height: auto; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 0 32px; }
+  h1, h2, h3, .num { font-family: var(--serif); font-weight: 500; }
+  h2 { font-size: clamp(30px, 3.6vw, 46px); line-height: 1.25; }
+  .sub { color: var(--muted); max-width: 620px; margin-top: 14px; }
+  .navy { background: var(--ink) url(media/satin-navy.webp) center / cover; color: #fff; }
+  .navy .sub { color: var(--on-navy); }
 
-  /* nav */
-  nav { position: sticky; top: 0; z-index: 10; backdrop-filter: blur(14px); background: rgba(7,8,12,.72); border-bottom: 1px solid var(--line); }
-  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: .2px; }
-  .brand i { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, var(--gold), #e0894a); display: grid; place-items: center; }
-  .brand i::after { content: ""; border-left: 8px solid #0b0d12; border-top: 5px solid transparent; border-bottom: 5px solid transparent; margin-left: 2px; }
-  nav .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
-  nav .links a:hover { color: var(--text); }
+  nav { position: sticky; top: 0; z-index: 10; background: var(--deep); color: #fff; }
+  nav .wrap { display: flex; align-items: center; gap: 30px; height: 64px; }
+  .brand { font-family: var(--serif); font-size: 21px; margin-right: auto; }
+  nav .links { display: flex; gap: 28px; font-size: 14px; color: var(--on-navy); }
+  nav .links a:hover { color: #fff; }
+  .lang { display: flex; gap: 8px; font-size: 14px; color: var(--on-navy); white-space: nowrap; }
+  .lang button { background: none; border: 0; font: inherit; color: inherit; cursor: pointer; padding: 6px 2px; }
+  .lang button[aria-pressed="true"] { color: var(--gold); }
 
-  /* hero */
-  .hero { position: relative; overflow: hidden; padding: 96px 0 72px; }
-  .hero::before { content: ""; position: absolute; inset: -40% -10% auto; height: 760px; background:
-      radial-gradient(40% 50% at 30% 40%, rgba(143,124,255,.22), transparent 70%),
-      radial-gradient(35% 45% at 75% 30%, rgba(245,194,107,.16), transparent 70%); pointer-events: none; }
-  .hero .wrap { position: relative; display: grid; grid-template-columns: 1.1fr .9fr; gap: 56px; align-items: center; }
-  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--gold); border: 1px solid rgba(245,194,107,.3); border-radius: 999px; padding: 5px 12px; background: rgba(245,194,107,.06); }
-  h1 { font-size: clamp(38px, 5.4vw, 64px); line-height: 1.08; letter-spacing: -1.5px; margin: 22px 0 20px; font-weight: 750; }
-  h1 em { font-style: normal; background: linear-gradient(90deg, var(--gold), #ffdfa8 40%, var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .lead { font-size: 18px; color: var(--muted); max-width: 540px; }
-  .cta { display: flex; gap: 14px; margin-top: 34px; flex-wrap: wrap; }
-  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 22px; border-radius: 12px; font-size: 15px; font-weight: 600; transition: transform .15s, background .15s; }
-  .btn:hover { transform: translateY(-1px); }
-  .btn.primary { background: var(--text); color: #0b0d12; }
-  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.03); }
-  .stats { display: flex; gap: 36px; margin-top: 44px; color: var(--muted); font-size: 13px; }
-  .stats b { display: block; font-size: 24px; color: var(--text); font-weight: 650; }
+  .hero { overflow: hidden; }
+  .hero .wrap { display: grid; grid-template-columns: 1.15fr .85fr; gap: 64px; align-items: center; min-height: min(760px, calc(100vh - 64px)); padding-top: 64px; padding-bottom: 64px; }
+  h1 { font-size: clamp(38px, 5.2vw, 70px); line-height: 1.2; }
+  html[lang="en"] h1 { line-height: 1.08; }
+  .lead { font-size: 17px; color: var(--on-navy); max-width: 530px; margin-top: 26px; }
+  .cta { display: flex; gap: 26px; align-items: center; margin-top: 38px; flex-wrap: wrap; }
+  .btn { background: var(--gold); color: var(--ink); padding: 13px 28px; font-size: 15px; font-weight: 600; transition: background .2s; }
+  .btn:hover { background: #e7d7b3; }
+  .more { font-size: 15px; border-bottom: 1px solid var(--gold); padding-bottom: 3px; }
+  .facts { margin-top: 52px; padding-top: 22px; border-top: 1px solid var(--line-navy); font-size: 14px; color: var(--on-navy); }
+  .reel { justify-self: center; width: min(350px, 78vw); aspect-ratio: 9/16; border: 8px solid #fff; box-shadow: 0 40px 90px rgba(0, 0, 0, .5); background: var(--deep); }
+  .reel video { width: 100%; height: 100%; object-fit: cover; }
 
-  /* phone frame for the hero reel */
-  .reel { justify-self: center; position: relative; width: min(330px, 80vw); aspect-ratio: 9/16; border-radius: 34px; padding: 10px; background: linear-gradient(160deg, #23262f, #0c0e13); box-shadow: 0 40px 120px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.06) inset; }
-  .reel .screen { position: relative; width: 100%; height: 100%; border-radius: 26px; overflow: hidden; background: #000; }
-  .reel video { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .soon { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 14px; background:
-      radial-gradient(70% 50% at 50% 30%, rgba(143,124,255,.25), transparent), radial-gradient(60% 40% at 50% 85%, rgba(245,194,107,.18), transparent), #0b0d12; }
-  .soon span { display: block; font-size: 12px; opacity: .7; margin-top: 4px; }
+  section { padding: 104px 0; }
+  .shot { margin-top: 48px; box-shadow: 0 40px 100px rgba(7, 14, 32, .35); }
+  .shot img { width: 100%; }
+  .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px 48px; margin-top: 56px; }
+  .moves h3 { font-size: 21px; padding-top: 18px; border-top: 1px solid var(--gold); }
+  .moves p { color: var(--muted); font-size: 15px; margin-top: 8px; }
+  .navy .moves p { color: var(--on-navy); }
 
-  section { padding: 84px 0; border-top: 1px solid var(--line); }
-  .kicker { color: var(--gold); font-size: 13px; letter-spacing: 2px; text-transform: uppercase; }
-  h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.8px; margin: 10px 0 14px; font-weight: 700; }
-  .sub { color: var(--muted); max-width: 640px; }
+  .wall { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 48px; }
+  .tile { position: relative; aspect-ratio: 9/16; background: var(--ink); }
+  .tile video { width: 100%; height: 100%; object-fit: cover; }
+  .tile p { position: absolute; inset: auto 0 0; padding: 70px 20px 18px; background: linear-gradient(transparent, rgba(7, 14, 32, .88)); color: #fff; font-family: var(--serif); font-size: 17px; line-height: 1.5; pointer-events: none; }
+  .tile small { display: block; color: var(--gold); font-family: "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; }
 
-  /* video wall */
-  .wall { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 40px; }
-  .tile { position: relative; aspect-ratio: 9/16; border-radius: var(--radius); overflow: hidden; background: var(--panel); border: 1px solid var(--line); }
-  .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 14px 14px; background: linear-gradient(transparent, rgba(0,0,0,.85)); font-size: 13px; }
-  .tile .cap small { display: block; color: var(--gold); font-size: 11px; letter-spacing: 1px; margin-bottom: 2px; }
+  .product .wrap { display: grid; grid-template-columns: .8fr 1.2fr; gap: 88px; align-items: center; }
+  .product video { width: min(340px, 100%); justify-self: center; border: 8px solid #fff; box-shadow: 0 30px 80px rgba(0, 0, 0, .45); }
+  .product ul { list-style: none; margin-top: 30px; }
+  .product li { padding: 16px 0; border-top: 1px solid var(--line-navy); color: var(--on-navy); font-size: 15px; }
+  .product li b { display: block; color: #fff; font-family: var(--serif); font-size: 19px; font-weight: 500; }
 
-  /* flow */
-  .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; margin-top: 44px; counter-reset: step; }
-  .flow div { position: relative; padding: 22px 18px 0 0; border-top: 1px solid var(--line); }
-  .flow div::before { counter-increment: step; content: "0" counter(step); position: absolute; top: -12px; left: 0; background: var(--bg); padding-right: 10px; color: var(--gold); font-size: 13px; font-weight: 600; }
-  .flow b { display: block; margin-bottom: 6px; }
-  .flow p { color: var(--muted); font-size: 14px; }
+  .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 32px; margin-top: 52px; list-style: none; counter-reset: s; }
+  .flow li { counter-increment: s; font-size: 14.5px; color: var(--muted); }
+  .flow li::before { content: counter(s); display: block; font-family: var(--serif); font-size: 46px; line-height: 1.2; color: var(--gold-ink); }
+  .flow b { display: block; font-family: var(--serif); font-size: 20px; font-weight: 500; color: var(--ink); margin-bottom: 4px; }
 
-  /* features */
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 40px; }
-  .card { padding: 26px; border-radius: var(--radius); background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.01)); border: 1px solid var(--line); }
-  .card .ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: rgba(143,124,255,.14); color: #c7bdff; font-size: 18px; margin-bottom: 16px; }
-  .card h3 { font-size: 17px; margin-bottom: 8px; }
-  .card p { color: var(--muted); font-size: 14px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; min-width: 620px; border-collapse: collapse; margin-top: 40px; font-size: 15px; }
+  th, td { padding: 16px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { font-weight: 500; color: var(--muted); }
+  td:nth-child(2), th:nth-child(2) { background: #fff; color: var(--ink); font-weight: 600; }
+  .no { color: var(--muted); }
 
-  /* screenshot */
-  .shot { margin-top: 40px; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 30px 90px rgba(0,0,0,.5); background: var(--panel); }
-  .shot img { width: 100%; display: block; }
-  .shot .bar { height: 34px; display: flex; gap: 7px; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--line); }
-  .shot .bar i { width: 10px; height: 10px; border-radius: 50%; background: #2b2f39; }
-
-  /* compare */
-  table { width: 100%; border-collapse: collapse; margin-top: 36px; font-size: 14px; }
-  th, td { padding: 14px 16px; text-align: left; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 500; }
-  td:first-child { color: var(--muted); }
-  td.us, th.us { background: rgba(245,194,107,.05); color: var(--text); }
-  .y { color: #7ee2a8; } .n { color: #5b6170; }
-
-  .final { text-align: center; padding: 100px 0; }
+  .final { text-align: center; }
+  .final .sub { margin-inline: auto; }
   .final .cta { justify-content: center; }
-  footer { border-top: 1px solid var(--line); padding: 30px 0; color: var(--muted); font-size: 13px; }
+  footer { background: var(--deep); color: var(--on-navy); font-size: 13px; padding: 28px 0; }
   footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 
   @media (max-width: 900px) {
-    .hero .wrap { grid-template-columns: 1fr; }
-    .wall { grid-template-columns: repeat(2, 1fr); }
-    .grid { grid-template-columns: 1fr; }
-    .flow { grid-template-columns: 1fr; gap: 26px; }
+    .wrap { padding: 0 20px; }
     nav .links { display: none; }
-    .stats { gap: 22px; }
+    section { padding: 72px 0; }
+    .hero .wrap, .product .wrap { grid-template-columns: 1fr; gap: 48px; }
+    .moves { grid-template-columns: 1fr 1fr; gap: 32px 24px; }
+    .flow { grid-template-columns: 1fr 1fr; }
+    .wall { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: -20px; padding-inline: 20px; gap: 16px; }
+    .tile { flex: 0 0 72%; scroll-snap-align: center; }
   }
+  @media (max-width: 520px) { .moves, .flow { grid-template-columns: 1fr; } .shot img { width: 170%; max-width: none; } .shot { overflow-x: auto; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
 
 <nav>
   <div class="wrap">
-    <a class="brand" href="#"><i></i>myAiVideos</a>
+    <a class="brand" href="#top">myAiVideos</a>
     <div class="links">
-      <a href="#showcase">作品</a>
-      <a href="#features">能力</a>
-      <a href="#compare">对比</a>
-      <a href="demo/">在线体验</a>
+      <a href="#canvas" data-en="Canvas">画布</a>
+      <a href="#showcase" data-en="Films">作品</a>
+      <a href="#product" data-en="Product videos">带货视频</a>
+      <a href="#compare" data-en="Compare">对比</a>
       <a href="https://github.com/myccarl/ai-shortVideo-pipeline">GitHub</a>
     </div>
+    <div class="lang"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button></div>
   </div>
 </nav>
 
-<header class="hero">
+<header class="hero navy" id="top">
   <div class="wrap">
     <div>
-      <span class="eyebrow">开源 · 可私有部署 · MIT</span>
-      <h1>一句选题，<br><em>一条能发布的短视频</em></h1>
-      <p class="lead">从选题、脚本、分镜、画面、配音到剪辑包装全自动完成。用你自己的角色和品牌，逐段审核不满意就重来，每一分钱花在哪都看得见。</p>
+      <h1 data-en="One idea in,<br>a finished<br>film out.">一句选题，<br>一条能发布的<br>短视频</h1>
+      <p class="lead" data-en="Script, storyboard, pictures, voiceover and editing are done for you. Arrange the lead, places and props on a canvas, reshoot any shot you don't like, and see what every step costs.">剧本、分镜、画面、配音和剪辑都会替你做好。你在画布上安排主角、场景和道具，哪个镜头不满意就重拍哪个，每一步花多少钱都看得见。</p>
       <div class="cta">
-        <a class="btn primary" href="demo/">在线体验工作台 →</a>
-        <a class="btn ghost" href="https://github.com/myccarl/ai-shortVideo-pipeline">在 GitHub 上查看</a>
+        <a class="btn" href="demo/" data-en="Open the live demo">打开在线体验</a>
+        <a class="more" href="https://github.com/myccarl/ai-shortVideo-pipeline" data-en="View on GitHub">在 GitHub 上查看</a>
       </div>
-      <div class="stats">
-        <div><b>7 层</b>选题到分发的流水线</div>
-        <div><b>10+</b>可切换的视频与图片模型</div>
-        <div><b>¥0</b>本地假管线跑通全流程</div>
-      </div>
+      <p class="facts" data-en="Open source under MIT. Runs on your own server, in Chinese and English. You pay only for the models you use.">MIT 开源，部署在自己的服务器上，支持中文和英文，只付模型调用费。</p>
     </div>
-    <div class="reel"><div class="screen" id="hero-reel">
-      <div class="soon"><div>样片即将上线<span>Showreel coming soon</span></div></div>
-    </div></div>
+    <div class="reel" id="hero-reel"></div>
   </div>
 </header>
 
+<section id="canvas">
+  <div class="wrap">
+    <h2 data-en="The whole film on one canvas">整部片子，摊开在一张画布上</h2>
+    <p class="sub" data-en="Who is in it, where it happens and which props appear are all linked to the shots that use them. Change one, and only those shots are marked for a reshoot.">谁出镜、在哪里拍、用了什么道具，都和对应的镜头连着线。换掉其中一个，只有用到它的镜头会提示重拍。</p>
+    <div class="shot"><img src="media/canvas.jpg" data-en-src="media/canvas.en.jpg" width="1600" height="1000" alt="画布：主角、场景和道具连到每个镜头" data-en-alt="The canvas: lead, places and props linked to every shot" loading="lazy"></div>
+    <div class="moves">
+      <div><h3 data-en="Lead, places and props">主角、场景、道具</h3><p data-en="Save them once and reuse them across projects. Every shot keeps the same face and the same place.">存一次，每个项目都能用。同一张脸、同一个地方，换了镜头也不变样。</p></div>
+      <div><h3 data-en="Combine pictures into a first frame">多图合成首帧</h3><p data-en="Pick up to ten pictures and say how they should sit together to get a shot's opening image.">最多选十张图，写一句怎么摆，合成这个镜头的第一帧。</p></div>
+      <div><h3 data-en="Edit a still, then reshoot">定格改图</h3><p data-en="Grab any frame from a take, change it with one sentence, and film again from there.">从任意一版里截一帧，一句话改好，再从这一帧重新开拍。</p></div>
+      <div><h3 data-en="Reshoot a few seconds">只重拍几秒</h3><p data-en="Mark the part that went wrong. The rest of the shot and its sound stay as they were.">圈出出错的那一段重拍，其余画面和声音原样保留。</p></div>
+      <div><h3 data-en="Drafts first, finals later">先样片，后正片</h3><p data-en="Shoot cheap 480p drafts, then turn only the ones you like into 1080p. Available with Seedance 2.5.">先用便宜的 480p 试拍，满意的再出 1080p。需选用 Seedance 2.5 模型。</p></div>
+      <div><h3 data-en="Groups, search and a minimap">分组、搜索、小地图</h3><p data-en="Fold shots into groups, jump to any line or picture, and never get lost in a long film.">镜头按段收起，搜一句台词就能跳过去，片子再长也不会迷路。</p></div>
+    </div>
+  </div>
+</section>
+
 <section id="showcase">
   <div class="wrap">
-    <div class="kicker">Showcase</div>
-    <h2>用它做出来的片子</h2>
-    <p class="sub">以下成片均由本项目生成，未经人工剪辑。</p>
+    <h2 data-en="Films it has made">用它做出来的片子</h2>
+    <p class="sub" data-en="Short samples of three shots each, generated by the pipeline with no manual editing. Voiceover and captions are in Chinese.">每条三个镜头的短样片，全部由管线生成，没有人工剪辑。</p>
     <div class="wall" id="wall"></div>
+  </div>
+</section>
+
+<section class="product navy" id="product">
+  <div class="wrap">
+    <video src="media/price-card.mp4" poster="media/price-card.jpg" muted loop playsinline data-play width="540" height="960" aria-label="卖点价格卡"></video>
+    <div>
+      <h2 data-en="Product photos in, a selling video out">几张商品图，一条带货视频</h2>
+      <p class="sub" data-en="Upload photos and selling points, set a budget, and get a vertical video with voiceover, captions and your brand on it.">上传商品图、写上卖点、定好预算，就能拿到带配音、字幕和品牌标识的竖屏视频。</p>
+      <ul>
+        <li><b data-en="A closing price card">结尾价格卡</b><span data-en="Five seconds of motion graphics with your selling points and a rolling price, drawn on your own machine at no extra model cost.">五秒动效，亮出卖点，价格滚动定格。在自己的机器上渲染，不另花模型费。</span></li>
+        <li><b data-en="Your brand, every time">自动套品牌</b><span data-en="Logo, colours, slogan and end card are saved in a brand kit.">logo、配色、标语和片尾存成品牌包，每条片子自动带上。</span></li>
+        <li><b data-en="Claims are checked">卖点先核对</b><span data-en="Lines that you never gave evidence for are cut before recording.">你没提供依据的宣传语，会在配音前删掉。</span></li>
+      </ul>
+    </div>
   </div>
 </section>
 
 <section>
   <div class="wrap">
-    <div class="kicker">How it works</div>
-    <h2>从一句话到成片</h2>
-    <div class="flow">
-      <div><b>选题</b><p>输入主题，或从热点榜挑一个；也可以丢一条参考视频。</p></div>
-      <div><b>方案</b><p>生成多套脚本方案并打分，挑一个，分镜可逐条改。</p></div>
-      <div><b>画面</b><p>按镜头生成首帧和视频，同一角色跨镜头保持长相一致。</p></div>
-      <div><b>审核</b><p>每段生成完先给你看，满意继续，不满意写一句意见重来。</p></div>
-      <div><b>成片</b><p>配音、字幕、转场、配乐、封面自动完成，可直接发布。</p></div>
+    <h2 data-en="From one line to a finished film">从一句话到成片</h2>
+    <ol class="flow">
+      <li><b data-en="Idea">选题</b><span data-en="Type a topic, or start from a reference video.">写一句主题，也可以给一条参考视频。</span></li>
+      <li><b data-en="Plan">方案</b><span data-en="Facts are gathered first, then you choose from scored scripts.">先查资料再写稿，几套方案打好分让你挑。</span></li>
+      <li><b data-en="Shoot">拍摄</b><span data-en="See the price, confirm, and shots are made one by one.">先看报价，确认后逐个镜头生成。</span></li>
+      <li><b data-en="Review">审核</b><span data-en="Keep a shot, or say what to change and only that one is redone.">满意就留下，不满意写一句意见，只重做这一个。</span></li>
+      <li><b data-en="Finish">成片</b><span data-en="Voiceover, captions, transitions, music and cover are added.">配音、字幕、转场、配乐和封面自动做好。</span></li>
+    </ol>
+    <div class="moves">
+      <div><h3 data-en="Costs in plain sight">花费看得见</h3><p data-en="Quotes before filming, a bill for every shot, and limits per film and per month.">开拍前报价，每个镜头都记账，单片和每月都能设上限。</p></div>
+      <div><h3 data-en="Made for several clients">可以服务多个客户</h3><p data-en="Each client signs in to their own workspace with their own monthly limit.">每个客户登录自己的工作区，额度分开算。</p></div>
+      <div><h3 data-en="Swap models freely">模型随便换</h3><p data-en="Kling, Seedance and several platforms, with fallback in the order you choose.">可灵、Seedance 和多家聚合平台都能接，出错时按你排的顺序换下一个。</p></div>
     </div>
   </div>
 </section>
 
-<section id="features">
+<section id="compare" style="padding-top: 0">
   <div class="wrap">
-    <div class="kicker">Features</div>
-    <h2>为商用而做</h2>
-    <p class="sub">不是只能跑通一次的演示脚本，而是可以交给客户用的生产系统。</p>
-    <div class="grid">
-      <div class="card"><div class="ic">◐</div><h3>自己的角色</h3><p>品牌 IP、店主、主持人都可以建成角色，上传几张照片或一键生成三视图，所有镜头用同一张脸。</p></div>
-      <div class="card"><div class="ic">◈</div><h3>带货成片</h3><p>商品图加卖点，出 9:16 带货视频：配音、字幕、价格牌、品牌 logo 和片尾，卖点逐条合规校验。</p></div>
-      <div class="card"><div class="ic">◎</div><h3>逐段审核</h3><p>每个镜头单独审，单独重生成，历史版本随时切回；不必为一个镜头重跑整条片子。</p></div>
-      <div class="card"><div class="ic">¥</div><h3>成本看得见</h3><p>开拍前先估价，每个镜头、每次配音都记账；可设单片预算和每月额度，超了就停。</p></div>
-      <div class="card"><div class="ic">⧉</div><h3>多客户</h3><p>账号密码登录，每个客户一个工作区，数据互相隔离，额度分开算；生成按客户公平排队。</p></div>
-      <div class="card"><div class="ic">⇄</div><h3>模型随便换</h3><p>可灵、Seedance 及多家聚合平台，按配置切换并自动兜底；不支持的参数直接报错，不偷偷降级。</p></div>
-    </div>
-    <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="media/workbench.png" alt="工作台截图" loading="lazy" onerror="this.closest('.shot').style.display='none'"></div>
+    <h2 data-en="Compared with the usual options">和常见方案比</h2>
+    <div class="scroll"><table>
+      <tr><th></th><th>myAiVideos</th><th data-en="One-click generators">通用一键成片工具</th><th data-en="Commercial SaaS">商业 SaaS</th></tr>
+      <tr><td data-en="Runs on your own server">部署在自己的服务器</td><td data-en="Yes">支持</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td></tr>
+      <tr><td data-en="Your own characters in every shot">自建角色，跨镜头长相一致</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
+      <tr><td data-en="Review and reshoot shot by shot">逐镜头审核和重拍</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
+      <tr><td data-en="Product videos with brand kits">带货视频和品牌包</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Yes">支持</td></tr>
+      <tr><td data-en="Every model charge on the bill">每笔模型花费可查</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
+      <tr><td data-en="What you pay">费用</td><td data-en="Model usage only">只付模型调用费</td><td data-en="Model usage only">只付模型调用费</td><td data-en="Monthly subscription">按月订阅</td></tr>
+    </table></div>
   </div>
 </section>
 
-<section id="compare">
+<section class="final navy">
   <div class="wrap">
-    <div class="kicker">Compare</div>
-    <h2>和常见方案比</h2>
-    <table>
-      <tr><th></th><th class="us">myAiVideos</th><th>通用一键成片工具</th><th>商业 SaaS</th></tr>
-      <tr><td>私有部署、数据在自己手里</td><td class="us y">✓</td><td class="y">✓</td><td class="n">—</td></tr>
-      <tr><td>自建角色，跨镜头长相一致</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
-      <tr><td>逐镜头审核与重生成</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
-      <tr><td>带货成片 + 品牌包</td><td class="us y">✓</td><td class="n">—</td><td class="y">✓</td></tr>
-      <tr><td>多客户工作区与月度额度</td><td class="us y">✓</td><td class="n">—</td><td class="y">✓</td></tr>
-      <tr><td>每一笔模型花费可追溯</td><td class="us y">✓</td><td class="n">—</td><td>部分</td></tr>
-      <tr><td>费用</td><td class="us">只付模型调用费</td><td>只付模型调用费</td><td>按月订阅</td></tr>
-    </table>
-  </div>
-</section>
-
-<section class="final">
-  <div class="wrap">
-    <h2>先点一点，再决定要不要部署</h2>
-    <p class="sub" style="margin: 0 auto">在线体验用的是示例数据，只能浏览，不会真的生成，也不花钱。</p>
+    <h2 data-en="Look around before you install">先逛一圈，再决定要不要部署</h2>
+    <p class="sub" data-en="The live demo runs on sample data. Nothing is generated and nothing is charged.">在线体验用的是示例数据，只能浏览，不会真的生成，也不花钱。</p>
     <div class="cta">
-      <a class="btn primary" href="demo/">打开在线体验 →</a>
-      <a class="btn ghost" href="https://github.com/myccarl/ai-shortVideo-pipeline#quick-start">部署指南</a>
+      <a class="btn" href="demo/" data-en="Open the live demo">打开在线体验</a>
+      <a class="more" href="https://github.com/myccarl/ai-shortVideo-pipeline/blob/main/README.zh-CN.md#快速开始" data-en="Read the setup guide" data-en-href="https://github.com/myccarl/ai-shortVideo-pipeline#quick-start">查看部署指南</a>
     </div>
   </div>
 </section>
@@ -222,41 +220,74 @@
 <footer>
   <div class="wrap">
     <span>myAiVideos · MIT License</span>
-    <span>AI 生成内容请遵守发布平台规则与当地法规</span>
+    <span data-en="Follow platform rules and local law when you publish AI-generated content.">发布 AI 生成内容，请遵守平台规则与当地法规</span>
   </div>
 </footer>
 
 <script>
-  // Videos are listed in media/showcase.json: [{"src": "media/x.mp4", "poster": "media/x.jpg", "tag": "知识科普", "title": "..."}]
-  // The first one also plays in the hero phone frame. Until it exists the page shows placeholders.
-  const placeholders = ["知识科普", "带货成片", "品牌故事", "热点解读"].map((tag) => ({ tag, title: "样片即将上线" }));
-  fetch("media/showcase.json").then((r) => (r.ok ? r.json() : [])).catch(() => []).then((items) => {
-    const list = items.length ? items : placeholders;
+  // The language choice is shared with the live demo, which lives on the same site.
+  const KEY = "ui_locale";
+  const known = (v) => (v === "zh" || v === "en" ? v : null);
+  let saved = null;
+  try { saved = known(localStorage.getItem(KEY)); } catch { /* private browsing */ }
+  const asked = known(new URLSearchParams(location.search).get("lang"));
+  const lang = asked || saved || (/^zh/i.test(navigator.language) ? "zh" : "en");
+  const en = lang === "en";
+  const keep = (v) => { try { localStorage.setItem(KEY, v); } catch { /* applies to this visit only */ } };
+  if (asked) keep(asked);
+
+  if (en) {
+    document.documentElement.lang = "en";
+    document.title = "myAiVideos · The open-source AI short-video factory";
+    document.querySelector('meta[name="description"]').content = "One idea in, a finished film out. Arrange the lead, places and props on a canvas, reshoot shot by shot, and turn product photos into selling videos. Open source and self-hosted.";
+    for (const el of document.querySelectorAll("[data-en]")) el.innerHTML = el.dataset.en;
+    for (const el of document.querySelectorAll("[data-en-href]")) el.href = el.dataset.enHref;
+    for (const el of document.querySelectorAll("[data-en-src]")) { el.src = el.dataset.enSrc; el.alt = el.dataset.enAlt; }
+    document.querySelector(".product video").setAttribute("aria-label", "Closing price card");
+  }
+  for (const b of document.querySelectorAll("[data-lang]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+    b.onclick = () => {
+      keep(b.dataset.lang);
+      const url = new URL(location.href);
+      url.searchParams.set("lang", b.dataset.lang);
+      location.replace(url);
+    };
+  }
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const film = (it) => {
+    const v = document.createElement("video");
+    Object.assign(v, { src: it.src, poster: it.poster || "", muted: true, loop: true, playsInline: true, preload: "none" });
+    return v;
+  };
+  // play only what is on screen
+  const watch = new IntersectionObserver((seen) => {
+    for (const s of seen) s.isIntersecting ? s.target.play().catch(() => {}) : s.target.pause();
+  }, { threshold: 0.35 });
+  const show = (v) => { if (still) v.controls = true; else watch.observe(v); };
+  document.querySelectorAll("[data-play]").forEach(show);
+
+  // media/showcase.json: [{"src", "poster", "tag", "title", "tag_en", "title_en"}]; the first one also plays at the top
+  fetch("media/showcase.json").then((r) => r.json()).then((items) => {
     const wall = document.getElementById("wall");
-    for (const it of list) {
+    for (const it of items) {
       const tile = document.createElement("div");
       tile.className = "tile";
-      tile.innerHTML = it.src
-        ? `<video src="${it.src}" ${it.poster ? `poster="${it.poster}"` : ""} muted loop playsinline preload="metadata"></video>`
-        : `<div class="soon"><div>样片即将上线<span>coming soon</span></div></div>`;
-      const cap = document.createElement("div");
-      cap.className = "cap";
-      cap.innerHTML = `<small></small><span></span>`;
-      cap.querySelector("small").textContent = it.tag || "";
-      cap.querySelector("span").textContent = it.title || "";
-      tile.appendChild(cap);
-      const v = tile.querySelector("video");
-      if (v) {
-        tile.addEventListener("mouseenter", () => v.play().catch(() => {}));
-        tile.addEventListener("mouseleave", () => v.pause());
-      }
-      wall.appendChild(tile);
+      const v = film(it), cap = document.createElement("p"), tag = document.createElement("small");
+      tag.textContent = (en && it.tag_en) || it.tag || "";
+      cap.append(tag, (en && it.title_en) || it.title || "");
+      v.setAttribute("aria-label", cap.lastChild.textContent);
+      tile.append(v, cap);
+      wall.append(tile);
+      show(v);
     }
-    if (items[0] && items[0].src) {
-      document.getElementById("hero-reel").innerHTML =
-        `<video src="${items[0].src}" ${items[0].poster ? `poster="${items[0].poster}"` : ""} autoplay muted loop playsinline></video>`;
+    if (items[0]) {
+      const v = film(items[0]);
+      document.getElementById("hero-reel").append(v);
+      show(v);
     }
-  });
+  }).catch(() => document.getElementById("showcase").remove());
 </script>
 </body>
 </html>

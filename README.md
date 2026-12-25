@@ -4,10 +4,10 @@
 
 <h3>An open-source AI short-video factory: one topic in, a publish-ready video out</h3>
 
-<p>Your own characters · product videos with brand kits · per-shot review and regeneration · every cent accounted for · multi-customer workspaces</p>
+<p>A canvas for the whole film · your own characters, places and props · product videos with brand kits and price cards · per-shot reshoots · every cent accounted for</p>
 
-[![Live demo](https://img.shields.io/badge/Live_demo-Open_the_workbench-f5c26b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![Website](https://img.shields.io/badge/Website-Showcase-8f7cff?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/)
+[![Live demo](https://img.shields.io/badge/Live_demo-Open_the_workbench-d6bd88?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Website](https://img.shields.io/badge/Website-Showcase-0c1730?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
@@ -29,16 +29,30 @@
 | <img src="site/media/still-coffee.jpg" width="200" alt="coffee keyframe"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="Lin Zhiqiu"> | <img src="site/media/still-linwan.jpg" width="200" alt="Lin Wan"> |
 <!-- SHOWCASE:END -->
 
-## ✨ Why it
+## 🎨 The canvas
+
+<p align="center"><img src="site/media/canvas.en.jpg" alt="The canvas: lead, places and props linked to every shot" width="100%"></p>
+
+The whole film sits on one canvas. The lead, places and props are linked to the shots that use them; change one, and only those shots are marked for a reshoot.
 
 | | |
 |---|---|
-| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, price tag, logo and end card; every claim is compliance-checked. |
+| **Lead, places and props**<br>Save them once in the library and reuse them across projects. | **Combine pictures into a first frame**<br>Pick up to ten pictures, say how they should sit together, and confirm the price. |
+| **Edit a still, then reshoot**<br>Grab a frame from any take for free, change it with one sentence, and film again from there. | **Reshoot a few seconds**<br>Only the marked part is redone; the rest and the sound stay. Kling 3.0 and Seedance 2.5 can redo any part. |
+| **Drafts first, finals later**<br>Shoot 480p drafts, then turn the ones you like into 1080p. Seedance 2.5 only, and not yet tried with a paid call. | **Groups, search and a minimap**<br>Fold shots into groups and jump to any line, place or note. |
+
+## ✨ Why use it
+
+| | |
+|---|---|
+| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, logo and end card, and an optional 5-second closing price card; every claim is compliance-checked. |
 | 🎞️ **Per-shot review**<br>Each clip waits for your OK; a one-line note regenerates just that clip, and earlier takes stay one click away. | 💰 **Costs in plain sight**<br>An estimate before anything is generated, every clip and voice line on the bill, per-video budgets and monthly limits. |
 | 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Swap models freely**<br>Kling 4.0 Flash video and Image 4.0 keyframes by default; Seedance and several aggregators by config, with ordered fallback; unsupported parameters fail loudly. |
 | ✍️ **Research, then write**<br>Before writing, a fact sheet (facts, numbers, real cases) is gathered and only what is solid gets used; an editor pass scores drafts on specificity, information and freshness and strips stock phrases. | ⏱️ **Picture fits the voice**<br>Each line of narration is synthesized and timed first, and every shot is sized to it, so the video no longer ends before the voiceover. |
 
-<p align="center"><img src="docs/media/workbench.png" alt="Workbench" width="92%"></p>
+<p align="center"><img src="site/media/workbench.en.jpg" alt="Workbench home page" width="92%"></p>
+
+The workbench, server messages included, switches between Chinese and English in the header. The videos themselves are still written and voiced in Chinese.
 
 ## 🆚 Compared with the usual options
 
@@ -161,7 +175,8 @@ Core environment variables (full list in `.env.example`):
 - **Metering & rate limiting**: AOP aspect captures token / cost without code changes, aggregated by tenant.
 - **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 4.0 Flash (default) / 3.0 / 2.5, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou, ImagineArt; image: Kling Image 4.0 (default) / 3.0, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou, ImagineArt. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
 - **Safe result downloads**: every third-party backend downloads through one module (`safe_download`): https only, public addresses only, every redirect re-checked, API keys sent only to the provider's own host, size limits, MP4 / image header checks.
-- **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions and price tag (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps. Run it from the command line or from the **带货视频** page of the web workbench: upload photos, set a budget, watch progress, then play, download or resume.
+- **Canvas**: lead, places and props as reusable assets, first frames combined from several pictures, still edits, partial reshoots, drafts then finals, shot groups, search and a minimap (see [The canvas](#-the-canvas)).
+- **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions, price tag and an optional closing price card (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps. Run it from the command line or from the **带货视频** page of the web workbench: upload photos, set a budget, watch progress, then play, download or resume.
 - **Post-publish feedback loop**: send the creator-dashboard export (Douyin / WeChat Channels, `.xlsx` / `.csv`) to the Feishu bot; rows are matched to generated videos by title, viral videos are flagged automatically and feed topic ranking (L1) and the structure library (L2). See [`docs/metrics-import.md`](docs/metrics-import.md).
 - **Production-ready**: SSE progress streaming, single-segment regeneration, rolling log archives.
 
@@ -215,6 +230,8 @@ myAiVideos/
 ├── integrations/         External model client wrappers
 ├── services/             Channel-agnostic services: generation orchestrator, character assets, post-publish feedback, web e-commerce jobs
 ├── pipeline/             Standalone product-video pipelines (ecommerce_video, product_video)
+├── motion/               Price card motion graphics (HyperFrames, see motion/README.md)
+├── site/                 Website (GitHub Pages)
 ├── skills/               Agent skills (short-video storyboard)
 ├── layers/               Seven-layer pipeline
 │   ├── L1_trending/      Topic discovery / ranking
@@ -345,13 +362,14 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 `site/` is the landing page; the workbench is built in read-only demo mode (`VITE_DEMO=1`) under `demo/`, running on a snapshot recorded with the fake pipeline: no backend, no cost. `.github/workflows/pages.yml` publishes it on every push to main; once, set the repository's Settings → Pages → Source to "GitHub Actions".
 
 ```bash
-# Re-record the demo data (real stills and clips can replace the placeholder frames)
-python scripts/demo/record_snapshot.py --images <stills dir> --videos <clips dir>
+# Re-record the demo data; the sample stills and clips are in scripts/demo/media/.
+# Needs what the price card needs: Node 22.19+, Chrome and `cd motion && npm ci --ignore-scripts`
+python scripts/demo/record_snapshot.py
 # Preview demo mode locally
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-The showcase wall reads `site/media/showcase.json` (`[{"src": "media/a.mp4", "poster": "media/a.jpg", "tag": "Explainer", "title": "…"}]`); the first entry also plays in the hero.
+The showcase wall reads `site/media/showcase.json` (`src`, `poster`, `tag`, `title`, and `tag_en` / `title_en` for the English page); the first entry also plays in the hero. The page itself is in Chinese and English (`?lang=en`).
 
 ## Contributing
 
