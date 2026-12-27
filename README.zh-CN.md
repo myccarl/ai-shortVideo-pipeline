@@ -44,7 +44,7 @@
 <!-- SHOWCASE:START  临时样片（每条 3 个镜头、约 15 秒），完整长度的样片之后替换 -->
 | 情感故事 · 角色「林知秋」 | 知识科普 · 手冲咖啡 | 同一选题再跑一次 · 角色「林晚」 |
 |:---:|:---:|:---:|
-| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="林知秋">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="手冲咖啡">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="林晚">](site/media/dali-linwan.mp4) |
+| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="林知秋">](https://myccarl.github.io/ai-shortVideo-pipeline/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="手冲咖啡">](https://myccarl.github.io/ai-shortVideo-pipeline/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="林晚">](https://myccarl.github.io/ai-shortVideo-pipeline/media/dali-linwan.mp4) |
 
 <sub>点击海报播放。每条样片包含 3 个镜头，由工作台用可灵 Image 4.0 生成关键帧、可灵 4.0 Flash 生成视频，再合成中文配音、配乐和字幕。左右两条故事用同一选题，分别由林知秋和林晚出镜。</sub>
 
@@ -75,16 +75,16 @@
 
 | | |
 |---|---|
-| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、logo 与片尾，结尾可加 5 秒价格卡，卖点逐条合规校验。 |
+| 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>用商品图和卖点生成 9:16 竖屏视频，带配音、字幕、品牌标识和片尾。结尾可加价格卡（约 5 秒），卖点逐条做合规校验。 |
 | 🎞️ **逐镜头审核**<br>每段生成完先审，不满意写一句意见只重做这一段，历史版本随时切回。 | 💰 **成本看得见**<br>开拍前估价，每个镜头、每次配音都记账；单片预算、每月额度，超了就停。 |
 | 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **选择模型**<br>支持可灵、Seedance 和多家聚合平台。常规成片可配置后备模型，特效短片只使用你确认的模型。 |
 | ✍️ **先调研再写稿**<br>写稿前先整理素材卡（事实、数字、真实案例），只用有把握的内容；主编审稿按具体性、信息量、新意打分，去掉套话。 | ⏱️ **音画对齐**<br>先把每段旁白合成出来量真实时长，再定每个镜头多长，画面不再比配音短一截。 |
 
 ### 电商带货
 
-[<img align="left" src="site/media/price-card.jpg" alt="播放五秒价格卡" width="110">](site/media/price-card.mp4)
+[<img align="left" src="site/media/price-card.jpg" alt="播放价格卡（约 5 秒）" width="110">](https://myccarl.github.io/ai-shortVideo-pipeline/media/price-card.mp4)
 
-**[播放 5 秒价格卡样例](site/media/price-card.mp4)**
+**[播放价格卡样例（约 5 秒）](https://myccarl.github.io/ai-shortVideo-pipeline/media/price-card.mp4)**
 
 上传商品图和卖点，套用品牌包，生成带配音、字幕和标识的竖屏视频。片尾价格卡在本地渲染，卖点依次出现，价格滚动定格，无需额外调用模型。
 
@@ -368,7 +368,7 @@ python scripts/make_ecom_video.py --fake \
 - 失败、等待视频接口返回、或服务重启中断的任务有「继续生成」按钮，从中断处续跑，已生成的付费镜头不重复扣费。
 - 命令行脚本做的任务也会列出（只读）。同一时间只跑一个生成任务，与普通视频项目共用。
 - 开 `WEB_FAKE_PIPELINE=1` 时全流程在本机零成本跑通。
-- 结尾可选卖点价格卡：5 秒动效，最多三条卖点，价格滚动定格，在本机渲染，不另花钱。需要 Node 22.19+、Chrome，并执行 `cd motion && npm ci --ignore-scripts`；缺少时该选项会关闭并说明原因。Docker 镜像已包含这三样，重新构建即可（`docker compose build orchestrator`）。
+- 片尾可选配卖点价格卡（约 5 秒），最多展示三条卖点，价格滚动定格。本机渲染不另收费。需安装 Node 22.19+ 和 Chrome，并执行 `cd motion && npm ci --ignore-scripts`。缺少依赖时，工作台会关闭该选项并说明原因。Docker 镜像已包含这三样，重新构建即可（`docker compose build orchestrator`）。
 - 接口：`/api/v1/web/ecom`（`options`、`jobs`、`jobs/{id}`、`jobs/{id}/resume`、`jobs/{id}/video`）。
 
 ### 导入发布数据（`scripts/import_metrics.py`）
