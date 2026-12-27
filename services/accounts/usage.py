@@ -36,6 +36,7 @@ KIND_LABELS = {
     "clip_part": "片段重拍",
     "turnaround": "角色多视角",
     "ecom": "带货视频",
+    "effect": "特效短片",
     "storyboard_preview": "分镜预览图",
     "frame_options": "首帧挑选图",
 }

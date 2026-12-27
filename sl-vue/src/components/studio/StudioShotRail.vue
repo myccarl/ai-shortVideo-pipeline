@@ -37,11 +37,11 @@ function dotClass(status: string): string {
       <button
         v-if="finalUrl"
         type="button"
-        :class="['col-span-2 relative rounded-xl overflow-hidden aspect-video bg-black', selected === 'final' ? 'ring-2 ring-blue-700 ring-offset-2' : '']"
+        :class="['col-span-2 relative rounded-xl overflow-hidden aspect-video bg-black', selected === 'final' ? 'ring-2 ring-blue-700 ring-offset-2 ring-offset-ink' : '']"
         @click="emit('select', 'final')"
       >
         <video :src="finalUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
-        <span class="absolute left-2 top-2 px-2 py-0.5 rounded-sm bg-black/60 text-white text-[10px]">{{ tx("成片 {0}s", [totalDuration]) }}</span>
+        <span class="absolute left-2 top-2 px-2 py-0.5 rounded-sm film bg-black/60 text-white text-[10px]">{{ tx("成片 {0}s", [totalDuration]) }}</span>
       </button>
 
       <button
@@ -49,13 +49,13 @@ function dotClass(status: string): string {
         :key="s.index"
         type="button"
         :title="tx('镜头 {0} · {1}', [s.no, CLIP_STATUS_LABELS[s.status as ClipStatus] ?? s.status])"
-        :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-2 ring-blue-700 ring-offset-2' : '']"
+        :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-2 ring-blue-700 ring-offset-2 ring-offset-ink' : '']"
         @click="emit('select', s.index)"
       >
         <video v-if="s.thumbUrl" :src="s.thumbUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
         <div v-else class="absolute inset-0 p-2 pt-7 text-[10px] leading-snug text-neutral-500 line-clamp-6">{{ s.scene || s.narration }}</div>
-        <span class="absolute left-1.5 top-1.5 px-1.5 py-0.5 rounded-sm bg-black/60 text-white text-[10px]">#{{ s.no }} · {{ s.duration }}s</span>
-        <span v-if="s.versions.length > 1" class="absolute right-1.5 top-1.5 px-1.5 rounded bg-black/60 text-white text-[10px]">⧉{{ s.versions.length }}</span>
+        <span class="absolute left-1.5 top-1.5 px-1.5 py-0.5 rounded-sm film bg-black/60 text-white text-[10px]">#{{ s.no }} · {{ s.duration }}s</span>
+        <span v-if="s.versions.length > 1" class="absolute right-1.5 top-1.5 px-1.5 rounded film bg-black/60 text-white text-[10px]">⧉{{ s.versions.length }}</span>
         <span :class="['absolute left-1.5 bottom-1.5 w-2 h-2 rounded-full ring-2 ring-white', dotClass(s.status)]" />
       </button>
 

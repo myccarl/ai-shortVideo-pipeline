@@ -17,7 +17,7 @@ const collapsed = ref(false);
   <nav
     v-if="!isWorkbenchRoute"
     data-testid="mobile-top-nav"
-    class="lg:hidden w-full bg-slate-900 border-b border-slate-800 px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-200 shrink-0"
+    class="film lg:hidden w-full bg-slate-900 border-b border-slate-800 px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-200 shrink-0"
   >
     <router-link to="/" class="px-2.5 py-1.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-200">
       {{ tx("视频项目列表") }}
@@ -49,7 +49,7 @@ const collapsed = ref(false);
     v-if="!isWorkbenchRoute"
     data-testid="desktop-sidebar"
     :class="[
-      'hidden lg:flex flex-col bg-slate-900 border-r border-slate-800 shrink-0 text-slate-200 transition-all duration-150',
+      'film hidden lg:flex flex-col bg-slate-900 border-r border-slate-800 shrink-0 text-slate-200 transition-all duration-150',
       collapsed ? 'w-12 p-2 items-center' : 'w-56 p-4',
     ]"
   >

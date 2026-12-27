@@ -35,6 +35,6 @@ describe("ClipCard", () => {
       cost: { ...MOCK_STORYBOARD.clip_nodes[0].cost, clip_cny: 2.5 },
     };
     const wrapper = mount(ClipCard, { props: { clip } });
-    expect(wrapper.html()).toContain("text-amber-600");
+    expect(wrapper.html()).toContain("text-amber-400");
   });
 });

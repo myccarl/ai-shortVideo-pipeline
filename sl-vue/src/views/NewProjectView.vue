@@ -300,7 +300,7 @@ async function handleSubmit(): Promise<void> {
         <button
           type="submit"
           :disabled="checking || store.submitting || !theme.trim()"
-          class="px-6 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:bg-neutral-200 disabled:text-neutral-400 text-white text-sm font-medium transition-colors shadow-lg "
+          class="px-6 py-2.5 rounded-lg bg-neutral-900 hover:bg-blue-700 disabled:bg-neutral-200 disabled:text-neutral-500 text-white text-sm font-medium transition-colors shadow-lg "
         >
           {{ store.submitting ? tx("正在提交...") : tx("开始写稿") }}
         </button>

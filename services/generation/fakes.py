@@ -909,11 +909,36 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
 _FAKE_CLIP_CTX: dict[str, Any] = {}
 
 
+def _drift_over_pictures(output_path: str, duration_sec: float, pictures: list[str]) -> None:
+    """A slow push-in on the picture, crossfading to the closing one when there is one."""
+    from PIL import Image
+
+    frames = int(duration_sec * 24)
+    with Image.open(pictures[0]) as im:
+        w, h = im.size
+    zoom = (f"scale={w * 2}:-2,zoompan=z='1+0.18*on/{frames}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'"
+            f":d={frames}:s={w}x{h}:fps=24,format=yuv420p,setsar=1")
+    graph = ";".join(f"[{i}:v]{zoom}[v{i}]" for i in range(len(pictures)))
+    last = "[v0]"
+    if len(pictures) == 2:
+        graph += f";[v0][v1]xfade=duration=0.6:offset={duration_sec / 2 - 0.3:.2f},trim=duration={duration_sec}[v]"
+        last = "[v]"
+    subprocess.run([_ffmpeg_bin() or "ffmpeg", "-v", "error", "-y", *sum((["-i", p] for p in pictures), []),
+                    "-filter_complex", graph, "-map", last, "-t", str(duration_sec), "-c:v", "libx264",
+                    "-preset", "veryfast", "-crf", "23", "-movflags", "+faststart", output_path],
+                   check=True, capture_output=True, timeout=120)
+
+
 def _make_fake_provider(name: str):
     """Fake video for one registered provider, labelled with what the registry actually sent."""
 
     async def fn(**kw: Any) -> VideoResult:
         caps = video_registry.get_capabilities(name)
+        if os.path.basename(kw["output_path"]).startswith("effect_"):  # quick clips: show the user's own picture
+            await asyncio.to_thread(_drift_over_pictures, kw["output_path"], float(kw.get("duration_sec") or 5),
+                                    [p for p in (kw["image_path"], kw.get("end_image_path")) if p])
+            return VideoResult(url="", local_path=kw["output_path"], duration_sec=float(kw.get("duration_sec") or 5),
+                               model=f"fake:{caps.model}", has_audio=False)
         ctx = dict(_FAKE_CLIP_CTX)
         idx = int(ctx.get("idx") or 1)
         dur = int(kw.get("duration_sec") or 5)

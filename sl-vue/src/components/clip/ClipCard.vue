@@ -77,7 +77,7 @@ function handleClick(): void {
       <div class="absolute top-2 left-2">
         <StatusBadge :status="props.clip.review.status" />
       </div>
-      <div class="absolute top-2 right-2 text-xs bg-black/70 text-slate-100 px-1.5 py-0.5 rounded">
+      <div class="absolute top-2 right-2 text-xs film bg-black/70 text-slate-100 px-1.5 py-0.5 rounded">
         {{ tx("镜头 {0}", [props.clip.seq]) }}
       </div>
       <div
@@ -114,7 +114,7 @@ function handleClick(): void {
       <div class="flex items-center gap-3">
         <div>
           <div class="text-xs text-slate-400">{{ tx("本段成本") }}</div>
-          <div :class="['text-sm font-medium', costTone === 'warn' ? 'text-amber-600' : 'text-slate-100']">
+          <div :class="['text-sm font-medium', costTone === 'warn' ? 'text-amber-400' : 'text-slate-100']">
             ¥{{ props.clip.cost.clip_cny.toFixed(2) }}
           </div>
         </div>

@@ -5,6 +5,6 @@ import { tx } from "@/i18n";
 <template>
   <div>
     <h2 class="font-serif text-xl mb-2">{{ tx("会话历史") }}</h2>
-    <div class="text-stone-500">{{ tx("F3 实现（拉 generation_sessions 列表 + clip_review_events 时间线）。") }}</div>
+    <div class="text-slate-300">{{ tx("F3 实现（拉 generation_sessions 列表 + clip_review_events 时间线）。") }}</div>
   </div>
 </template>

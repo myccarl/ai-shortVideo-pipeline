@@ -200,7 +200,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
         v-for="t in tabs"
         :key="t.k"
         type="button"
-        :class="['px-3 py-1.5 rounded-sm text-xs', tab === t.k ? 'bg-black/[0.05] font-medium text-neutral-900' : 'text-neutral-500 hover:text-neutral-800']"
+        :class="['px-3 py-1.5 rounded-sm text-xs', tab === t.k ? 'bg-neutral-100 font-medium text-neutral-900' : 'text-neutral-500 hover:text-neutral-800']"
         @click="tab = t.k"
       >
         {{ t.l }}
@@ -211,7 +211,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
     <div v-if="tab === 'chat'" ref="thread" class="flex-1 overflow-y-auto px-4 py-4 space-y-3" data-testid="studio-chat">
       <template v-for="m in items" :key="m.key">
         <div v-if="m.kind === 'user'" class="flex justify-end">
-          <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-[#e9eef6]">{{ txServer(m.text) }}</div>
+          <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-blue-50">{{ txServer(m.text) }}</div>
         </div>
         <div v-else-if="m.kind === 'system'" class="flex justify-center">
           <span class="px-2.5 py-0.5 rounded-sm bg-neutral-100 text-[11px] text-neutral-500">{{ txServer(m.text) }}</span>
@@ -222,7 +222,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
           <div class="text-[11px] text-neutral-500 mt-0.5">{{ tx("{0} · 约 ¥{1} · 旧版本会保留", [txServer(project.video?.label || "") || tx("当前模型"), (m.cost ?? 0).toFixed(2)]) }}</div>
           <div class="flex gap-2 mt-2">
             <button type="button" :disabled="submitting" class="px-3 py-1 rounded-sm bg-neutral-900 text-white text-xs" @click="confirm(m)">{{ tx("生成") }}</button>
-            <button type="button" class="px-2.5 py-1 rounded-sm text-xs hover:bg-black/5" @click="cancel(m)">{{ tx("取消") }}</button>
+            <button type="button" class="px-2.5 py-1 rounded-sm text-xs hover:bg-neutral-100" @click="cancel(m)">{{ tx("取消") }}</button>
           </div>
         </div>
         <div v-else class="text-[13px] leading-6 text-neutral-800 whitespace-pre-line">
@@ -321,8 +321,8 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
         @keydown.enter.exact.prevent="submit"
       />
       <div class="flex items-center gap-1.5 text-[11px] text-neutral-600">
-        <span class="rounded-sm px-2 py-1 bg-black/[0.04]">{{ txServer(project.video?.label || "") || tx("默认模型") }}</span>
-        <span v-if="target" class="rounded-sm px-2 py-1 bg-black/[0.04]">{{ target.duration }}s</span>
+        <span class="rounded-sm px-2 py-1 bg-neutral-100">{{ txServer(project.video?.label || "") || tx("默认模型") }}</span>
+        <span v-if="target" class="rounded-sm px-2 py-1 bg-neutral-100">{{ target.duration }}s</span>
         <button type="submit" :disabled="!canType || !draft.trim()" class="ml-auto w-8 h-8 rounded-sm bg-neutral-900 text-white font-bold disabled:opacity-30">↑</button>
       </div>
     </form>

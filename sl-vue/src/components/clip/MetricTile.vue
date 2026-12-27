@@ -8,7 +8,7 @@ defineProps<{ label: string; value: string; hint?: string; tone?: "default" | "w
     <div
       :class="[
         'text-sm font-medium',
-        tone === 'warn' ? 'text-amber-600' : tone === 'danger' ? 'text-rose-400' : 'text-slate-100',
+        tone === 'warn' ? 'text-amber-400' : tone === 'danger' ? 'text-rose-400' : 'text-slate-100',
       ]"
     >
       {{ value }}

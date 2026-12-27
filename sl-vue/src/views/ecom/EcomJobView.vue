@@ -301,7 +301,7 @@ onBeforeUnmount(() => {
                   type="button"
                   data-testid="offer-save"
                   :disabled="busy !== '' || !!cardBlocked || !isCardReady(card)"
-                  class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:bg-neutral-300"
+                  class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:bg-neutral-200 disabled:text-neutral-500"
                   @click="saveCard(card)"
                 >
                   {{ tx("渲染并接到结尾") }}

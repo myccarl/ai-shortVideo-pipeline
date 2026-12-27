@@ -143,7 +143,7 @@ async def test_state_survives_simulated_service_restart_with_rich_objects(sqlite
     assert reloaded.skill_id == "knowledge"
     review = reloaded.get("pending_visual_clip_review")
     assert review["current_index"] == 1
-    assert review["output_dir"] == "/tmp/job_1"
+    assert review["output_dir"] == str(Path("/tmp/job_1"))
     assert isinstance(review["rhythm_plan"], RhythmPlan)
     assert review["rhythm_plan"].attention_points[0].narration_trigger == "开场"
     assert isinstance(review["timed_captions"][0], CaptionItem)

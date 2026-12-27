@@ -54,6 +54,12 @@ const routes: RouteRecordRaw[] = [
     meta: { workbench: true },
   },
   {
+    path: "/effects",
+    name: "effects",
+    component: () => import("@/views/EffectsView.vue"),
+    meta: { workbench: true },
+  },
+  {
     path: "/ecom",
     name: "ecom",
     component: () => import("@/views/ecom/EcomJobListView.vue"),

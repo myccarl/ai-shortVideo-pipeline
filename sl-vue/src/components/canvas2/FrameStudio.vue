@@ -163,7 +163,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
           <span v-if="submitting" class="cv-developing" />
           <span v-if="flash" :key="flash" class="cv-shutter" />
           <button
-            v-if="frame && source" type="button" class="absolute bottom-3 right-3 bg-black/55 px-3 py-1.5 text-xs text-white" :aria-pressed="showSource"
+            v-if="frame && source" type="button" class="absolute bottom-3 right-3 film bg-black/55 px-3 py-1.5 text-xs text-white" :aria-pressed="showSource"
             data-testid="cv-studio-source" @click="showSource = !showSource"
           >{{ showSource ? tx("看改后") : tx("看原图") }}</button>
         </div>
@@ -221,7 +221,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
               :class="['relative shrink-0 border p-[3px] transition-colors', vertical ? 'w-[64px]' : 'w-[100px]', f.n === frameN ? 'border-gold-300' : 'border-transparent hover:border-white/40']" @click="frameN = f.n"
             >
               <img :src="buildAuthorizedAssetUrl(f.url)" alt="" :class="['w-full object-cover', vertical ? 'aspect-[9/16]' : 'aspect-video']" draggable="false" />
-              <span class="absolute left-1.5 top-1.5 bg-black/55 px-1 text-[11px] text-white">#{{ f.n }}</span>
+              <span class="absolute left-1.5 top-1.5 film bg-black/55 px-1 text-[11px] text-white">#{{ f.n }}</span>
               <span v-if="f.n === target.raw.frame_pick" class="absolute inset-x-[3px] bottom-[3px] bg-gold-300 text-center text-[11px] text-neutral-950">{{ tx("已挑") }}</span>
             </button>
           </div>

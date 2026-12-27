@@ -186,18 +186,18 @@ async function download(m: Manifest, video: boolean) {
 </template>
 
 <style scoped>
-.publish { margin:20px 0; padding:16px; background:#f8f7f8; border:1px solid #e2e1e5; border-radius: 2px; color:#1b2540; font-size:13px; overflow-wrap:anywhere; }
+.publish { margin:20px 0; padding:16px; background:theme("colors.neutral.50"); border:1px solid theme("colors.neutral.200"); border-radius: 2px; color:theme("colors.neutral.800"); font-size:13px; overflow-wrap:anywhere; }
 header,.pair { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
 header {justify-content:space-between}
 h3,h4 {font-weight:650; margin:12px 0}
 h3 {font-size:17px}
 .versions,.fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); gap:10px; margin:12px 0}
-article,form {padding:12px; background:white; border:1px solid #e2e1e5; border-radius: 2px}
-input,button,select {background:white; padding:7px; border:1px solid #c8c9d1; border-radius: 2px; max-width:100%}
+article,form {padding:12px; background:theme("colors.white"); border:1px solid theme("colors.neutral.200"); border-radius: 2px}
+input,button,select {background:theme("colors.white"); padding:7px; border:1px solid theme("colors.neutral.300"); border-radius: 2px; max-width:100%}
 .fields label {display:grid; gap:4px; min-width:0}
-button:not(:disabled):hover,header button,button:not([type]):last-child {color:white; background:#2f394e}
+button:not(:disabled):hover,header button,button:not([type]):last-child {color:theme("colors.white"); background:theme("colors.neutral.700")}
 button:disabled {opacity:.55; cursor:not-allowed}
 summary {cursor:pointer; margin:12px 0}
-p {color:#596274; margin:6px 0}
-[role=alert] {color:#781f36}
+p {color:theme("colors.neutral.500"); margin:6px 0}
+[role=alert] {color:theme("colors.rose.700")}
 </style>

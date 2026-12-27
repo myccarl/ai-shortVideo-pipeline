@@ -197,8 +197,8 @@ function inspect(id: number, result: Verdict) {
 </template>
 
 <style scoped>
-select, button, input[type=number] { border: 1px solid #c8c9d1; border-radius: 2px; padding: .38rem .65rem; }
+select, button, input[type=number] { border: 1px solid theme("colors.neutral.300"); border-radius: 2px; padding: .38rem .65rem; }
 input[type=number] { width: 100%; display:block; margin-top:.25rem; }
 button:disabled { opacity:.48; cursor:not-allowed; }
-button:not(:disabled):hover { border-color:#16305f; }
+button:not(:disabled):hover { border-color:theme("colors.blue.700"); }
 </style>

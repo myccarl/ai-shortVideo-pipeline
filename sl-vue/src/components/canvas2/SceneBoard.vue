@@ -336,7 +336,7 @@ defineExpose({ clear, focus, reset });
 
 <style scoped>
 .viewport {
-  background: #f5f4f5;
+  background: theme("colors.ink");
   overflow: auto;
   min-height: 0;
   position: relative;
@@ -359,14 +359,14 @@ footer,
   z-index: 4;
   justify-content: space-between;
   padding: 10px 16px;
-  background: #ffffffef;
-  color: #434c60;
+  background: theme("colors.white / 94%");
+  color: theme("colors.neutral.600");
   font-size: 12px;
-  border-bottom: 1px solid #e2e1e5;
+  border-bottom: 1px solid theme("colors.neutral.200");
 }
 .tools button,
 .cut button {
-  color: #16305f;
+  color: theme("colors.blue.700");
   padding: 4px;
 }
 .board {
@@ -406,16 +406,16 @@ article,
 .cut,
 .product {
   border-radius: 2px;
-  background: white;
+  background: theme("colors.white");
   box-shadow: 0 3px 12px #0f172a09;
-  border: 1px solid #e2e1e5;
+  border: 1px solid theme("colors.neutral.200");
   position: relative;
 }
 article {
   transform: translate(var(--x), var(--y));
 }
 .picked {
-  border-color: #24427a;
+  border-color: theme("colors.blue.600");
   box-shadow: 0 0 0 3px #2563eb16;
 }
 header,
@@ -432,13 +432,13 @@ footer,
 small,
 .frames {
   font-size: 12px;
-  color: #596274;
+  color: theme("colors.neutral.500");
 }
 .name,
 .plus {
   font-size: 15px;
   font-weight: 650;
-  color: #070e20;
+  color: theme("colors.neutral.950");
 }
 .name,
 footer span {
@@ -452,8 +452,8 @@ footer span {
   padding: 5px 8px;
 }
 .plus {
-  background: #f2f5f9;
-  color: #16305f;
+  background: theme("colors.blue.50");
+  color: theme("colors.blue.700");
   padding: 3px 8px;
   border-radius: 2px;
 }
@@ -463,7 +463,7 @@ footer span {
 }
 .shot,
 footer {
-  border-top: 1px solid #f0eff1;
+  border-top: 1px solid theme("colors.neutral.100");
 }
 .body {
   flex: 1;
@@ -498,8 +498,8 @@ small {
 }
 .chosen,
 .port {
-  background: #f2f5f9;
-  color: #16305f;
+  background: theme("colors.blue.50");
+  color: theme("colors.blue.700");
 }
 .port {
   font-size: 12px;
@@ -507,25 +507,25 @@ small {
   padding: 6px;
 }
 .tail {
-  color: #633814;
-  background: #fcf5ed;
+  color: theme("colors.amber.800");
+  background: theme("colors.amber.50");
 }
 .aim {
-  outline: 2px solid #24427a;
+  outline: 2px solid theme("colors.blue.600");
 }
 .warn {
-  color: #7d4818;
+  color: theme("colors.amber.700");
 }
 .good {
-  color: #1e4b3e;
+  color: theme("colors.emerald.700");
 }
 .cut {
   text-align: center;
-  color: #434c60;
+  color: theme("colors.neutral.600");
   font-size: 13px;
 }
 a {
-  color: #16305f;
+  color: theme("colors.blue.700");
 }
 button:disabled {
   opacity: 0.55;

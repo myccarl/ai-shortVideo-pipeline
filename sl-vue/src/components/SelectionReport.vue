@@ -176,7 +176,7 @@ watch([workspace, filters, firstOnly], () => void load(), { immediate: true, dee
 </template>
 
 <style scoped>
-select, input { padding: 7px; border: 1px solid #e2e1e5; border-radius: 2px; background: white; }
+select, input { padding: 7px; border: 1px solid theme("colors.neutral.200"); border-radius: 2px; background: theme("colors.white"); }
 label > * { display: block; width: 100%; min-width: 0; margin-top: 4px; }
 th, td { padding: 9px 8px 9px 0; }
 button:disabled { opacity: .45; }

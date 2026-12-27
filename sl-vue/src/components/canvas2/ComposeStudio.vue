@@ -108,7 +108,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
             <TransitionGroup v-else-if="chosen.length" tag="div" name="cv-piece" class="grid h-full w-full gap-px" :style="{ gridTemplateColumns: `repeat(${chosen.length > (vertical ? 3 : 2) ? (chosen.length > 6 && !vertical ? 4 : 2) : vertical ? 1 : chosen.length}, minmax(0, 1fr))`, gridAutoRows: 'minmax(0, 1fr)' }" data-testid="cv-compose-pieces">
               <figure v-for="(p, i) in chosen" :key="p.key" class="relative min-h-0 overflow-hidden bg-neutral-900">
                 <img :src="p.url" :alt="p.title" class="h-full w-full object-cover" draggable="false" />
-                <figcaption class="absolute inset-x-0 bottom-0 flex items-baseline gap-2 bg-gradient-to-t from-black/75 to-transparent px-3 pb-2 pt-6 text-xs text-white">
+                <figcaption class="absolute inset-x-0 bottom-0 flex items-baseline gap-2 film bg-gradient-to-t from-black/75 to-transparent px-3 pb-2 pt-6 text-xs text-white">
                   <span class="font-serif text-base text-gold-200">{{ tx("图{0}", [i + 1]) }}</span><span class="truncate">{{ p.title }}</span>
                 </figcaption>
               </figure>

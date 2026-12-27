@@ -144,7 +144,7 @@ def use_scripts() -> None:
 def build_app(output_dir: Path):
     import db.connection as db_connection
     import services.generation.web_notifier as web_notifier_mod
-    from api import account_api, clip_api, ecom_api, frames_api, materials_api, storyboard_api, web_api
+    from api import account_api, clip_api, ecom_api, effects_api, frames_api, materials_api, storyboard_api, web_api
     from config.settings import get_settings
     from services.generation import state as state_mod
     from services.generation.fakes import install_fake_pipeline
@@ -174,7 +174,7 @@ def build_app(output_dir: Path):
 
     app = FastAPI()
     for r in (web_api.router, storyboard_api.router, clip_api.router, account_api.router, ecom_api.router,
-              materials_api.router, frames_api.router):
+              materials_api.router, frames_api.router, effects_api.router):
         app.include_router(r)
     return app
 
@@ -244,7 +244,7 @@ async def record(client: httpx.AsyncClient, h: dict[str, str]) -> dict[str, Any]
         return None
 
     for path in (f"{W}/auth/me", f"{W}/usage", f"{W}/options", f"{W}/characters", f"{W}/materials", f"{E}/options",
-                 f"{E}/products", f"{E}/brand-kits", f"{W}/admin/users"):
+                 f"{E}/products", f"{E}/brand-kits", f"{W}/effects/templates", f"{W}/effects/jobs", f"{W}/admin/users"):
         await get(path)
     for p in (await get(f"{W}/projects") or {}).get("items", []):
         detail = await get(f"{W}/projects/{p['id']}")
@@ -349,6 +349,8 @@ async def localize_media(client: httpx.AsyncClient, h: dict[str, str], snap: dic
                 built.append(f"{W}/materials/{s['id']}/images/0" if s["id"].startswith("m_") else f"{E}/products/{s['id']}/images/0")
         elif key == f"GET {W}/materials":
             built += [f"{W}/materials/{m['id']}/images/0" for m in detail["materials"]]
+        elif key == f"GET {E}/products":
+            built += [f"{E}/products/{p['id']}/images/0" for p in detail["products"]]
     snap["media"] = {path: await fetch(path) for path in built}
     if missing := [p for p, to in snap["media"].items() if p == to]:
         raise SystemExit(f"no picture for {missing}")
