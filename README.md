@@ -44,7 +44,7 @@ These animations illustrate the templates. Click one to open it in the **read-on
 <!-- SHOWCASE:START  interim samples (3 shots, ~15 s each); full-length ones will replace them -->
 | Story · cast "Lin Zhiqiu" | Explainer · pour-over coffee | Same topic, run again · cast "Lin Wan" |
 |:---:|:---:|:---:|
-| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="Lin Zhiqiu">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="Pour-over coffee">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="Lin Wan">](site/media/dali-linwan.mp4) |
+| [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="Lin Zhiqiu">](https://myccarl.github.io/ai-shortVideo-pipeline/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="Pour-over coffee">](https://myccarl.github.io/ai-shortVideo-pipeline/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="Lin Wan">](https://myccarl.github.io/ai-shortVideo-pipeline/media/dali-linwan.mp4) |
 
 <sub>Click a poster to play a three-shot sample. Each film combines Kling Image 4.0 keyframes, Kling 4.0 Flash clips, Chinese voiceover, music and captions. The two stories use the same premise with different leads.</sub>
 
@@ -75,16 +75,16 @@ The whole film sits on one canvas. The lead, places and props are linked to each
 
 | | |
 |---|---|
-| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, logo and end card, and an optional 5-second closing price card; every claim is compliance-checked. |
+| 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Turn product photos and selling points into a 9:16 video with voiceover, captions, a logo and an end card. Add an optional price card lasting about 5 seconds. Each claim is checked for compliance. |
 | 🎞️ **Per-shot review**<br>Each clip waits for your OK; a one-line note regenerates just that clip, and earlier takes stay one click away. | 💰 **Costs in plain sight**<br>An estimate before anything is generated, every clip and voice line on the bill, per-video budgets and monthly limits. |
 | 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Choose a model**<br>Configure Kling, Seedance or other providers. Regular films can use ordered fallback. Effect clips stay on the model you chose. |
 | ✍️ **Research, then write**<br>Before writing, a fact sheet (facts, numbers, real cases) is gathered and only what is solid gets used; an editor pass scores drafts on specificity, information and freshness and strips stock phrases. | ⏱️ **Picture fits the voice**<br>Each line of narration is synthesized and timed first, and every shot is sized to it, so the video no longer ends before the voiceover. |
 
 ### Product videos
 
-[<img align="left" src="site/media/price-card.jpg" alt="Play the five-second price card" width="110">](site/media/price-card.mp4)
+[<img align="left" src="site/media/price-card.jpg" alt="Play the price card (about 5 seconds)" width="110">](https://myccarl.github.io/ai-shortVideo-pipeline/media/price-card.mp4)
 
-**[Watch the five-second price card](site/media/price-card.mp4)**
+**[Watch the price card (about 5 seconds)](https://myccarl.github.io/ai-shortVideo-pipeline/media/price-card.mp4)**
 
 Add your logo, colours and selling points to a vertical video. The closing card animates the price locally without an extra model call.
 
@@ -365,7 +365,7 @@ Output goes to `output/ecommerce/<job_id>/` (`final.mp4`, `cover.jpg`, `report.j
 - A job that failed, is still waiting on the video API, or was cut off by a server restart has a **继续生成** button; it resumes from where it stopped without paying again for finished clips.
 - Jobs made with the command-line script are listed too (read-only). Only one generation runs at a time, shared with regular projects.
 - With `WEB_FAKE_PIPELINE=1` the whole flow runs locally at zero cost.
-- Optional closing price card (卖点价格卡): 5 seconds of motion graphics with up to three selling points and a rolling price, drawn on this machine at no extra cost. It needs Node 22.19+, Chrome and `cd motion && npm ci --ignore-scripts`; without them the option is switched off and says why. The Docker image already includes all three; rebuild it to get them (`docker compose build orchestrator`).
+- The optional closing price card (卖点价格卡) runs for about 5 seconds and shows up to three selling points and a rolling price. It renders locally at no extra cost. It requires Node 22.19+, Chrome and `cd motion && npm ci --ignore-scripts`. If a dependency is missing, the workbench disables the option and explains why. Rebuild the Docker image with `docker compose build orchestrator` to include all three.
 - API: `/api/v1/web/ecom` (`options`, `jobs`, `jobs/{id}`, `jobs/{id}/resume`, `jobs/{id}/video`).
 
 ### Import post-publish metrics (`scripts/import_metrics.py`)
