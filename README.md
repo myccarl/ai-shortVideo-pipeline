@@ -1,39 +1,69 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos" width="100%">
+<img src="docs/media/banner.svg" alt="myAiVideos · Open-source AI video studio" width="100%">
 
-<h3>An open-source AI short-video factory: one topic in, a publish-ready video out</h3>
+<h3>Animate a photo or turn a single idea into a finished film.</h3>
 
-<p>A canvas for the whole film · your own characters, places and props · product videos with brand kits and price cards · per-shot reshoots · every cent accounted for</p>
+<p>Plan shots on a canvas, reuse characters, reshoot a few seconds or turn product photos into a product video.</p>
 
-[![Live demo](https://img.shields.io/badge/Live_demo-Open_the_workbench-d6bd88?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![Website](https://img.shields.io/badge/Website-Showcase-0c1730?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
+[![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
+[![Live demo](https://img.shields.io/badge/Live_demo-Workbench-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Website](https://img.shields.io/badge/Website-Showcase-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
-**English** · [简体中文](README.zh-CN.md) · [China mirror (AtomGit)](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
+**English** · [简体中文](README.zh-CN.md) · [China mirror (AtomGit)](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
 </div>
 
-## 🎬 Showcase
+## ✨ Effect clips
+
+Choose from **24 templates** for camera moves, lighting, transitions and product shots. Start with one photo for 18 effects. The other six use a start and end image, including **Whip pan** and all five transitions.
+
+<table>
+  <tr>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=orbit"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/orbit.webp"><img src="docs/media/effects/orbit.webp" width="210" alt="Orbit · 1 photo"></picture><br>Orbit</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=neon"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/neon.webp"><img src="docs/media/effects/neon.webp" width="210" alt="Neon night · 1 photo"></picture><br>Neon night</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=burn"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/burn.webp"><img src="docs/media/effects/burn.webp" width="210" alt="Burn through · 2 photos"></picture><br>Burn through</a> · 2 photos</td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=light_sweep"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/light_sweep.webp"><img src="docs/media/effects/light_sweep.webp" width="210" alt="Light sweep · 1 photo"></picture><br>Light sweep</a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=dolly_zoom"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/dolly_zoom.webp"><img src="docs/media/effects/dolly_zoom.webp" width="210" alt="Dolly zoom · 1 photo"></picture><br>Dolly zoom</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=first_snow"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/first_snow.webp"><img src="docs/media/effects/first_snow.webp" width="210" alt="First snow · 1 photo"></picture><br>First snow</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=whip_pan"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/whip_pan.webp"><img src="docs/media/effects/whip_pan.webp" width="210" alt="Whip pan · 2 photos"></picture><br>Whip pan</a> · 2 photos</td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=splash"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/splash.webp"><img src="docs/media/effects/splash.webp" width="210" alt="Splash · 1 photo"></picture><br>Splash</a></td>
+  </tr>
+</table>
+
+These animations illustrate the templates. Click one to open it in the **read-only demo**. When you run the studio yourself, choose a supported duration (4–10 seconds) and aspect ratio (9:16, 1:1 or 16:9), then review the estimate. The selected model determines the result. Two-photo effects need end-frame support.
+
+**[Browse all 24 effects →](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)** · [Watch the film samples](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en#showcase) · [Quick start](#quick-start)
+
+## 🎬 Films made with myAiVideos
 
 <!-- SHOWCASE:START  interim samples (3 shots, ~15 s each); full-length ones will replace them -->
 | Story · cast "Lin Zhiqiu" | Explainer · pour-over coffee | Same topic, run again · cast "Lin Wan" |
 |:---:|:---:|:---:|
 | [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="Lin Zhiqiu">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="Pour-over coffee">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="Lin Wan">](site/media/dali-linwan.mp4) |
 
-<sub>Click to play. Made end to end by the pipeline: Kling Image 4.0 keyframes, Kling 4.0 Flash video, AI voiceover, music and captions. With no character picked, every video casts a new person (the two videos on the same topic got two different people). These are interim samples of 3 shots each.</sub>
+<sub>Click a poster to play a three-shot sample. Each film combines Kling Image 4.0 keyframes, Kling 4.0 Flash clips, Chinese voiceover, music and captions. The two stories use the same premise with different leads.</sub>
 
 | Keyframe (Image 4.0) | Portraits of cast characters | |
 |:---:|:---:|:---:|
 | <img src="site/media/still-coffee.jpg" width="200" alt="coffee keyframe"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="Lin Zhiqiu"> | <img src="site/media/still-linwan.jpg" width="200" alt="Lin Wan"> |
 <!-- SHOWCASE:END -->
 
+## 🎛️ The workbench
+
+[![Workbench with creation tools and recent projects](site/media/workbench.en.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+
+[Explore the workbench](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) with sample projects. Start from a topic, a reference video or product photos. The interface supports English and Chinese. Scripts and voiceovers currently use Chinese.
+
 ## 🎨 The canvas
 
 <p align="center"><img src="site/media/canvas.en.jpg" alt="The canvas: lead, places and props linked to every shot" width="100%"></p>
 
-The whole film sits on one canvas. The lead, places and props are linked to the shots that use them; change one, and only those shots are marked for a reshoot.
+The whole film sits on one canvas. The lead, places and props are linked to each shot. Change one and the canvas flags only the affected shots for a reshoot.
 
 | | |
 |---|---|
@@ -47,12 +77,18 @@ The whole film sits on one canvas. The lead, places and props are linked to the 
 |---|---|
 | 🧑‍🎤 **Your own characters**<br>Brand mascots, shop owners, hosts: upload photos or generate a turnaround once, and every shot keeps the same face; with none picked, each video casts a new person. | 🛍️ **Product videos**<br>Product photos + selling points → a 9:16 video with voiceover, captions, logo and end card, and an optional 5-second closing price card; every claim is compliance-checked. |
 | 🎞️ **Per-shot review**<br>Each clip waits for your OK; a one-line note regenerates just that clip, and earlier takes stay one click away. | 💰 **Costs in plain sight**<br>An estimate before anything is generated, every clip and voice line on the bill, per-video budgets and monthly limits. |
-| 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Swap models freely**<br>Kling 4.0 Flash video and Image 4.0 keyframes by default; Seedance and several aggregators by config, with ordered fallback; unsupported parameters fail loudly. |
+| 🏢 **Multi-customer**<br>Username/password sign-in, one workspace per customer, isolated data and separate limits. | 🔌 **Choose a model**<br>Configure Kling, Seedance or other providers. Regular films can use ordered fallback. Effect clips stay on the model you chose. |
 | ✍️ **Research, then write**<br>Before writing, a fact sheet (facts, numbers, real cases) is gathered and only what is solid gets used; an editor pass scores drafts on specificity, information and freshness and strips stock phrases. | ⏱️ **Picture fits the voice**<br>Each line of narration is synthesized and timed first, and every shot is sized to it, so the video no longer ends before the voiceover. |
 
-<p align="center"><img src="site/media/workbench.en.jpg" alt="Workbench home page" width="92%"></p>
+### Product videos
 
-The workbench, server messages included, switches between Chinese and English in the header. The videos themselves are still written and voiced in Chinese.
+[<img align="left" src="site/media/price-card.jpg" alt="Play the five-second price card" width="110">](site/media/price-card.mp4)
+
+**[Watch the five-second price card](site/media/price-card.mp4)**
+
+Add your logo, colours and selling points to a vertical video. The closing card animates the price locally without an extra model call.
+
+<br clear="left">
 
 ## 🆚 Compared with the usual options
 
@@ -80,8 +116,8 @@ The workbench, server messages included, switches between Chinese and English in
 
 ```bash
 # 1. Clone and prepare env
-git clone <your-fork>.git
-cd myAiVideos
+git clone https://github.com/myccarl/ai-shortVideo-pipeline.git
+cd ai-shortVideo-pipeline
 cp .env.example .env
 # Edit .env to fill in at least the required AI provider API keys.
 
@@ -147,8 +183,8 @@ Core environment variables (full list in `.env.example`):
 | `KLING_API_KEY` | Kling's new API (default video model 4.0 Flash, and 3.0) |
 | `KLING_IMAGE_API_KEY` | Kling Image 4.0 (images and video are billed separately, so it can be its own key; empty = `KLING_API_KEY`) |
 | `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | Kling's legacy API (2.5 Turbo and older), only for those models |
-| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | Which image / video backend to use (default `kling_image3` / `kling4_flash`) |
-| `VIDEO_PROVIDER_FALLBACK` | Video backends to try in order when the main one fails, e.g. `kling,atlascloud` (empty = no fallback) |
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | The code defaults to `kling_image3` / `kling4_flash`. Both values in `.env.example` are `kling`, so check your `.env` after copying. |
+| `VIDEO_PROVIDER_FALLBACK` | Fallback order for regular film clips only, e.g. `kling,atlascloud` (empty = no fallback) |
 | `DOWNLOAD_ALLOW_FAKE_IP_DNS` | Allow result downloads behind a local fake-IP proxy (198.18.0.0/15); set `false` if you don't use one |
 | `ATLASCLOUD_API_KEY` | Optional Atlas Cloud Media API backend when `VISUAL_IMAGE_PROVIDER` or `VISUAL_VIDEO_PROVIDER` is `atlascloud` |
 | `MUAPI_API_KEY` | Optional MuAPI [Seedance 2 image-to-video API](https://muapi.ai/seedance-2) backend when `VISUAL_VIDEO_PROVIDER` is `muapi` |
@@ -165,6 +201,7 @@ Core environment variables (full list in `.env.example`):
 
 ## Feature Details
 
+- **Effect clips** use [24 templates](config/effect_templates.yaml). Choose a model, duration and framing, then confirm the price. Retrieving a pending result costs nothing extra. Starting another paid generation requires confirmation.
 - **Seven-layer pipeline architecture**: Topic (L1) → Creative (L2) → Visual (L3) → Audio (L4) → Post-production (L5) → Distribution (L6) → Optimization (L7). Layers are decoupled and independently replaceable.
 - **Multi-model failover + circuit breaker**: Java gateway aggregates DeepSeek / Qwen / GLM with Resilience4j protection; failed providers are automatically rotated.
 - **AI consistency governance**
@@ -173,7 +210,7 @@ Core environment variables (full list in `.env.example`):
   - Audio-video sync auto-rescue: 4-tier strategy (audio tempo / video pad / narration rewrite)
 - **Full-stack observability**: `trace_id` propagated across Java/Python; Langfuse call-tree visibility.
 - **Metering & rate limiting**: AOP aspect captures token / cost without code changes, aggregated by tenant.
-- **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with ordered fallback (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 4.0 Flash (default) / 3.0 / 2.5, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou, ImagineArt; image: Kling Image 4.0 (default) / 3.0, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou, ImagineArt. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
+- **Pluggable visual backends**: choose the image and video model by config (`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`), with optional fallback for regular films (`VIDEO_PROVIDER_FALLBACK`). Video: Kling 4.0 Flash (default) / 3.0 / 2.5, Atlas Cloud, MuAPI, MartLLM, Fliq, OpenRouter, WanYou, ImagineArt; image: Kling Image 4.0 (default) / 3.0, Atlas Cloud, MartLLM, Atlara, OpenRouter, WanYou, ImagineArt. Unsupported parameters fail loudly instead of being silently changed, and cost is tracked per clip.
 - **Safe result downloads**: every third-party backend downloads through one module (`safe_download`): https only, public addresses only, every redirect re-checked, API keys sent only to the provider's own host, size limits, MP4 / image header checks.
 - **Canvas**: lead, places and props as reusable assets, first frames combined from several pictures, still edits, partial reshoots, drafts then finals, shot groups, search and a minimap (see [The canvas](#-the-canvas)).
 - **E-commerce product videos**: product photos + selling points → a 9:16 product video with voiceover, captions, price tag and an optional closing price card (`pipeline/ecommerce_video`), with claim compliance checks and resumable paid steps. Run it from the command line or from the **带货视频** page of the web workbench: upload photos, set a budget, watch progress, then play, download or resume.
@@ -359,7 +396,7 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 
 ### Website and live demo (GitHub Pages)
 
-`site/` is the landing page; the workbench is built in read-only demo mode (`VITE_DEMO=1`) under `demo/`, running on a snapshot recorded with the fake pipeline: no backend, no cost. `.github/workflows/pages.yml` publishes it on every push to main; once, set the repository's Settings → Pages → Source to "GitHub Actions".
+The website lives in `site/`. The read-only demo under `demo/` uses a recorded snapshot (`VITE_DEMO=1`) and runs without a backend. Select GitHub Actions under Settings → Pages → Source. The Pages workflow publishes relevant changes on `main`.
 
 ```bash
 # Re-record the demo data; the sample stills and clips are in scripts/demo/media/.
@@ -369,7 +406,7 @@ python scripts/demo/record_snapshot.py
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-The showcase wall reads `site/media/showcase.json` (`src`, `poster`, `tag`, `title`, and `tag_en` / `title_en` for the English page); the first entry also plays in the hero. The page itself is in Chinese and English (`?lang=en`).
+The landing page supports `?lang=en` and `?lang=zh`. The Pages build copies the workbench previews from `sl-vue/src/assets/effects/` into `media/effects/` for the hero and gallery. Edit `site/media/showcase.json` to change the film samples (`src`, `poster`, `tag`, `title`, `tag_en`, `title_en`).
 
 ## Contributing
 

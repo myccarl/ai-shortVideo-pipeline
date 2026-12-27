@@ -1,33 +1,63 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos" width="100%">
+<img src="docs/media/banner.svg" alt="myAiVideos · 开源 AI 视频创作工作台" width="100%">
 
-<h3>开源的 AI 短视频工厂：一句选题，出一条能发布的成片</h3>
+<h3>一张图片生成特效短片，一句选题制作完整视频。</h3>
 
-<p>一张画布管整部片子 · 自己的角色、场景和道具 · 带货成片、品牌包和价格卡 · 逐镜头重拍 · 每一分钱可追溯</p>
+<p>专业画布 · 跨镜头角色一致性 · 局部重拍 · 电商带货 · 逐镜头成本追踪</p>
 
-[![在线体验](https://img.shields.io/badge/在线体验-打开工作台-d6bd88?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![官网](https://img.shields.io/badge/官网-作品与介绍-0c1730?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
+[![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
+[![在线体验](https://img.shields.io/badge/在线体验-工作台-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![官网](https://img.shields.io/badge/官网-作品与介绍-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
-[English](README.md) · **简体中文** · [国内镜像（AtomGit）](https://atomgit.com/gcw_xb13HxDG/ai-shortVideo-pipeline)
+[English](README.md) · **简体中文** · [国内镜像（AtomGit）](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
 </div>
 
-## 🎬 作品
+## ✨ 特效短片
+
+**24 款模板**，涵盖运镜、光效氛围、转场和商品展示。18 款只需一张图，另外 6 款需要首尾两张图，包括「甩镜切换」和全部 5 款转场。
+
+<table>
+  <tr>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=orbit"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/orbit.webp"><img src="docs/media/effects/orbit.webp" width="210" alt="环绕主角 · 单图"></picture><br>环绕主角</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=neon"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/neon.webp"><img src="docs/media/effects/neon.webp" width="210" alt="霓虹夜色 · 单图"></picture><br>霓虹夜色</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=burn"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/burn.webp"><img src="docs/media/effects/burn.webp" width="210" alt="燃烧转场 · 双图"></picture><br>燃烧转场</a> · 双图</td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=light_sweep"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/light_sweep.webp"><img src="docs/media/effects/light_sweep.webp" width="210" alt="流光扫过 · 单图"></picture><br>流光扫过</a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=dolly_zoom"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/dolly_zoom.webp"><img src="docs/media/effects/dolly_zoom.webp" width="210" alt="希区柯克变焦 · 单图"></picture><br>希区柯克变焦</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=first_snow"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/first_snow.webp"><img src="docs/media/effects/first_snow.webp" width="210" alt="初雪 · 单图"></picture><br>初雪</a></td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=whip_pan"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/whip_pan.webp"><img src="docs/media/effects/whip_pan.webp" width="210" alt="甩镜切换 · 双图"></picture><br>甩镜切换</a> · 双图</td>
+    <td align="center" width="25%"><a href="https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=splash"><picture><source media="(prefers-reduced-motion: reduce)" srcset="sl-vue/src/assets/effects/splash.webp"><img src="docs/media/effects/splash.webp" width="210" alt="水花飞溅 · 单图"></picture><br>水花飞溅</a></td>
+  </tr>
+</table>
+
+上方动图为模板示意，点击即可在**只读演示**中打开对应模板。自行部署后，可按模型能力选择 4–10 秒时长及 9:16、1:1 或 16:9 画幅，确认报价后生成。实际效果取决于所选模型，双图模板需支持指定尾帧。
+
+**[浏览全部 24 款特效 →](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)** · [观看成片样例](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh#showcase) · [快速开始](#快速开始)
+
+## 🎬 实际成片
 
 <!-- SHOWCASE:START  临时样片（每条 3 个镜头、约 15 秒），完整长度的样片之后替换 -->
 | 情感故事 · 角色「林知秋」 | 知识科普 · 手冲咖啡 | 同一选题再跑一次 · 角色「林晚」 |
 |:---:|:---:|:---:|
 | [<img src="site/media/dali-linzhiqiu.jpg" width="240" alt="林知秋">](site/media/dali-linzhiqiu.mp4) | [<img src="site/media/coffee.jpg" width="240" alt="手冲咖啡">](site/media/coffee.mp4) | [<img src="site/media/dali-linwan.jpg" width="240" alt="林晚">](site/media/dali-linwan.mp4) |
 
-<sub>点图片播放。全部由管线自动生成：可灵 Image 4.0 关键帧 + 可灵 4.0 Flash 视频 + AI 配音、配乐、字幕；没指定角色时每条视频现设计一个新人物（上面两条同一选题，出来是两个人）。目前是临时样片，每条只做了 3 个镜头。</sub>
+<sub>点击海报播放。每条样片包含 3 个镜头，由工作台用可灵 Image 4.0 生成关键帧、可灵 4.0 Flash 生成视频，再合成中文配音、配乐和字幕。左右两条故事用同一选题，分别由林知秋和林晚出镜。</sub>
 
 | 关键帧（Image 4.0） | 现设计角色的定妆照 | |
 |:---:|:---:|:---:|
 | <img src="site/media/still-coffee.jpg" width="200" alt="手冲咖啡关键帧"> | <img src="site/media/still-linzhiqiu.jpg" width="200" alt="林知秋定妆照"> | <img src="site/media/still-linwan.jpg" width="200" alt="林晚定妆照"> |
 <!-- SHOWCASE:END -->
+
+## 🎛️ 创作工作台
+
+[![新版工作台的创作入口和最近项目](site/media/workbench.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+
+[打开工作台演示](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)，从选题、参考视频或商品图开始，查看示例项目。工作台和后端提示支持中英文切换，视频文案和配音目前使用中文。
 
 ## 🎨 画布
 
@@ -47,12 +77,18 @@
 |---|---|
 | 🧑‍🎤 **自己的角色**<br>品牌 IP、店主、主持人都能建成角色，上传照片或一键生成三视图，所有镜头同一张脸；不指定角色时，每条视频现设计一个新人物。 | 🛍️ **带货成片**<br>商品图 + 卖点，出 9:16 带货视频：配音、字幕、logo 与片尾，结尾可加 5 秒价格卡，卖点逐条合规校验。 |
 | 🎞️ **逐镜头审核**<br>每段生成完先审，不满意写一句意见只重做这一段，历史版本随时切回。 | 💰 **成本看得见**<br>开拍前估价，每个镜头、每次配音都记账；单片预算、每月额度，超了就停。 |
-| 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **模型随便换**<br>默认可灵 4.0 Flash 视频 + Image 4.0 关键帧；Seedance 及多家聚合平台按配置切换并自动兜底，不支持的参数直接报错。 |
+| 🏢 **多客户**<br>账号密码登录，每个客户一个工作区，数据隔离、额度分开算。 | 🔌 **选择模型**<br>支持可灵、Seedance 和多家聚合平台。常规成片可配置后备模型，特效短片只使用你确认的模型。 |
 | ✍️ **先调研再写稿**<br>写稿前先整理素材卡（事实、数字、真实案例），只用有把握的内容；主编审稿按具体性、信息量、新意打分，去掉套话。 | ⏱️ **音画对齐**<br>先把每段旁白合成出来量真实时长，再定每个镜头多长，画面不再比配音短一截。 |
 
-<p align="center"><img src="site/media/workbench.jpg" alt="工作台首页" width="92%"></p>
+### 电商带货
 
-工作台（包括后端返回的提示）可以在页头切换中文和英文；视频本身的文案和配音目前仍是中文。
+[<img align="left" src="site/media/price-card.jpg" alt="播放五秒价格卡" width="110">](site/media/price-card.mp4)
+
+**[播放 5 秒价格卡样例](site/media/price-card.mp4)**
+
+上传商品图和卖点，套用品牌包，生成带配音、字幕和标识的竖屏视频。片尾价格卡在本地渲染，卖点依次出现，价格滚动定格，无需额外调用模型。
+
+<br clear="left">
 
 ## 🆚 和常见方案比
 
@@ -80,8 +116,8 @@
 
 ```bash
 # 1. 克隆并准备环境变量
-git clone <your-fork>.git
-cd myAiVideos
+git clone https://github.com/myccarl/ai-shortVideo-pipeline.git
+cd ai-shortVideo-pipeline
 cp .env.example .env
 # 编辑 .env，至少填入 AI 模型 API key
 
@@ -145,8 +181,8 @@ npm run dev
 | `KLING_API_KEY` | 可灵新版接口（默认视频模型 4.0 Flash，及 3.0）|
 | `KLING_IMAGE_API_KEY` | 可灵 Image 4.0 生图（图片和视频分开计费，可单独配；留空用 `KLING_API_KEY`）|
 | `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` | 旧版可灵接口（2.5 Turbo 等），只在选用旧模型时需要 |
-| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | 选用哪个文生图 / 视频后端（默认 `kling_image3` / `kling4_flash`）|
-| `VIDEO_PROVIDER_FALLBACK` | 主视频后端失败后按顺序回退，如 `kling,atlascloud`（留空不回退）|
+| `VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER` | 代码默认值为 `kling_image3` / `kling4_flash`。`.env.example` 中两项均为 `kling`，复制后请核对 `.env` 中的实际配置。|
+| `VIDEO_PROVIDER_FALLBACK` | 常规成片的后备视频模型顺序，特效短片不自动切换，如 `kling,atlascloud`（留空不回退）|
 | `DOWNLOAD_ALLOW_FAKE_IP_DNS` | 本机代理是假 IP 模式（198.18.0.0/15）时仍允许下载结果；不用这类代理可设 `false` |
 | `ATLASCLOUD_API_KEY` | 可选 Atlas Cloud Media API 后端；当 `VISUAL_IMAGE_PROVIDER` 或 `VISUAL_VIDEO_PROVIDER` 设为 `atlascloud` 时使用 |
 | `MUAPI_API_KEY` | 可选 MuAPI [Seedance 2 图生视频接口](https://muapi.ai/seedance-2)后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `muapi` 时使用 |
@@ -163,6 +199,7 @@ npm run dev
 
 ## 功能详解
 
+- **特效短片**支持 [24 款模板](config/effect_templates.yaml)。选好模型、时长和画幅后确认报价。已提交的任务可免费取回待返回的结果，重新付费生成需要再次确认。
 - **七层管线架构**：选题（L1）→ 创意（L2）→ 视觉（L3）→ 音频（L4）→ 后期（L5）→ 分发（L6）→ 优化（L7），层间解耦、可独立替换
 - **多模型 failover + 熔断**：Java 网关聚合 DeepSeek / Qwen / GLM，Resilience4j 熔断保护，模型故障自动切换
 - **AI 一致性治理**
@@ -171,7 +208,7 @@ npm run dev
   - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
 - **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
-- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），失败按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），常规成片可按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
 - **画布**：主角、场景、道具可复用，多图合成首帧，定格改图，片段重拍，先样片后正片，镜头分组、搜索和小地图（见 [画布](#-画布)）
 - **电商带货视频**：商品图 + 卖点 → 9:16 带货成片（配音、字幕、价格牌，结尾可选价格卡），含宣传语合规检查，付费步骤可断点续跑（`pipeline/ecommerce_video`）。命令行和网页工作台「带货视频」页都能用：网页上传商品图、设预算、看进度，完成后直接播放、下载或续跑
@@ -362,7 +399,7 @@ docker compose exec -T orchestrator alembic revision -m "your message"
 
 ### 官网与在线体验（GitHub Pages）
 
-`site/` 是官网首页，工作台以只读演示模式（`VITE_DEMO=1`）打包在 `demo/` 下，数据是用假管线录好的一份快照，不连后端、不花钱。推到 main 后由 `.github/workflows/pages.yml` 自动发布；第一次需要在仓库 Settings → Pages 把 Source 设为「GitHub Actions」。
+官网源文件在 `site/`。只读演示（`VITE_DEMO=1`）使用离线数据快照，部署在 `demo/` 下，无需后端。首次部署在 Settings → Pages → Source 选择 GitHub Actions，后续由 Pages 工作流在 `main` 有相关变更时发布。
 
 ```bash
 # 重新录演示数据，示例画面在 scripts/demo/media/
@@ -372,7 +409,7 @@ python scripts/demo/record_snapshot.py
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-首页作品墙读取 `site/media/showcase.json`（`src`、`poster`、`tag`、`title`，英文页用 `tag_en` / `title_en`），第一条同时作为首屏视频。首页有中英文两版（`?lang=zh` / `?lang=en`）。
+用 `?lang=zh` 或 `?lang=en` 切换官网语言。Pages 构建时把工作台预览素材从 `sl-vue/src/assets/effects/` 复制到 `media/effects/`，供首屏和特效区使用。成片样例由 `site/media/showcase.json` 管理（`src`、`poster`、`tag`、`title`，英文页用 `tag_en`、`title_en`）。
 
 ## 贡献
 
