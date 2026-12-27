@@ -39,6 +39,8 @@ jobs:
       - name: Add the landing page
         run: |
           cp -R site/. _site/
+          # Share the workbench's looping previews and stills under stable, relative URLs.
+          cp -R sl-vue/src/assets/effects _site/media/effects
           # the serif type is shared with the price card; font-display: block would hide text while loading
           mkdir -p _site/type
           cp -R motion/offer-card/assets/fonts _site/type/fonts
