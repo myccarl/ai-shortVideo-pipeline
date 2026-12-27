@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
     download_allow_fake_ip_dns: bool = True
     # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
-    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou" | "imagineart"
+    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "openrouter" | "wanyou" | "imagineart" | "litellm"
     # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
     visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou" | "imagineart"
     atlascloud_api_key: str = ""
@@ -152,6 +152,10 @@ class Settings(BaseSettings):
     pixelrouter_image_model: str = "auto"
     pixelrouter_max_usd: float = 0.10
     pixelrouter_upload_references: bool = False
+    litellm_image_model: str = ""
+    litellm_image_size: str = ""  # e.g. 1024x1536 for gpt-image-1; empty = from the aspect ratio
+    litellm_api_key: str = ""
+    litellm_api_base: str = ""
     atlara_api_key: str = ""
     atlara_base_url: str = "https://api.atlara.ai/v1"
     atlara_image_model: str = "black-forest-labs/flux.2-klein-4b"
