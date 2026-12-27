@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     vl_critic_cost_cny: float = 0.25
     frame_review_enabled: bool = True
     selection_tracking_enabled: bool = True
+    merchant_workspaces: str = ""  # Individual accounts only, explicit workspace IDs.
     scene_graph_workspaces: str = ""  # Explicit workspace IDs only. No rendering or billing.
     scene_studio_workspaces: str = ""  # Opt-in branch editing and explicit port connections.
     scene_render_workspaces: str = ""  # Offline scene sandbox, also requires WEB_FAKE_PIPELINE.

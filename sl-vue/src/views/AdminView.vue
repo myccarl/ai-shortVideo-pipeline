@@ -205,6 +205,8 @@ function toggleUser(a: Account): Promise<void> {
             <tr class="border-b border-neutral-50" :class="w.disabled ? 'text-neutral-400' : ''">
               <td class="py-2">
                 {{ txServer(w.name) }}
+                <a v-if="auth.merchantAccess && !w.disabled && w.id === auth.me?.workspace.id"
+                  data-testid="merchant-entry" href="/merchant" class="ml-2 text-gold-600 underline underline-offset-4">{{ tx("商家空间") }}</a>
                 <span v-if="w.is_default" class="text-xs text-neutral-400">{{ tx("（默认，原有数据都在这里）") }}</span>
                 <span v-if="w.disabled" class="text-xs text-red-500">{{ tx("已停用") }}</span>
               </td>

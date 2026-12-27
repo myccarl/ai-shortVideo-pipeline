@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { DEMO_MODE } from "@/demo/mode";
 import { fetchMe, login as apiLogin, logout as apiLogout } from "@/api/accountApi";
 import { setWebToken } from "@/api/webApi";
 import type { Me, Usage } from "@/types/account";
@@ -9,6 +10,8 @@ export const useAuthStore = defineStore("auth", () => {
   const me = ref<Me | null>(null);
   const usage = ref<Usage | null>(null);
   const checked = ref(false);
+  const merchantAccess = computed(() => !DEMO_MODE && !!me.value?.user_id && !me.value.via_token &&
+    !!(me.value.merchant_enabled || me.value.merchant_readonly));
 
   /** Returns false when nobody is signed in (the caller shows the sign-in page). */
   async function load(): Promise<boolean> {
@@ -45,5 +48,5 @@ export const useAuthStore = defineStore("auth", () => {
     usage.value = null;
   }
 
-  return { me, usage, checked, load, login, logout };
+  return { me, usage, checked, merchantAccess, load, login, logout };
 });

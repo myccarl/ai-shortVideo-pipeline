@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from api.amounts import exact_json_amount
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
+from services.merchant.intake import with_access
 from services.generation import approval_policy as approval, cost_ledger, selection_report
 from services.accounts.context import Principal
 
@@ -97,12 +98,12 @@ async def login(body: LoginBody, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail=str(exc))
     except TimeoutError:
         raise HTTPException(status_code=503, detail="暂时无法登录，请稍后再试")
-    return {"token": token, "me": me, "usage": await _usage_or_none(me["workspace"]["id"])}
+    return {"token": token, "me": await with_access(me), "usage": await _usage_or_none(me["workspace"]["id"])}
 
 
 @router.get("/auth/me")
 async def me(principal: Principal = Depends(require_web_auth)) -> dict[str, Any]:
-    return {"me": store.me_dict(principal), "usage": await _usage_or_none(principal.workspace_id)}
+    return {"me": await with_access(store.me_dict(principal)), "usage": await _usage_or_none(principal.workspace_id)}
 
 
 @router.post("/auth/logout", status_code=204)
