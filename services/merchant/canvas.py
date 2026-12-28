@@ -65,7 +65,7 @@ async def _brief(ctx, oid):
         workspace_id=ctx.ws, order_id=oid).order_by(BriefVersion.version.desc()).limit(1))).scalar_one_or_none()
     if not head:
         return 0, "draft", None
-    live = await briefs._live(ctx, oid, Draft.model_validate(head.snapshot["draft"]))
+    live = await briefs._live(ctx, oid, Draft.model_validate(head.snapshot["draft"]), with_bindings=True)
     return head.version, briefs._view(ctx, live, [], head)["status"], live
 
 
@@ -78,6 +78,9 @@ async def _check(ctx, oid, target):
     if isinstance(target, WebInput):
         # A shop may have several active orders. A product-photo permission alone
         # cannot authorize all rendered work in that workspace.
+        grants = await ctx.grants(oid)
+        registered = {(g.terms["kind"], g.terms["source_id"]) for g in grants}
+        live["removed_catalog"] = registered - {(g["kind"], g["source_id"]) for g in live["scope"]}
         draft = live["draft"]
         if draft["path"] == "existing":
             if draft["existing_ref"] != target.job_id:
@@ -101,9 +104,11 @@ async def allow_upload(principal, oid, target):
 
 
 def _bindings(ctx, **filters):
-    return select(CommercialSource, DeliveryVersion).join(
+    return select(CommercialSource, DeliveryVersion, BriefVersion.snapshot).select_from(CommercialSource).join(
         DeliveryVersion, DeliveryVersion.source_id == CommercialSource.id
-    ).where(CommercialSource.workspace_id == ctx.ws, DeliveryVersion.workspace_id == ctx.ws,
+    ).join(BriefVersion, (BriefVersion.workspace_id == CommercialSource.workspace_id)
+           & (BriefVersion.order_id == CommercialSource.order_id)
+           & (BriefVersion.version == CommercialSource.brief_version)).where(CommercialSource.workspace_id == ctx.ws, DeliveryVersion.workspace_id == ctx.ws,
             *(getattr(CommercialSource, k) == v for k, v in filters.items()))
 
 
@@ -111,16 +116,30 @@ async def _one(ctx, **filters):
     return (await ctx.db.execute(_bindings(ctx, **filters))).one_or_none()
 
 
-def _allowed(order, src):
+def _frozen_dependencies(row):
+    src, _, brief = row
+    required = set(src.snapshot["permissions"])
+    frozen = dict(src.snapshot.get("licensed_versions", {}))
+    # Early 038 imports could omit a supplemental grant that was used by the
+    # Web job. Only the exact brief at import time can supply the missing ID.
+    actual = canvas_checks.catalog_dependencies(src.snapshot["source"])
+    for g in brief["scope"]:
+        if (g["kind"], g["source_id"]) in actual:
+            required.add(g["id"])
+            frozen.setdefault(g["source_id"], {"digest": g["source_digest"]})
+    return required, frozen
+
+
+def _allowed(order, row):
+    src = row[0]
+    required, frozen = _frozen_dependencies(row)
     # Historical reads check the exact copied version. New production always
     # runs _check against the *current* library. Revocation applies to both.
     if "licensed_versions" not in src.snapshot:
         # 038 legacy rows had no independently frozen visual-grant mapping.
         active = {g["id"] for g in order["grants"] if "production" in g["effective"]}
-        return bool(src.snapshot["permissions"]) and set(src.snapshot["permissions"]) <= active
-    frozen = src.snapshot["licensed_versions"]
+        return bool(required) and required <= active
     now = datetime.now(timezone.utc)
-    required = set(src.snapshot["permissions"])
     effective = {g["id"] for g in order["grants"] if g["id"] in required and
                  g["production"] and "production" not in g["revoked"] and
                  not intake._blocked(g, frozen, now, g["selected"])}
@@ -141,8 +160,8 @@ async def _intact(ctx, src):
 def _version(ctx, row, order, request_id="", *, listing=False, intact=True):
     if not row:
         raise intake._not_found()
-    src, version = row
-    allowed = _allowed(order, src)
+    src, version, _ = row
+    allowed = _allowed(order, row)
     if not allowed and not listing:
         raise intake._not_found()
     data = src.snapshot
@@ -150,6 +169,8 @@ def _version(ctx, row, order, request_id="", *, listing=False, intact=True):
         "title": "许可已失效", "assets": {}, "variant": data["source"]["variant"],
         "warnings": ["原稿制作许可已失效"], "shots": [], "timeline": [], "duration_ms": 0,
     }
+    if allowed:
+        result["shots"] = canvas_projection.review_shots(result["shots"])
     if allowed and not intact:
         result.update(assets={}, warnings=["独立副本缺失或损坏，请核对备份，暂不可播放"])
     return {**result, **ctx.scope, "order_id": src.order_id, "project_id": src.project_id,
@@ -169,20 +190,20 @@ async def versions(principal, oid):
         rows = (await db.execute(_bindings(ctx, order_id=oid).order_by(DeliveryVersion.version.desc()))).all()
         views = []
         for row in rows:
-            intact = _allowed(order, row[0]) and await _intact(ctx, row[0])
+            intact = _allowed(order, row) and await _intact(ctx, row[0])
             views.append(_version(ctx, row, order, listing=True, intact=intact))
         return {**ctx.scope, "order_id": oid, "revision": order["revision"], "brief_version": version,
                 "brief_status": status, "versions": views,
                 "active_review_id": None, "approved_package_id": None}
 
 
-async def project(principal, pid, *, check_bundle=True):
+async def project(principal, pid, *, check_bundle=True, require_intact=False):
     async with connection.get_session_factory()() as db:
         ctx = await _context(db, principal)
         row = await _one(ctx, project_id=pid)
         if not row:
             raise intake._not_found()
-        src, version = row
+        src, version, _ = row
         order = await ctx.read_orders(src.order_id, recheck_sources=True)
         result = _version(ctx, row, order)
         owner = await db.get(WebProject, pid)
@@ -200,6 +221,8 @@ async def project(principal, pid, *, check_bundle=True):
                 or review.get("final_asset_id") != ids["final"]):
             raise HTTPException(409, "项目记录与交付稿不一致，已暂停打开")
         # The editable project read model lives in the conversation. Graph nodes are a projection.
+        if require_intact:
+            return await _verified(ctx, row, order, "")
         if check_bundle:
             return _version(ctx, row, order, intact=await _intact(ctx, src))
         return result
@@ -235,7 +258,7 @@ async def _stage(ctx, oid, target, plan, assets, live, number):
                         title=key, rel_path=path, mime_type=meta["mime_type"]))
     db.add(WebProjectEvent(project_id=pid, type="commercial_import",
                            payload={"order_id": oid, "version": number, "source_id": sid}))
-    permissions = _permissions(live, target)
+    permissions = _permissions(live, target, snapshot)
     licensed = {g["source_id"]: {"digest": g["source_digest"]} for g in live["scope"]
                 if g["kind"] != "manual" and g["id"] in permissions}
     source = CommercialSource(
@@ -254,11 +277,11 @@ async def _stage(ctx, oid, target, plan, assets, live, number):
                               media_sha256=assets["final"]["sha256"], timeline_digest=catalog.digest(snapshot["timeline"]))
     db.add(version)
     await canvas_projection.project_graph(db, owner, payload)
-    return source, version
+    return source, version, live
 
 
-def _permissions(live, target):
-    return canvas_checks.permission_ids(live, job_id=getattr(target, "job_id", ""),
+def _permissions(live, target, snapshot):
+    return canvas_checks.permission_ids(live, source=snapshot, job_id=getattr(target, "job_id", ""),
                                         grant_id=getattr(target, "grant_id", ""))
 
 
@@ -267,6 +290,10 @@ def _preview(plan, target, live, oid, now):
     duration, draft = snapshot["duration_ms"], live["draft"]
     if duration > live["timeline"]["limit_ms"]:
         raise HTTPException(422, "成片超过工单约定时长，请先重新核对")
+    # Detaching a known product or logo must not turn it into an unknown
+    # source covered just by the manual film receipt.
+    if canvas_checks.catalog_dependencies(snapshot) & live.get("removed_catalog", set()):
+        raise HTTPException(409, "成片引用的商品或品牌许可已移出，请补证后重新确认简报")
     canvas_checks.validate(plan, live, now, grant_id=getattr(target, "grant_id", ""))
     if draft["path"] == "existing":
         first = not isinstance(target, FileInput) or not target.parent_version
@@ -302,18 +329,34 @@ async def _binding(ctx, oid, target, plan, confirm):
     expected = await asyncio.to_thread(_preview, plan, target, live, oid, ctx.now)
     original = await _one(ctx, order_id=oid, fingerprint=base)
     existing = original
+    if not original:
+        # The fingerprint binds the whole bundle. The delivered bytes also
+        # identify an earlier rendition if a track goes missing or the same
+        # film is offered through another entry point. Never silently merge
+        # its permissions or downgrade a known Web job to an unknown upload.
+        same = (await ctx.db.execute(_bindings(ctx, order_id=oid).where(
+            DeliveryVersion.media_sha256 == plan.hashes["final"]
+        ).order_by(DeliveryVersion.version.desc()).limit(1))).first()
+        if same:
+            raise HTTPException(409, f"成片与本单 V{same[1].version} 相同，来源或附件不同。"
+                                     f"请从简报 V{same[0].brief_version} 核对原稿、恢复附件或提交新成片")
     if original:
         current = await ctx.read_orders(oid, recheck_sources=True)
-        if not _allowed(current, original[0]):
-            required = _permissions(live, target)
-            if original[0].snapshot.get("decision_digest") != canvas_checks.decision_digest(live, required):
+        if not _allowed(current, original):
+            required = _permissions(live, target, plan.snapshot)
+            decision = original[0].snapshot.get("decision_digest")
+            previous, _ = _frozen_dependencies(original)
+            if decision and previous != set(original[0].snapshot["permissions"]):
+                # Rebuild the old decision only from its own immutable scope.
+                decision = canvas_checks.decision_digest(original[2], previous)
+            if not decision or decision != canvas_checks.decision_digest(live, required):
                 raise HTTPException(409, "原稿许可已失效，补证须与原稿事实、来源和方案一致")
             # No mutation or resurrection of the withdrawn version. Bind the
             # new permission set to a separate project and immutable bundle.
             fp = catalog.digest(["relicense", base, required])
             plan.snapshot.update(fingerprint=fp, reauthorization_of=original[1].version)
             existing = await _one(ctx, order_id=oid, fingerprint=fp)
-            if existing and not _allowed(current, existing[0]):
+            if existing and not _allowed(current, existing):
                 raise HTTPException(409, "补证许可已失效，请核对工单")
         if existing and existing[0].brief_version != target.brief_version:
             raise HTTPException(409, f"原稿属于简报 V{existing[0].brief_version}，与当前简报 "
@@ -393,7 +436,7 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
                     order = await ctx.read_orders(oid, recheck_sources=True)
                     result = _version(ctx, row, order, confirm.request_id)
                     await asyncio.to_thread(canvas_files.verify_bundle, ws, oid, result["fingerprint"], result["assets"])
-                    if not _allowed(order, row[0]):
+                    if not _allowed(order, row):
                         raise HTTPException(409, "许可已失效，请核对原稿")
                     await db.commit()
                 # An acknowledged commit is not proof of readable storage.

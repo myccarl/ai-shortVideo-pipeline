@@ -251,7 +251,11 @@ def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path,
         overlays.append(ov)
         parts.append(fit_clip(s.clip_path, ov, dur, post / f"part{i:02d}.mp4"))
         media["part"] = remember(parts[-1])
-        records.append({"index": s.index, "media": media, "labels": labels, "voice": s.voice_receipt})
+        records.append({
+            "index": s.index, "media": media, "labels": labels, "voice": s.voice_receipt,
+            "subtitle_text": "".join(w["word"] for w in s.word_timestamps),
+            "clip_receipt": s.clip_receipt, "frame_regenerated": s.frame_regenerated,
+        })
 
     silent = concat_video(parts, post / "video_silent.mp4")
     voice = build_voice_track(shots, timeline, total, post / "voice.wav")

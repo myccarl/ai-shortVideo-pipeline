@@ -5,14 +5,14 @@ import { listVersions, type OrderVersions, type WebVariant } from "@/api/commerc
 import { listEcomJobs, fetchEcomJob } from "@/api/ecomApi";
 import type { EcomJobDetail, EcomJobSummary } from "@/types/ecom";
 import { tx } from "@/i18n";
-import { canvasRoute, clock, orderRoute, problem, sameUser, variantNames, visibleVariant } from "./labels";
-import { useTransfer } from "./transfer";
+import { canvasRoute, clock, orderRoute, problem, variantNames, visibleVariant } from "./labels";
+import { useTransfer, validateVersions } from "./transfer";
 import SourceSummary from "./SourceSummary.vue";
 
 const props = defineProps<{ order: Order; job?: EcomJobDetail }>();
 const { order, job } = props;
 const { requestId, attempt, error, checking, submitting, preview, accepted, absent, reset, inspect,
-  confirm, verify, dismiss, retry, parked, recall } = useTransfer(order);
+  confirm, verify, dismiss, retry, parked, recall } = useTransfer(order, load);
 const state = shallowRef<OrderVersions>();
 const versions = computed(() => [...state.value?.versions ?? []].sort((a,b) => b.version - a.version));
 const latest = computed(() => versions.value[0]);
@@ -39,7 +39,10 @@ const sameSource = computed(() => {
 });
 const ready = computed(() => state.value?.revision === order.revision && state.value.brief_status === "confirmed");
 const parentMatches = computed(() => preview.value && (latest.value?.version ?? null) === preview.value.parent_version);
-const canConfirm = computed(() => !!preview.value && ready.value && !checking.value && !loading.value &&
+const reviewed = ref(false);
+watch(preview, () => { reviewed.value = false; }, { flush: "sync" });
+watch(reviewed, ok => { if (!ok) accepted.value = false; }, { flush: "sync" });
+const canConfirm = computed(() => reviewed.value && !!preview.value && ready.value && !checking.value && !loading.value &&
   preview.value.brief_version === state.value?.brief_version && parentMatches.value && !preview.value.existing_project_id);
 const canRetry = computed(() => {
   const item = attempt.value;
@@ -66,9 +69,7 @@ async function load() {
   try {
     const data = await listVersions(order.id);
     if (token !== seq) return;
-    if (!sameUser(data, order) || data.order_id !== order.id ||
-        data.versions.some(v => v.order_id !== order.id || !sameUser(v, order))) throw Error();
-    state.value = data;
+    state.value = validateVersions(data, order);
   } catch (e) { if (seq === token) error.value = problem(e).message; }
   finally {
     if (seq === token) {
@@ -279,7 +280,8 @@ async function check() {
           <p v-if="preview.reauthorization_of" class="text-amber-700">
             {{ tx("将按新凭据另建版本，原稿 V{0} 的授权状态保持不变。", [preview.reauthorization_of]) }}</p>
           <p class="font-medium">{{ tx("本次所选") }} · {{ tx("当前简报") }} V{{ preview.brief_version }}</p>
-          <SourceSummary :source="preview" />
+          <p class="text-xs">{{ tx("工单价格") }} · {{ order.fields.price_cny ? "¥" + order.fields.price_cny : tx("未标价") }}</p>
+          <SourceSummary :source="preview" :interactive="!preview.existing_project_id" @reviewed="reviewed = $event" />
           <p>{{ tx("新增费用") }} ¥{{ Number(preview.incremental_cny).toFixed(2) }}</p>
           <template v-if="preview.existing_project_id">
             <p data-testid="canvas-binding">{{ tx("已有稿所属简报") }} {{ existingBrief ? "V" + existingBrief : tx("未核实") }}</p>
@@ -294,14 +296,14 @@ async function check() {
             <label class="attest"><input type="checkbox" v-model="accepted" :disabled="!canConfirm" data-testid="canvas-attest" />
               {{ tx("我已核对成片与本工单、确认脚本及素材授权一致。") }}</label>
             <button type="button" class="accent" data-testid="canvas-confirm" :disabled="!accepted || !canConfirm"
-              @click="canConfirm && confirm()">{{ preview.parent_version ? tx("保留原稿，另建工作稿") : tx("确认导入并打开画布") }}</button>
+              @click="canConfirm && confirm(latest)">{{ preview.parent_version ? tx("保留原稿，另建工作稿") : tx("确认导入并打开画布") }}</button>
           </template>
         </div>
       </div>
     </template>
     <button v-if="state && !requestId && !loading && (error || (preview && !preview.existing_project_id && !parentMatches))"
       type="button" data-testid="canvas-refresh" @click="reset(); load()">{{ tx("刷新版本列表") }}</button>
-    <p v-if="error" role="alert" class="text-rose-700">{{ error }}
+    <p v-if="error" role="alert" class="text-rose-700 whitespace-pre-line">{{ error }}
       <button v-if="!state" type="button" @click="load">{{ tx("重试") }}</button>
     </p>
   </section>

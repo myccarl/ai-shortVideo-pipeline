@@ -40,6 +40,9 @@ def rendered(tmp_path_factory):
 
             patch.setattr(assemble, name, capture)
         for i, shot in enumerate(shots):
+            # make_job encodes each raw clip directly from that shot's PNG.
+            shot.clip_receipt = {"method": "image_to_video", "clip_sha256": digest(shot.clip_path),
+                                 "first_frame_sha256": digest(shot.frame_path), "references": {}}
             shot.voice_receipt = {
                 "voice": "custom", "speed": 1.2, "style": "轻松", "voice_type": "provider_voice",
                 "source": "reused" if i else "synthesized", "audio_sha256": digest(shot.audio_path),

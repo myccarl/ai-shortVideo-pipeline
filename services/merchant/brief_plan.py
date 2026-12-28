@@ -10,16 +10,76 @@ from pipeline.ecommerce_video.compliance import find_violations
 from pipeline.ecommerce_video.guidance import action_text, shopping_prompt
 from services.merchant.brief_contracts import Draft, Shot
 
-# “一块排骨” describes a portion. “一块钱” and “只要 19.9” name a price.
-_AMOUNT = re.compile(
-    r"(?:¥|(?:售价|原价|价格|到手价|特价|活动价|店内价|到店价|会员价|折后价|券后价|现价|每份|每杯|只要|仅售)[:为]?¥?)(\d+(?:\.\d+)?)(?![\d.]|秒|分钟|小时|天|毫升|克|斤)"
-    r"|(\d+(?:\.\d+)?)(?:元|块钱|块(?=[每/，。,！!]|$))"
+# Inspect the context of a *complete* numeric token. A failed unit check
+# must never backtrack from “500ml” to “50” or from “19.91” to “19.9”.
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_UNIT = r"(?:公斤|千克|毫升|kg|ml|g|l|[升斤克杯份箱瓶盒包袋件套个人碗盘桶罐支只两串打组单位台张次桌双对条])"
+_PRICE = (r"(?:(?:团购|会员|活动|到店|店内|到手|原|售|特)?价(?:格)?|只要|仅需|仅售|实付|到手|卖|售|低至|人民币|RMB|CNY)")
+_PREFIX = re.compile(rf"(?:(?:每|一|1)({_UNIT})(?:{_PRICE})?|{_PRICE})[:为]?¥?$", re.I)
+_CURRENCY = rf"(?:元|块钱|块(?=(?:每|一|1){_UNIT}|[每/，。,！!？?]|$))"
+_SUFFIX = re.compile(rf"{_CURRENCY}?(?:/|每|一|1)({_UNIT})", re.I)
+# “19块9一杯” is 19.90. “19块1杯” is a whole price and a unit.
+_FRACTION = re.compile(rf"(?:块|元)(?!1{_UNIT})([0-9]{{1,2}})(?:毛|角)?(?=[每一/，。,！!？?]|$)")
+_SPEC = re.compile(
+    r"毫升|升|毫克|千克|公斤|克|斤|两|毫秒|秒|分钟|小时|天|年|个月|厘米|毫米|米|寸|度|摄氏|华氏|°|%|"
+    r"[个杯份瓶盒包袋件支只块]|"
+    r"(?:ml|cl|dl|l|mg|kg|g|oz|lb|mm|cm|m|ms|s|min|h|hr)(?![a-z])", re.I,
 )
 _OFFER = re.compile(r"打折|优惠|特价|原价|立减|限时|促销|直降|折扣|半价|满.{1,6}减|买.{1,5}送|[0-9一二三四五六七八九]折")
 _NUM = r"[0-9.零一二两三四五六七八九十百千万]+"
 _PROMISE = re.compile(rf"买{_NUM}送{_NUM}|满{_NUM}减{_NUM}|{_NUM}折|半价|(?:立减|直降){_NUM}")
 _OUTREACH = re.compile(r"欢迎(?:到店|进店|光临)|到店(?:品尝|试试|购买|领取)|快来|赶快|关注我|点击|扫码|下单|私信")
-_MONEY_WORDS = re.compile(r"[零一二两三四五六七八九十百千万]+(?:块钱|元|块(?=[每/，。,！!]|$))|免费|免单|[¥￥]")
+_MONEY_WORDS = re.compile(rf"[零一二两三四五六七八九十百千万]+{_CURRENCY}|免费|免单|¥(?![0-9])")
+
+
+def price_mentions(text):
+    """Return all explicit prices and their stated units, in reading order (NFKC input)."""
+    amounts, units = [], []
+    end = 0
+    for m in _NUMBER.finditer(text):
+        if m.start() < end:
+            continue
+        left, right = text[max(0, m.start() - 16):m.start()], text[m.end():m.end() + 16]
+        prefix, suffix = _PREFIX.search(left), _SUFFIX.match(right)
+        fraction = _FRACTION.match(right) if "." not in m[0] else None
+        explicit = left.endswith("¥") or re.match(_CURRENCY, right)
+        if fraction:
+            end = m.end() + fraction.end()
+            suffix = _SUFFIX.match(right[fraction.end():])
+        elif not explicit:
+            # In a list such as “团购价19.90、39.90”, the introducer
+            # applies to every entry. Capacity, time etc. still take priority.
+            continuation = end and m.start() - end <= 3 and re.fullmatch(
+                r"(?:元|块钱|块)?[,、/或至~—-]", text[end:m.start()])
+            if not (prefix or suffix or continuation) or _SPEC.match(right):
+                continue
+        if not fraction:
+            end = m.end()
+        amounts.append(f"{m[0]}.{fraction[1]}" if fraction else m[0])
+        if prefix and prefix[1]:
+            units.append(prefix[1])
+        if suffix:
+            units.append(suffix[1])
+    return amounts, units
+
+
+def price_unit(unit):
+    name = re.sub(r"^(?:每|一|1|/)", "", "".join(unit.split())).casefold()
+    aliases = {"千克": "公斤", "kg": "公斤", "ml": "毫升", "l": "升", "g": "克"}
+    return aliases.get(name, name) if re.fullmatch(_UNIT, name) else ""
+
+
+def price_issue(text, price, unit, amounts, units):
+    if not price and (amounts or _MONEY_WORDS.search(text)):
+        return "工单未提供价格，文案不能标价或承诺免费"
+    if price and _MONEY_WORDS.search(text):
+        return "请按工单使用明确的数字金额，不承诺免费或使用模糊价格"
+    if any(Decimal(x) != Decimal(price) for x in amounts):
+        return "文案金额与工单售价不一致"
+    expected = price_unit(unit)
+    if expected and any(price_unit(u) != expected for u in units):
+        return f"计价单位与确认方案「{unit}」不一致"
+    return ""
 
 
 def references(draft: Draft) -> set[str]:
@@ -56,13 +116,8 @@ def _copy_checks(draft, fields, today, missing, *, rendered=None):
     if draft.mode != "commerce" and any(shopping_prompt(t) for t in lines):
         missing.append("非电商模式请移除购物车、下单引导或箭头")
     for t in lines:
-        amounts = [a or b for a, b in _AMOUNT.findall(t)]
-        if not price and (amounts or _MONEY_WORDS.search(t)):
-            missing.append("工单未提供价格，文案不能标价或承诺免费")
-        if price and _MONEY_WORDS.search(_AMOUNT.sub("", t)):
-            missing.append("请按工单使用明确的数字金额，不承诺免费或使用模糊价格")
-        if price and any(Decimal(x) != Decimal(price) for x in amounts):
-            missing.append("文案金额与工单售价不一致")
+        if issue := price_issue(t, price, draft.unit, *price_mentions(t)):
+            missing.append(issue)
         # Excluding a promotion is not a promise to offer one.
         advertised = re.sub(r"不(?:参与|参加|叠加|享受|与)(?:其他|其它|任何)?(?:优惠|折扣|促销)", "", t)
         if _OFFER.search(advertised) and not (draft.price_type == "promo" and start and end and price):

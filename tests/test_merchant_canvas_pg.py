@@ -187,3 +187,53 @@ async def test_pg_revocation_can_commit_while_copying_and_prevents_binding(shop,
     async with engine.connect() as conn:
         assert await conn.scalar(select(func.count()).select_from(WebProject)) == 0
     assert not (await canvas.receipt(actor, oid, confirm.request_id))["found"]
+
+
+async def test_pg_same_final_web_and_file_race_has_one_provenance(shop, monkeypatch, tmp_path):
+    """An independent upload and a priced Web job must not both claim the same movie."""
+    from fastapi import HTTPException
+
+    from tests.test_canvas_source import make_job
+    from tests.test_merchant import FIELDS
+    from tests.test_merchant_briefs import _input
+
+    _, engine, client, scope = shop
+    url, _ = await _arrange(client, engine, scope)
+    updated = await client.patch(url.removesuffix("/briefs"), json=dict(
+        **scope, expected_revision=2, request_id="authorize-card", fields=FIELDS,
+    ))
+    assert updated.status_code == 200
+    job_id = "web-cup77"
+    grant_id = next(g["id"] for g in updated.json()["grants"] if g["selected"])
+    view = (await client.get(url)).json()
+    view["draft"].update(path="existing", shots=[], existing_ref=job_id, existing_verified=True,
+                         existing_grant_id=grant_id, existing_duration_ms=15000, mode="local_store",
+                         cta="欢迎到店", unit="杯", conditions="仅本店", price_type="regular")
+    view = (await client.post(url + "/preview", json=_input(view))).json()
+    assert (await client.post(url, json=_write(view))).status_code == 201
+    monkeypatch.setattr(get_settings(), "ecom_canvas_workspaces", scope["workspace_id"])
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path / "private")
+    async with engine.begin() as conn:
+        await conn.run_sync(_init)
+    actor = Principal(scope["workspace_id"], user_id=scope["actor_id"])
+    path = make_job(tmp_path, job_id, scope["workspace_id"]) / "final_card_test.mp4"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    common = dict(**scope, expected_revision=3, brief_version=1)
+    targets = [
+        (canvas.WebInput(**common, job_id=job_id, variant="card"), None, None),
+        (canvas.FileInput(**common, parent_version=0, grant_id=grant_id), path, digest),
+    ]
+    calls = []
+    for i, (target, upload, sha) in enumerate(targets):
+        preview = await canvas.transfer(actor, view["order_id"], target, upload=upload, upload_digest=sha)
+        body = canvas.Confirm(request_id=f"cross-source-{i}", preview_hash=preview["preview_hash"])
+        calls.append((actor, view["order_id"], target, body, upload, sha))
+    results = await asyncio.gather(*(canvas.transfer(*args) for args in calls * 3), return_exceptions=True)
+    rejects = [r for r in results if isinstance(r, HTTPException)]
+    successes = [r for r in results if isinstance(r, dict)]
+    assert len(rejects) == 3 and all(r.status_code == 409 for r in rejects)
+    assert len(successes) == 3 and len({r["project_id"] for r in successes}) == 1
+    assert all(isinstance(r, dict) == isinstance(results[0], dict) for r in results[::2])
+    async with engine.connect() as conn:
+        for model in (CommercialSource, CommercialEvent, DeliveryVersion, WebProject):
+            assert await conn.scalar(select(func.count()).select_from(model)) == 1

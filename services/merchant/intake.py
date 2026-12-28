@@ -79,6 +79,8 @@ def _scopes(terms):
 # Server-only membership in the current order revision, separate from the
 # append-only permission evidence. Legacy 036 orders start with all items in use.
 _DETACHED = "_detached_grant_ids"
+# Server-only evidence, independent of the editable order and the media directory.
+CLIP_BINDINGS = "_clip_bindings"
 
 
 def _required_sources(order):
@@ -266,6 +268,7 @@ class Intake:
                        _changed(self.sources, row.fields["product_id"], row.product_digest))
             fields = dict(row.fields)
             detached = set(fields.pop(_DETACHED, ()))
+            fields.pop(CLIP_BINDINGS, None)
             required = _required_sources(row)
             grants = [_grant_view(g, self.sources, self.now, detached, required) for g in by_order[row.id]]
             missing = _missing(row, grants, changed, self.members)
@@ -319,8 +322,9 @@ class Intake:
             if previous and previous != data["product_id"]:
                 _retire(row, (g for g in await self.grants(oid)
                               if g.terms["kind"] == "product" and g.terms["source_id"] == previous))
-            if _DETACHED in row.fields:
-                data[_DETACHED] = row.fields[_DETACHED]
+            for private in (_DETACHED, CLIP_BINDINGS):
+                if private in row.fields:
+                    data[private] = row.fields[private]
         row.fields = data
         row.revision += 1
         return row.id, row.revision, event

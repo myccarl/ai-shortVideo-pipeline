@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from api.web_api import require_web_auth
 from db import connection
+from db.models import CommercialOrder
 from services.accounts.context import Principal
 from services.merchant import footage, intake
 from services.merchant.contracts import Command
@@ -30,6 +31,7 @@ async def _order(db, principal, oid, command=None):
     if desk.readonly:
         raise intake._not_found()
     order = await desk.read_orders(oid, recheck_sources=True)
+    order["clip_bindings"] = await footage.recorded_bindings(db, await desk.order(oid))
     if command:
         grant = next((g for g in order["grants"] if g["id"] == command.grant_id), None)
         if not grant:
@@ -95,7 +97,21 @@ async def upload(
             metadata = None if existing else await asyncio.to_thread(footage.inspect_clip, path, media_id)
             async with connection.get_session_factory()() as db:
                 order, grant = await _order(db, principal, order_id, cmd)
-                return footage.publish(workspace_id, order, grant, cmd, stage, media_id, metadata)
+                known = order["clip_bindings"].get(grant_id)
+                if known is not None and (known != media_id or not footage.has_binding(workspace_id, order_id, grant_id)):
+                    raise HTTPException(409, "实拍绑定记录与原件不符，请先核对备份")
+                if known is None and not footage.has_binding(workspace_id, order_id, grant_id):
+                    await footage.check_new_binding(db, order, grant_id, media_id)
+                clip = footage.publish(workspace_id, order, grant, cmd, stage, media_id, metadata)
+                # The workspace lock serializes publication with order edits and
+                # canvas imports. A retry after a lost commit can adopt only the
+                # exact receipt that publish() has reverified.
+                record = await db.get(CommercialOrder, order_id)
+                bindings = record.fields.get(intake.CLIP_BINDINGS, {})
+                if grant_id not in bindings:
+                    record.fields = {**record.fields, intake.CLIP_BINDINGS: {**bindings, grant_id: media_id}}
+                    await db.commit()
+                return clip
     except OSError:
         raise HTTPException(503, "暂时无法保存实拍，请保留原文件并用原请求核对") from None
 

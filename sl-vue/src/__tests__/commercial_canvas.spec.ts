@@ -91,6 +91,7 @@ beforeEach(() => {
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
   get.mockImplementation(async (url: string) => {
     if (url.endsWith("/versions")) return { data: state() };
+    if (url.endsWith("/orders/" + order.id)) return { data: order };
     if (url.endsWith("/orders")) return { data: { ...scope, orders: [order] } };
     if (url.endsWith("/jobs")) return { data: { jobs: [job, { ...job, job_id: "unknown", source: "cli" }] } };
     if (url.endsWith("/jobs/" + jobId)) return { data: job };
@@ -398,8 +399,10 @@ describe("7c.1 immutable canvas", () => {
     const w = await canvas();
     expect(w.find(tid("final")).exists()).toBe(false);
     expect(w.text()).toContain("重新核实原件及许可");
-    expect(get).toHaveBeenCalledTimes(3);
-    expect(w.find("img").exists()).toBe(true);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(get.mock.calls.at(-1)?.[0]).toContain("/projects/" + id);
+    expect(w.find("img").exists()).toBe(false);
+    expect(w.find("a[download]").exists()).toBe(false);
   });
 });
 
@@ -532,6 +535,7 @@ describe("7c.1 version evidence, recovery and source selection", () => {
     const description = next.get(tid("pending-source")).text();
     for (const expected of [file.name, "制作授权 G1", "父版本 V1", "简报 V3"]) expect(description).toContain(expected);
     const params = post.mock.calls[1][2].params;
+    get.mockResolvedValueOnce({ data: order }).mockResolvedValueOnce({ data: state([version()]) });
     post.mockResolvedValueOnce({ data: { ...version(), ...params } });
     await click(next, "retry");
     expect(post.mock.calls[2][1]).toBe(file);
@@ -558,6 +562,7 @@ describe("7c.1 version evidence, recovery and source selection", () => {
   });
   it("a hard rejection after an ambiguous send clears the hidden File and the attestation", async () => {
     const { w } = await upload();
+    get.mockResolvedValueOnce({ data: order }).mockResolvedValueOnce({ data: state([version()]) });
     post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "工单已更新" } } });
     await click(w, "retry");
     expect(w.text()).toContain("工单已更新");
@@ -575,6 +580,75 @@ describe("7c.1 version evidence, recovery and source selection", () => {
     await click(w, "dismiss");
     expect(w.get(tid("inspect")).attributes("disabled")).toBeDefined();
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["new parent", "parent changed", "revoked", "new brief", "foreign", "unreadable"])(
+    "discards the original MP4 when the server changes after an inconclusive receipt (%s)", async change => {
+      const { w, file } = await upload();
+      const { request_id } = post.mock.calls[1][2].params;
+      get.mockResolvedValueOnce({ data: { ...identity, request_id, found: false, project_id: null } })
+        .mockResolvedValueOnce({ data: order }).mockResolvedValueOnce({ data: state([version()]) });
+      await click(w, "verify");
+      expect(w.text()).toContain(file.name);
+      expect(w.find(tid("retry")).exists()).toBe(true);
+      if (change === "unreadable") get.mockRejectedValueOnce(new Error("order offline"));
+      else get.mockResolvedValueOnce({ data: change === "foreign" ? { ...order, actor_id: "other" }
+        : change === "revoked" ? { ...order, grants: [] } : order });
+      const list = change === "new parent" ? [version(), v2] :
+        [change === "parent changed" ? { ...version(), fingerprint: v2.fingerprint } : version()];
+      get.mockResolvedValueOnce({ data: { ...state(list), brief_version: change === "new brief" ? 4 : 3 } });
+      await click(w, "retry");
+      expect(get.mock.calls.slice(-2).map(([url]) => url)).toEqual([
+        expect.stringMatching(/orders\/O1$/), expect.stringMatching(/orders\/O1\/versions$/),
+      ]);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(w.text()).not.toContain(file.name);
+      expect(w.text()).toContain(request_id);
+      expect(w.find(tid("retry")).exists()).toBe(false);
+      expect(w.find(tid("verify")).exists()).toBe(true);
+      await click(w, "dismiss");
+      expect(w.get(tid("recall")).text()).toContain(request_id);
+    });
+
+  it("keeps only the original ID after retry authentication expires, scoped to actor, shop and order", async () => {
+    const { w, file } = await upload();
+    const { request_id } = post.mock.calls[1][2].params;
+    get.mockResolvedValueOnce({ data: order }).mockResolvedValueOnce({ data: state([version()]) });
+    post.mockRejectedValueOnce({ response: { status: 401 } });
+    await click(w, "retry");
+    expect(post.mock.calls[2][1]).toBe(file);
+    expect(post.mock.calls[2][2].params.request_id).toBe(request_id);
+    w.unmount();
+    for (const other of [{ actor_id: "other" }, { workspace_id: "other" }, { id: "O2" }]) {
+      const page = mount(CanvasTransfer, { props: { order: { ...order, ...other } }, global });
+      await flushPromises();
+      expect(page.text()).not.toContain(request_id);
+      expect(page.text()).not.toContain(file.name);
+      page.unmount();
+    }
+    const resumed = await open(false);
+    expect(resumed.get(tid("recall")).text()).toContain(request_id);
+    expect(resumed.find(tid("retry")).exists()).toBe(false);
+    get.mockResolvedValueOnce({ data: { ...identity, request_id, found: true, project_id: id } });
+    await click(resumed, "recall");
+    expect(push).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(resumed.text()).not.toContain(request_id);
+  });
+
+  it("does not resend when leaving the order during the retry checks", async () => {
+    const { w } = await upload();
+    const pending = later<{ data: Order }>();
+    get.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ data: state([version()]) });
+    await click(w, "retry");
+    await click(w, "retry");
+    w.unmount();
+    pending.finish({ data: order });
+    await flushPromises();
+    expect(post).toHaveBeenCalledTimes(2);
+    const next = await open();
+    expect(next.text()).toContain(post.mock.calls[1][2].params.request_id);
+    await click(next, "dismiss");
   });
 
   it("finds a Web job beyond the first 50, rejects wrong IDs/status, and drops late lookups", async () => {
@@ -663,5 +737,182 @@ describe("7c.1 version evidence, recovery and source selection", () => {
     pending.finish({ data: new Blob(["unavailable"]) });
     await flushPromises();
     expect(create.mock.calls.length).toBe(calls);
+  });
+});
+
+describe("7c.1 cross-view receipts and evidence", () => {
+  const key = JSON.stringify(["commercial", scope.workspace_id, scope.actor_id, order.id]);
+  const delayedSend = async () => {
+    const w = await open();
+    await click(w, "inspect");
+    await w.get(tid("attest")).setValue(true);
+    const response = later<{ data: Version }>();
+    post.mockReturnValueOnce(response.promise);
+    await click(w, "confirm");
+    w.unmount();
+    return { request_id: post.mock.calls[1][1].request_id, response };
+  };
+  it("merges a late 409 with earlier receipts, without losing any IDs after another success", async () => {
+    sessionStorage.setItem(key + ":receipts", "older");
+    let reject!: (error: unknown) => void;
+    const first = await open();
+    await click(first, "inspect");
+    await first.get(tid("attest")).setValue(true);
+    post.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await click(first, "confirm");
+    const id1 = post.mock.calls[1][1].request_id;
+    first.unmount();
+    const next = await open();
+    expect(next.text()).toContain(id1);
+    reject({ response: { status: 409 } });
+    await flushPromises();
+    expect(next.findAll(tid("recall"))).toHaveLength(2);
+    expect(next.text()).toContain(id1);
+    await click(next, "inspect");
+    await next.get(tid("attest")).setValue(true);
+    await click(next, "confirm");
+    expect(post.mock.calls[3][1].request_id).not.toBe(id1);
+    expect(sessionStorage.getItem(key + ":receipts")).toBe(id1 + ",older");
+    next.unmount();
+    const final = await open(false);
+    get.mockResolvedValueOnce({ data: { ...identity, request_id: id1, found: true, project_id: id } });
+    await click(final, "recall");
+    expect(sessionStorage.getItem(key + ":receipts")).toBe("older");
+    expect(final.get(tid("recall")).text()).toContain("older");
+  });
+  it("refreshes the currently mounted order on late 201 and leaves navigation alone", async () => {
+    const { request_id, response } = await delayedSend();
+    const current = await open(false);
+    expect(current.text()).toContain(request_id);
+    get.mockResolvedValueOnce({ data: state([version()]) });
+    response.finish({ data: { ...version(), request_id } });
+    await flushPromises();
+    expect(current.text()).toContain("V1");
+    expect(current.text()).not.toContain(request_id);
+    expect(push).not.toHaveBeenCalled();
+    expect(get.mock.calls.filter(([url]) => url.endsWith("/versions"))).toHaveLength(3);
+  });
+  it("shows each source line and makes all uncertain prices, title and voice discrepancies reviewable", async () => {
+    const w = await open();
+    const warning = "请核对周末的限制";
+    const data = { ...check(), order_title: "桂花拿铁", catalog_title: "桂花拿铁", brief_title: "桂花拿铁",
+      production_title: "桂花拿铁特调", warnings: [warning, "商品名称有差异", "纯画面简报有配音"],
+      price_evidence: [
+        { shot_id: "S1", origin: "正文标题", status: "verified", comparison: "matched", text: "首杯19.9元", amounts: ["19.9"] },
+        { shot_id: "S2", origin: "口播", status: "verified", comparison: "review", text: "周末19块9", amounts: ["19.9"], warning },
+        { shot_id: "", origin: "价格卡标价", status: "derived", comparison: "review", text: "店内价19.90", amounts: ["19.90"] },
+      ] };
+    post.mockResolvedValueOnce({ data });
+    await click(w, "inspect");
+    expect(w.get(tid("titles")).text()).toContain("实际制作标题 · 桂花拿铁特调");
+    const text = w.get(tid("price-evidence")).text();
+    for (const part of ["S1 · 正文标题", "首杯19.9元", "S2 · 口播", "周末19块9", "价格卡标价", "店内价19.90"]) {
+      expect(text).toContain(part);
+    }
+    expect(text.match(/与工单一致/g)).toHaveLength(1);
+    expect(w.text().match(/请核对周末的限制/g)).toHaveLength(1);
+    const reviews = w.findAll(tid("review"));
+    expect(reviews).toHaveLength(4);
+    for (const box of reviews) {
+      expect(w.get(tid("attest")).attributes("disabled")).toBeDefined();
+      await box.setValue(true);
+    }
+    await w.get(tid("attest")).setValue(true);
+    expect(w.get(tid("confirm")).attributes("disabled")).toBeUndefined();
+    await reviews[0].setValue(false);
+    expect(w.get(tid("confirm")).attributes("disabled")).toBeDefined();
+    await reviews[0].setValue(true);
+    expect(w.get(tid("confirm")).attributes("disabled")).toBeDefined();
+    post.mockResolvedValueOnce({ data });
+    await click(w, "inspect");
+    expect(w.findAll<HTMLInputElement>(tid("review")).every(box => !box.element.checked)).toBe(true);
+    expect(w.get(tid("attest")).attributes("disabled")).toBeDefined();
+  });
+  it("shows all historical recorded amounts without inferring agreement, then blocks the conflicting 422", async () => {
+    const w = await open();
+    const lines = ["团购价39.9", "仅工作日外卖可用 19.90"];
+    post.mockResolvedValueOnce({ data: { ...check(), body_lines: [...lines, "原价45元"],
+      shots: version().shots.map((shot, i) => ({ ...shot, onscreen_text: lines[i], onscreen_status: "verified" })),
+      body_offer: { price: "19.90", note: "仅工作日外卖可用", status: "verified" } } });
+    await click(w, "inspect");
+    const rows = w.findAll(tid("historical-line")).map(row => row.text());
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatch(/S1.*有绘制记录.*团购价39.9/);
+    expect(rows[1]).toMatch(/S2.*仅工作日外卖可用 19.90/);
+    expect(rows[2]).toContain("原价45元");
+    expect(w.text()).not.toContain("正文价格与引导 · 已核实");
+    expect(w.text()).not.toContain("与工单一致");
+    const detail = "S1 正文标题「团购价39.9」金额不符。S2 正文标价「仅工作日外卖可用 19.90」条件不符";
+    post.mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+    await click(w, "inspect");
+    expect(w.get("[role=alert]").text()).toContain(detail);
+    expect(w.find(tid("confirm")).exists()).toBe(false);
+  });
+  it("drops an outstanding download and revokes all players on a registered side-track 409", async () => {
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    const pending = later<{ data: Blob }>();
+    get.mockReturnValueOnce(pending.promise);
+    await w.get("a[download]").trigger("click");
+    const signal = get.mock.calls.at(-1)?.[1].signal;
+    get.mockImplementation(async (url: string) => {
+      if (url.endsWith("/media/S2A")) throw { response: { status: 409 } };
+      if (url.includes("/media/")) return { data: new Blob(["still present"]) };
+      return { data: { ...version(), available: false, bundle_status: "damaged", assets: {} } };
+    });
+    await click(w, "shot-S2");
+    expect(w.text()).toContain("独立副本缺失或损坏");
+    expect(signal.aborted).toBe(true);
+    expect(w.find("a[download],video,audio,img").exists()).toBe(false);
+    expect(revoke).toHaveBeenCalledTimes(create.mock.calls.length);
+    const urls = create.mock.calls.length;
+    pending.finish({ data: new Blob(["too late"]) });
+    await flushPromises();
+    expect(create).toHaveBeenCalledTimes(urls);
+  });
+  it("keeps an authenticated download available after local playback alone fails", async () => {
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    await w.get(tid("final")).trigger("error");
+    expect(w.text()).toContain("此浏览器无法播放");
+    const link = w.get("a[download]");
+    expect(link.attributes("href")).toBeUndefined();
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await link.trigger("click");
+      await flushPromises();
+      expect(get.mock.calls.filter(([url]) => url.endsWith("/media/F"))).toHaveLength(2);
+      expect(save).toHaveBeenCalledOnce();
+    } finally { save.mockRestore(); }
+  });
+  it("separates verified references from a backup, a regenerated frame and script-only narration", async () => {
+    const v = version();
+    Object.assign(v.shots[0], { frame: null, clip_method: "references", frame_role: "backup",
+      reference_images: ["ref.0"], narration: null, script_narration: "草稿念白" });
+    Object.assign(v.shots[1], { frame_role: "regenerated", clip_method: "image_to_video" });
+    v.assets["ref.0"] = asset("real-input");
+    get.mockResolvedValueOnce({ data: v });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    expect(w.text()).toContain("备用图，未用作首帧");
+    expect(w.text()).toContain("仅脚本文字，未核实口播 · 草稿念白");
+    expect(w.get("img").attributes("alt")).toContain("实际参考图");
+    expect(get.mock.calls.some(([url]) => url.endsWith("/media/real-input"))).toBe(true);
+    await click(w, "shot-S2");
+    expect(w.text()).toContain("补生图，未用于原镜");
+    expect(w.text()).not.toContain("已采用首帧");
+    expect(w.find("img").exists()).toBe(false);
+  });
+  it("only identifies an adopted first frame when the shot has a verified frame", async () => {
+    const v = version();
+    Object.assign(v.shots[0], { clip_method: "image_to_video", frame_role: "first_frame",
+      source_status: { frame: "verified" } });
+    get.mockResolvedValueOnce({ data: v });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    expect(w.get("img").attributes("alt")).toBe("首帧");
+    expect(w.get(tid("source-status")).text()).toContain("已采用首帧");
+    await click(w, "shot-S2");
+    expect(w.get(tid("source-status")).text()).toContain("图片用途未核实");
   });
 });

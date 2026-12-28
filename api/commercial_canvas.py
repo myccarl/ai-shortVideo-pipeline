@@ -127,7 +127,7 @@ async def read_media(project_id: str, asset_id: str, request: Request, principal
                                            view["fingerprint"], key, meta, start, end)
             # A revocation can commit while a long file is being verified.
             try:
-                await canvas.project(principal, project_id, check_bundle=False)
+                await canvas.project(principal, project_id, require_intact=True)
             except BaseException:
                 data.close()
                 raise

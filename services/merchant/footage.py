@@ -22,9 +22,11 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from PIL import Image
+from sqlalchemy import select
 
 from config.settings import get_settings
-from services.merchant import catalog
+from db.models import BriefVersion, CommercialSource, DeliveryVersion
+from services.merchant import catalog, intake
 
 MAX_BYTES = 100 * 1024 * 1024
 MAX_SECONDS = 600
@@ -143,6 +145,40 @@ def has_binding(ws, oid, gid):
     return binding.exists() or binding.is_symlink()
 
 
+async def recorded_bindings(db, order):
+    """A removed receipt directory must not reset a previously bound grant.
+
+    Before the order carried its own binding index, immutable brief snapshots
+    were the only database record of a verified clip. Never infer a binding
+    from an arbitrary user-entered shot or the duration of a delivered MP4.
+    """
+    known = dict(order.fields.get(intake.CLIP_BINDINGS, {}))
+    query = select(BriefVersion.snapshot["media"]).filter_by(
+        workspace_id=order.workspace_id, order_id=order.id)
+    for media in (await db.execute(query)).scalars():
+        for item in media or ():
+            if item.get("kind") == "clip":
+                gid, sha = item["grant_id"], item["media_id"]
+                if known.setdefault(gid, sha) != sha:
+                    # Conflicting legacy receipts cannot be resolved by recency.
+                    known[gid] = ""
+    return known
+
+
+async def check_new_binding(db, order, gid, digest):
+    """Do not retroactively bind a general receipt to another film."""
+    query = select(CommercialSource.snapshot["import"], BriefVersion.snapshot["draft"]).select_from(
+        CommercialSource).join(DeliveryVersion, DeliveryVersion.source_id == CommercialSource.id).join(
+        BriefVersion, (BriefVersion.workspace_id == CommercialSource.workspace_id)
+        & (BriefVersion.order_id == CommercialSource.order_id)
+        & (BriefVersion.version == CommercialSource.brief_version)).where(
+            CommercialSource.workspace_id == order["workspace_id"], CommercialSource.order_id == order["id"],
+            DeliveryVersion.media_sha256 != digest)
+    for target, draft in (await db.execute(query)):
+        if target.get("grant_id", draft.get("existing_grant_id")) == gid:
+            raise HTTPException(409, "该凭证已用于其他成片，请另行登记实拍许可")
+
+
 def _request_name(actor: str, request_id: str) -> str:
     return catalog.digest([actor, request_id]) + ".json"
 
@@ -191,7 +227,8 @@ def _assets(ws, order, actor_id=None, target=None):
             found = _receipt(ws, order["id"], g, with_bytes=bool(target))
             if found:
                 row, data = found
-                yield _clip(row, actor_id), data, row["mime"]
+                if order.get("clip_bindings", {}).get(g["id"], row["media_id"]) == row["media_id"]:
+                    yield _clip(row, actor_id), data, row["mime"]
             continue
         seen = set()
         for idx, data in enumerate(catalog.pictures(ws, g), 1):

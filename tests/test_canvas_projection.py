@@ -32,6 +32,8 @@ def _payload(whole=False):
              "narration": "第一杯", "onscreen_text": "周末 16.90 元",
              "word_timestamps": [{"word": "杯", "start_ms": 1000}],
              "duration_ms": 3500, "freeze_ms": 500, "frame": "S3.frame", "clip": "S3.clip",
+             "frame_role": "first_frame", "clip_method": "image_to_video",
+             "source_status": {"frame": "verified", "clip": "verified"},
              "audio": "S3.audio", "missing": []},
             {"shot_id": "S7", "index": 8, "type": "end", "duration_ms": 2500,
              "narration": None, "missing": ["frame", "clip", "audio"]},

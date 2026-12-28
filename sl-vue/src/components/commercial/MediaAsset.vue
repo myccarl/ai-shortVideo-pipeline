@@ -2,9 +2,10 @@
 import { ref, watch } from "vue";
 import { getCanvasMedia } from "@/api/commercial";
 import { tx } from "@/i18n";
+import { problem } from "./labels";
 
 const props = defineProps<{ project: string; asset?: string; kind: "final" | "frame" | "audio" | "clip"; label: string }>();
-const emit = defineEmits<{ time: [ms: number] }>();
+const emit = defineEmits<{ time: [ms: number]; denied: [status: number] }>();
 const video = ref<HTMLVideoElement>();
 const href = ref("");
 const invalid = ref(false);
@@ -17,6 +18,13 @@ function seek(ms: number) {
 }
 function update() {
   if (video.value) emit("time", Math.round(video.value.currentTime * 1000));
+}
+function rejected(e: unknown) {
+  invalid.value = true;
+  if (href.value) URL.revokeObjectURL(href.value);
+  href.value = "";
+  const { status } = problem(e);
+  if (status && [401, 403, 404, 409].includes(status)) emit("denied", status);
 }
 // A preview Blob cannot prove permission to fetch another copy. Re-read
 // through the authenticated media endpoint for every download attempt.
@@ -32,12 +40,8 @@ async function download() {
     link.download = props.project + ".mp4";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
-  } catch {
-    if (!signal.aborted) {
-      invalid.value = true;
-      URL.revokeObjectURL(href.value);
-      href.value = "";
-    }
+  } catch (e) {
+    if (!signal.aborted) rejected(e);
   } finally { if (!signal.aborted) downloading.value = false; }
 }
 defineExpose({ seek });
@@ -56,7 +60,7 @@ watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) =
   try {
     const blob = await getCanvasMedia(pid, aid, signal.signal);
     if (!signal.signal.aborted) href.value = URL.createObjectURL(blob);
-  } catch { if (!signal.signal.aborted) invalid.value = true; }
+  } catch (e) { if (!signal.signal.aborted) rejected(e); }
 }, { immediate: true });
 </script>
 
@@ -64,11 +68,14 @@ watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) =
   <figure class="space-y-2 min-w-0">
     <figcaption class="flex items-baseline justify-between gap-2 flex-wrap text-xs text-neutral-500">
       {{ label }}
-      <a v-if="kind === 'final' && href && !invalid" role="link" tabindex="0" :download="project + '.mp4'"
+      <a v-if="kind === 'final' && href" role="link" tabindex="0" :download="project + '.mp4'"
         class="underline text-gold-700 cursor-pointer" :aria-disabled="downloading"
         @click.prevent="download" @keydown.enter.prevent="download">{{ downloading ? tx("正在核对…") : tx("下载成片") }} ↓</a>
     </figcaption>
-    <p v-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
+    <p v-if="invalid && href && kind === 'final'" class="text-amber-700">
+      {{ tx("此浏览器无法播放，可核对权限后下载原片。") }}
+    </p>
+    <p v-else-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
     <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>
     <img v-else-if="kind === 'frame'" class="aspect-video w-full object-contain bg-ink" :src="href" :alt="label" @error="invalid = true" />
     <audio v-else-if="kind === 'audio'" class="w-full max-w-full" controls :src="href" :aria-label="label" @error="invalid = true" />

@@ -97,10 +97,10 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
 
     ledger = CostLedger(budget=budget, items=m.data.get("cost", {}).get("items"))
 
-    def checkpoint(step: str) -> None:
+    def checkpoint(step: str | None = None) -> None:
         m.data["cost"] = ledger.summary()
         m.data.setdefault("steps", [])
-        if step not in m.data["steps"]:
+        if step and step not in m.data["steps"]:
             m.data["steps"].append(step)
         m.save()
 
@@ -130,7 +130,7 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
         m.data["script"] = asdict(script)
         checkpoint("script")
 
-    def save_script(step: str) -> None:
+    def save_script(step: str | None = None) -> None:
         m.data["script"] = asdict(script)
         checkpoint(step)
 
@@ -141,13 +141,14 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
         save_script("claims")
 
     # 3. 逐镜头口播（先拿时长，再定画面长度）
-    await synthesize_shots(script.shots, work_dir, ledger)
+    await synthesize_shots(script.shots, work_dir, ledger, checkpoint=save_script)
     save_script("voiceover")
 
     # 4~5. 首帧 + 镜头视频
     producer = VisualProducer(product, profile, work_dir, ledger, provider=provider)
     for s in script.shots:
         if not (s.frame_path and Path(s.frame_path).is_file()):
+            s.frame_regenerated = bool(s.clip_path and Path(s.clip_path).is_file())
             s.frame_path = await producer.make_frame(s)
             save_script(f"frame{s.index}")
 

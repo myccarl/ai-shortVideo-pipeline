@@ -18,6 +18,7 @@ from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video import frames as F
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, Shot
+from pipeline.ecommerce_video.receipt import digest
 
 log = logging.getLogger(__name__)
 
@@ -136,8 +137,14 @@ class VisualProducer:
         return clean if clean and Path(clean).is_file() else self.product.image_paths[idx]
 
     def _ref(self, idx: int) -> str:
-        ref = self.profile.ref_images[idx] if idx < len(self.profile.ref_images) else ""
-        return ref if ref and Path(ref).is_file() else self._image(idx)
+        return self._ref_asset(idx)[1]
+
+    def _ref_asset(self, idx: int) -> tuple[str, str]:
+        # Persist the actual layer passed to the adapter, including fallbacks.
+        for layer, paths in (("ref", self.profile.ref_images), ("clean", self.profile.clean_images)):
+            if idx < len(paths) and paths[idx] and Path(paths[idx]).is_file():
+                return f"{layer}.{idx}", paths[idx]
+        return f"input.{idx}", self.product.image_paths[idx]
 
     def _analysis(self, idx: int) -> A.ImageAnalysis:
         data = self.profile.analyses[idx] if idx < len(self.profile.analyses) else {}
@@ -271,6 +278,7 @@ class VisualProducer:
         api_dur = next((d for d in allowed if d >= need), allowed[-1])
         cost = CostLedger.video_cost(api_dur, self.provider)
         apparel = shot.type in ("motion", "lifestyle")
+        refs_only = shot.type == "lifestyle" and self.lifestyle_refs_mode()
 
         if self.wants_ai_motion(shot):
             max_attempts = 1 + max(self.cfg.product_max_clip_retries, 0)
@@ -282,13 +290,17 @@ class VisualProducer:
                     break
                 shot.attempts = attempt
                 cand = clips_dir / f"shot{shot.index:02d}_try{attempt}.mp4"
+                ref_key, ref_path = self._ref_asset(shot.image_index)
+                use_ref = refs_only or video_registry.get_capabilities(self.provider).max_ref_images > 0
+                frame_sha = digest(shot.frame_path)
+                references = {ref_key: digest(ref_path)} if use_ref else {}
                 try:
                     motion = _MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])
-                    if shot.type == "lifestyle" and self.lifestyle_refs_mode():
+                    if refs_only:
                         await kling40_flash_refs_to_video(
                             _LIFESTYLE_VIDEO_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance),
                             str(cand),
-                            ref_image_paths=[self._ref(shot.image_index)],
+                            ref_image_paths=[ref_path],
                             duration_sec=api_dur,
                             aspect_ratio="9:16",
                             ref_note=_LIFESTYLE_REF_NOTE,
@@ -303,8 +315,7 @@ class VisualProducer:
                             camera_control=_CAMERA_CONTROL.get(shot.camera),
                             provider=self.provider,
                             # 只给能用参考图的模型传（Fliq 首帧模式不接受参考图，传了会被如实拒绝）
-                            ref_image_paths=[self._ref(shot.image_index)]
-                            if video_registry.get_capabilities(self.provider).max_ref_images > 0 else None,
+                            ref_image_paths=[ref_path] if use_ref else None,
                         )
                 except (ProviderSpecError, ProviderPendingError):
                     # 规格不支持 / 任务已提交未完成：不降级成本地运镜冒充成片，交给上层明确报告；
@@ -322,18 +333,37 @@ class VisualProducer:
                 else:
                     self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次（预估）")
 
+                # The provider registry may have dropped optional references on fallback.
+                if getattr(vres, "ref_images_used", None) == 0:
+                    references = {}
+                clip_sha = digest(cand)
                 frames = _extract_frames(str(cand), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
                 score, issues = await score_consistency(self._ref(shot.image_index), frames)
                 shot.consistency_score = score
                 if score is None or score >= self.cfg.product_consistency_threshold:
+                    if (digest(cand) != clip_sha or digest(shot.frame_path) != frame_sha
+                            or references and digest(ref_path) != references[ref_key]):
+                        raise ValueError(f"镜头 {shot.index} 生成期间素材发生变化，请核对原镜")
                     cand.replace(out)
+                    shot.clip_receipt = {
+                        "method": "references" if refs_only else "image_to_video",
+                        "clip_sha256": clip_sha, "references": references,
+                        "backup_sha256" if refs_only else "first_frame_sha256": frame_sha,
+                    }
+                    shot.frame_regenerated = False
                     if shot.fallback == "inconsistent":
                         shot.fallback = ""
                     return str(out)
                 log.warning("[电商] 镜头%d 第%d次商品走样（%.1f：%s）", shot.index, attempt, score, issues)
                 shot.fallback = "inconsistent"
 
+        frame_sha = digest(shot.frame_path)
         F.ken_burns(shot.frame_path, out, max(duration_sec, 1.0), shot.camera)
+        if digest(shot.frame_path) != frame_sha:
+            raise ValueError(f"镜头 {shot.index} 运镜期间图片发生变化，请核对原镜")
+        shot.clip_receipt = {"method": "ken_burns", "clip_sha256": digest(out),
+                             "first_frame_sha256": frame_sha, "references": {}}
+        shot.frame_regenerated = False
         if self.wants_ai_motion(shot):
             reason = shot.fallback or "ken_burns"
             shot.fallback = reason if reason.endswith("ken_burns") else f"{reason}+ken_burns"

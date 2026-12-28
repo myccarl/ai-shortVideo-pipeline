@@ -18,6 +18,15 @@ const selected = computed(() => tracks.value.find(t => t.shot_id)?.shot_id);
 const shot = computed(() => source.value?.mode === "shots" ?
   source.value.shots.find(s => s.shot_id === selected.value) : undefined);
 const sourceLabels = { clip: tx("原镜"), audio: tx("干声"), frame: tx("首帧"), part: tx("合成片段"), overlay: tx("叠字图层") };
+const frameLabels = { first_frame: tx("已采用首帧"), backup: tx("备用图，未用作首帧"),
+  regenerated: tx("补生图，未用于原镜"), unknown: tx("图片用途未核实") };
+const methods = { references: tx("参考图生成"), image_to_video: tx("图生视频"),
+  ken_burns: tx("静图运镜"), unknown: tx("生成方式未核实") };
+const frameRole = computed(() => {
+  const row = shot.value;
+  if (row?.frame_role === "first_frame" && (!row.frame || row.source_status?.frame !== "verified")) return "unknown";
+  return row?.frame_role ?? "unknown";
+});
 const proofLabels = { verified: tx("已核实"), unverified: tx("未核实"), missing: tx("缺失"), mismatch: tx("与合成记录不符") };
 let seq = 0;
 // Revalidate the order and its production grants in active tabs and on return.
@@ -32,7 +41,18 @@ onScopeDispose(() => {
   window.clearInterval(timer);
   document.removeEventListener("visibilitychange", recheck);
 });
-async function load() {
+// Denial of any registered asset invalidates the open bundle, including
+// the main player and pending downloads. Do not loop if the detail response
+// races the failed media check. A successful manual retry can reopen it.
+function denied(status: number) {
+  if (!source.value) return;
+  source.value = undefined;
+  cursor.value = 0;
+  seq++;
+  if (status === 409) void load(true);
+  else error.value = tx("来源不可用，请核对授权与文件。");
+}
+async function load(rechecking = false) {
   const token = ++seq;
   error.value = "";
   try {
@@ -44,6 +64,10 @@ async function load() {
       cursor.value = 0;
       error.value = data.bundle_status === "damaged" ? tx("独立副本缺失或损坏，请核对备份，暂不可播放。") :
         tx("来源不可用，请核对授权与文件。");
+      return;
+    }
+    if (rechecking) {
+      error.value = tx("预览不可用，请重新核实原件及许可。");
       return;
     }
     if (source.value && source.value.fingerprint !== data.fingerprint) throw Error();
@@ -78,7 +102,7 @@ function asset(key: string | null) {
   <div class="frozen max-w-7xl mx-auto min-w-0 space-y-4 text-sm" data-testid="commercial-canvas">
     <div v-if="error" role="alert" class="space-y-3">
       <p class="text-amber-700">{{ error }}</p>
-      <button type="button" @click="load" class="underline">{{ tx("重试") }}</button>
+      <button type="button" @click="load()" class="underline">{{ tx("重试") }}</button>
       <RouterLink to="/merchant" class="ml-4 underline">{{ tx("商家空间") }}</RouterLink>
     </div>
     <p v-else-if="!source">{{ tx("加载中…") }}</p>
@@ -95,7 +119,7 @@ function asset(key: string | null) {
       </header>
       <div class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section class="panel">
-          <MediaAsset :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
+          <MediaAsset @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
             ref="player" @time="cursor = $event" />
           <div class="space-y-2">
             <p class="flex flex-wrap items-center justify-between gap-1">
@@ -139,22 +163,34 @@ function asset(key: string | null) {
               <p class="hint">{{ [shot.scene_summary, shot.camera, shot.fallback].filter(Boolean).join(" · ") }}</p>
               <p v-if="shot.missing.length" class="text-amber-700">{{ tx("缺失，相关操作已锁定") }} · {{ missingNames(shot.missing) }}</p>
               <div data-testid="canvas-source-status" class="text-xs">
+                <p>{{ methods[shot.clip_method ?? "unknown"] }} · {{ frameLabels[frameRole] }}</p>
                 <p v-if="!shot.source_verified" class="text-amber-700">{{ tx("来源未核实") }}</p>
                 <div class="flex flex-wrap gap-2">
                   <span v-for="(status, track) in shot.source_status" :key="track"
                     :class="status === 'verified' ? 'text-neutral-500' : 'text-amber-700'">
-                    {{ sourceLabels[track] }} · {{ proofLabels[status ?? "unverified"] }}
+                    <template v-if="track !== 'frame' || frameRole === 'first_frame'">
+                      {{ sourceLabels[track] }} · {{ proofLabels[status ?? "unverified"] }}
+                    </template>
                   </span>
                 </div>
               </div>
               <div class="grid gap-3 sm:grid-cols-2">
-                <MediaAsset v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame" :label="tx('首帧')" />
-                <MediaAsset v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
+                <MediaAsset @denied="denied" v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame"
+                  :label="frameRole === 'first_frame' ? tx('首帧') : frameLabels[frameRole]" />
+                <MediaAsset @denied="denied" v-for="(key, i) in shot.reference_images" :key="key + i"
+                  :project="id" :asset="asset(key)" kind="frame" :label="tx('实际参考图 {0}', [i + 1])" />
+                <MediaAsset @denied="denied" v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
               </div>
               <p class="hint" v-if="shot.freeze_ms || shot.trim_ms">{{ tx("定格") }} {{ shot.freeze_ms ?? 0 }} ms · {{ tx("裁短") }} {{ shot.trim_ms ?? 0 }} ms</p>
-              <MediaAsset v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
+              <MediaAsset @denied="denied" v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
               <dl class="grid gap-3">
-                <div><dt>{{ tx("旁白") }}</dt><dd>{{ shot.narration || '—' }}</dd></div>
+                <div><dt>{{ tx("旁白") }}</dt>
+                  <dd v-if="shot.narration">{{ shot.narration }}</dd>
+                  <dd v-else-if="shot.script_narration" class="text-amber-700">
+                    {{ tx("仅脚本文字，未核实口播") }} · {{ shot.script_narration }}
+                  </dd>
+                  <dd v-else>—</dd>
+                </div>
                 <div data-testid="canvas-rendered">
                   <dt>{{ tx("成片屏幕字") }}</dt>
                   <dd v-if="shot.onscreen_status === 'verified'" class="whitespace-pre-line">{{ shot.onscreen_text || tx("无") }}</dd>
@@ -174,7 +210,7 @@ function asset(key: string | null) {
               </dl>
               <details v-if="shot.overlay">
                 <summary class="cursor-pointer text-gold-700">{{ tx("叠字图层") }}</summary>
-                <MediaAsset :project="id" :asset="asset(shot.overlay)" kind="frame" :label="tx('叠字图层')" />
+                <MediaAsset @denied="denied" :project="id" :asset="asset(shot.overlay)" kind="frame" :label="tx('叠字图层')" />
               </details>
               <details v-if="shot.word_timestamps?.length">
                 <summary class="cursor-pointer text-gold-700">{{ tx("字幕时间戳") }}</summary>
@@ -199,7 +235,7 @@ function asset(key: string | null) {
           </template>
           <details v-if="source.cover">
             <summary class="cursor-pointer text-gold-700">{{ tx("封面") }}</summary>
-            <MediaAsset :project="id" :asset="asset(source.cover)" kind="frame" :label="tx('封面')" />
+            <MediaAsset @denied="denied" :project="id" :asset="asset(source.cover)" kind="frame" :label="tx('封面')" />
           </details>
         </section>
       </div>

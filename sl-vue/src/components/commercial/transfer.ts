@@ -1,39 +1,74 @@
-import { computed, onScopeDispose, ref, shallowReactive, shallowRef } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
-import { getCanvasReceipt, importSource, inspectSource, type Check, type ImportInput } from "@/api/commercial";
-import type { Order } from "@/api/merchant";
+import { getCanvasReceipt, importSource, inspectSource, listVersions,
+  type Check, type ImportInput, type OrderVersions, type Version } from "@/api/commercial";
+import { readOrder, type Order } from "@/api/merchant";
 import { tx } from "@/i18n";
 import { canvasRoute, problem, sameUser } from "./labels";
 
-// Files and form fields never leave memory for recovery. Only receipt IDs
-// survive reloads. An unresolved receipt can be parked without replaying it.
-type Attempt = { id: string; hash: string; input: ImportInput; parent: number | null };
-const queue = shallowReactive(new Map<string, Attempt>());
-const sending = shallowReactive(new Set<string>());
+// Across the job and order views the only durable state is the receipt IDs.
+// A dropped or rejected body cannot be recovered from browser storage.
+type Attempt = {
+  id: string; hash: string; input: ImportInput; parent: number | null;
+  parentIdentity: string; permissions: string;
+};
+type Pending = {
+  id: string; attempt?: Attempt; parked: string[]; busy: boolean;
+  observers: number; memoryOnly?: boolean; completed?: { origin: symbol };
+};
+const queue = new Map<string, Pending>();
 function marker(key: string) {
   try { return sessionStorage.getItem(key) || ""; } catch { return ""; }
 }
+const receipts = (key: string) => marker(key).split(",").filter(Boolean);
 
-export function useTransfer(order: Order) {
+function productionGrants(order: Order) {
+  return JSON.stringify(order.grants.filter(g => g.selected && g.effective.includes("production"))
+    .map(g => [g.id, g.kind, g.source_id, g.source_digest, g.evidence_ref, g.expires_on])
+    .sort(([a], [b]) => a.localeCompare(b)));
+}
+function parentIdentity(v?: Version) {
+  return JSON.stringify(v && [v.version, v.project_id, v.brief_version, v.fingerprint, v.available] || []);
+}
+export function validateVersions(data: OrderVersions, order: Order) {
+  if (!sameUser(data, order) || data.order_id !== order.id ||
+      data.versions.some(v => v.order_id !== order.id || !sameUser(v, order) ||
+        !Number.isInteger(v.version) || v.version < 1)) throw Error();
+  return data;
+}
+export function useTransfer(order: Order, refresh: () => void) {
   const router = useRouter();
+  const origin = Symbol();
   const key = JSON.stringify(["commercial", order.workspace_id, order.actor_id, order.id]);
   const parkedKey = key + ":receipts";
-  const parked = ref(marker(parkedKey).split(",").filter(Boolean));
-  const attempt = computed(() => queue.get(key));
-  const recovery = ref(attempt.value ? "" : marker(key));
-  const requestId = computed(() => attempt.value?.id || recovery.value);
+  const pending = queue.get(key) ?? shallowReactive<Pending>({
+    id: marker(key), parked: receipts(parkedKey), observers: 0, busy: false,
+  });
+  queue.set(key, pending);
+  pending.observers++;
+  const parked = computed(() => pending.parked);
+  const attempt = computed(() => pending.attempt);
+  const requestId = computed(() => pending.id);
+  const submitting = computed(() => pending.busy);
   const checking = ref(false);
-  const verifying = ref(false);
-  const submitting = computed(() => verifying.value || sending.has(requestId.value));
   const absent = ref(false);
-  const blocked = ref(false);
   const error = ref("");
   const preview = shallowRef<Check>();
   const accepted = ref(false);
   let current: ImportInput | undefined;
   let serial = 0;
   let live = true;
-  onScopeDispose(() => { live = false; serial++; });
+  function retire() {
+    // With storage unavailable, keep the IDs in memory across navigation.
+    if (!pending.observers && !pending.busy && !pending.attempt &&
+        (!pending.memoryOnly || (!pending.parked.length && !pending.id))) queue.delete(key);
+  }
+  onScopeDispose(() => {
+    live = false;
+    serial++;
+    pending.observers--;
+    retire();
+  });
 
   function reset() {
     serial++;
@@ -41,19 +76,29 @@ export function useTransfer(order: Order) {
     current = preview.value = undefined;
     accepted.value = false;
     error.value = "";
-    absent.value = blocked.value = false;
+    absent.value = false;
   }
-  function remember(id: string, keep: boolean) {
-    parked.value = parked.value.filter(old => old !== id);
-    if (keep) parked.value.unshift(id);
-    try { sessionStorage.setItem(parkedKey, parked.value.join(",")); } catch { /* memory only */ }
-  }
+  watch(requestId, id => { if (id) reset(); }, { flush: "sync" });
+  watch(() => pending.completed, event => { if (event?.origin !== origin) refresh(); });
+
   function release(id: string, keep = false) {
-    if (queue.get(key)?.id === id) queue.delete(key);
-    if (recovery.value === id) recovery.value = "";
-    try { if (marker(key) === id) sessionStorage.removeItem(key); } catch { /* unavailable */ }
-    remember(id, keep);
+    if (id !== pending.id) return;
+    const ids = new Set([...pending.parked, ...receipts(parkedKey)]);
+    ids.delete(id);
+    pending.parked = keep ? [id, ...ids] : [...ids];
+    try {
+      sessionStorage.setItem(parkedKey, pending.parked.join(","));
+      if (marker(key) === id) sessionStorage.removeItem(key);
+      pending.memoryOnly = false;
+    } catch { pending.memoryOnly = true; }
+    pending.attempt = undefined;
+    pending.id = "";
     reset();
+  }
+  function complete(id: string, projectId: string) {
+    release(id);
+    pending.completed = { origin };
+    if (live) void router.push(canvasRoute(projectId));
   }
   async function inspect(input: ImportInput) {
     if (submitting.value || requestId.value) return;
@@ -81,73 +126,94 @@ export function useTransfer(order: Order) {
     finally { if (seq === serial) checking.value = false; }
   }
 
-  async function send(item: Attempt) {
-    if (submitting.value || blocked.value || attempt.value !== item) return;
-    error.value = "";
-    sending.add(item.id);
+  // A missing receipt is inconclusive. Never retransmit an MP4 to discover
+  // that the current principal, grant, brief or latest parent has changed.
+  async function revalidate(item: Attempt) {
     try {
+      const [fresh, data] = await Promise.all([readOrder(order.id), listVersions(order.id)]);
+      const versions = validateVersions(data, order).versions;
+      const latest = [...versions].sort((a,b) => b.version - a.version)[0];
+      const fields = item.input.fields;
+      if (!sameUser(fresh, order) || fresh.id !== order.id || fresh.revision !== fields.expected_revision ||
+          data.revision !== fields.expected_revision || data.brief_status !== "confirmed" ||
+          data.brief_version !== fields.brief_version || productionGrants(fresh) !== item.permissions ||
+          fresh.missing?.length || fresh.source_changed || parentIdentity(latest) !== item.parentIdentity ||
+          (latest?.version ?? null) !== item.parent) throw Error();
+      return live && pending.attempt === item;
+    } catch {
+      if (pending.attempt === item) {
+        pending.attempt = undefined;
+        error.value = tx("无法确认工单、制作授权、简报或父版本仍与上次一致。已停止重发，请用原请求号核对结果。");
+      }
+      return false;
+    }
+  }
+  async function send(item: Attempt, retrying = false) {
+    if (pending.busy || pending.attempt !== item) return;
+    error.value = "";
+    pending.busy = true;
+    try {
+      if (retrying && !await revalidate(item)) return;
       const data = await importSource(order.id, item.input, { preview_hash: item.hash, request_id: item.id });
       if (!sameUser(data, order) || data.order_id !== order.id || data.request_id !== item.id || !data.available || !data.project_id) throw Error();
-      if (attempt.value !== item) return;
-      release(item.id);
-      if (live) void router.push(canvasRoute(data.project_id));
+      if (pending.attempt === item) complete(item.id, data.project_id);
     } catch (e) {
       const { status, message } = problem(e);
-      if (attempt.value !== item) return;
+      if (pending.attempt !== item) return;
       if (status && status >= 400 && status < 500 && status !== 408) {
-        // A conflict can also be reported after a concurrent import. Keep
-        // the ID for explicit verification, but never resend a rejected file.
-        release(item.id, status === 409 || status === 404);
+        // A retry's rejection (including login expiry) says nothing about
+        // whether the earlier, unanswered request committed.
+        release(item.id, retrying || status === 409 || status === 404 || status === 401);
       }
       error.value = message;
-    } finally { sending.delete(item.id); }
+    } finally {
+      pending.busy = false;
+      retire();
+    }
   }
-  function confirm() {
+  function confirm(parent?: Version) {
     if (submitting.value || requestId.value || checking.value || !accepted.value ||
-        !current || !preview.value || preview.value.existing_project_id) return;
+        !current || !preview.value || preview.value.existing_project_id ||
+        (parent?.version ?? null) !== preview.value.parent_version) return;
     const item = { id: crypto.randomUUID(), hash: preview.value.preview_hash, input: current,
-      parent: preview.value.parent_version };
-    queue.set(key, item);
-    reset();
-    try { sessionStorage.setItem(key, item.id); } catch { /* use the in-memory queue */ }
+      parent: preview.value.parent_version, parentIdentity: parentIdentity(parent), permissions: productionGrants(order) };
+    pending.attempt = item;
+    pending.id = item.id;
+    try { sessionStorage.setItem(key, item.id); } catch { pending.memoryOnly = true; }
     return send(item);
   }
   async function verify() {
     const id = requestId.value;
-    if (!id || submitting.value) return;
-    verifying.value = true;
+    if (!id || pending.busy) return;
+    pending.busy = true;
     absent.value = false;
     error.value = "";
     try {
       const data = await getCanvasReceipt(order.id, id);
-      if (!live || id !== requestId.value) return;
+      if (id !== requestId.value) return;
       if (!sameUser(data, order) || data.order_id !== order.id || data.request_id !== id) throw Error();
-      if (data.found && data.project_id) {
-        release(id);
-        void router.push(canvasRoute(data.project_id));
-      } else if (data.found === false) absent.value = true;
-      else throw Error();
+      if (data.found && data.project_id) complete(id, data.project_id);
+      else if (data.found === false) {
+        absent.value = true;
+        if (pending.attempt) await revalidate(pending.attempt);
+      } else throw Error();
     } catch (e) {
-      if (!live || id !== requestId.value) return;
-      const { status, message } = problem(e);
-      if (status === 404 || status === 409 || status === 403) {
-        // Do not retain a retryable body when the grant or bundle cannot be verified.
-        recovery.value = id;
-        queue.delete(key);
-        blocked.value = true;
-      }
-      error.value = message;
-    } finally { verifying.value = false; }
+      if (id !== requestId.value) return;
+      pending.attempt = undefined;
+      error.value = problem(e).message;
+    } finally {
+      pending.busy = false;
+      retire();
+    }
   }
   function dismiss() {
     if (!submitting.value && requestId.value) release(requestId.value, true);
   }
   function recall(id: string) {
     if (requestId.value || checking.value || !parked.value.includes(id)) return;
-    reset();
-    recovery.value = id;
+    pending.id = id;
     return verify();
   }
   return { requestId, attempt, checking, submitting, absent, error, preview, accepted, parked,
-    reset, inspect, confirm, verify, dismiss, recall, retry: () => attempt.value && send(attempt.value) };
+    reset, inspect, confirm, verify, dismiss, recall, retry: () => attempt.value && send(attempt.value, true) };
 }

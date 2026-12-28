@@ -4,11 +4,18 @@ import { authHeaders } from "./token";
 
 export type WebVariant = "original" | "card" | "branded";
 type TextStatus = "verified" | "derived" | "unknown";
+export type PriceEvidence = {
+  shot_id: string; origin: string; text: string; amounts: string[];
+  status: TextStatus; warning?: string; comparison: "matched" | "review";
+};
 export type SourceShot = {
   shot_id: string; index: number; type: string; role: string;
-  narration: string | null; onscreen_text: string | null;
+  narration: string | null; script_narration?: string | null; onscreen_text: string | null;
   script_onscreen_text?: string | null; onscreen_status?: TextStatus;
   source_verified?: boolean;
+  frame_role?: "first_frame" | "backup" | "regenerated" | "unknown";
+  clip_method?: "references" | "image_to_video" | "ken_burns" | "unknown";
+  reference_images?: string[];
   source_status?: Partial<Record<"clip" | "frame" | "audio" | "part" | "overlay", "verified" | "unverified" | "missing" | "mismatch">>;
   voice?: string | null; voice_type?: string | null; speed?: number | null; style?: string | null;
   voice_source?: "synthesized" | "reused" | "unknown";
@@ -28,7 +35,10 @@ export type Source = {
   fingerprint: string; duration_ms: number; has_audio: boolean; has_card: boolean; has_brand: boolean;
   voice?: string | null; speed?: number | null; brand?: { kit_name: string; kit_id: string } | null;
   card?: { name: string; price: string; note: string; cta: string; points: { key: string; text: string }[] } | null;
+  catalog_title?: string | null; production_title?: string | null; order_title?: string; brief_title?: string;
+  price_evidence?: PriceEvidence[]; body_lines?: string[];
   body_offer?: { price: string; note: string; cta: string; status: TextStatus } | null;
+  body_offers?: NonNullable<Source["body_offer"]>[];
   cover?: string | null; final: string; warnings: string[]; shots: SourceShot[]; timeline: Span[];
 };
 export type Identity = Scope & { order_id: string };

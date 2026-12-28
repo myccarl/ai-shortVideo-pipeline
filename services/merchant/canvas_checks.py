@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -17,7 +16,15 @@ def _warn(source, message):
         source["warnings"].append(message)
 
 
-def permission_ids(live, *, job_id="", grant_id=""):
+def catalog_dependencies(source):
+    """Use the selected rendition, never a brand applied only to its sibling."""
+    return {(kind, key) for kind, key in (
+        ("product", source.get("product_id")),
+        ("brand", (source.get("brand") or {}).get("kit_id")),
+    ) if key}
+
+
+def permission_ids(live, *, job_id="", grant_id="", source=None):
     """The production gate uses the whole order. A frozen version uses its own dependencies."""
     draft = Draft.model_validate(live["draft"])
     required = brief_plan.references(draft.model_copy(update={"existing_grant_id": ""}))
@@ -25,8 +32,10 @@ def permission_ids(live, *, job_id="", grant_id=""):
         required.add(grant_id)
     elif draft.path == "existing":
         required.add(draft.existing_grant_id)
+    actual = catalog_dependencies(source or {})
     for g in live["scope"]:
-        if ((g["kind"] == "product" and g["source_id"] == live["facts"]["product_id"])
+        if ((g["kind"], g["source_id"]) in actual
+                or (g["kind"] == "product" and g["source_id"] == live["facts"]["product_id"])
                 or (g["kind"] == "brand" and g["source_id"] == live["opening_profile"]["brand_id"])
                 or (g["kind"] == "manual" and job_id and draft.path == "story" and g["source_id"] == job_id)):
             required.add(g["id"])
@@ -93,6 +102,7 @@ def _catalog_versions(plan, live):
                 raise HTTPException(422, "成片的商品图片内容、数量或顺序与授权版本不符")
     if not uploads and not inputs:
         _warn(source, "原始商品图缺失，请单独确认原成片的图片授权")
+    _check_titles(source, live, evidence(product)["title"] if product in keys else None)
     if kit in keys:
         facts = evidence(kit)
         digest = brand.get("render_digest")
@@ -112,6 +122,64 @@ def _clean(text):
     return "".join(unicodedata.normalize("NFKC", text or "").split())
 
 
+def _check_titles(source, live, catalog_title):
+    order, brief = live["facts"]["product"], live["draft"].get("product", "")
+    source.update(order_title=order, brief_title=brief, catalog_title=catalog_title)
+    job = source.get("title") if source.get("title") != source.get("job_id") else ""
+    production = source.get("production_title")
+    names = [("工单", order), ("简报", brief), ("授权商品", catalog_title),
+             ("作业", job), ("制作输入", production), ("价格卡", (source.get("card") or {}).get("name"))]
+    approved = {_clean(n).casefold() for n in (order, brief, catalog_title) if n}
+    if not production:
+        _warn(source, "缺少制作商品标题，请核实成片中的商品与工单一致")
+    if len({_clean(n).casefold() for _, n in names if n}) < 2:
+        return
+    summary = "、".join(f"{key}「{n}」" for key, n in names if n and (key != "作业" or n != production))
+    actual = _clean(production or job).casefold()
+    # Allow marketing copy, shorter names and aliases explicitly approved in
+    # the brief. A different title repeated on screen AND in verified speech
+    # needs an amended brief, even when the photos share the same catalog ID.
+    if actual and not any(actual in name or name in actual for name in approved):
+        rows = [r for r in source.get("body_texts", []) if r["status"] == "verified"]
+        displayed = any(actual == _clean(r.get(k)).casefold() for r in rows for k in ("title", "sticker"))
+        spoken = any(actual == _clean(r.get("narration")).casefold() for r in rows)
+        if displayed and spoken:
+            raise HTTPException(422, f"商品不符，{summary}。画面和口播均为「{production or job}」，"
+                                "请改选成片，若为同品别名请在简报中注明并重新确认")
+    _warn(source, f"商品名称有差异，{summary}，请核实为同一商品")
+
+
+_WEEKEND = r"周末|周六日|双休|星期[六日天]|周[六日天]"
+_WEEKDAY = r"工作日|平日|周[一二三四五]|星期[一二三四五]"
+_EVERY_DAY = r"全周|整周|每天(?:可用|通用)|天天(?:可用|通用)|不限日期|不限时段|周一至周日|周一到周日"
+_DELIVERY = r"外卖|配送|外送"
+_STORE = r"到店|堂食|店内"
+_CONDITION = re.compile(r"限(?:时|量|购|每|\d)|仅限|满\d|起售|不含|截止|有效期|会员|[0-9]+[年月日]")
+
+
+def _restriction(text, terms, *, note, priced):
+    """Reject contrary terms. Other wording still needs a line-specific review."""
+    if not text or text == terms:
+        return ""
+    explicit = note or priced or re.search(r"仅|限|专享|可用|通用|适用|有效|会员|不限|不支持", text)
+    if not explicit:
+        return ""
+    # A matching first clause must not excuse a second, unapproved limitation.
+    if _CONDITION.search(text.replace(terms, "")) and text.replace("仅限", "仅") not in terms.replace("仅限", "仅"):
+        return "活动条件与已确认简报不一致"
+    for one, other in ((_WEEKEND, _WEEKDAY), (_STORE, _DELIVERY), ("堂食", "自提|打包|外带")):
+        for allowed, excluded in ((one, other), (other, one)):
+            if not re.search(allowed, terms) or re.search(excluded, terms):
+                continue
+            if (re.search(rf"(?<!不)(?<!不支持)(?<!不适用)(?:{excluded})(?!不可用|不适用)", text)
+                    or re.search(rf"(?:不支持|不适用)(?:{allowed})|(?:{allowed})(?:不可用|不适用)", text)):
+                return "适用条件与已确认简报不一致"
+    if (re.search(_EVERY_DAY, text) and not re.search(_EVERY_DAY, terms)
+            and (re.search(_WEEKEND, terms) or re.search(_WEEKDAY, terms))):
+        return "适用日期与已确认简报不一致"
+    return ""
+
+
 def _offer(source, live, now):
     draft = Draft.model_validate(live["draft"])
     fields = live["facts"]
@@ -122,36 +190,92 @@ def _offer(source, live, now):
     if body.get("status") not in ("verified", "derived"):
         _warn(source, "正文标价及引导缺少完整证据，须对照确认稿人工核实")
     card = source.get("card") or {}
-    lines = [card.get("name")]
+    rows = source.get("body_texts") or []
+    voice_shots = [r["shot_id"] for r in rows if r.get("has_voice")]
+    if draft.voice_mode == "visual" and voice_shots:
+        _warn(source, "简报为纯画面，合成记录显示" + "、".join(voice_shots) + "有配音，请核对成片和配音许可")
+    elif draft.voice_mode == "visual" and source.get("has_audio"):
+        _warn(source, "简报为纯画面，成片有音轨但没有可核实的配音记录，请核实是否包含旁白")
+    elif draft.voice_mode in ("provided", "record") and source.get("has_audio") is False:
+        _warn(source, "简报要求人声，所选成片没有音轨，请核对配音方案")
+    terms = _clean(draft.conditions)
+    lines, errors, evidence = [], [], []
+
+    def inspect(origin, raw, status, sid="", *, price="", note="", cta=False):
+        if not raw:
+            return
+        # Keep the note separate for copy checks. Joining two adjacent
+        # amounts and stripping spaces would invent a third number.
+        lines.append(note if price else raw)
+        text = _clean(raw)
+        label = f"{sid} {origin}「{raw}」".strip()
+        if cta:
+            action = text.removesuffix("↓") if draft.mode == "commerce" else text
+            if action and action != _clean(live["effective_cta"]):
+                errors.append(label + "与已确认简报的行动引导不一致")
+        amounts, units = brief_plan.price_mentions(text)
+        if price:
+            match = re.fullmatch(r"¥?([0-9]{1,12}(?:\.[0-9]{1,2})?)元?", _clean(price))
+            if not match:
+                errors.append(label + "缺少可核验的数字金额")
+            else:
+                # The price field can be bare digits. Check every other
+                # amount in the note separately, even if they are identical.
+                amounts = [*brief_plan.price_mentions(_clean(note))[0], match[1]]
+        issue = brief_plan.price_issue(text, amount, draft.unit, amounts, units)
+        clause = _clean(note) if price else text
+        restriction = _restriction(clause, terms, note=bool(note), priced=bool(amounts))
+        if issue or restriction:
+            errors.append(label + "，" + "，".join(filter(None, (issue, restriction))))
+            return
+        uncertain = clause != terms and (note or re.search(r"专享|可用|通用|适用|有效|不限|仅限", clause))
+        if amounts or uncertain:
+            incomplete = not units or not brief_plan.price_unit(draft.unit) or (terms != "无" and terms not in text)
+            review = bool(uncertain or incomplete or status != "verified")
+            warning = label + "请逐项核实金额、计价单位和适用条件" if review else ""
+            evidence.append(dict(shot_id=sid, origin=origin, text=raw, amounts=amounts, status=status,
+                                 comparison="review" if review else "matched", warning=warning))
+            if warning:
+                _warn(source, warning)
+
+    def offer(label, item, status, sid=""):
+        price, note = item.get("price", ""), item.get("note", "")
+        inspect(label + "标价", f"{note} {price}".strip(), status, sid, price=price, note=note)
+        inspect(label + "引导", item.get("cta"), status, sid, cta=True)
+
+    for row in rows:
+        sid, status = row["shot_id"], row["status"]
+        for key, origin in (("title", "正文标题"), ("sticker", "正文贴字"), ("narration", "口播"), ("subtitle", "字幕")):
+            inspect(origin, row.get(key), status, sid)
+        offer("正文", row, status, sid)
+    if not rows:
+        # Older snapshots lacked independent copy receipts. Do not upgrade
+        # script-only narration or unverified tracks into spoken evidence.
+        for item in source.get("body_offers") or [body]:
+            offer("正文", item, item.get("status", "unknown"))
+        for raw in source.get("body_lines", []):
+            inspect("正文", raw, body.get("status", "unknown"))
+        for shot in source.get("shots", []):
+            if shot.get("source_status", {}).get("audio") == "verified":
+                inspect("口播", shot.get("narration"), "verified", shot.get("shot_id", ""))
+    if source["has_card"]:
+        status = source.get("card_status", "unknown")
+        if not card.get("price"):
+            _warn(source, "历史价格卡缺少金额记录，请人工逐项核对")
+        offer("价格卡", card, status)
+        inspect("价格卡商品名", card.get("name"), status)
+        for i, point in enumerate(card.get("points", []), 1):
+            for key in ("key", "text"):
+                inspect(f"价格卡卖点{i}", point.get(key), status)
     brand = source.get("brand") or {}
     config = brand.get("config", {})
     if config.get("end_card"):
         # The renderer falls back to the kit name only when there is no logo.
-        lines.append(config.get("slogan") or (config.get("name") if brand.get("has_logo") is False else ""))
-    lines.extend(p.get(k) for p in card.get("points", []) for k in ("key", "text"))
-    for shot in source.get("shots", []):
-        if shot.get("source_status", {}).get("audio") == "verified":
-            lines.append(shot.get("narration"))
-    offers = [("正文", x) for x in source.get("body_offers") or [body]]
-    for label, offer in [*offers, ("价格卡", card)]:
-        price, cta, note = (_clean(offer.get(key)) for key in ("price", "cta", "note"))
-        if price:
-            match = re.fullmatch(r"¥?([0-9]{1,12}(?:\.[0-9]{1,2})?)元?", price)
-            if not amount or not match or Decimal(match[1]) != Decimal(amount):
-                raise HTTPException(422, label + "金额与工单确认价格不一致")
-        elif label == "价格卡" and source["has_card"]:
-            _warn(source, "历史价格卡缺少金额记录，请人工逐项核对")
-        expected = _clean(live["effective_cta"])
-        if draft.mode == "commerce":
-            cta = cta.removesuffix("↓")
-        if cta and cta != expected:
-            raise HTTPException(422, label + "行动引导与已确认简报不一致")
-        if note and note != _clean(draft.conditions):
-            if re.search(r"限(?:时|量|购|每|\d)|仅限|满\d|起售|不含|截止|有效期|会员|[0-9]+[年月日]", note):
-                raise HTTPException(422, label + "活动条件与已确认简报不一致")
-            _warn(source, label + "备注与确认稿限制请逐项对照核实")
-        lines.extend([note, cta])
-    lines.extend(source.get("body_lines", []))
+        slogan = config.get("slogan") or (config.get("name") if brand.get("has_logo") is False else "")
+        inspect("品牌片尾", slogan, "verified" if brand.get("render_digest") else "derived")
+    if errors:
+        raise HTTPException(422, "成片文字与确认方案冲突，" + "。".join(errors))
+    source["price_evidence"] = evidence
     missing = []
     today = now.astimezone(ZoneInfo(fields["timezone"])).date().isoformat()
     brief_plan._copy_checks(draft, fields, today, missing, rendered=lines)
@@ -169,7 +293,10 @@ def validate(plan, live, now, *, grant_id=""):
     grant = next(g for g in live["scope"] if g["id"] == grant_id)
     if grant["source_id"].startswith("web-") and grant["source_id"] != source["job_id"]:
         raise HTTPException(422, "许可已指定带货任务，请从对应作业转入或另行登记独立成片许可")
-    if footage.has_binding(live["workspace_id"], live["order_id"], grant_id):
+    bound = live.get("clip_bindings", {}).get(grant_id)
+    if bound is not None and bound != plan.hashes["final"]:
+        raise HTTPException(409, "本许可已绑定另一份实拍，请核对原件或另行登记成片许可")
+    if bound is not None or footage.has_binding(live["workspace_id"], live["order_id"], grant_id):
         if not any(m["kind"] == "clip" and m["grant_id"] == grant_id and m["media_id"] == plan.hashes["final"]
                    for m in live["media"]):
             raise HTTPException(409, "本许可已绑定另一份实拍或原件不可核验，请另行登记成片许可")

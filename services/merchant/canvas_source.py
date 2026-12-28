@@ -278,17 +278,15 @@ class _Evidence:
             self.media("subtitles", "post/subtitles.ass", "text")
 
 
-def _receipt(ev, manifest, report, *, original, branded):
+def _receipt(ev, manifest, report, *, original_sha, branded):
     """Validate the link to the original before interpreting any per-shot receipts."""
     result = _object(manifest.get("result"))
     if "render_evidence" not in result and "render_evidence" not in report:
         return []
     receipt = _object(result.get("render_evidence", report.get("render_evidence")))
     if (receipt.get("version") != 1 or report.get("render_evidence", receipt) != receipt
-            or original and receipt.get("original_sha256") != ev.hashes[original]):
+            or not original_sha or receipt.get("original_sha256") != original_sha):
         raise HTTPException(409, "合成记录与原片不符，请核对源作业")
-    if not original:
-        return []
     rows = receipt.get("shots")
     if not isinstance(rows, list) or not rows:
         raise HTTPException(409, "合成记录缺失分镜，请核对源作业")
@@ -298,6 +296,7 @@ def _receipt(ev, manifest, report, *, original, branded):
     if "subtitles" in tracks:
         ev.expected["subtitles"] = tracks["subtitles"]
     script = _object(manifest.get("script")).get("shots")
+    checked = []
     for i, row in enumerate(rows, 1):
         media = _object(_object(row).get("media"))
         labels = _object(_object(row).get("labels"))
@@ -307,13 +306,21 @@ def _receipt(ev, manifest, report, *, original, branded):
         voice = _object(row.get("voice"))
         if voice and voice.get("audio_sha256") != media.get("audio"):
             raise HTTPException(409, "合成干声与配音记录不符，请核对源作业")
-        if voice.get("text_sha256") and isinstance(script, list) and i <= len(script):
-            text = _object(script[i - 1]).get("narration")
+        # The composition links dry audio and TTS input even if the separate
+        # WAV, the timeline, or the brand's tail layer is no longer available.
+        text = None
+        if voice.get("text_sha256") and media.get("audio"):
+            for candidates in (script, report.get("shots")):
+                if isinstance(candidates, list) and i <= len(candidates):
+                    text = _object(candidates[i - 1]).get("narration")
+                    if text is not None:
+                        break
             if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != voice["text_sha256"]:
                 raise HTTPException(409, f"S{i} 旁白与实际配音文本不符，请核对源作业")
+        checked.append({**row, "verified_narration": text})
         for key in (*_KINDS, "part", "overlay"):
             ev.expected[f"S{i}.{key}"] = media.get(key)
-    return rows
+    return checked
 
 
 def _legacy_labels(manifest, row, first):
@@ -356,8 +363,19 @@ def _body_copy(records, manifest):
                "status": "verified" if records else "derived"} for r in labels if r.get("price") or r.get("cta")]
     empty = {"price": "", "note": "", "cta": "", "status": status}
     lines = [line for r in labels if r for line in _lines(r)]
+    # These are facts about the selected film. They do not grant permission
+    # to edit a shot or attest that a standalone track is still intact.
+    texts = []
+    for i, label in enumerate(labels):
+        record = records[i] if records else {}
+        texts.append({
+            **label, "shot_id": f"S{i+1}", "status": "verified" if record else "derived",
+            "narration": record.get("verified_narration"),
+            "subtitle": _text(record.get("subtitle_text")),
+            "has_voice": bool(_object(record.get("media")).get("audio")),
+        })
     return {"body_offer": {**offers[0], "status": status} if offers else empty,
-            "body_offers": offers, "body_lines": lines}
+            "body_offers": offers, "body_lines": lines, "body_texts": texts}
 
 
 def _lines(labels):
@@ -432,6 +450,43 @@ def _boundaries(ev, manifest, report, main_ms):
     return [(row, start, end, not measured) for row, start, end in zip(rows, [0, *stops], stops)]
 
 
+def _clip_inputs(ev, sid, record, statuses):
+    """A composition proves which files existed. Only a matching take can prove their use."""
+    receipt = _object(record.get("clip_receipt"))
+    method = receipt.get("method")
+    refs = _object(receipt.get("references"))
+    if (method not in ("image_to_video", "ken_burns", "references")
+            or statuses["clip"] != "verified"
+            or receipt.get("clip_sha256") != ev.hashes.get(f"{sid}.clip")
+            or method == "references" and not refs):
+        method, refs = "unknown", {}
+    references = [key for key, sha in refs.items() if key.startswith(("ref.", "clean.", "input."))
+                  and key in ev.hashes and ev.hashes[key] == sha]
+    if len(references) != len(refs):
+        ev.warnings.append(f"{sid} 生成原镜的参考图缺失或已变化，未关联该参考图")
+
+    role = "unknown"
+    if record.get("frame_regenerated") is True:
+        role = "regenerated"
+        ev.warnings.append(f"{sid} 续跑补生图未用于已有原镜，不能作为已选首帧")
+    elif method == "references":
+        if statuses["frame"] == "verified" and receipt.get("backup_sha256") == ev.hashes[f"{sid}.frame"]:
+            role = "backup"
+        ev.warnings.append(f"{sid} 原镜仅使用商品参考图，备用图未用作首帧")
+    elif method != "unknown" and statuses["frame"] == "verified":
+        if receipt.get("first_frame_sha256") == ev.hashes[f"{sid}.frame"]:
+            role = "first_frame"
+        else:
+            statuses["frame"] = "mismatch"
+            ev.warnings.append(f"{sid} 合成留图与生成原镜时的首帧不符，未绑定首帧")
+    elif method == "unknown" and statuses["frame"] == "verified":
+        ev.warnings.append(f"{sid} 缺失与原镜匹配的首帧生成凭据，不能确认选用")
+    if role != "first_frame" and statuses["frame"] == "verified":
+        statuses["frame"] = "unverified"
+    return {"clip_method": method, "frame_role": role, "reference_images": references,
+            "references_verified": method != "unknown" and len(references) == len(refs)}
+
+
 def _shots(ev, manifest, report, main_ms, records):
     shots = []
     boundaries = _boundaries(ev, manifest, report, main_ms)
@@ -455,10 +510,16 @@ def _shots(ev, manifest, report, main_ms, records):
             seen_clips.setdefault(sha, sid)
         overlay = ev.media(f"{sid}.overlay", f"post/overlay{i:02}.png", "image")
         statuses = {k: ev.status(f"{sid}.{k}") for k in (*_KINDS, "part", "overlay")}
-        narration = _text(row.get("narration")) or None
-        if record and narration and not _object(record.get("voice")).get("text_sha256"):
+        inputs = _clip_inputs(ev, sid, record, statuses)
+        missing = [key for key, value in linked.items() if not value]
+        # Preserve the job-local image as an unpicked attachment and keep
+        # historic media keys stable. A missing file and a backup are distinct.
+        if inputs["frame_role"] != "first_frame":
+            linked["frame"] = None
+        narration = record.get("verified_narration")
+        script_narration = _text(row.get("narration")) or None
+        if record and script_narration and not narration:
             ev.warnings.append(f"{sid} 复用干声缺失原始配音文本凭据，旁白未核实")
-            narration = None
         clip_ms, duration = ev.length(linked["clip"]), end - start
         variable = ev.variable(linked["clip"])
         if variable:
@@ -466,17 +527,18 @@ def _shots(ev, manifest, report, main_ms, records):
         shot = {
             "shot_id": sid, "index": row["index"], "start_ms": start, "end_ms": end,
             "type": _text(row.get("type")), "role": _text(row.get("role")), "duration_ms": duration,
-            "narration": narration,
+            "narration": narration, "script_narration": script_narration,
             "script_onscreen_text": _text(row.get("onscreen_text")) or None,
             "onscreen_text": "\n".join(filter(None, words)) or None,
             "onscreen_status": "verified" if record else "derived" if labels else "unknown",
-            "source_verified": all(value == "verified" for value in statuses.values()),
+            "source_verified": inputs["references_verified"] and all(v == "verified" for v in statuses.values()),
+            **inputs,
             "source_status": statuses, **_voice_params(record),
             "scene_summary": _text(row.get("scene_prompt")), "camera": _text(row.get("camera")),
             "fallback": _text(row.get("fallback")), "word_timestamps": _words(row),
             "word_timing_verified": False, "part": f"{sid}.part" if f"{sid}.part" in ev.files else None,
             "overlay": overlay,
-            **linked, "missing": [key for key, value in linked.items() if not value],
+            **linked, "missing": missing,
             "audio_duration_ms": ev.length(linked["audio"]), "clip_duration_ms": clip_ms,
             "freeze_ms": max(0, duration - clip_ms) if clip_ms and not variable else None,
             "trim_ms": max(0, clip_ms - duration) if clip_ms and not variable else None,
@@ -617,8 +679,14 @@ def _inspect(ws, job_id, variant, base):
     original = "final" if variant == "original" else ev.media("original", report.get("video"), "video", label="原片")
     if has_brand and has_card:
         ev.media("card_video", card.get("video"), "video", label="加卡版底片")
-    records = _receipt(ev, manifest, report, original=original, branded=has_brand)
     _derived_media(ev, card, brand, has_card, has_brand)
+    # A selected derivative can still prove its original through the recorded
+    # digest chain if the intermediate movie is missing.
+    original_sha = sha
+    for layer in (brand if has_brand else None, card if has_card else None):
+        if layer and original_sha:
+            original_sha = layer.get("base_sha256") if layer.get("video_sha256") == original_sha else None
+    records = _receipt(ev, manifest, report, original_sha=original_sha or ev.hashes.get(original), branded=has_brand)
     kit = _brand(ev, ws, brand) if has_brand else None
     cover = ev.media("cover", (brand if has_brand else report).get("cover"), "image", label="所选版本封面")
     if has_brand:
@@ -675,6 +743,8 @@ def _inspect(ws, job_id, variant, base):
         "product_digest": _text(state.get("product_digest")) or None, **_body_copy(records, manifest),
         "product_image_hashes": image_hashes,
         "title": _text(spec.get("title")) or job_id,
+        "production_title": _text(_object(manifest.get("input")).get("title")) or None,
+        "card_status": "verified" if has_card and card.get("render_spec") and card.get("video_sha256") else "derived",
         "variant": variant, "mode": "shots" if shots else "whole", "final": "final", "cover": cover,
         "has_brand": has_brand, "has_card": has_card, "brand": kit, "card": _card(card) if has_card else None,
         "available_variants": [k for k, p in variants.items() if p],

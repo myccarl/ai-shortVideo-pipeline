@@ -10,6 +10,7 @@ import uuid
 import struct
 import logging
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,6 +103,10 @@ class TTSResult:
     text: str
     word_timestamps: list[WordTimestamp] = field(default_factory=list)
     timestamp_source: str = ""
+
+
+class TTSRejected(RuntimeError):
+    """The provider explicitly rejected a submitted session before returning any audio."""
 
 
 def _build_v3_frame(event: int, payload_json: dict | None = None, session_id: str = "") -> bytes:
@@ -318,6 +323,8 @@ async def synthesize(
     pitch: float = 1.0,
     emotion: str = "",
     with_timestamps: bool = True,
+    *,
+    before_submit: Callable[[str], None] | None = None,
 ) -> TTSResult:
     """将文本合成为语音文件（V3 双向流式协议）。
 
@@ -389,6 +396,9 @@ async def synthesize(
                 await _recv_until(ws, {EVENT_SESSION_STARTED}, "StartSession")
 
                 # 3. TaskRequest
+                if before_submit is not None:
+                    # If the checkpoint fails, no billable text is sent.
+                    before_submit(session_id)
                 await ws.send(_build_v3_frame(EVENT_TASK_REQUEST, task_request_payload, session_id))
 
                 # 4. FinishSession
@@ -399,6 +409,8 @@ async def synthesize(
                     try:
                         response = await ws.recv()
                     except websockets.exceptions.ConnectionClosed:
+                        if before_submit is not None:
+                            raise
                         break
 
                     if isinstance(response, str):
@@ -407,6 +419,11 @@ async def synthesize(
                     parsed = _parse_v3_frame(response)
                     msg_type = parsed.get("msg_type", 0)
                     event = parsed.get("event", 0)
+
+                    if before_submit is not None and event == EVENT_SESSION_FAILED and not audio_chunks:
+                        raise TTSRejected("TTS 会话被拒绝，未收到音频")
+                    if before_submit is not None and event == EVENT_CONNECTION_FAILED:
+                        raise RuntimeError("TTS 会话中途断开")
 
                     if msg_type == MSG_AUDIO_ONLY and "audio_data" in parsed:
                         audio_chunks.append(parsed["audio_data"])

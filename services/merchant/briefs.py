@@ -115,9 +115,11 @@ async def _history(ctx, oid):
             for r in rows]
 
 
-async def _live(ctx, oid, draft):
+async def _live(ctx, oid, draft, *, with_bindings=False):
     # Re-check at the point of use, after any wait for the workspace write lock.
     order = await ctx.read_orders(oid, recheck_sources=True)
+    bindings = await footage.recorded_bindings(ctx.db, await ctx.order(oid))
+    order["clip_bindings"] = bindings
     media = await asyncio.to_thread(footage.items, ctx.ws, order)
     # Hashing a long clip can straddle the day boundary. Re-project grants
     # and any library binding that may have changed while reading the bytes.
@@ -128,7 +130,14 @@ async def _live(ctx, oid, draft):
         draft = Draft(product=order["fields"]["product"], audience=ctx.profile.profile["audience"])
     if not references(draft) <= {g["id"] for g in order["grants"]}:
         raise intake._not_found()
-    return _project(ctx, order, draft, media)
+    if draft.path == "existing" and draft.existing_grant_id in bindings and not any(
+            m["grant_id"] == draft.existing_grant_id and m["media_id"] == bindings[draft.existing_grant_id]
+            for m in media):
+        order["missing"].append("补录许可已绑定实拍，原件不可核验，请检查备份或另行登记许可")
+    view = _project(ctx, order, draft, media)
+    if with_bindings:
+        view["clip_bindings"] = bindings
+    return view
 
 
 async def handle(principal, oid: str, command: Preview | None = None, *, version=None):
