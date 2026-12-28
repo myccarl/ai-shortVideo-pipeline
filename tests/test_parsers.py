@@ -1,8 +1,27 @@
 """Exercise JSON extraction and truncation recovery for model responses."""
 
+import json
+from unittest.mock import patch
+
 import pytest
 
 from core.parsers import parse_json_array, parse_json_object
+
+
+def test_direct_object_parse() -> None:
+    """Decode a valid object once, without retrying via text extraction."""
+    raw = '{"shot": 1}'
+    with patch("core.parsers.json", wraps=json) as decoder:
+        assert parse_json_object(raw) == {"shot": 1}
+    decoder.loads.assert_called_once_with(raw)
+
+
+def test_direct_array_parse() -> None:
+    """Decode a valid array once, without retrying via text extraction."""
+    raw = '[{"shot": 1}]'
+    with patch("core.parsers.json", wraps=json) as decoder:
+        assert parse_json_array(raw) == [{"shot": 1}]
+    decoder.loads.assert_called_once_with(raw)
 
 
 @pytest.mark.parametrize(
@@ -53,6 +72,41 @@ def test_unclosed_string() -> None:
     """Close an empty string value without discarding earlier fields."""
     raw = '{"shot": 1, "title": "'
     assert parse_json_object(raw) == {"shot": 1, "title": ""}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Object repair drops the text after the opening quote.",
+)
+def test_unclosed_string_with_text() -> None:
+    """Preserve the text received before the response was cut off."""
+    raw = '{"shot": 1, "title": "Night'
+    assert parse_json_object(raw) == {"shot": 1, "title": "Night"}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="A trailing number causes object repair to discard earlier fields.",
+)
+def test_complete_fields_before_truncated_number() -> None:
+    """Keep earlier fields even when the final number may be incomplete."""
+    raw = '{"shot": 1, "title": "Night", "duration": 5'
+    result = parse_json_object(raw)
+    assert result.get("shot") == 1
+    assert result.get("title") == "Night"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Array repair mistakes a nested closing brace for an item boundary.",
+)
+def test_truncated_array_with_nested_object() -> None:
+    """Keep complete items when the unfinished item contains a nested object."""
+    raw = '[{"shot": 1}, {"meta": {"x": 1}, "title": "cut'
+    assert parse_json_array(raw) == [{"shot": 1}]
 
 
 @pytest.mark.parametrize(
