@@ -65,7 +65,7 @@ Huamei Bistro sent four photos. Follow the brief to the canvas, find the shot wh
 [00:15 Write the brief](https://youtu.be/P93NH0ErwW4?t=15) · [00:43 Test the motion](https://youtu.be/P93NH0ErwW4?t=43) · [01:13 Find shot 8 on the canvas](https://youtu.be/P93NH0ErwW4?t=73)<br>
 [01:36 Try another opening](https://youtu.be/P93NH0ErwW4?t=96) · [01:52 Check reuse and credits](https://youtu.be/P93NH0ErwW4?t=112) · [02:52 Watch the finished ad](https://youtu.be/P93NH0ErwW4?t=172)
 
-We edited the footage, added voiceover and captions locally, then imported the cut for review. Branching requires creative mode. **The merchant workspace is a development preview** and is not yet on the main branch.
+We edited the footage, added voiceover and captions locally, then imported the cut for review. Branching requires creative mode. **The merchant workspace is a development preview** and is off by default. Teams can manage merchant profiles, production orders and asset permissions. Client review is not available yet.
 
 ### Explore the studio
 

@@ -16,6 +16,12 @@ const routes: RouteRecordRaw[] = [
     meta: { workbench: true },
   },
   {
+    path: "/merchant",
+    name: "merchant",
+    component: () => import("@/views/MerchantView.vue"),
+    meta: { workbench: true },
+  },
+  {
     path: "/admin",
     name: "admin",
     component: () => import("@/views/AdminView.vue"),
@@ -132,6 +138,7 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore();
   if (!auth.checked || (!auth.me && !to.meta.public)) await auth.load();
   if (!to.meta.public && !auth.me) return { name: "login", query: { redirect: to.fullPath } };
+  if (to.name === "merchant" && !auth.merchantAccess) return { path: "/" };
   if (to.meta.admin && !auth.me?.is_admin) return { path: "/" };
   if (to.name === "login" && auth.me) return { path: "/" };
   return true;

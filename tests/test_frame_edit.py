@@ -53,7 +53,7 @@ async def buy(c, url, action="reshoot", note="从选定的首帧重拍", index=0
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("budgeted", [True, False])
-async def test_still_edit_and_retake_after_the_final_video(client, web_env, monkeypatch, budgeted):
+async def test_still_edit_and_retake_after_the_final_video(client, web_env, monkeypatch, pipeline_spy, budgeted):
     monkeypatch.setattr(get_settings(), "take_budget_enabled", budgeted)
     c = client
     url = await shot_project(c)
@@ -92,7 +92,7 @@ async def test_still_edit_and_retake_after_the_final_video(client, web_env, monk
         used.append((kw["first_frame_path"], kw["kling_prompt"]))
         return await real(**kw)
 
-    monkeypatch.setattr(i2v, "generate_clip", spy)
+    pipeline_spy.setattr(i2v, "generate_clip", spy)
     if budgeted:
         q = await buy(c, url)
         assert q["source"] == "picked" and q["image_cny"] == 0

@@ -36,6 +36,7 @@ async function signOut(): Promise<void> {
       <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
       <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
       <RouterLink to="/characters" class="nav-link">{{ tx("角色库") }}</RouterLink>
+      <RouterLink v-if="auth.merchantAccess" to="/merchant" class="nav-link">{{ tx("商家空间") }}</RouterLink>
       <RouterLink to="/ecom" class="nav-link">{{ tx("带货视频") }}</RouterLink>
       <RouterLink to="/tools" class="nav-link">{{ tx("画布入口") }}</RouterLink>
       <RouterLink to="/sessions" class="nav-link">{{ tx("会话历史") }}</RouterLink>
