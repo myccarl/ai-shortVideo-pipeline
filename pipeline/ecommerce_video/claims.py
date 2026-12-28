@@ -16,6 +16,7 @@ import re
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek
 from pipeline.ecommerce_video.compliance import sanitize
+from pipeline.ecommerce_video.guidance import action_text
 from pipeline.ecommerce_video.models import ProductInput, ProductScript
 
 log = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ async def _review_once(script: ProductScript, product: ProductInput) -> dict:
             title=product.title,
             details=product.details.strip() or "（无）",
             price=f"{product.price_note}{product.price}" if product.price else "未提供",
-            cta=product.cta_text or "点击下方小黄车",
+            cta=action_text("commerce", product.cta_text),
             shots=json.dumps(shots, ensure_ascii=False, indent=1),
             feedback=f"\n【上一次的问题，请修正】\n{feedback}" if feedback else "",
         )

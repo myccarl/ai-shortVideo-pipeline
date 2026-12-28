@@ -4,7 +4,7 @@
   {"id":"points","type":"string","label":"卖点，每行一条：重点|说明","default":"92–96℃|水温看得见\n细长壶嘴|水流稳，好控制\n哑光黑|放在哪里都好看"},
   {"id":"price","type":"string","label":"价格","default":"199"},
   {"id":"note","type":"string","label":"价格上方小字","default":"一套带走"},
-  {"id":"cta","type":"string","label":"行动文案","default":"点击下方小黄车"},
+  {"id":"cta","type":"string","label":"行动文案","default":""},
   {"id":"image","type":"image","label":"商品图","default":"assets/product.jpg"},
   {"id":"accent","type":"color","label":"强调色","default":"#e3c58f"}
 ]'>
@@ -85,6 +85,7 @@ body { margin: 0; background: #040914; }
 </div>
 <script>
 const v = window.__hyperframes.getVariables();
+if (!v.cta?.trim()) document.getElementById("cta").style.display = "none";
 document.getElementById("root").style.setProperty("--accent", v.accent);
 const add = (parent, tag, text = "", cls = "") => {
   const el = parent.appendChild(document.createElement(tag));

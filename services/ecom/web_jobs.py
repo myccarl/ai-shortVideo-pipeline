@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from config.settings import get_settings
+from pipeline.ecommerce_video.guidance import CART, action_text
 from services.accounts import usage
 from services.accounts.context import current_workspace, owned
 
@@ -69,7 +70,7 @@ class EcomJobSpec:
     details: str
     price: str = ""
     price_note: str = ""
-    cta: str = "点击下方小黄车"
+    cta: str = CART
     category: str = ""
     provider: str | None = None
     budget_cny: float = 15.0
@@ -198,7 +199,7 @@ def validate_request(
         details=details,
         price=_clean(price, 20),
         price_note=_clean(price_note, 20),
-        cta=_clean(cta, 20) or "点击下方小黄车",
+        cta=action_text("commerce", _clean(cta, 20)),
         category=category,
         provider=provider or None,
         budget_cny=round(budget, 2),

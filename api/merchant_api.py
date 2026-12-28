@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, Response
 
 from api.web_api import require_web_auth
 from services.accounts.context import Principal
-from services.merchant import intake
+from services.merchant import briefs, intake
+from services.merchant.brief_contracts import Preview, Save
 from services.merchant.contracts import AddGrant, DetachGrant, EditOrder, EditProfile, Withdraw
 
 
@@ -63,3 +64,28 @@ async def withdraw(order_id: str, grant_id: str, body: Withdraw, principal: Prin
 @router.get("/merchant/requests/{request_id}")
 async def receipt(request_id: str, principal: Principal = _identity):
     return await intake.lookup(principal, request_id)
+
+
+@router.get("/commercial/orders/{order_id}/briefs")
+async def latest_brief(order_id: str, principal: Principal = _identity):
+    return await briefs.handle(principal, order_id)
+
+
+@router.get("/commercial/orders/{order_id}/briefs/requests/{request_id}")
+async def brief_receipt(order_id: str, request_id: str, principal: Principal = _identity):
+    return await briefs.lookup(principal, order_id, request_id)
+
+
+@router.get("/commercial/orders/{order_id}/briefs/{version}")
+async def past_brief(order_id: str, version: int, principal: Principal = _identity):
+    return await briefs.handle(principal, order_id, version=version)
+
+
+@router.post("/commercial/orders/{order_id}/briefs/preview")
+async def preview_brief(order_id: str, body: Preview, principal: Principal = _identity):
+    return await briefs.handle(principal, order_id, body)
+
+
+@router.post("/commercial/orders/{order_id}/briefs", status_code=201)
+async def save_brief(order_id: str, body: Save, principal: Principal = _identity):
+    return await briefs.handle(principal, order_id, body)

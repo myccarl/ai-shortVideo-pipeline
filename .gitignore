@@ -23,6 +23,7 @@ config.local.*
 *.secret
 
 # Runtime output
+merchant-footage/
 output/
 *.mp4
 *.webm

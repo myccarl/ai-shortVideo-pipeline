@@ -24,6 +24,7 @@ from pathlib import Path
 
 from integrations.llm_client import call_deepseek
 from pipeline.ecommerce_video.compliance import COMPLIANCE_RULES_PROMPT, find_violations, sanitize
+from pipeline.ecommerce_video.guidance import Mode, action_text
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _line(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "").replace("|", "/")).strip()
 
 
-def validate(raw: dict) -> dict:
+def validate(raw: dict, *, mode: Mode = "commerce") -> dict:
     """Check what the user typed. Wording is never changed silently: problems are reported."""
     points = []
     for p in raw.get("points") or []:
@@ -89,7 +90,11 @@ def validate(raw: dict) -> dict:
     words = [w for t in (name, note, cta, *(f"{p['key']} {p['text']}" for p in points)) for w in find_violations(t)]
     if words:
         raise OfferCardError(f"价格卡里有广告法不允许的说法：{'、'.join(dict.fromkeys(words))}")
-    return asdict(OfferCard(points=points, price=price, name=name, note=note, cta=cta or "点击下方小黄车"))
+    try:
+        cta = action_text(mode, cta)
+    except ValueError as exc:
+        raise OfferCardError(str(exc)) from exc
+    return asdict(OfferCard(points=points, price=price, name=name, note=note, cta=cta))
 
 
 _DRAFT_SYSTEM = "你是带货视频的文案编辑。只输出 JSON。\n" + COMPLIANCE_RULES_PROMPT

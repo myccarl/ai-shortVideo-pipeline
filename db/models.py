@@ -1331,3 +1331,22 @@ class MerchantRequest(Base):
     event: Mapped[str] = mapped_column(String(100))
     snapshot: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BriefVersion(Base):
+    """One append-only draft, acknowledgement or withdrawal per order version."""
+    __tablename__ = "brief_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id"], ["commercial_orders.workspace_id", "commercial_orders.id"]),
+        UniqueConstraint("workspace_id", "actor_id", "request_id", name="uq_brief_request"),
+    )
+
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(12))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

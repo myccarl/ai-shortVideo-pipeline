@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from layers.L4_audio.voiceover import WordTimestamp
 from layers.L5_postprod.captions import build_ass_content
+from pipeline.ecommerce_video.guidance import Mode, action_text
 from pipeline.ecommerce_video.frames import FPS, H, W
 from pipeline.ecommerce_video.models import ProductInput, ProductScript, Shot
 
@@ -76,7 +77,8 @@ def _title(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int) -> None:
               stroke_width=8, stroke_fill=(20, 20, 20))
 
 
-def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out: Path, is_first: bool) -> str:
+def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out: Path, is_first: bool,
+                   *, mode: Mode = "commerce") -> str:
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if is_first and script.hook_title:
@@ -88,8 +90,8 @@ def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out
         if product.price:
             label = f"{product.price_note} {product.price}".strip()
             _pill(d, label, 1215, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))  # 电商新管线：上移，给字幕留位置
-        if product.cta_text:
-            _pill(d, f"{product.cta_text} ↓", 1345, 60, (230, 20, 40, 240), (255, 255, 255))
+        if product.cta_text and (label := action_text(mode, product.cta_text, overlay=True)):
+            _pill(d, label, 1345, 60, (230, 20, 40, 240), (255, 255, 255))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)
     return str(out)
