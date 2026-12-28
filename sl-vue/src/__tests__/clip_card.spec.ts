@@ -20,7 +20,7 @@ describe("ReviewOpsPanel", () => {
 
     await click("2. Создать заново");
     expect(wrapper.findAll("button").map((button) => button.text())).toContain("Создать заново");
-    await click("Более крупный план");
+    await click("Приблизить");
     expect(wrapper.text()).toContain("Создать заново (1 правка)");
     await click("Ярче");
     expect(wrapper.text()).toContain("Создать заново (2 правки)");
@@ -32,6 +32,13 @@ describe("ReviewOpsPanel", () => {
     await click("Создать заново (2 правки и пожелания)");
     expect(wrapper.emitted("regenerate")).toEqual([
       [{ hints: ["closer_shot", "brighter"], customNote: "Снять в офисе" }],
+    ]);
+
+    await click("2. Создать заново");
+    await click("Отдалить");
+    await click("Создать заново (1 правка)");
+    expect(wrapper.emitted("regenerate")?.[1]).toEqual([
+      { hints: ["wider_shot"], customNote: "" },
     ]);
   });
 });
