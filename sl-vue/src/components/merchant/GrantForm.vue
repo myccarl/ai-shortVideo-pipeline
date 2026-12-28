@@ -40,7 +40,7 @@ function submit() {
         </select>
       </label>
       <label v-if="grant.kind === 'manual'">{{ tx("素材编号") }} *
-        <input v-model.trim="grant.source_id" required name="source_id" maxlength="64" placeholder="IMG-01" />
+        <input v-model.trim="grant.source_id" required name="source_id" maxlength="80" placeholder="IMG-01" />
       </label>
       <label v-else>{{ tx("选择素材") }} *
         <select v-model="grant.source_id" required name="source_id">

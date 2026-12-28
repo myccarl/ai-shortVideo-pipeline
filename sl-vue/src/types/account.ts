@@ -4,6 +4,7 @@ export interface Me {
   display_name: string;
   is_admin: boolean;
   merchant_enabled?: boolean;
+  ecom_canvas_enabled?: boolean;
   merchant_readonly?: boolean;
   /** signed in with the shared access token (or local access), not an account */
   via_token: boolean;

@@ -13,6 +13,9 @@ import {
   saveJobAsProduct,
   setJobOfferCard,
 } from "@/api/ecomApi";
+import { getActivePinia } from "pinia";
+import { useAuthStore } from "@/stores/auth";
+import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
 import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
 import {
   SHOT_ROLE_LABELS,
@@ -27,6 +30,7 @@ import {
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
+const auth = getActivePinia() ? useAuthStore() : undefined;
 const job = ref<EcomJobDetail | null>(null);
 const error = ref("");
 const resuming = ref(false);
@@ -216,6 +220,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <EcomCanvas v-if="auth?.commercialCanvas && auth.me?.user_id && job.job_id === id && job.source === 'web' && job.status === 'done' && !rendering && !busy"
+        :key="JSON.stringify([auth.me.workspace.id, auth.me.user_id, id, job.updated_at, job.branded?.applied_at, job.offer_card?.updated_at])"
+        :job="job" :scope="{ workspace_id: auth.me.workspace.id, actor_id: auth.me.user_id }" />
       <div class="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
         <div class="space-y-3">
           <div class="aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 flex items-center justify-center">

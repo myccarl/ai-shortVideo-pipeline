@@ -16,6 +16,7 @@ from config.settings import get_settings
 from db.models import ConversationState, GraphEdge, GraphNode, GraphVersion, WebProject
 from services.accounts.context import current_workspace
 from services.generation import graph, subjects
+from services.generation.project_scope import is_commercial
 from services.generation.state import _is_postgresql_session
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,9 @@ def project(
 
     def version(key, label, record, inputs, upstream=None, *, picked=False):
         amount = record.get("cost_cny", record.get("cost"))
+        if review.get("commercial_source_id") and record.get("asset_id"):
+            # Immutable copies are addressed only by opaque asset IDs, never output paths.
+            inputs = {**inputs, "asset_id": record["asset_id"]}
         snap.versions[key, str(label)] = {
             "inputs": _clean(inputs, output_dir),
             "upstream": upstream or {},
@@ -143,7 +147,7 @@ def project(
         label = snap.nodes["final"] or "legacy"
         snap.nodes["final"] = label
         used = {e.source: str(e.used) for e in active.edges if e.target == "final" and e.used is not None}
-        version("final", label, {"path": review.get("last_video_path")},
+        version("final", label, {"path": review.get("last_video_path"), "asset_id": review.get("final_asset_id")},
                 {"legacy_final_stale": active.legacy_final_stale, "final_version": review.get("final_version")}, used)
     return snap
 
@@ -234,7 +238,13 @@ async def sync(
             # Never lock the live project or conversation for a shadow write.
             await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "graph:" + project_id})
         owner = await _owner(db, project_id)
-        if review is None:
+        if is_commercial(owner):
+            # A late legacy sync cannot replace the evidence imported with the order.
+            review = await _review(db, owner)
+            if not review.get("commercial_source_id"):
+                raise LookupError("商业稿来源缺失")
+            committed = None
+        elif review is None:
             review = await _review(db, owner)
         snap = _snapshot(review, latest_subjects or {})
         if committed:

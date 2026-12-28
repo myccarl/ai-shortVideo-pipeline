@@ -31,7 +31,7 @@ MAX_SECONDS = 600
 _INVALID = "请上传可完整解码的 MP4 或 MOV 实拍片，H.264 画面，可选 AAC 音轨，时长不超过 10 分钟"
 
 
-def _probe(path: Path) -> dict:
+def _probe(path: Path, *, allow_444: bool = False) -> dict:
     """Use video time, not container/audio length. Reject stills and incomplete streams."""
     common = ["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
               "-use_absolute_path", "0"]
@@ -57,7 +57,12 @@ def _probe(path: Path) -> dict:
     rotate = next((r["rotation"] for r in video.get("side_data_list", []) if "rotation" in r),
                   video.get("tags", {}).get("rotate", 0))
     rotation = int(rotate) % 360
-    if (video["codec_name"] != "h264" or video["pix_fmt"] not in {"yuv420p", "yuvj420p"}
+    # Older locally rendered price-card joins can be High 4:4:4. Retain
+    # their bytes for the canvas without loosening manual upload validation.
+    formats = {"yuv420p", "yuvj420p"}
+    if allow_444:
+        formats.update({"yuv444p", "yuvj444p"})
+    if (video["codec_name"] != "h264" or video["pix_fmt"] not in formats
             or video["disposition"].get("attached_pic") or rotation % 90
             or video.get("sample_aspect_ratio", "1:1") not in ("1:1", "N/A")
             or not 0 < min(w, h) <= 2160 or max(w, h) > 4096
@@ -76,6 +81,7 @@ def _probe(path: Path) -> dict:
     if rotation in (90, 270):
         w, h = h, w
     return dict(width=w, height=h, duration_ms=int(seconds * 1000), has_audio=bool(audio),
+                **({"pixel_format": video["pix_fmt"]} if allow_444 else {}),
                 rotation=rotation, mime="video/quicktime" if brand == "qt" else "video/mp4")
 
 

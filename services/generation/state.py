@@ -25,6 +25,7 @@ import db.connection as db_connection
 from db.models import ConversationState as ConversationStateORM
 from layers.L2_creative.rhythm_engine import AttentionPoint, RhythmPlan
 from layers.L5_postprod.captions import CaptionItem
+from services.generation.project_scope import require_mutable_conversation
 
 log = logging.getLogger(__name__)
 
@@ -312,6 +313,7 @@ class ConversationStateStore:
         skill_id: str | None = None,
         **payload_updates: Any,
     ) -> ConversationData:
+        require_mutable_conversation(conversation_id)
         # Allow callers to pass legacy aliases style_name/current_skill/current_character via kwargs
         if "current_skill" in payload_updates and skill_id is None:
             skill_id = str(payload_updates.pop("current_skill") or "")
@@ -351,6 +353,8 @@ class ConversationStateStore:
             return state
 
     async def pop_keys(self, conversation_id: str, *keys: str) -> ConversationData:
+        require_mutable_conversation(conversation_id)
+
         async def _pop() -> ConversationData:
             async with self._factory()() as db_sess:
                 stmt = (
@@ -382,6 +386,7 @@ class ConversationStateStore:
             return state
 
     async def delete(self, conversation_id: str) -> None:
+        require_mutable_conversation(conversation_id)
         self._fallback.pop(conversation_id, None)
 
         async def _del() -> None:

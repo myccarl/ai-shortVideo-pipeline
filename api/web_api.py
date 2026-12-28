@@ -61,6 +61,7 @@ from services.characters import assets as char_assets
 from services.characters import store as char_store
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
+from services.generation.project_scope import COMMERCIAL_PREFIX, is_commercial
 import services.generation.shot_params as shot_params_mod
 from services.generation import approval_policy, auto_approval, experiment_batch, experiments, scene_compare, scene_graph, scene_store, scene_budget, scene_render, scene_studio
 from services.generation.materials import is_material
@@ -818,6 +819,8 @@ async def _load_project_or_404(project_id: str) -> WebProject:
         proj = await db_sess.get(WebProject, project_id)
         if proj is None or (proj.workspace_id or "default") != current_workspace():
             raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
+        if is_commercial(proj):
+            raise HTTPException(409, "商业稿请从商家工单打开，普通工作台不能修改或重合成")
         return proj
 
 
@@ -1015,7 +1018,8 @@ async def list_projects(limit: int = Query(default=50, ge=1, le=200)) -> dict[st
         projects = (
             await db_sess.execute(
                 select(WebProject)
-                .where(WebProject.workspace_id == current_workspace())
+                .where(WebProject.workspace_id == current_workspace(),
+                       ~WebProject.conversation_id.startswith(COMMERCIAL_PREFIX))
                 .order_by(desc(WebProject.created_at))
                 .limit(limit)
             )
@@ -1952,7 +1956,8 @@ async def get_asset(
     async with db_connection.get_session_factory()() as db_sess:
         asset = await db_sess.get(WebAsset, asset_id)
         owner = await db_sess.get(WebProject, asset.project_id) if asset is not None else None
-        if asset is None or owner is None or (owner.workspace_id or "default") != current_workspace():
+        if (asset is None or owner is None or is_commercial(owner)
+                or (owner.workspace_id or "default") != current_workspace()):
             raise HTTPException(status_code=404, detail="资产不存在")
 
     try:

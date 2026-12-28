@@ -298,6 +298,7 @@ async def approval_media(workspace_id: str, stage: approval.Stage, ident: int, r
     from fastapi.responses import FileResponse
     from db import connection
     from db.models import WebAsset, WebProject
+    from services.generation.project_scope import is_commercial
     from services.generation.frame_review import content
     from services.generation.web_notifier import resolve_safe_asset_path
 
@@ -313,7 +314,8 @@ async def approval_media(workspace_id: str, stage: approval.Stage, ident: int, r
             raise HTTPException(404, "参考图不存在")
         item = items[ref] if ref is not None else entry.details
         asset = await db.get(WebAsset, item["asset_id"])
-        if not project or project.workspace_id != workspace_id or not asset or asset.project_id != entry.project_id:
+        if (not project or is_commercial(project) or project.workspace_id != workspace_id
+                or not asset or asset.project_id != entry.project_id):
             raise HTTPException(404, "素材不存在")
         try:
             path = resolve_safe_asset_path(asset.rel_path)

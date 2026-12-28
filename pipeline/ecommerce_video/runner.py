@@ -10,6 +10,7 @@ import logging
 import shutil
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 
@@ -25,6 +26,10 @@ from pipeline.ecommerce_video.understand import understand_product
 from pipeline.ecommerce_video.visual import VisualProducer
 
 log = logging.getLogger(__name__)
+
+# Only the Web worker owns the source write lock and budget reservation.
+# Direct CLI / Starwish resumes must not overwrite a workbench job by ID.
+web_writer_job: ContextVar[str | None] = ContextVar("ecom_web_writer_job", default=None)
 
 
 class Manifest:
@@ -78,6 +83,8 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
     cfg = get_settings()
     job_id = job_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     work_dir = Path(cfg.output_dir) / "ecommerce" / job_id
+    if (work_dir / "web_job.json").exists() and web_writer_job.get() != job_id:
+        raise ValueError("这是工作台带货作业，请从原工作台续跑")
     work_dir.mkdir(parents=True, exist_ok=True)
     m = Manifest(work_dir / "manifest.json")
 

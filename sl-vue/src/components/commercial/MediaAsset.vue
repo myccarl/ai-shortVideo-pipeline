@@ -1,0 +1,52 @@
+<script setup lang="ts">
+import { ref, watch } from "vue";
+import { getCanvasMedia } from "@/api/commercial";
+import { tx } from "@/i18n";
+
+const props = defineProps<{ project: string; asset?: string; kind: "final" | "frame" | "audio" | "clip"; label: string }>();
+const emit = defineEmits<{ time: [ms: number] }>();
+const video = ref<HTMLVideoElement>();
+const href = ref("");
+const invalid = ref(false);
+let position = 0;
+function seek(ms: number) {
+  position = ms;
+  if (video.value && video.value.readyState >= 1) video.value.currentTime = ms / 1000;
+}
+function update() {
+  if (video.value) emit("time", Math.round(video.value.currentTime * 1000));
+}
+defineExpose({ seek });
+watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) => {
+  href.value = "";
+  invalid.value = !aid;
+  position = 0;
+  if (!aid) return;
+  const signal = new AbortController();
+  let url = "";
+  cleanup(() => {
+    signal.abort();
+    if (url) URL.revokeObjectURL(url);
+  });
+  try {
+    const blob = await getCanvasMedia(pid, aid, signal.signal);
+    if (!signal.signal.aborted) href.value = url = URL.createObjectURL(blob);
+  } catch { if (!signal.signal.aborted) invalid.value = true; }
+}, { immediate: true });
+</script>
+
+<template>
+  <figure class="space-y-2 min-w-0">
+    <figcaption class="flex items-baseline justify-between gap-2 flex-wrap text-xs text-neutral-500">
+      {{ label }}
+      <a v-if="kind === 'final' && href" :href="href" :download="project + '.mp4'" class="underline text-gold-700">{{ tx("下载成片") }} ↓</a>
+    </figcaption>
+    <p v-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
+    <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>
+    <img v-else-if="kind === 'frame'" class="aspect-video w-full object-contain bg-ink" :src="href" :alt="label" @error="invalid = true" />
+    <audio v-else-if="kind === 'audio'" class="w-full max-w-full" controls :src="href" :aria-label="label" @error="invalid = true" />
+    <video v-else ref="video" class="w-full bg-ink object-contain" :class="kind === 'final' ? 'h-[48vh]' : 'aspect-video'"
+      :data-testid="'canvas-' + kind" :aria-label="label" controls playsinline :src="href" @error="invalid = true"
+      @loadedmetadata="seek(position)" @seeked="update" @timeupdate="update" />
+  </figure>
+</template>

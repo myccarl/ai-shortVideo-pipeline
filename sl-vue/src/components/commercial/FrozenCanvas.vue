@@ -1,0 +1,184 @@
+<script setup lang="ts">
+import { computed, onScopeDispose, ref, shallowRef } from "vue";
+import { getVersion, type SourceShot, type Span, type Version } from "@/api/commercial";
+import type { Scope } from "@/api/merchant";
+import { tx } from "@/i18n";
+import { clock, locate, missingNames, orderRoute, problem, sameUser, spanLabel, variantNames } from "./labels";
+import MediaAsset from "./MediaAsset.vue";
+import SourceSummary from "./SourceSummary.vue";
+
+const props = defineProps<{ id: string; scope: Scope }>();
+const source = shallowRef<Version>();
+const error = ref("");
+const cursor = ref(0);
+const player = ref<InstanceType<typeof MediaAsset>>();
+const tracks = computed(() => source.value ? locate(source.value.timeline, cursor.value, source.value.duration_ms) : []);
+const active = computed(() => tracks.value.map(spanLabel).join(" + ") || tx("来源未核实"));
+const selected = computed(() => tracks.value.find(t => t.shot_id)?.shot_id);
+const shot = computed(() => source.value?.mode === "shots" ?
+  source.value.shots.find(s => s.shot_id === selected.value) : undefined);
+let seq = 0;
+// Revalidate the order and its production grants in active tabs and on return.
+// A rejected check unmounts every player, aborting requests and revoking blobs.
+function recheck() {
+  if (!document.hidden && source.value) void load();
+}
+const timer = window.setInterval(recheck, 60_000);
+document.addEventListener("visibilitychange", recheck);
+onScopeDispose(() => {
+  seq++;
+  window.clearInterval(timer);
+  document.removeEventListener("visibilitychange", recheck);
+});
+async function load() {
+  const token = ++seq;
+  error.value = "";
+  try {
+    const data = await getVersion(props.id);
+    if (token !== seq) return;
+    if (data.project_id !== props.id || !sameUser(data, props.scope) || !data.available) throw Error();
+    if (source.value && source.value.fingerprint !== data.fingerprint) throw Error();
+    source.value = data;
+  } catch (e) {
+    if (token === seq) {
+      source.value = undefined;
+      cursor.value = 0;
+      error.value = problem(e).message;
+    }
+  }
+}
+void load();
+
+function seek(ms: number) {
+  if (!source.value) return;
+  cursor.value = Math.max(0, Math.min(ms, source.value.duration_ms));
+  player.value?.seek(cursor.value);
+}
+function pickShot(item: SourceShot) {
+  if (item.start_ms != null) seek(item.start_ms);
+}
+function pickSpan(item: Span) {
+  seek(item.start_ms);
+}
+function asset(key: string | null) {
+  if (key) return source.value?.assets[key]?.id;
+}
+</script>
+
+<template>
+  <div class="frozen max-w-7xl mx-auto min-w-0 space-y-4 text-sm" data-testid="commercial-canvas">
+    <div v-if="error" role="alert" class="space-y-3">
+      <p class="text-amber-700">{{ error }}</p>
+      <button type="button" @click="load" class="underline">{{ tx("重试") }}</button>
+      <RouterLink to="/merchant" class="ml-4 underline">{{ tx("商家空间") }}</RouterLink>
+    </div>
+    <p v-else-if="!source">{{ tx("加载中…") }}</p>
+    <template v-else>
+      <header class="sticky top-0 z-10 bg-white border border-neutral-200 flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <div class="space-y-1 min-w-0">
+          <h1 class="text-base font-bold">{{ tx("商业画布") }} · V{{ source.version }} · {{ variantNames[source.variant] }}</h1>
+          <p class="text-xs text-neutral-500">
+            {{ tx("工单") }} {{ source.order_id }} · {{ tx("脚本") }} V{{ source.brief_version }}
+            <span v-if="source.parent_version"> · {{ tx("父版本") }} V{{ source.parent_version }}</span>
+          </p>
+        </div>
+        <RouterLink :to="orderRoute(source.order_id)" class="text-gold-700 underline" data-testid="canvas-back">← {{ tx("回到工单") }}</RouterLink>
+      </header>
+      <div class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <section class="panel">
+          <MediaAsset :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
+            ref="player" @time="cursor = $event" />
+          <div class="space-y-2">
+            <p class="flex flex-wrap items-center justify-between gap-1">
+              <span class="font-mono text-xs">{{ clock(cursor) }} / {{ clock(source.duration_ms) }}</span>
+              <strong class="text-gold-700" data-testid="canvas-position">{{ active }}</strong>
+            </p>
+            <input class="w-full accent-amber-400" type="range" min="0" :max="source.duration_ms" step="1" :value="cursor"
+              data-testid="canvas-seek" :aria-label="tx('成片时间轴')" @input="seek(Number(($event.target as HTMLInputElement).value))" />
+            <div v-if="source.timeline.length" class="relative w-full h-2 bg-neutral-100" aria-hidden="true">
+              <i v-for="(t,i) in source.timeline" :key="i" class="absolute h-full border-r border-neutral-50"
+                :style="{ left: 100*t.start_ms/source.duration_ms+'%', width: 100*(t.end_ms-t.start_ms)/source.duration_ms+'%' }"
+                :class="tracks.includes(t) ? 'bg-gold-300' : t.kind === 'shot' ? 'bg-neutral-400' : 'bg-neutral-600'" />
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" v-for="(t,i) in source.timeline" :key="i" class="node" :aria-current="tracks.includes(t)"
+                @click="pickSpan(t)">{{ spanLabel(t) }} · {{ clock(t.start_ms) }}</button>
+            </div>
+            <p v-if="source.timeline.some(t => t.estimated || t.kind === 'unknown' || t.kind === 'mixed')" class="hint">
+              {{ tx("估算、交叠与来源未核实的区段仅供定位，不能用于精切或自动重拍。") }}
+            </p>
+          </div>
+          <SourceSummary :source="source" class="border-t border-neutral-200 pt-3" />
+          <p class="hint">{{ tx("来源任务") }} ·
+            <RouterLink v-if="source.job_id" :to="{ name: 'ecom-job', params: { id: source.job_id } }" class="text-gold-700 underline">{{ source.job_id }} ↗</RouterLink>
+            <span v-else>{{ tx("授权成片") }}</span>
+          </p>
+          <p class="hint">{{ tx("来源编号") }} · {{ source.source_id }} · {{ tx("新增费用") }} ¥0.00</p>
+        </section>
+        <section class="panel self-start">
+          <template v-if="source.mode === 'shots' && source.shots.length">
+            <h2 class="font-bold">{{ tx("镜头来源") }}</h2>
+            <div class="flex flex-wrap items-center gap-2">
+              <button v-for="s in source.shots" type="button" class="node" :key="s.shot_id" :aria-current="selected === s.shot_id"
+                :data-testid="'canvas-shot-' + s.shot_id" @click="pickShot(s)">{{ s.shot_id }}</button>
+              <span class="hint">→ {{ tx("完整成片") }} V{{ source.version }}</span>
+            </div>
+            <div v-if="shot" class="space-y-4" :key="shot.shot_id">
+              <p>{{ [shot.shot_id, shot.type, shot.role].filter(Boolean).join(" · ") }}
+                <small v-if="shot.start_ms != null && shot.end_ms != null" class="block mt-1 font-mono">{{ clock(shot.start_ms) }} – {{ clock(shot.end_ms) }} {{ shot.estimated ? tx("估算") : "" }}</small>
+              </p>
+              <p class="hint">{{ [shot.scene_summary, shot.camera, shot.fallback].filter(Boolean).join(" · ") }}</p>
+              <p v-if="shot.missing.length" class="text-amber-700">{{ tx("缺失，相关操作已锁定") }} · {{ missingNames(shot.missing) }}</p>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <MediaAsset v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame" :label="tx('首帧')" />
+                <MediaAsset v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
+              </div>
+              <p class="hint" v-if="shot.freeze_ms || shot.trim_ms">{{ tx("定格") }} {{ shot.freeze_ms ?? 0 }} ms · {{ tx("裁短") }} {{ shot.trim_ms ?? 0 }} ms</p>
+              <MediaAsset v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
+              <dl class="grid gap-3">
+                <div><dt>{{ tx("旁白") }}</dt><dd>{{ shot.narration || '—' }}</dd></div>
+                <div><dt>{{ tx("屏幕字") }}</dt><dd>{{ shot.onscreen_text || '—' }}</dd></div>
+                <div><dt>{{ tx("音色") }} / {{ tx("语速") }}</dt><dd>{{ source.voice || '—' }} / {{ source.speed ?? '—' }}</dd></div>
+              </dl>
+              <details v-if="shot.overlay">
+                <summary class="cursor-pointer text-gold-700">{{ tx("叠字图层") }}</summary>
+                <MediaAsset :project="id" :asset="asset(shot.overlay)" kind="frame" :label="tx('叠字图层')" />
+              </details>
+              <details v-if="shot.word_timestamps?.length">
+                <summary class="cursor-pointer text-gold-700">{{ tx("字幕时间戳") }}</summary>
+                <p v-if="!shot.word_timing_verified" class="hint">{{ tx("原始时间记录，未核实与成片的偏移。") }}</p>
+                <div class="mt-2 max-h-44 overflow-y-auto">
+                  <p v-for="(word,i) in shot.word_timestamps" :key="i">{{ word.word }} · {{ clock(word.start_ms) }} – {{ clock(word.end_ms) }}</p>
+                </div>
+              </details>
+            </div>
+            <div v-else class="space-y-1" data-testid="canvas-layer">
+              <h3 class="font-medium">{{ active }}</h3>
+              <template v-if="tracks.some(t => t.kind === 'card') && source.card">
+                <p>{{ [source.card.name, source.card.price, source.card.note, source.card.cta].filter(Boolean).join(" · ") }}</p>
+                <p v-for="(point,i) in source.card.points" :key="i">{{ point.key }} {{ point.text }}</p>
+              </template>
+              <p v-else-if="tracks.some(t => t.kind === 'brand')">{{ source.brand?.kit_name }}</p>
+            </div>
+          </template>
+          <template v-else>
+            <h2 class="font-bold">{{ tx("独立整片") }} · V{{ source.version }}</h2>
+            <p>{{ tx("本稿仅可查看。请回到工单，选择制作授权后上传人工修改的新版 MP4。") }}</p>
+          </template>
+          <details v-if="source.cover">
+            <summary class="cursor-pointer text-gold-700">{{ tx("封面") }}</summary>
+            <MediaAsset :project="id" :asset="asset(source.cover)" kind="frame" :label="tx('封面')" />
+          </details>
+        </section>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.frozen { overflow-wrap: anywhere; }
+.panel { @apply min-w-0 p-4 border border-neutral-200 bg-white space-y-4; }
+.node { @apply py-2 px-3 text-xs border border-neutral-200 hover:bg-neutral-50; }
+.node[aria-current=true] { @apply text-gold-700 border-gold-700; }
+.hint, dt { @apply text-xs text-neutral-500; }
+</style>

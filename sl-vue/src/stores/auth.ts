@@ -13,6 +13,9 @@ export const useAuthStore = defineStore("auth", () => {
   const merchantAccess = computed(() => !DEMO_MODE && !!me.value?.user_id && !me.value.via_token &&
     !!(me.value.merchant_enabled || me.value.merchant_readonly));
 
+  const commercialCanvas = computed(() => merchantAccess.value && !!me.value?.merchant_enabled &&
+    !!me.value.ecom_canvas_enabled);
+
   /** Returns false when nobody is signed in (the caller shows the sign-in page). */
   async function load(): Promise<boolean> {
     try {
@@ -48,5 +51,5 @@ export const useAuthStore = defineStore("auth", () => {
     usage.value = null;
   }
 
-  return { me, usage, checked, merchantAccess, load, login, logout };
+  return { me, usage, checked, merchantAccess, commercialCanvas, load, login, logout };
 });

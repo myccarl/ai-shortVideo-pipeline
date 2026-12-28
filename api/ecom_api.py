@@ -5,6 +5,7 @@ import base64
 import binascii
 import logging
 import os
+from contextlib import ExitStack
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -213,15 +214,20 @@ async def get_ecom_job(job_id: str) -> dict[str, Any]:
 
 @router.post("/jobs/{job_id}/resume", dependencies=[Depends(require_web_auth)])
 async def resume_ecom_job(job_id: str) -> dict[str, Any]:
-    detail = _job_or_404(job_id)
-    if detail["source"] == "web" and detail["status"] in web_jobs.RESUMABLE and not web_jobs.is_running(job_id):
-        budget = float((detail.get("spec") or {}).get("budget_cny") or 0)
-        await _reserve_or_402("ecom", job_id, max(0.0, budget - web_jobs.spent_cny(job_id)), title=detail["title"])
-    try:
-        return web_jobs.resume_job(job_id)
-    except EcomJobError as exc:
-        await usage.release("ecom", job_id)
-        raise HTTPException(status_code=409, detail=str(exc))
+    _job_or_404(job_id)  # Do not reveal lock status across workspaces.
+    with ExitStack() as lock:
+        lock.enter_context(web_jobs.job_lock(job_id, write=True))
+        detail = _job_or_404(job_id)
+        reserving = detail["source"] == "web" and detail["status"] in web_jobs.RESUMABLE
+        if reserving:
+            budget = float((detail.get("spec") or {}).get("budget_cny") or 0)
+            await _reserve_or_402("ecom", job_id, max(0.0, budget - web_jobs.spent_cny(job_id)), title=detail["title"])
+        try:
+            return web_jobs.resume_job(job_id, lock=lock)
+        except EcomJobError as exc:
+            if reserving:
+                await usage.release("ecom", job_id)
+            raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("/jobs/{job_id}/video", dependencies=[Depends(require_web_auth_with_query)])

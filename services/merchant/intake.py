@@ -23,13 +23,19 @@ def enabled(workspace_id):
     return workspace_id in {i.strip() for i in get_settings().merchant_workspaces.split(",") if i.strip()}
 
 
+def canvas_enabled(workspace_id):
+    return enabled(workspace_id) and workspace_id in {
+        v.strip() for v in get_settings().ecom_canvas_workspaces.split(",") if v.strip()
+    }
+
+
 async def with_access(me):
     """Hide the entry on unchanged workspaces. Retain a way to withdraw after switch-off."""
     if not me.get("user_id"):
         return me
     ws = me["workspace"]["id"]
     if enabled(ws):
-        return {**me, "merchant_enabled": True}
+        return {**me, "merchant_enabled": True, "ecom_canvas_enabled": canvas_enabled(ws)}
     try:
         async with connection.get_session_factory()() as db:
             if await db.get(MerchantProfile, ws):

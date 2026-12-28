@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from services.merchant.contracts import Code, Form, Text, Title
+from services.merchant.contracts import Form, SourceCode, Text, Title
 
 Milliseconds = Annotated[int, Field(ge=0, le=600_000)]
 Version = Annotated[int, Field(ge=0, lt=2**31 - 1)]
@@ -55,7 +55,7 @@ class Draft(Form):
     transition_ms: Milliseconds = 0
     tail_ms: Milliseconds = 0
     shots: list[Shot] = Field(default_factory=default_shots, max_length=3)
-    existing_ref: Code = ""
+    existing_ref: SourceCode = ""
     existing_grant_id: Id = ""
     existing_duration_ms: Milliseconds = 0
     existing_verified: bool = False

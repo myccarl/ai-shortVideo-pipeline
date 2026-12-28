@@ -1350,3 +1350,60 @@ class BriefVersion(Base):
     action: Mapped[str] = mapped_column(String(12))
     snapshot: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CommercialSource(Base):
+    """Immutable media and provenance. A workspace never borrows a second shop's job."""
+    __tablename__ = "commercial_sources"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "brief_version"],
+                             ["brief_versions.workspace_id", "brief_versions.order_id", "brief_versions.version"]),
+        UniqueConstraint("workspace_id", "order_id", "fingerprint", name="uq_source_content"),
+        UniqueConstraint("workspace_id", "order_id", "id", name="uq_source_scope"),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    order_id: Mapped[str] = mapped_column(String(16))
+    brief_version: Mapped[int] = mapped_column(Integer)
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id"), unique=True)
+    job_id: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeliveryVersion(Base):
+    """An internal draft, never a client approval."""
+    __tablename__ = "delivery_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "source_id"],
+                             ["commercial_sources.workspace_id", "commercial_sources.order_id", "commercial_sources.id"]),
+        ForeignKeyConstraint(["workspace_id", "order_id", "parent_version"],
+                             ["delivery_versions.workspace_id", "delivery_versions.order_id", "delivery_versions.version"]),
+    )
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_version: Mapped[Optional[int]] = mapped_column(Integer)
+    source_id: Mapped[str] = mapped_column(String(16), unique=True)
+    media_sha256: Mapped[str] = mapped_column(String(64))
+    timeline_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CommercialEvent(Base):
+    """One receipt per confirmed request, even when another user already imported the source."""
+    __tablename__ = "commercial_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "source_id"],
+                             ["commercial_sources.workspace_id", "commercial_sources.order_id", "commercial_sources.id"]),
+    )
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(16))
+    digest: Mapped[str] = mapped_column(String(64))
+    event: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

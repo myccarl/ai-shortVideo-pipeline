@@ -8,10 +8,13 @@ import OrderDetail from "./OrderDetail.vue";
 import OrderForm from "./OrderForm.vue";
 import ProfileForm from "./ProfileForm.vue";
 
-const props = defineProps<{ workspace: { id: string; name: string }; actor: string }>();
+const props = defineProps<{
+  workspace: { id: string; name: string }; actor: string; openOrder?: string; canvasEnabled?: boolean;
+}>();
+const emit = defineEmits<{ reset: [] }>();
 const { shop, dashboard, selected, page, loading, pending, busy, error, notice, refresh, save, retry,
   recovery, verifiedAbsent, verify, acknowledge } =
-  useMerchantDesk({ workspace_id: props.workspace.id, actor_id: props.actor });
+  useMerchantDesk({ workspace_id: props.workspace.id, actor_id: props.actor }, props.openOrder);
 const query = ref("");
 const brief = ref<InstanceType<typeof BriefPanel>>();
 
@@ -20,6 +23,7 @@ function close() {
     if (brief.value?.canLeave()) void refresh(selected.value.id);
     return;
   }
+  if (page.value === "detail" && props.openOrder) { emit("reset"); return; }
   error.value = notice.value = "";
   page.value = selected.value && (page.value === 'edit' || page.value === 'grant') ? 'detail' : 'list';
 }
@@ -105,7 +109,7 @@ function close() {
       <BriefPanel v-else-if="page === 'brief' && selected" ref="brief" :key="selected.id"
         :order="selected" :shop="shop" @back="close" />
       <OrderDetail v-else-if="selected" :key="selected.id + ':' + selected.revision" :order="selected" :shop="shop"
-        @brief="notice = ''; page = 'brief'" @edit="notice = ''; page = 'edit'" @grant="notice = ''; page = 'grant'" @save="save" />
+        :canvas-enabled="canvasEnabled" @brief="notice = ''; page = 'brief'" @edit="notice = ''; page = 'edit'" @grant="notice = ''; page = 'grant'" @save="save" />
     </fieldset>
   </div>
 </template>
