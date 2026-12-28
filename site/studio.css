@@ -56,6 +56,9 @@ em { color: var(--gold); font-style: normal }
 .more { white-space: nowrap; border-bottom: 1px solid #efd09a66; padding-block: 3px }
 .more:hover { border-color: currentColor }
 .facts { margin-top: 17px; font-size: 13px; color: #a4acc0 }
+.hero .cta { row-gap: 12px }
+.tour-link { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; font-weight: 600; white-space: nowrap }
+.tour-link::before { content: ""; border-block: 6px solid transparent; border-left: 9px solid var(--gold) }
 #reel {
   display: flex; gap: 5px; aspect-ratio: 1.42; margin-inline: 6%;
   transform: skewX(-8deg); overflow: hidden;
@@ -75,6 +78,40 @@ section { padding-block: clamp(56px,6vw,94px) }
 h2 { font-size: clamp(34px, 3.55vw, 52px); line-height: 1.25; letter-spacing: -.03em }
 .sub, .moves p, .flow span, .product li span, .below p { color: var(--muted) }
 .sub { max-width: 48em; margin-top: 16px; font-size: 17px }
+#walkthrough { background: #0f1521 }
+.tour {
+  display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+  gap: clamp(26px, 4vw, 64px); align-items: center; margin-top: 32px;
+}
+.tour-cover, .tour video {
+  display: block; position: relative; width: 100%; aspect-ratio: 16 / 9;
+  background: var(--ink); border-radius: 6px; overflow: hidden; box-shadow: 0 16px 42px #0003;
+}
+.tour-cover::before, .tour-cover::after {
+  content: ""; position: absolute; left: 55%; top: 50%; transform: translate(-50%, -50%);
+}
+.tour-cover::before {
+  width: 7.2%; aspect-ratio: 1; border-radius: 50%;
+  background: var(--gold); box-shadow: 0 4px 18px #0006;
+}
+.tour-cover::after { width: 1.9%; aspect-ratio: .78; margin-left: .2%; background: var(--ink); clip-path: polygon(0 0, 100% 50%, 0 100%) }
+.tour-cover:hover::before { background: #ffe8bd }
+.tour figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 12px; font-size: 14px; color: var(--muted) }
+.tour figcaption a, .chapters span, .tour-note strong { color: var(--gold) }
+.tour figcaption a:hover { text-decoration: underline }
+.chapters h3 { margin-bottom: 12px }
+.chapters ol { padding: 0; list-style: none; border-bottom: 1px solid var(--line) }
+.chapters a {
+  display: flex; align-items: center; gap: 18px; min-height: 44px; padding-block: clamp(8px, 1vw, 15px);
+  border-top: 1px solid var(--line);
+}
+.chapters span { font-size: 14px; font-variant-numeric: tabular-nums }
+.chapters b { font-weight: 500 }
+.chapters a::after { content: "↗"; margin-left: auto; color: var(--muted) }
+:lang(zh) .chapters a::after { content: "▶"; font-size: 11px }
+.chapters a[aria-current], .chapters a:hover::after, .chapters a[aria-current]::after { color: var(--gold) }
+.tour-note { margin-top: 24px; font-size: 14px; color: var(--muted) }
+.tour-note strong { display: inline-block; margin-right: 14px; font-weight: 600 }
 #gallery, .wall, .moves, .flow { display: grid; gap: 16px; margin-top: 34px }
 #gallery { grid-template-columns: repeat(4,1fr) }
 #gallery a { position: relative; aspect-ratio: 3/4; background: #151c28; border-radius: 5px; overflow: hidden }
@@ -123,6 +160,8 @@ footer .wrap { flex-wrap: wrap; justify-content: center; gap: 12px 26px; padding
   .cta { gap: 18px }
   .btn, .more { font-size: 14px }
   .btn { padding: 12px 17px }
+  .tour { grid-template-columns: 1fr; gap: 22px }
+  .chapters ol { display: grid; grid-template-columns: 1fr 1fr; column-gap: 30px }
   #gallery { gap: 10px }
   #gallery strong { padding: 40px 12px 10px; font-size: 16px }
   .flow, .moves { grid-template-columns: repeat(2,1fr) }
@@ -145,6 +184,11 @@ footer .wrap { flex-wrap: wrap; justify-content: center; gap: 12px 26px; padding
   .eyebrow { margin-bottom: 10px; font-size: 12px }
   h2 { font-size: clamp(26px, 6.5vw, 36px) }
   .sub { font-size: 15px; margin-top: 12px }
+  .tour { margin-top: 20px }
+  .tour figcaption { font-size: 13px }
+  .chapters ol { display: block }
+  .chapters a { font-size: 15px; gap: 14px }
+  .tour-note strong { display: block; margin-bottom: 4px }
   .heading, .below { align-items: start; flex-direction: column; gap: 10px }
   #gallery { grid-template-columns: repeat(2,1fr); margin-top: 12px }
   #gallery strong { font-size: 15px }

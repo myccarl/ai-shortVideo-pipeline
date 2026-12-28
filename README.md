@@ -8,6 +8,7 @@
 
 [![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Live demo](https://img.shields.io/badge/Live_demo-Workbench-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-267363?style=for-the-badge)](https://youtu.be/P93NH0ErwW4)
 [![Website](https://img.shields.io/badge/Website-Showcase-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
@@ -54,6 +55,19 @@ These animations illustrate the templates. Click one to open it in the **read-on
 <!-- SHOWCASE:END -->
 
 ## 🎛️ The workbench
+
+### Walkthrough · From four photos to a 30-second restaurant ad
+
+Huamei Bistro sent four photos. Follow the brief to the canvas, find the shot where the cook pours hot water into the pot, then try an earlier entrance for the owner while keeping the original cut.
+
+[<img src="site/media/huamei-walkthrough.en.jpg" width="720" alt="Watch the Huamei Bistro walkthrough on YouTube, 3:22. English narration and captions over the Chinese interface.">](https://youtu.be/P93NH0ErwW4)
+
+[00:15 Write the brief](https://youtu.be/P93NH0ErwW4?t=15) · [00:43 Test the motion](https://youtu.be/P93NH0ErwW4?t=43) · [01:13 Find shot 8 on the canvas](https://youtu.be/P93NH0ErwW4?t=73)<br>
+[01:36 Try another opening](https://youtu.be/P93NH0ErwW4?t=96) · [01:52 Check reuse and credits](https://youtu.be/P93NH0ErwW4?t=112) · [02:52 Watch the finished ad](https://youtu.be/P93NH0ErwW4?t=172)
+
+We edited the footage, added voiceover and captions locally, then imported the cut for review. Branching requires creative mode. **The merchant workspace is a development preview** and is not yet on the main branch.
+
+### Explore the studio
 
 [![Workbench with creation tools and recent projects](site/media/workbench.en.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 
