@@ -72,6 +72,14 @@ async function signOut(): Promise<void> {
 </template>
 
 <style scoped>
+@media (min-width: 1024px) {
+  header:lang(ru) { column-gap: 1rem; }
+  .nav:lang(ru) { column-gap: 0.75rem; }
+}
+@media (min-width: 1024px) and (max-width: 1407px) {
+  header:lang(ru) { padding-inline: 1rem; }
+  .nav:lang(ru) { column-gap: 0.625rem; }
+}
 .nav { scrollbar-width: none; }
 .nav-link { position: relative; padding: 12px 0; color: theme("colors.slate.400"); transition: color 0.2s; }
 .nav-link:hover, .nav-link.router-link-exact-active { color: #fff; }
