@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tx } from "@/i18n";
+import { locale, tx } from "@/i18n";
 import { computed, ref } from "vue";
 import type { ClipNodeData } from "@/types/clip_node";
 import { formatClipStatus } from "@/types/web";
@@ -38,6 +38,12 @@ const isDark = computed(() => props.theme === "dark");
 const selectedHints = ref<Set<string>>(new Set());
 const customNote = ref("");
 const mode = ref<"idle" | "regen">("idle");
+const regenerateLabel = computed(() => {
+  const count = selectedHints.value.size;
+  if (locale === "ru" && count === 0) return tx("重新生成");
+  const note = locale === "ru" ? customNote.value.trim() : customNote.value;
+  return tx("提交重生（{0} hints{1}）", [count, note ? tx(" + 备注") : ""]);
+});
 
 const groups = computed(() => {
   const grouped = new Map<string, typeof HINT_LABELS>();
@@ -157,7 +163,7 @@ function submitRegen(): void {
           class="flex-1 px-3 py-2 bg-indigo-600 text-white text-sm rounded-lg hover:bg-indigo-500 transition-colors"
           @click="submitRegen"
         >
-          {{ tx("提交重生（{0} hints{1}）", [selectedHints.size, customNote ? tx(" + 备注") : ""]) }}
+          {{ regenerateLabel }}
         </button>
         <button
           :class="[

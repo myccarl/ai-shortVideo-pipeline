@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 // W2 工作台右栏：对话 / 版本历史 / 报告 三个页签 + 底部输入框（说一句话改镜头，花钱前先报价确认）
 import { computed, nextTick, ref, watch } from "vue";
 import { STATUS_LABELS, type UpdateShotPayload, type WebProjectDetail, type WebProjectStatus } from "@/types/web";
@@ -25,6 +25,10 @@ type Tab = "chat" | "history" | "report";
 const tab = ref<Tab>("chat");
 const draft = ref("");
 const thread = ref<HTMLElement | null>(null);
+
+function formatDuration(seconds: number): string {
+  return locale === "ru" ? tx("{0} 秒", [seconds]) : `${seconds}s`;
+}
 
 const shot = computed(() => (typeof props.selected === "number" ? props.shots.find((s) => s.index === props.selected) ?? null : null));
 const status = computed(() => props.project.status);
@@ -286,7 +290,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
               <tr v-for="r in clipRows" :key="r.clip" class="border-t border-neutral-100">
                 <td class="px-2 py-1 font-mono">{{ r.clip }}</td>
                 <td class="px-2 py-1">{{ r.provider }}</td>
-                <td class="px-2 py-1 text-right font-mono">{{ r.duration_sec }}s</td>
+                <td class="px-2 py-1 text-right font-mono">{{ formatDuration(r.duration_sec) }}</td>
                 <td class="px-2 py-1 text-right font-mono">¥{{ Number(r.cost_cny ?? 0).toFixed(2) }}</td>
               </tr>
             </tbody>
@@ -322,7 +326,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
       />
       <div class="flex items-center gap-1.5 text-[11px] text-neutral-600">
         <span class="rounded-sm px-2 py-1 bg-neutral-100">{{ txServer(project.video?.label || "") || tx("默认模型") }}</span>
-        <span v-if="target" class="rounded-sm px-2 py-1 bg-neutral-100">{{ target.duration }}s</span>
+        <span v-if="target" class="rounded-sm px-2 py-1 bg-neutral-100">{{ formatDuration(target.duration) }}</span>
         <button type="submit" :disabled="!canType || !draft.trim()" class="ml-auto w-8 h-8 rounded-sm bg-neutral-900 text-white font-bold disabled:opacity-30">↑</button>
       </div>
     </form>
