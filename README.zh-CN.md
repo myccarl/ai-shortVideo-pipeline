@@ -65,7 +65,7 @@
 [00:14 输入需求](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=14.433) · [00:45 试拍动作](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=45) · [01:14 在画布找第 8 镜](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=73.767)<br>
 [01:38 调整开场、保留原版](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=97.533) · [01:54 看复用和点数](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=113.633) · [02:51 看完整成片](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=170.667)
 
-本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。新建分支需开启创作模式。**商家空间为开发预览**，尚未包含在主分支中。
+本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。新建分支需开启创作模式。**商家空间为开发预览**，默认关闭。启用后可管理商家档案、制作工单与素材授权，暂不支持客户在线审片。
 
 ### 体验工作台
 
