@@ -13,16 +13,20 @@ from services.merchant.brief_contracts import Draft, Shot
 # Inspect the context of a *complete* numeric token. A failed unit check
 # must never backtrack from “500ml” to “50” or from “19.91” to “19.9”.
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-_UNIT = r"(?:公斤|千克|毫升|kg|ml|g|l|[升斤克杯份箱瓶盒包袋件套个人碗盘桶罐支只两串打组单位台张次桌双对条])"
-_PRICE = (r"(?:(?:团购|会员|活动|到店|店内|到手|原|售|特)?价(?:格)?|只要|仅需|仅售|实付|到手|卖|售|低至|人民币|RMB|CNY)")
+_PACK = r"[杯份箱瓶盒包袋件套个碗盘桶罐支只串打组台张双对条枚颗片粒]"
+_UNIT = rf"(?:公斤|千克|毫升|kg|ml|g|l|[升斤克人两单位次桌]|{_PACK})"
+_PRICE = (r"(?:(?:团购|会员|活动|到店|店内|到手|原|售|特)?价(?:格)?|[只仅][要需售卖付]|实付|到手|卖|售|低至|人民币|RMB|CNY)")
 _PREFIX = re.compile(rf"(?:(?:每|一|1)({_UNIT})(?:{_PRICE})?|{_PRICE})[:为]?¥?$", re.I)
-_CURRENCY = rf"(?:元|块钱|块(?=(?:每|一|1){_UNIT}|[每/，。,！!？?]|$))"
+_ENDING = r"(?:[啊呀哦噢哟呦呢啦哈哇嘛吧了]|[每/，。,！!？?;；、~～]|$)"
+_SPOKEN_END = (rf"(?:起(?:售|步|拍|价|{_ENDING})|左右|封顶|出头|不到|{_ENDING}|"
+               r"(?:就|也)(?:能|可以)(?:喝|吃|买|拿|带|享|尝|点|入手))")
+_CURRENCY = rf"(?:元|块钱|块(?=(?:每|一|1){_UNIT}|{_SPOKEN_END}))"
 _SUFFIX = re.compile(rf"{_CURRENCY}?(?:/|每|一|1)({_UNIT})", re.I)
 # “19块9一杯” is 19.90. “19块1杯” is a whole price and a unit.
-_FRACTION = re.compile(rf"(?:块|元)(?!1{_UNIT})([0-9]{{1,2}})(?:毛|角)?(?=[每一/，。,！!？?]|$)")
+_FRACTION = re.compile(rf"(?:块|元)(?!1{_UNIT})([0-9]{{1,2}})(?:毛|角)?(?=一|{_SPOKEN_END})")
 _SPEC = re.compile(
     r"毫升|升|毫克|千克|公斤|克|斤|两|毫秒|秒|分钟|小时|天|年|个月|厘米|毫米|米|寸|度|摄氏|华氏|°|%|"
-    r"[个杯份瓶盒包袋件支只块]|"
+    rf"{_PACK}|块|"
     r"(?:ml|cl|dl|l|mg|kg|g|oz|lb|mm|cm|m|ms|s|min|h|hr)(?![a-z])", re.I,
 )
 _OFFER = re.compile(r"打折|优惠|特价|原价|立减|限时|促销|直降|折扣|半价|满.{1,6}减|买.{1,5}送|[0-9一二三四五六七八九]折")
@@ -32,9 +36,10 @@ _OUTREACH = re.compile(r"欢迎(?:到店|进店|光临)|到店(?:品尝|试试|�
 _MONEY_WORDS = re.compile(rf"[零一二两三四五六七八九十百千万]+{_CURRENCY}|免费|免单|¥(?![0-9])")
 
 
-def price_mentions(text):
-    """Return all explicit prices and their stated units, in reading order (NFKC input)."""
+def scan_prices(text):
+    """Return amounts, explicit units and whether any quote needs manual review."""
     amounts, units = [], []
+    review = False
     end = 0
     for m in _NUMBER.finditer(text):
         if m.start() < end:
@@ -52,15 +57,28 @@ def price_mentions(text):
             continuation = end and m.start() - end <= 3 and re.fullmatch(
                 r"(?:元|块钱|块)?[,、/或至~—-]", text[end:m.start()])
             if not (prefix or suffix or continuation) or _SPEC.match(right):
+                # A second, less explicit quote must not inherit the first one's
+                # verified status. A count like “每份3块豆腐” remains a portion.
+                if (re.match(r"块(?:多|几|就|也|才|可以|能|[0-9])", right)
+                        or right.startswith("块") and re.search(rf"{_PRICE}$", left)
+                        or not _SPEC.match(right) and re.search(r"(?:大|中|小)(?:杯|份|碗)$", left)):
+                    review = True
                 continue
         if not fraction:
             end = m.end()
         amounts.append(f"{m[0]}.{fraction[1]}" if fraction else m[0])
+        if not (prefix and prefix[1] or suffix):
+            review = True
         if prefix and prefix[1]:
             units.append(prefix[1])
         if suffix:
             units.append(suffix[1])
-    return amounts, units
+    return amounts, units, review
+
+
+def price_mentions(text):
+    """Return the explicit prices and stated units used by the brief gate."""
+    return scan_prices(text)[:2]
 
 
 def price_unit(unit):

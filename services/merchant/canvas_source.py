@@ -622,6 +622,37 @@ def _variants(base, report, card, brand):
     }
 
 
+def reject_known_upload(ws: str, job_ids: set[str], plan: SourcePlan) -> None:
+    """An exact match must use the Web route and its structured permission checks."""
+    digest = plan.hashes["final"]
+    try:
+        size = plan.files["final"].stat().st_size
+    except OSError:
+        raise HTTPException(409, "上传文件发生变化，请重新核对") from None
+    for job_id in sorted(j for j in job_ids if j.startswith("web-") and web_jobs.JOB_ID_RE.fullmatch(j)):
+        try:
+            with source_lock(job_id) as base:
+                state, _ = _metadata(base, "web_job.json")
+                if (state.get("workspace_id"), state.get("source"), state.get("job_id")) != (ws, "web", job_id):
+                    continue
+                report, _ = _metadata(base, "report.json")
+                card, brand = _object(state.get("offer_card")), _object(state.get("branded"))
+                recorded = {layer.get(key) for layer in (report, card, brand)
+                            for key in ("video_sha256", "base_sha256")}
+                manifest, _ = _metadata(base, "manifest.json")
+                for doc in (report, _object(manifest.get("result"))):
+                    recorded.add(_object(doc.get("render_evidence")).get("original_sha256"))
+                paths = _variants(base, report, card, brand)
+                if digest in recorded or any(_sha(p) == digest for p in paths.values()
+                                             if p and p.stat().st_size == size):
+                    raise HTTPException(409, "此文件与本单带货作业一致，请从对应带货任务选择版本并核对许可")
+        except HTTPException as exc:
+            if exc.status_code != 404:  # A manual reference need not exist as a local job.
+                raise
+        except (OSError, ValueError, TypeError):
+            raise HTTPException(409, "带货作业来源无法核实，请核对原件") from None
+
+
 def _derived_media(ev, card, brand, has_card, has_brand):
     """Only check the chain of the selected version, never a sibling output."""
     if has_brand:

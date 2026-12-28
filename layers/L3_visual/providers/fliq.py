@@ -43,6 +43,7 @@ import httpx
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, VideoResult
 from layers.L3_visual.providers import safe_download as _safe
+from layers.L3_visual.providers.task_receipt import payload_sha256, read_task
 
 log = logging.getLogger(__name__)
 
@@ -422,6 +423,7 @@ async def seedance25_image_to_video(
     timeout_sec: int | None = None,
     poll_interval_sec: float | None = None,
     end_image_path: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     if not api_key():
         raise RuntimeError("未配置 FLIQ_API_KEY")
@@ -433,7 +435,8 @@ async def seedance25_image_to_video(
 
     spec = validate_spec(image_path, aspect_ratio=aspect_ratio, resolution=res,
                          duration_sec=duration_sec, ref_image_paths=ref_image_paths)
-    fp = request_fingerprint(model=model, prompt=prompt, image_sha256=_sha256_file(image_path),
+    frame_sha = _sha256_file(image_path)
+    fp = request_fingerprint(model=model, prompt=prompt, image_sha256=frame_sha,
                              spec=spec, generate_audio=audio, **({"draft": True} if draft else {}),
                              **({"end_image": _sha256_file(end_image_path)} if end_image_path else {}))
     request = {k: spec[k] for k in ("resolution", "aspect_ratio", "ratio", "duration")} | {
@@ -442,9 +445,13 @@ async def seedance25_image_to_video(
     def payload() -> dict:
         body = build_payload(prompt=prompt, image_path=image_path, spec=spec, generate_audio=audio, model=model,
                              end_image_path=end_image_path)
+        first = next(item for item in body["content"] if item.get("role") == "first_frame")
+        if payload_sha256(first["image_url"]["url"]) != frame_sha:
+            raise ProviderSpecError("Fliq 首帧在提交前发生变化，已取消本次请求")
         return {**body, "draft": True} if draft else body
 
     return await _run_task(output_path, fp=fp, model=model, request=request, spec=spec, payload=payload,
+                           existing_task=existing_task, frame_sha=frame_sha,
                            timeout_sec=timeout_sec, poll_interval_sec=poll_interval_sec)
 
 
@@ -478,6 +485,7 @@ async def seedance25_finish_draft(
 async def _run_task(
     output_path: str, *, fp: str, model: str, request: dict, spec: dict, payload: Any,
     timeout_sec: int | None, poll_interval_sec: float | None,
+    existing_task: str | None = None, frame_sha: str = "",
 ) -> VideoResult:
     """提交（或接着原任务）→ 轮询 → 下载 → 核对规格。普通视频、样片、正片共用。"""
     cfg = _cfg()
@@ -486,7 +494,12 @@ async def _run_task(
     estimate = estimate_cost_cny(spec["duration"], spec["resolution"])
 
     state = load_state(output_path)
-    if state and state.get("fingerprint") != fp:
+    if existing_task is not None:
+        state = read_task(state_path(output_path), "fliq", existing_task)
+        # A modified frame must never turn a retrieval into a fresh order.
+        spec = {**spec, **state["request"], "expected_width": state["expected"]["width"],
+                "expected_height": state["expected"]["height"]}
+    elif state and state.get("fingerprint") != fp:
         log.warning("[fliq] %s 的旧任务状态与本次请求不同，归档后按新请求提交", output_path)
         _archive_state(output_path, state, "superseded")
         state = None
@@ -494,7 +507,8 @@ async def _run_task(
         # 上次任务真的失败了（失败不扣费）：归档后重新提交是一次新请求
         _archive_state(output_path, state, state["status"])
         state = None
-    if state and state.get("task_id") and time.time() - float(state.get("submitted_at") or 0) > TASK_ID_TTL_SEC:
+    if (existing_task is None and state and state.get("task_id")
+            and time.time() - float(state.get("submitted_at") or 0) > TASK_ID_TTL_SEC):
         _archive_state(output_path, state, "task-id-expired")
         state = None
 
@@ -513,6 +527,7 @@ async def _run_task(
             "expected": {"width": spec["expected_width"], "height": spec["expected_height"]},
             "estimated_cost_cny": estimate,
             "status": "submitting",
+            "submitted_images": [frame_sha] if frame_sha else [],
             "task_id": "",
         }
         save_state(output_path, state)  # 提交前落盘：提交中途崩溃也能凭幂等键避免重复扣费
@@ -562,6 +577,7 @@ async def _run_task(
     actual_cost = actual_cost_cny(tokens)
     state.update({
         "status": "downloaded",
+        "video_sha256": _sha256_file(output_path),
         "downloaded_at": time.time(),
         "bytes": nbytes,
         "actual_spec": actual,

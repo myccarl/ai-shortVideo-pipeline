@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -250,7 +251,7 @@ def validate_request(
             raise EcomJobError(f"视频模型 {provider} 未配置密钥，不可用")
     cfg = get_settings()
     budget = float(budget_cny if budget_cny is not None else cfg.product_budget_cny)
-    if budget <= 0:
+    if not math.isfinite(budget) or round(budget, 2) <= 0:
         raise EcomJobError("预算必须大于 0")
     if budget > HARD_BUDGET_CAP_CNY:
         raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
@@ -623,6 +624,8 @@ def resume_job(job_id: str, *, lock: ExitStack | None = None) -> dict:
         raise EcomJobError("作业不存在")
     if detail["source"] != "web":
         raise EcomJobError("命令行创建的作业请用命令行续跑")
+    if detail["voice_pending"]:
+        raise EcomJobError(detail["error"])
     if detail["status"] not in RESUMABLE:
         raise EcomJobError(f"当前状态（{detail['status_label']}）不能续跑")
     _update_state(job_id, status="queued", error="", resumable=False)
@@ -681,6 +684,18 @@ def _urls(job_id: str, report: dict, image_count: int, branded: dict | None,
     }
 
 
+def _pending_voice_notice(manifest: dict) -> str:
+    """Only an interrupted/failed job needs intervention, not a running session."""
+    sessions = []
+    for i, shot in enumerate((manifest.get("script") or {}).get("shots") or []):
+        if pending := shot.get("voice_pending"):
+            session = pending.get("session_id", "未知") if isinstance(pending, dict) else "未知"
+            sessions.append(f"镜头 {i + 1} 的配音会话 {session}")
+    if not sessions:
+        return ""
+    return "、".join(sessions) + " 结果未确认，已暂停重发，请核对供应商记录、干声和费用"
+
+
 def get_job(job_id: str) -> dict | None:
     try:
         base = job_dir(job_id)
@@ -700,6 +715,7 @@ def get_job(job_id: str) -> dict | None:
     status = state.get("status") or ("done" if report else "interrupted")
     if status in ACTIVE and not is_running(job_id):
         status = "interrupted"
+    notice = _pending_voice_notice(manifest) if status in RESUMABLE else ""
     inp = manifest.get("input") or {}
     spec = state.get("spec") or {
         "title": inp.get("title", ""),
@@ -725,8 +741,9 @@ def get_job(job_id: str) -> dict | None:
         "status": status,
         "status_label": STATUS_LABELS.get(status, status),
         "queue": _queue_status(job_id),
-        "resumable": source == "web" and status in RESUMABLE,
-        "error": state.get("error", ""),
+        "resumable": source == "web" and status in RESUMABLE and not notice,
+        "voice_pending": bool(notice),
+        "error": notice or state.get("error", ""),
         "title": spec.get("title", ""),
         "spec": spec,
         "created_at": created,

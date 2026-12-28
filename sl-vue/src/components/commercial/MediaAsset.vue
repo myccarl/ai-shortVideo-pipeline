@@ -4,11 +4,17 @@ import { getCanvasMedia } from "@/api/commercial";
 import { tx } from "@/i18n";
 import { problem } from "./labels";
 
-const props = defineProps<{ project: string; asset?: string; kind: "final" | "frame" | "audio" | "clip"; label: string }>();
+const props = defineProps<{
+  project: string; asset?: string; kind: "final" | "frame" | "audio" | "clip"; label: string;
+  revalidate: () => Promise<boolean | undefined>;
+}>();
 const emit = defineEmits<{ time: [ms: number]; denied: [status: number] }>();
 const video = ref<HTMLVideoElement>();
 const href = ref("");
 const invalid = ref(false);
+const retryable = ref(false);
+const retrying = ref(false);
+const retryCount = ref(0);
 const downloading = ref(false);
 let previewSignal: AbortSignal | undefined;
 let position = 0;
@@ -24,7 +30,17 @@ function rejected(e: unknown) {
   if (href.value) URL.revokeObjectURL(href.value);
   href.value = "";
   const { status } = problem(e);
+  retryable.value = !status || status === 408 || status === 429 || status >= 500;
   if (status && [401, 403, 404, 409].includes(status)) emit("denied", status);
+}
+// Reopen only the failed preview. Saving the MP4 still requires a new click.
+async function retryPreview() {
+  const signal = previewSignal;
+  if (!retryable.value || retrying.value || !signal || signal.aborted) return;
+  retrying.value = true;
+  try {
+    if (await props.revalidate() && !signal.aborted) retryCount.value++;
+  } finally { retrying.value = false; }
 }
 // A preview Blob cannot prove permission to fetch another copy. Re-read
 // through the authenticated media endpoint for every download attempt.
@@ -45,9 +61,10 @@ async function download() {
   } finally { if (!signal.aborted) downloading.value = false; }
 }
 defineExpose({ seek });
-watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) => {
+watch([() => props.project, () => props.asset, retryCount], async ([pid, aid], _, cleanup) => {
   href.value = "";
   invalid.value = !aid;
+  retryable.value = false;
   position = 0;
   if (!aid) return;
   const signal = new AbortController();
@@ -74,6 +91,11 @@ watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) =
     </figcaption>
     <p v-if="invalid && href && kind === 'final'" class="text-amber-700">
       {{ tx("此浏览器无法播放，可核对权限后下载原片。") }}
+    </p>
+    <p v-else-if="retryable" class="text-amber-700">
+      {{ tx("暂时无法读取媒体。") }}
+      <button type="button" class="ml-2 underline" data-testid="canvas-retry-media"
+        :disabled="retrying" @click="retryPreview">{{ retrying ? tx("正在核对…") : tx("重试") }}</button>
     </p>
     <p v-else-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
     <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>

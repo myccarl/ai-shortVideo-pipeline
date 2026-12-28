@@ -28,16 +28,12 @@ def permission_ids(live, *, job_id="", grant_id="", source=None):
     """The production gate uses the whole order. A frozen version uses its own dependencies."""
     draft = Draft.model_validate(live["draft"])
     required = brief_plan.references(draft.model_copy(update={"existing_grant_id": ""}))
-    if grant_id:
-        required.add(grant_id)
-    elif draft.path == "existing":
-        required.add(draft.existing_grant_id)
+    required.update(footage.film_grants(live, grant_id=grant_id, job_id=job_id))
     actual = catalog_dependencies(source or {})
     for g in live["scope"]:
         if ((g["kind"], g["source_id"]) in actual
                 or (g["kind"] == "product" and g["source_id"] == live["facts"]["product_id"])
-                or (g["kind"] == "brand" and g["source_id"] == live["opening_profile"]["brand_id"])
-                or (g["kind"] == "manual" and job_id and draft.path == "story" and g["source_id"] == job_id)):
+                or (g["kind"] == "brand" and g["source_id"] == live["opening_profile"]["brand_id"])):
             required.add(g["id"])
     if not required or not required <= {g["id"] for g in live["scope"] if "production" in g["effective"]}:
         raise HTTPException(409, "成片制作许可已变化，请重新确认简报")
@@ -122,6 +118,21 @@ def _clean(text):
     return "".join(unicodedata.normalize("NFKC", text or "").split())
 
 
+def _title_key(text):
+    return _clean(text).casefold().strip("。.!?,:;、~…‘’“”「」『』\"'")
+
+
+def _names_product(text, actual):
+    # Require a standalone name or an affirmative introduction, never an
+    # arbitrary substring in a comparison, qualification or negated sentence.
+    name = _title_key(text)
+    if name == actual:
+        return True
+    intro = re.match(r"^(?:今天|今日|这次|本期)?(?:给大家|给你|为您)?"
+                     r"(?:推荐|主推|主打|介绍|带来|这款是|这是)(?:的?是)?(?:一款|这款)?[:,]?", name)
+    return bool(intro and _title_key(name[intro.end():]) == actual)
+
+
 def _check_titles(source, live, catalog_title):
     order, brief = live["facts"]["product"], live["draft"].get("product", "")
     source.update(order_title=order, brief_title=brief, catalog_title=catalog_title)
@@ -129,20 +140,20 @@ def _check_titles(source, live, catalog_title):
     production = source.get("production_title")
     names = [("工单", order), ("简报", brief), ("授权商品", catalog_title),
              ("作业", job), ("制作输入", production), ("价格卡", (source.get("card") or {}).get("name"))]
-    approved = {_clean(n).casefold() for n in (order, brief, catalog_title) if n}
+    approved = {_title_key(n) for n in (order, brief, catalog_title) if _title_key(n)}
     if not production:
         _warn(source, "缺少制作商品标题，请核实成片中的商品与工单一致")
     if len({_clean(n).casefold() for _, n in names if n}) < 2:
         return
     summary = "、".join(f"{key}「{n}」" for key, n in names if n and (key != "作业" or n != production))
-    actual = _clean(production or job).casefold()
+    actual = _title_key(production or job)
     # Allow marketing copy, shorter names and aliases explicitly approved in
     # the brief. A different title repeated on screen AND in verified speech
     # needs an amended brief, even when the photos share the same catalog ID.
     if actual and not any(actual in name or name in actual for name in approved):
         rows = [r for r in source.get("body_texts", []) if r["status"] == "verified"]
-        displayed = any(actual == _clean(r.get(k)).casefold() for r in rows for k in ("title", "sticker"))
-        spoken = any(actual == _clean(r.get("narration")).casefold() for r in rows)
+        displayed = any(_names_product(r.get(k), actual) for r in rows for k in ("title", "sticker"))
+        spoken = any(_names_product(r.get("narration"), actual) for r in rows)
         if displayed and spoken:
             raise HTTPException(422, f"商品不符，{summary}。画面和口播均为「{production or job}」，"
                                 "请改选成片，若为同品别名请在简报中注明并重新确认")
@@ -152,31 +163,80 @@ def _check_titles(source, live, catalog_title):
 _WEEKEND = r"周末|周六日|双休|星期[六日天]|周[六日天]"
 _WEEKDAY = r"工作日|平日|周[一二三四五]|星期[一二三四五]"
 _EVERY_DAY = r"全周|整周|每天(?:可用|通用)|天天(?:可用|通用)|不限日期|不限时段|周一至周日|周一到周日"
-_DELIVERY = r"外卖|配送|外送"
-_STORE = r"到店|堂食|店内"
 _CONDITION = re.compile(r"限(?:时|量|购|每|\d)|仅限|满\d|起售|不含|截止|有效期|会员|[0-9]+[年月日]")
+_NEGATIVE = r"(?:不支持|不适用|不允许|不可以|不可|不能|不含|禁止|无法|不提供|不接受|不参与|无效|除外)"
+_DENIED_AFTER = re.compile(r"(?:不适用|不可用|无法使用|不能用|不能使用|不可以用|不参与|无效|除外|"
+                           r"(?:不支持|不可|不允许|禁止|不能|不可以)$)")
+_DAYS = re.compile(rf"(?P<weekend>{_WEEKEND})|(?P<weekday>{_WEEKDAY})")
+_MODES = re.compile(r"(?P<delivery>外卖(?:配送|外送)?|配送|外送)|(?P<dine>堂食)|"
+                    r"(?P<store>到店|店内)|(?P<take>自提|打包|外带)")
+
+
+def _polarity(clause, pattern):
+    positive, negative = set(), set()
+    for m in pattern.finditer(clause):
+        before, after = clause[:m.start()], clause[m.end():]
+        denied = re.search(_NEGATIVE + "$", before) or _DENIED_AFTER.match(after)
+        (negative if denied else positive).add(m.lastgroup)
+    return positive, negative
+
+
+def _scopes(text):
+    """Preserve the applicable day of a restriction such as 周末不可堂食."""
+    for clause in re.split(r"[,。;!?]", text):
+        days, off_days = _polarity(clause, _DAYS)
+        modes, denied = _polarity(clause, _MODES)
+        if re.search(_EVERY_DAY, clause):
+            days = {"weekday", "weekend"}
+        if modes or denied:
+            # In “周末不可堂食” the denial modifies the channel, not 周末.
+            days, off_days = days | off_days, set()
+        if days or off_days or modes or denied:
+            yield days, off_days, modes, denied
+
+
+def _has_exclusion(text):
+    # “不含添加糖” and “周末不可错过” do not exclude a day or a sales channel.
+    return bool(re.search(_NEGATIVE, text) and any(off or blocked for _, off, _, blocked in _scopes(text)))
+
+
+def _contradicts(text, terms):
+    approved = list(_scopes(terms))
+    allowed_days = set().union(*(days for days, _, modes, denied in approved if modes or not denied))
+    blocked_days = set().union(*(off for _, off, _, _ in approved))
+    for days, off_days, modes, denied in _scopes(text):
+        if off_days & allowed_days:
+            return True
+        if modes or not denied:
+            if days & blocked_days or allowed_days and days - allowed_days:
+                return True
+        allowed, excluded = set(), set()
+        for scope, _, channels, blocked in approved:
+            if not scope or not days or days & scope:
+                allowed.update(channels)
+                excluded.update(blocked)
+        if denied & allowed or modes & excluded:
+            return True
+        # 到店自提 is compatible. 堂食 and 自提 are different modes.
+        for a, b in (({"store", "dine"}, {"delivery"}), ({"dine"}, {"take"})):
+            if (allowed & a and not allowed & b and modes & b
+                    or allowed & b and not allowed & a and modes & a):
+                return True
+    return False
 
 
 def _restriction(text, terms, *, note, priced):
     """Reject contrary terms. Other wording still needs a line-specific review."""
     if not text or text == terms:
         return ""
-    explicit = note or priced or re.search(r"仅|限|专享|可用|通用|适用|有效|会员|不限|不支持", text)
+    explicit = note or priced or re.search(r"仅|限|专享|可用|通用|适用|有效|会员", text) or _has_exclusion(text)
     if not explicit:
         return ""
     # A matching first clause must not excuse a second, unapproved limitation.
     if _CONDITION.search(text.replace(terms, "")) and text.replace("仅限", "仅") not in terms.replace("仅限", "仅"):
         return "活动条件与已确认简报不一致"
-    for one, other in ((_WEEKEND, _WEEKDAY), (_STORE, _DELIVERY), ("堂食", "自提|打包|外带")):
-        for allowed, excluded in ((one, other), (other, one)):
-            if not re.search(allowed, terms) or re.search(excluded, terms):
-                continue
-            if (re.search(rf"(?<!不)(?<!不支持)(?<!不适用)(?:{excluded})(?!不可用|不适用)", text)
-                    or re.search(rf"(?:不支持|不适用)(?:{allowed})|(?:{allowed})(?:不可用|不适用)", text)):
-                return "适用条件与已确认简报不一致"
-    if (re.search(_EVERY_DAY, text) and not re.search(_EVERY_DAY, terms)
-            and (re.search(_WEEKEND, terms) or re.search(_WEEKDAY, terms))):
-        return "适用日期与已确认简报不一致"
+    if _contradicts(text, terms):
+        return "适用条件与已确认简报不一致"
     return ""
 
 
@@ -213,7 +273,7 @@ def _offer(source, live, now):
             action = text.removesuffix("↓") if draft.mode == "commerce" else text
             if action and action != _clean(live["effective_cta"]):
                 errors.append(label + "与已确认简报的行动引导不一致")
-        amounts, units = brief_plan.price_mentions(text)
+        amounts, units, partial = brief_plan.scan_prices(text)
         if price:
             match = re.fullmatch(r"¥?([0-9]{1,12}(?:\.[0-9]{1,2})?)元?", _clean(price))
             if not match:
@@ -228,7 +288,9 @@ def _offer(source, live, now):
         if issue or restriction:
             errors.append(label + "，" + "，".join(filter(None, (issue, restriction))))
             return
-        uncertain = clause != terms and (note or re.search(r"专享|可用|通用|适用|有效|不限|仅限", clause))
+        uncertain = partial or clause != terms and (
+            note or re.search(r"专享|可用|通用|适用|有效|不限|仅限", clause)
+            or _has_exclusion(clause))
         if amounts or uncertain:
             incomplete = not units or not brief_plan.price_unit(draft.unit) or (terms != "无" and terms not in text)
             review = bool(uncertain or incomplete or status != "verified")
@@ -285,21 +347,21 @@ def _offer(source, live, now):
 
 def validate(plan, live, now, *, grant_id=""):
     """Recomputed at preview, at confirmation and under the final workspace lock."""
-    source, draft = plan.snapshot, live["draft"]
-    if not grant_id and draft["path"] == "story":
-        grant_id = next(g["id"] for g in live["scope"] if g["kind"] == "manual"
-                        and g["source_id"] == source["job_id"] and "production" in g["effective"])
-    grant_id = grant_id or draft["existing_grant_id"]
-    grant = next(g for g in live["scope"] if g["id"] == grant_id)
-    if grant["source_id"].startswith("web-") and grant["source_id"] != source["job_id"]:
-        raise HTTPException(422, "许可已指定带货任务，请从对应作业转入或另行登记独立成片许可")
-    bound = live.get("clip_bindings", {}).get(grant_id)
-    if bound is not None and bound != plan.hashes["final"]:
-        raise HTTPException(409, "本许可已绑定另一份实拍，请核对原件或另行登记成片许可")
-    if bound is not None or footage.has_binding(live["workspace_id"], live["order_id"], grant_id):
-        if not any(m["kind"] == "clip" and m["grant_id"] == grant_id and m["media_id"] == plan.hashes["final"]
-                   for m in live["media"]):
-            raise HTTPException(409, "本许可已绑定另一份实拍或原件不可核验，请另行登记成片许可")
+    source = plan.snapshot
+    grants = footage.film_grants(live, grant_id=grant_id, job_id=source["job_id"])
+    if not grants:
+        raise HTTPException(409, "未找到对应的制作许可，请核对简报")
+    for gid in grants:
+        grant = next(g for g in live["scope"] if g["id"] == gid)
+        if grant["source_id"].startswith("web-") and grant["source_id"] != source["job_id"]:
+            raise HTTPException(422, "许可已指定带货任务，请从对应作业转入或另行登记独立成片许可")
+        bound = live.get("clip_bindings", {}).get(gid)
+        if bound is not None and bound != plan.hashes["final"]:
+            raise HTTPException(409, "本许可已绑定另一份实拍，请核对原件或另行登记成片许可")
+        if bound is not None or footage.has_binding(live["workspace_id"], live["order_id"], gid):
+            if not any(m["kind"] == "clip" and m["grant_id"] == gid and m["media_id"] == plan.hashes["final"]
+                       for m in live["media"]):
+                raise HTTPException(409, "本许可已绑定另一份实拍或原件不可核验，请另行登记成片许可")
     if source["job_id"]:
         _catalog_versions(plan, live)
         _offer(source, live, now)

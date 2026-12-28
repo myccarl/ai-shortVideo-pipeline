@@ -61,6 +61,12 @@ async def synthesize_shots(shots: list[Shot], work_dir: Path, ledger: CostLedger
             raise ValueError(f"镜头 {shot.index} 的干声或配音断点不完整，请核对原文件和费用后再续跑")
         pending.append((shot, text_sha, output))
 
+    # Both workers can enter the provider before either writes a receipt.
+    # Admit the entire remaining group once, at the precision used by add().
+    required = sum(round(CostLedger.tts_cost(len(shot.narration)), 4) for shot, _, _ in pending)
+    if pending and not ledger.can_afford(required):
+        raise ValueError(f"配音预算不足，待制作口播预计需要 ¥{required:.4f}，尚未发送")
+
     async def _synthesize(shot: Shot, text_sha: str, output: Path) -> None:
         def before_submit(session_id: str) -> None:
             shot.voice_pending = {"session_id": session_id, "text_sha256": text_sha, "voice": voice}

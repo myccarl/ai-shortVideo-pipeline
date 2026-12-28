@@ -18,7 +18,7 @@ from db.models import (
     BriefVersion, CommercialEvent, CommercialSource, ConversationState,
     DeliveryVersion, WebAsset, WebProject, WebProjectEvent,
 )
-from services.merchant import briefs, canvas_checks, canvas_files, canvas_projection, canvas_source, catalog, intake
+from services.merchant import briefs, canvas_checks, canvas_files, canvas_projection, canvas_source, catalog, footage, intake
 from services.merchant.brief_contracts import Draft
 from services.merchant.contracts import Form
 
@@ -266,6 +266,8 @@ async def _stage(ctx, oid, target, plan, assets, live, number):
         fingerprint=snapshot["fingerprint"], job_id=snapshot["job_id"],
         snapshot={"source": snapshot, "assets": assets, "permissions": permissions,
                   "licensed_versions": licensed,
+                  "film_grants": sorted(footage.film_grants(live, grant_id=getattr(target, "grant_id", ""),
+                                                            job_id=snapshot["job_id"])),
                   "decision_digest": canvas_checks.decision_digest(live, permissions),
                   "brief_digest": live["content_hash"], "facts_hash": live["facts_hash"],
                   "import": target.model_dump()},
@@ -321,12 +323,35 @@ async def _replay(ctx, oid, key, digest):
     return await _verified(ctx, row, await ctx.read_orders(oid, recheck_sources=True), key)
 
 
+async def _require_independent(ctx, oid, plan):
+    """Never discard known Web lineage when the submitter switches to a file."""
+    digest = plan.hashes["final"]
+    variants = select(CommercialSource.snapshot["assets"]).where(
+        CommercialSource.workspace_id == ctx.ws, CommercialSource.order_id == oid,
+        CommercialSource.job_id != "")
+    for assets in (await ctx.db.execute(variants)).scalars():
+        for key in ("original", "card_video", "final"):
+            if assets.get(key, {}).get("sha256") == digest:
+                raise HTTPException(409, "此文件是本单已登记的带货成片或底片，请从原带货任务核对版本与许可")
+    # Only follow job references explicitly placed in this order's approved
+    # briefs. The same source may no longer be selected on the latest brief.
+    refs = select(BriefVersion.snapshot["draft"], BriefVersion.snapshot["scope"]).filter_by(
+        workspace_id=ctx.ws, order_id=oid, action="confirm")
+    jobs = set()
+    for draft, scope in (await ctx.db.execute(refs)):
+        jobs.add(draft.get("existing_ref", ""))
+        jobs.update(g["source_id"] for g in scope if g["kind"] == "manual")
+    await asyncio.to_thread(canvas_source.reject_known_upload, ctx.ws, jobs, plan)
+
+
 async def _binding(ctx, oid, target, plan, confirm):
     live = await _check(ctx, oid, target)
     # Work from a fresh snapshot at each gate, including after the copy.
     base = plan.snapshot["fingerprint"]
     plan = replace(plan, snapshot={**plan.snapshot, "warnings": list(plan.snapshot["warnings"])})
     expected = await asyncio.to_thread(_preview, plan, target, live, oid, ctx.now)
+    if isinstance(target, FileInput):
+        await _require_independent(ctx, oid, plan)
     original = await _one(ctx, order_id=oid, fingerprint=base)
     existing = original
     if not original:
@@ -420,6 +445,7 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
                     if done := await _replay(ctx, oid, confirm.request_id, digest):
                         return done
                     live, row, parent, _, plan = await _binding(ctx, oid, target, plan, confirm)
+                    await footage.remember_clips(ctx, oid, live)
                     event = "reopen" if row else "import"
                     if not row:
                         assets = await asyncio.to_thread(canvas_files.publish, ws, oid, plan, staging)
@@ -428,6 +454,8 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
                                            source_id=row[0].id, event=event, digest=digest))
                     await db.flush()
                     await asyncio.to_thread(canvas_source.recheck, plan)
+                    if isinstance(target, FileInput):
+                        await _require_independent(ctx, oid, plan)
                     current = await _check(ctx, oid, target)
                     if not intake.canvas_enabled(ws) or live["content_hash"] != current["content_hash"]:
                         raise HTTPException(409, "绑定前来源发生变化，已取消导入")

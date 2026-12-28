@@ -10,6 +10,7 @@ import mimetypes
 import os
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -25,6 +26,7 @@ from layers.L3_visual.providers.base import (
     VideoResult,
 )
 from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.task_receipt import file_sha256, payload_sha256, read_task
 from layers.L3_visual.providers.safe_download import Kind, check_url, safe_download
 
 log = logging.getLogger(__name__)
@@ -423,6 +425,7 @@ async def image_to_video(
     model: str = "",
     catalog_cache: dict[str, dict[str, Any]] | None = None,
     resume_task_id: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     if not os.path.isfile(image_path):
         raise FileNotFoundError(f"OpenRouter start frame not found: {image_path}")
@@ -466,7 +469,8 @@ async def image_to_video(
             generate_audio=validated_audio,
         )
         receipt_path = _receipt_path(output_path)
-        existing_receipt = _load_resumable_receipt(receipt_path, fingerprint)
+        existing_receipt = (read_task(Path(receipt_path), "openrouter", existing_task) if existing_task is not None
+                            else _load_resumable_receipt(receipt_path, fingerprint))
 
         if resume_task_id:
             task_id = resume_task_id
@@ -532,6 +536,7 @@ async def image_to_video(
                 "task_id": task_id,
                 "poll_url": poll_url,
                 "request_fingerprint": fingerprint,
+                "submitted_images": [payload_sha256(frame_data_url)],
                 "status": "submitted",
             }
             _write_receipt(receipt_path, receipt)
@@ -561,9 +566,11 @@ async def image_to_video(
         usd_cny_rate = float(getattr(cfg, "usd_cny_rate", 7.2) or 7.2)
         cost_cny = round(cost_usd * usd_cny_rate, 4) if cost_usd is not None else 0.0
         duration_out = float(result.get("duration") or validated_duration)
+        receipt["video_sha256"] = file_sha256(output_path)
         receipt["status"] = "completed"
         if cost_usd is not None:
             receipt["cost_usd"] = cost_usd
+            receipt["actual_cost_cny"] = cost_cny
         _write_receipt(receipt_path, receipt)
 
     actual_model = str(result.get("model") or model_id)

@@ -165,17 +165,47 @@ async def recorded_bindings(db, order):
     return known
 
 
+def film_grants(brief: dict, *, grant_id="", job_id="") -> set[str]:
+    """Resolve only permissions for the actual film. Never bind a voice or an extra shot."""
+    if grant_id:
+        return {grant_id}
+    draft = brief["draft"]
+    if draft["path"] == "existing":
+        return {draft["existing_grant_id"]}
+    return {g["id"] for g in brief["scope"] if job_id and g["kind"] == "manual"
+            and g["source_id"] == job_id and "production" in g["effective"]}
+
+
+async def remember_clips(ctx, oid, live):
+    """Index verified legacy receipts while the writer still sees the originals.
+
+    New uploads already write this index. An old clip can have arrived *after*
+    the last brief. Never infer its existence from a film or a matching length.
+    """
+    clips = {m["grant_id"]: m["media_id"] for m in live["media"] if m["kind"] == "clip"}
+    if clips:
+        record = await ctx.order(oid)
+        known = record.fields.get(intake.CLIP_BINDINGS, {})
+        if any(known.get(g, sha) != sha for g, sha in clips.items()):
+            raise HTTPException(409, "实拍绑定与原件不符，请核对原始登记")
+        if clips.keys() - known.keys():
+            record.fields = {**record.fields, intake.CLIP_BINDINGS: {**known, **clips}}
+
+
 async def check_new_binding(db, order, gid, digest):
-    """Do not retroactively bind a general receipt to another film."""
-    query = select(CommercialSource.snapshot["import"], BriefVersion.snapshot["draft"]).select_from(
+    """Check the same immutable grant selection used by the forward import."""
+    query = select(CommercialSource.snapshot["import"], CommercialSource.snapshot["film_grants"],
+                   BriefVersion.snapshot["draft"], BriefVersion.snapshot["scope"]).select_from(
         CommercialSource).join(DeliveryVersion, DeliveryVersion.source_id == CommercialSource.id).join(
         BriefVersion, (BriefVersion.workspace_id == CommercialSource.workspace_id)
         & (BriefVersion.order_id == CommercialSource.order_id)
         & (BriefVersion.version == CommercialSource.brief_version)).where(
             CommercialSource.workspace_id == order["workspace_id"], CommercialSource.order_id == order["id"],
             DeliveryVersion.media_sha256 != digest)
-    for target, draft in (await db.execute(query)):
-        if target.get("grant_id", draft.get("existing_grant_id")) == gid:
+    for target, frozen, draft, scope in (await db.execute(query)):
+        grants = frozen or film_grants({"draft": draft, "scope": scope}, grant_id=target.get("grant_id"),
+                                        job_id=target.get("job_id"))
+        if gid in grants:
             raise HTTPException(409, "该凭证已用于其他成片，请另行登记实拍许可")
 
 

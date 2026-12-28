@@ -121,3 +121,86 @@ def test_wrong_production_title_cannot_be_hidden_by_editing_the_job_title():
     with pytest.raises(HTTPException) as exc:
         canvas_checks._check_titles(source, _live(""), "桂花拿铁")
     assert exc.value.status_code == 422 and "奶油蛋糕" in exc.value.detail and "桂花拿铁" in exc.value.detail
+
+
+@pytest.mark.parametrize("line", [
+    "一杯只要39块哦", "一杯只需39块呀", "每杯19.9元，大杯39块起", "每杯19块9啦，大杯39块起售",
+    "一杯只要39块就能喝", "每杯19.9元，大杯39块也能喝到",
+    "每箱只需19.90元", "一箱仅需19块9哦", "每箱24罐，每箱只要19.90元", "每箱24罐，售价39元",
+])
+def test_spoken_suffixes_and_intervening_words_preserve_all_prices(line):
+    for price in ("", "19.90"):
+        with pytest.raises(HTTPException) as exc:
+            _check(_source(narration=line, subtitle=line), _live(price, conditions="无"))
+        assert exc.value.status_code == 422 and line in exc.value.detail
+        assert "S2 口播" in exc.value.detail and "S2 字幕" in exc.value.detail
+
+
+@pytest.mark.parametrize("pack", ["每箱24罐", "每箱24瓶", "每盒12枚", "每箱6组", "每组2袋", "每份3块豆腐", "一块起司"])
+def test_quantity_does_not_hide_price_in_the_same_sentence(pack):
+    source = _source(sticker=pack)
+    _check(source, _live(""))
+    assert not source["price_evidence"]
+    source = _source(sticker=pack + "，每杯只需19块9哦")
+    _check(source, _live(conditions="无"))
+    row, = source["price_evidence"]
+    assert row["comparison"] == "matched" and row["amounts"] == ["19.9"]
+
+
+@pytest.mark.parametrize("line", [
+    "每杯19.9元，大杯39", "每杯19.9元，另有19块9", "每杯19.9元，只要39块多", "每杯19.9元，大杯39块多",
+])
+def test_incomplete_quote_cannot_inherit_a_match_from_another_quote(line):
+    source = _source(title=line)
+    _check(source, _live(conditions="无"))
+    row, = source["price_evidence"]
+    assert row["comparison"] == "review" and row["warning"] in source["warnings"]
+
+
+@pytest.mark.parametrize("line", ["奶油蛋糕。", "「奶油蛋糕」！", "今天推荐奶油蛋糕", "今日主推的是奶油蛋糕！"])
+def test_an_affirmative_name_is_not_changed_by_punctuation(line):
+    source = dict(_source(title="奶油蛋糕", narration=line), production_title="奶油蛋糕")
+    live = _live("")
+    with pytest.raises(HTTPException) as exc:
+        canvas_checks._check_titles(source, live, "桂花拿铁")
+    assert exc.value.status_code == 422 and "商品不符" in exc.value.detail
+    live["draft"]["product"] = "奶油蛋糕"
+    canvas_checks._check_titles(source, live, "桂花拿铁")
+    assert any("商品名称" in w for w in source["warnings"])
+
+
+@pytest.mark.parametrize("line", ["不推荐奶油蛋糕", "今天推荐奶油蛋糕吗？看你喜欢", "和奶油蛋糕很搭", "奶油蛋糕味拿铁"])
+def test_comparison_and_incidental_mentions_still_require_a_review(line):
+    source = dict(_source(title="奶油蛋糕", narration=line), production_title="奶油蛋糕")
+    canvas_checks._check_titles(source, _live(""), "桂花拿铁")
+    assert any("商品名称" in w for w in source["warnings"])
+
+
+@pytest.mark.parametrize("terms,line", [
+    ("仅限周末到店堂食", "周末不可堂食"), ("仅限周末到店堂食", "周末不支持堂食"),
+    ("仅限周末，工作日不可用", "工作日可用"), ("工作日不可用", "工作日通用"),
+    ("外卖不可用", "外卖可用"), ("周末堂食，工作日外卖", "工作日堂食可用"),
+    ("工作日可用，周末禁止堂食", "周末堂食可用"), ("仅限周末堂食", "周末堂食不可用"),
+])
+def test_opposite_terms_are_rejected_even_when_the_brief_mentions_both_options(terms, line):
+    with pytest.raises(HTTPException) as exc:
+        _check(_source(sticker=line), _live(conditions=terms))
+    assert exc.value.status_code == 422 and line in exc.value.detail and "条件" in exc.value.detail
+
+
+@pytest.mark.parametrize("terms,line", [
+    ("仅限周末到店堂食", "工作日不可用"), ("仅限周末到店堂食", "周末不支持外卖"),
+    ("仅限周末到店堂食", "周末不支持外卖配送"),
+    ("仅限周末到店堂食", "工作日禁止堂食"), ("周末可用，工作日不可用", "周末可用"),
+    ("周末堂食，工作日外卖", "工作日外卖可用"), ("不支持外卖", "堂食可用"),
+    ("周末可用，工作日不可用", "工作日不可用"), ("周末到店", "到店自提可用"),
+])
+def test_compatible_exclusions_and_different_days_are_not_a_contradiction(terms, line):
+    _check(_source(sticker=line), _live(conditions=terms))
+
+
+@pytest.mark.parametrize("line", ["不含添加糖", "周末不可错过", "到店不可错过"])
+def test_ordinary_copy_does_not_exclude_a_day_or_channel(line):
+    source = _source(sticker=line)
+    _check(source, _live())
+    assert not source["price_evidence"]

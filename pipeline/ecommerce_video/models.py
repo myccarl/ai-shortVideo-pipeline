@@ -79,6 +79,7 @@ class Shot:
     fallback: str = ""         # 非空表示走了兜底（如 "ken_burns"）
     voice_receipt: dict = field(default_factory=dict)  # 逐镜有效参数及所对应的干声，随断点保存
     voice_pending: dict = field(default_factory=dict)  # 已进入发送阶段，未取得明确成功或拒绝结果
+    video_tasks: list[dict] = field(default_factory=list)  # 逐次发单、取回、计费和验片状态
     clip_receipt: dict = field(default_factory=dict)  # 原镜生成当时实际使用的图片，续跑不重建凭据
     frame_regenerated: bool = False  # 复用原镜时另补的图片不能充任旧镜的首帧
 
@@ -99,6 +100,7 @@ class CostItem:
     kind: str                  # image / video / tts / llm
     amount: float              # 元
     note: str = ""
+    task_key: str = ""  # 供应商和视频任务号的摘要，历史费用可为空
 
 
 def to_dict(obj) -> dict:

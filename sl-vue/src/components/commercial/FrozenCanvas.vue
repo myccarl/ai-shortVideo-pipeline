@@ -72,6 +72,7 @@ async function load(rechecking = false) {
     }
     if (source.value && source.value.fingerprint !== data.fingerprint) throw Error();
     source.value = data;
+    return true;
   } catch (e) {
     if (token === seq) {
       source.value = undefined;
@@ -119,7 +120,7 @@ function asset(key: string | null) {
       </header>
       <div class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section class="panel">
-          <MediaAsset @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
+          <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
             ref="player" @time="cursor = $event" />
           <div class="space-y-2">
             <p class="flex flex-wrap items-center justify-between gap-1">
@@ -175,14 +176,14 @@ function asset(key: string | null) {
                 </div>
               </div>
               <div class="grid gap-3 sm:grid-cols-2">
-                <MediaAsset @denied="denied" v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame"
+                <MediaAsset :revalidate="load" @denied="denied" v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame"
                   :label="frameRole === 'first_frame' ? tx('首帧') : frameLabels[frameRole]" />
-                <MediaAsset @denied="denied" v-for="(key, i) in shot.reference_images" :key="key + i"
+                <MediaAsset :revalidate="load" @denied="denied" v-for="(key, i) in shot.reference_images" :key="key + i"
                   :project="id" :asset="asset(key)" kind="frame" :label="tx('实际参考图 {0}', [i + 1])" />
-                <MediaAsset @denied="denied" v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
+                <MediaAsset :revalidate="load" @denied="denied" v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
               </div>
               <p class="hint" v-if="shot.freeze_ms || shot.trim_ms">{{ tx("定格") }} {{ shot.freeze_ms ?? 0 }} ms · {{ tx("裁短") }} {{ shot.trim_ms ?? 0 }} ms</p>
-              <MediaAsset @denied="denied" v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
+              <MediaAsset :revalidate="load" @denied="denied" v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
               <dl class="grid gap-3">
                 <div><dt>{{ tx("旁白") }}</dt>
                   <dd v-if="shot.narration">{{ shot.narration }}</dd>
@@ -210,7 +211,7 @@ function asset(key: string | null) {
               </dl>
               <details v-if="shot.overlay">
                 <summary class="cursor-pointer text-gold-700">{{ tx("叠字图层") }}</summary>
-                <MediaAsset @denied="denied" :project="id" :asset="asset(shot.overlay)" kind="frame" :label="tx('叠字图层')" />
+                <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(shot.overlay)" kind="frame" :label="tx('叠字图层')" />
               </details>
               <details v-if="shot.word_timestamps?.length">
                 <summary class="cursor-pointer text-gold-700">{{ tx("字幕时间戳") }}</summary>
@@ -235,7 +236,7 @@ function asset(key: string | null) {
           </template>
           <details v-if="source.cover">
             <summary class="cursor-pointer text-gold-700">{{ tx("封面") }}</summary>
-            <MediaAsset @denied="denied" :project="id" :asset="asset(source.cover)" kind="frame" :label="tx('封面')" />
+            <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(source.cover)" kind="frame" :label="tx('封面')" />
           </details>
         </section>
       </div>

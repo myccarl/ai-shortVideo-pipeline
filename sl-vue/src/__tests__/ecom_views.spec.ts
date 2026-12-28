@@ -159,6 +159,69 @@ describe("EcomJobView", () => {
     expect(ecomApi.resumeEcomJob).toHaveBeenCalledWith("web-1");
     expect(wrapper.get('[data-testid="ecom-status"]').text()).toBe("已完成");
   });
+
+  it.each([false, true])("shows the unconfirmed voice session without a resume action (resumable=%s)", async resumable => {
+    const error = "镜头 1 的配音会话 session-two 结果未确认，已暂停重发，请核对供应商记录、干声和费用";
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail({
+      status: "failed", status_label: "失败", resumable, voice_pending: true, error, video_url: "",
+    }));
+    const w = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    const warning = w.get('[data-testid="ecom-voice-pending"]').text();
+    expect(warning).toContain("web-1");
+    expect(warning).toContain(error);
+    expect(w.text()).not.toMatch(/继续生成|不会重复扣费|请重试/);
+    expect(w.find('[data-testid="ecom-resume"]').exists()).toBe(false);
+    expect(ecomApi.resumeEcomJob).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it.each(["pending", "offline", "conflict"])("rechecks a stale resume before sending and after conflicts (%s)", async mode => {
+    const old = detail({ status: "failed", resumable: true });
+    const pending = detail({ status: "failed", voice_pending: true });
+    const read = vi.mocked(ecomApi.fetchEcomJob).mockResolvedValueOnce(old);
+    if (mode === "offline") read.mockRejectedValueOnce(new Error("offline"));
+    if (mode === "conflict") {
+      read.mockResolvedValueOnce(old);
+      vi.mocked(ecomApi.resumeEcomJob).mockRejectedValueOnce({ response: { status: 409 } });
+    }
+    if (mode !== "offline") read.mockResolvedValueOnce(pending);
+    const w = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    await w.get('[data-testid="ecom-resume"]').trigger("click");
+    await flushPromises();
+    expect(ecomApi.resumeEcomJob).toHaveBeenCalledTimes(mode === "conflict" ? 1 : 0);
+    expect(read).toHaveBeenCalledTimes(mode === "conflict" ? 3 : 2);
+    if (mode !== "offline") {
+      expect(w.find('[data-testid="ecom-voice-pending"]').exists()).toBe(true);
+      expect(w.find('[data-testid="ecom-resume"]').exists()).toBe(false);
+    }
+    w.unmount();
+  });
+
+  it("does not carry an in-flight resume into another job awaiting voice verification", async () => {
+    let complete!: (value: EcomJobDetail) => void;
+    vi.mocked(ecomApi.fetchEcomJob)
+      .mockResolvedValueOnce(detail({ status: "failed", resumable: true }))
+      .mockResolvedValueOnce(detail({ status: "failed", resumable: true }))
+      .mockResolvedValueOnce(detail({ job_id: "web-2", status: "failed", voice_pending: true }));
+    vi.mocked(ecomApi.resumeEcomJob).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const w = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    await w.get('[data-testid="ecom-resume"]').trigger("click");
+    await flushPromises();
+    await w.setProps({ id: "web-2" });
+    await flushPromises();
+    complete(detail({ status: "failed", resumable: true }));
+    await flushPromises();
+    const warning = w.get('[data-testid="ecom-voice-pending"]').text();
+    expect(warning).toContain("web-2");
+    expect(warning).toContain("请核对服务商记录");
+    expect(w.find('[data-testid="ecom-resume"]').exists()).toBe(false);
+    expect(ecomApi.resumeEcomJob).toHaveBeenCalledTimes(1);
+    expect(ecomApi.resumeEcomJob).toHaveBeenCalledWith("web-1");
+    w.unmount();
+  });
 });
 
 const PRODUCT = {

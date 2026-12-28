@@ -218,15 +218,21 @@ async def resume_ecom_job(job_id: str) -> dict[str, Any]:
     with ExitStack() as lock:
         lock.enter_context(web_jobs.job_lock(job_id, write=True))
         detail = _job_or_404(job_id)
-        reserving = detail["source"] == "web" and detail["status"] in web_jobs.RESUMABLE
+        if detail["voice_pending"]:
+            raise HTTPException(status_code=409, detail=detail["error"])
+        reserving = detail["resumable"]
         if reserving:
             budget = float((detail.get("spec") or {}).get("budget_cny") or 0)
-            await _reserve_or_402("ecom", job_id, max(0.0, budget - web_jobs.spent_cny(job_id)), title=detail["title"])
+            try:
+                await usage.reserve_ecom_resume(job_id, budget, web_jobs.spent_cny(job_id), title=detail["title"])
+            except usage.QuotaExceeded as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
         try:
             return web_jobs.resume_job(job_id, lock=lock)
         except EcomJobError as exc:
             if reserving:
-                await usage.release("ecom", job_id)
+                # A previous interrupted run can still own part of this hold.
+                await usage.settle("ecom", job_id, web_jobs.spent_cny(job_id))
             raise HTTPException(status_code=409, detail=str(exc))
 
 

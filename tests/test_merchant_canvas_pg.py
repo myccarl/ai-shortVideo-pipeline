@@ -219,21 +219,29 @@ async def test_pg_same_final_web_and_file_race_has_one_provenance(shop, monkeypa
     path = make_job(tmp_path, job_id, scope["workspace_id"]) / "final_card_test.mp4"
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     common = dict(**scope, expected_revision=3, brief_version=1)
-    targets = [
-        (canvas.WebInput(**common, job_id=job_id, variant="card"), None, None),
-        (canvas.FileInput(**common, parent_version=0, grant_id=grant_id), path, digest),
-    ]
-    calls = []
-    for i, (target, upload, sha) in enumerate(targets):
-        preview = await canvas.transfer(actor, view["order_id"], target, upload=upload, upload_digest=sha)
-        body = canvas.Confirm(request_id=f"cross-source-{i}", preview_hash=preview["preview_hash"])
-        calls.append((actor, view["order_id"], target, body, upload, sha))
+    # Even preflighting the independent upload now fails once its Web
+    # rendition is known. Simulate an older valid preview acquired before
+    # the job was published. Both confirmations must recheck at write time.
+    staged = tmp_path / "staged"
+    path.parent.rename(staged)
+    upload = staged / path.name
+    file = canvas.FileInput(**common, parent_version=0, grant_id=grant_id)
+    checked = await canvas.transfer(actor, view["order_id"], file, upload=upload, upload_digest=digest)
+    stale = canvas.Confirm(request_id="cross-source-1", preview_hash=checked["preview_hash"])
+    staged.rename(path.parent)
+    with pytest.raises(HTTPException) as blocked:
+        await canvas.transfer(actor, view["order_id"], file, upload=path, upload_digest=digest)
+    assert blocked.value.status_code == 409
+    web = canvas.WebInput(**common, job_id=job_id, variant="card")
+    fresh = await canvas.transfer(actor, view["order_id"], web)
+    valid = canvas.Confirm(request_id="cross-source-0", preview_hash=fresh["preview_hash"])
+    calls = [(actor, view["order_id"], web, valid), (actor, view["order_id"], file, stale, path, digest)]
     results = await asyncio.gather(*(canvas.transfer(*args) for args in calls * 3), return_exceptions=True)
     rejects = [r for r in results if isinstance(r, HTTPException)]
     successes = [r for r in results if isinstance(r, dict)]
     assert len(rejects) == 3 and all(r.status_code == 409 for r in rejects)
     assert len(successes) == 3 and len({r["project_id"] for r in successes}) == 1
-    assert all(isinstance(r, dict) == isinstance(results[0], dict) for r in results[::2])
+    assert all(isinstance(r, dict) and r["job_id"] == job_id for r in results[::2])
     async with engine.connect() as conn:
         for model in (CommercialSource, CommercialEvent, DeliveryVersion, WebProject):
             assert await conn.scalar(select(func.count()).select_from(model)) == 1

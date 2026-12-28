@@ -13,7 +13,7 @@ from services.merchant import canvas_files, catalog, footage, intake
 from tests.test_canvas_source import make_job
 from tests.test_merchant import _png
 from tests.test_merchant_canvas import (
-    FIELDS, JOB, ORDERS, PROFILE, ROOT, SHOP, TERMS, _counts, _manual, _post, _proof, _upload, desk,
+    FIELDS, JOB, ORDERS, PROFILE, ROOT, SHOP, TERMS, _counts, _manual, _post, _proof, _story, _upload, desk,
     env, film, get_settings, web_env,  # noqa: F401
 )
 from tests.test_merchant_canvas_review import _approve, _save
@@ -192,3 +192,94 @@ async def test_missing_private_track_disables_full_range_and_unrelated_asset_unt
     assert (await desk.get(receipt))["found"]
     response = await desk.client.get(project + "/media/" + v["assets"]["final"]["id"], headers=desk.headers)
     assert response.status_code == 200 and hashlib.sha256(response.content).hexdigest() == v["media_sha256"]
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_derived_rendition_cannot_shed_permission_as_manual_file(desk, env, tmp_path, available):
+    path, target, _, version, folder, gid, grants = await _web_import(desk, with_artwork=True)
+    asset = version["assets"]["card_video"]
+    original = folder / "final_card_test.mp4"
+    data = original.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == asset["sha256"]
+    assert asset["sha256"] != version["media_sha256"]
+    await desk.send(path + "/grants/" + grants["product"]["id"] + "/detach", 4, code=200)
+    await desk.get(ROOT + version["project_id"], 404)
+    await desk.send(path, 5, fields=dict(FIELDS, product="奶油蛋糕", price_cny="", seconds=17), patch=True, code=200)
+    brief = await _approve(desk, path, dict(path="existing", product="奶油蛋糕", shots=[], existing_ref=JOB,
+                                            existing_duration_ms=15000, existing_verified=True, existing_grant_id=gid))
+    t = dict(**desk.scope, expected_revision=6, brief_version=brief["version"], parent_version=1, grant_id=gid)
+    if not available:
+        folder.rename(tmp_path / "original-offline")
+    rows = await _counts(env)
+    for file in (data, (folder if available else tmp_path / "original-offline").joinpath("final.mp4").read_bytes()):
+        await _upload(desk, path, t, file, code=409)
+        await _upload(desk, path, t, file, _proof({"preview_hash": "0" * 64}), code=409)
+    assert rows == await _counts(env)
+    # A legitimately different edit is still eligible for manual review.
+    assert (await _upload(desk, path, t, film(tmp_path / "edit.mp4", "blue")))["mode"] == "whole"
+
+
+async def test_legacy_upload_after_approval_captured_when_film_is_bound(desk, env, tmp_path):
+    env["app"].include_router(merchant_media.router)
+    path, t = await _manual(desk)
+    oid, gid = path.split("/")[-1], t["grant_id"]
+    red, blue = film(tmp_path / "red.mp4"), film(tmp_path / "blue.mp4", "blue")
+    q = dict(**desk.scope, grant_id=gid, expected_revision=2, request_id="legacy-clip")
+    await upload(desk, path + "/brief-media", q, red)
+    async with env["session_factory"]() as db:
+        order = await db.get(CommercialOrder, oid)
+        order.fields = {k: v for k, v in order.fields.items() if k != intake.CLIP_BINDINGS}
+        await db.commit()
+    await _save(desk, path, t, red)
+    async with env["session_factory"]() as db:
+        order = await db.get(CommercialOrder, oid)
+        assert order.fields[intake.CLIP_BINDINGS][gid] == hashlib.sha256(red).hexdigest()
+    footage._binding(t["workspace_id"], oid, gid).rename(tmp_path / "offline")
+    assert (await desk.get(path + "/briefs"))["status"] == "stale"
+    await _upload(desk, path, dict(t, parent_version=1), blue, code=409)
+    await upload(desk, path + "/brief-media", dict(q, request_id="new-clip"), blue, 409)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_story_web_film_primary_grant_not_rebindable(desk, env, tmp_path, legacy):
+    env["app"].include_router(merchant_media.router)
+    url, view, _ = await _story(desk, price="")
+    path = url.removesuffix("/briefs")
+    order = await desk.send(path + "/grants", 2, grant=dict(TERMS, source_id=JOB))
+    gid = next(g["id"] for g in order["grants"] if g["kind"] == "manual")
+    spare = await desk.send(path + "/grants", 3, grant=dict(TERMS, source_id="spare-clip"))
+    other = next(g["id"] for g in spare["grants"] if g["source_id"] == "spare-clip")
+    await _approve(desk, path, view["draft"])
+    t = dict(**desk.scope, expected_revision=4, brief_version=1, job_id=JOB, variant="original")
+    make_job(Path(get_settings().output_dir), JOB, t["workspace_id"])
+    proof = _proof(await _post(desk, path + "/canvas/preview", t, 200))
+    v = await _post(desk, path + "/canvas/confirm", {**t, **proof})
+    async with env["session_factory"]() as db:
+        src = await db.get(CommercialSource, v["source_id"])
+        assert src.snapshot["film_grants"] == [gid]
+        if legacy:
+            src.snapshot = {k: v for k, v in src.snapshot.items() if k != "film_grants"}
+            await db.commit()
+    file = film(tmp_path / "alien.mp4", "blue")
+    q = dict(**desk.scope, expected_revision=4, request_id="reverse-story", grant_id=gid)
+    await upload(desk, path + "/brief-media", q, file, 409)
+    await upload(desk, path + "/brief-media", dict(q, request_id="other-clip", grant_id=other), file)
+    assert (await _post(desk, path + "/canvas/preview", t, 200))["existing_project_id"] == v["project_id"]
+
+
+async def test_recorded_web_digest_blocks_manual_after_original_disappears(desk, env, tmp_path):
+    path, target = await _manual(desk)
+    blob = film(tmp_path / "known.mp4")
+    stale = _proof(await _upload(desk, path, target, blob))
+    folder = web_jobs.job_dir(JOB)
+    folder.mkdir(parents=True)
+    state = dict(source="web", status="done", job_id=JOB, workspace_id=target["workspace_id"])
+    (folder / "web_job.json").write_text(json.dumps(state))
+    evidence = {"original_sha256": hashlib.sha256(blob).hexdigest()}
+    (folder / "report.json").write_text(json.dumps({"video": "absent.mp4", "render_evidence": evidence}))
+    await _upload(desk, path, target, blob, stale, 409)
+    await _upload(desk, path, target, blob, code=409)
+    assert await _counts(env) == [0] * 6
+    (folder / "web_job.json").write_text(json.dumps(dict(state, workspace_id="different")))
+    # Do not use evidence belonging to a different workspace.
+    assert (await _upload(desk, path, target, blob, stale))["version"] == 1

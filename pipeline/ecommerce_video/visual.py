@@ -4,18 +4,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from config.settings import get_settings
 from core.parsers import parse_json_object
 from integrations.llm_client import call_glm4v_multi
 from layers.L3_visual.image_to_video import image_to_video
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
 from layers.L3_visual.text_to_image import generate_image
 from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.providers.kling3 import kling40_flash_refs_to_video, kling_image30_generate
 from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video import frames as F
+from pipeline.ecommerce_video import video_tasks
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, Shot
 from pipeline.ecommerce_video.receipt import digest
@@ -122,14 +123,27 @@ async def score_consistency(reference: str, images: list[str]) -> tuple[float | 
 
 class VisualProducer:
     def __init__(self, product: ProductInput, profile: ProductProfile, work_dir: Path, ledger: CostLedger,
-                 provider: str | None = None):
+                 provider: str | None = None, *, checkpoint: Callable[[], None] | None = None):
         self.product = product
         self.profile = profile
         self.dir = work_dir
         self.ledger = ledger
         self.cfg = get_settings()
-        self.provider = provider or video_registry.default_provider_name()
+        # Select a configured alternative only before dispatch. Once an adapter
+        # starts, a transport failure may mean a paid job was already created.
+        chain = video_registry.fallback_chain(provider)
+        self.provider = chain[0]
+        if len(chain) > 1:
+            self.provider = next((p for p in chain if video_registry.is_available(p)), self.provider)
         self._cutouts: dict[int, str | None] = {}
+        self.checkpoint = checkpoint or (lambda: None)
+
+    def has_video_task(self, shot: Shot) -> bool:
+        return video_tasks.has_task(self.dir / "clips", shot)
+
+    def backup_frame(self, shot: Shot) -> str:
+        out = self.dir / "frames" / f"shot{shot.index:02d}.jpg"
+        return A.vertical_frame(self._image(shot.image_index), self._analysis(shot.image_index).product_box, out)
 
     def _image(self, idx: int) -> str:
         """电商新管线：优先用抹掉角标/贴纸后的图。"""
@@ -280,82 +294,67 @@ class VisualProducer:
         apparel = shot.type in ("motion", "lifestyle")
         refs_only = shot.type == "lifestyle" and self.lifestyle_refs_mode()
 
-        if self.wants_ai_motion(shot):
-            max_attempts = 1 + max(self.cfg.product_max_clip_retries, 0)
+        if shot.clip_receipt.get("method") != "ken_burns" and (self.wants_ai_motion(shot) or self.has_video_task(shot)):
+            max_attempts = max(1 + self.cfg.product_max_clip_retries, len(shot.video_tasks), 1)
             for attempt in range(1, max_attempts + 1):
-                vres = None
-                if not self.ledger.can_afford(cost, reserve):
-                    log.info("[电商] 镜头%d 预算不足（已花 ¥%.2f），改用本地运镜", shot.index, self.ledger.total)
-                    shot.fallback = shot.fallback or "budget_ken_burns"
-                    break
-                shot.attempts = attempt
-                cand = clips_dir / f"shot{shot.index:02d}_try{attempt}.mp4"
+                if len(shot.video_tasks) >= attempt and shot.video_tasks[attempt - 1]["state"] == "rejected":
+                    continue
+                cand = video_tasks.candidate(clips_dir, shot, attempt)
                 ref_key, ref_path = self._ref_asset(shot.image_index)
                 use_ref = refs_only or video_registry.get_capabilities(self.provider).max_ref_images > 0
                 frame_sha = digest(shot.frame_path)
                 references = {ref_key: digest(ref_path)} if use_ref else {}
-                try:
-                    motion = _MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])
-                    if refs_only:
-                        await kling40_flash_refs_to_video(
+                inputs = {"method": "references" if refs_only else "image_to_video", "references": references,
+                          "backup_sha256" if refs_only else "first_frame_sha256": frame_sha}
+
+                async def generate(provider: str, existing_task: str | None):
+                    if refs_only and existing_task is None:
+                        return await kling40_flash_refs_to_video(
                             _LIFESTYLE_VIDEO_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance),
-                            str(cand),
-                            ref_image_paths=[ref_path],
-                            duration_sec=api_dur,
-                            aspect_ratio="9:16",
+                            str(cand), ref_image_paths=[ref_path], duration_sec=api_dur, aspect_ratio="9:16",
                             ref_note=_LIFESTYLE_REF_NOTE,
                         )
-                    else:
-                        vres = await image_to_video(
-                            image_path=shot.frame_path,
-                            prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
-                            output_path=str(cand),
-                            duration_sec=api_dur,
-                            aspect_ratio="9:16",
-                            camera_control=_CAMERA_CONTROL.get(shot.camera),
-                            provider=self.provider,
-                            # 只给能用参考图的模型传（Fliq 首帧模式不接受参考图，传了会被如实拒绝）
-                            ref_image_paths=[ref_path] if use_ref else None,
-                        )
-                except (ProviderSpecError, ProviderPendingError):
-                    # 规格不支持 / 任务已提交未完成：不降级成本地运镜冒充成片，交给上层明确报告；
-                    # 未完成的任务 ID 已落盘，用同一个 job 重跑会接着原任务
-                    raise
-                except Exception as e:
-                    # 异常时无法确定服务端是否已扣费：保守记账，且不自动重发，直接降级
-                    log.warning("[电商] 镜头%d 图生视频失败: %s", shot.index, e)
-                    self.ledger.add("video", cost, f"shot{shot.index} 图生视频失败（可能已扣费）")
-                    shot.fallback = "i2v_error"
-                    break
-                if vres is not None and not getattr(vres, "cost_is_estimate", True):
-                    self.ledger.add("video", vres.cost_cny,
-                                    f"shot{shot.index} 图生视频 第{attempt}次（实际，预估 ¥{vres.estimated_cost_cny:.2f}）")
-                else:
-                    self.ledger.add("video", cost, f"shot{shot.index} 图生视频 第{attempt}次（预估）")
+                    motion = _MOTION_PROMPT.get(shot.camera, _MOTION_PROMPT["push_in"])
+                    return await image_to_video(
+                        image_path=shot.frame_path,
+                        prompt=(_APPAREL_I2V_PROMPT if apparel else _I2V_PROMPT).format(motion=motion),
+                        output_path=str(cand), duration_sec=api_dur, aspect_ratio="9:16",
+                        camera_control=_CAMERA_CONTROL.get(shot.camera), provider=provider, allow_fallback=False,
+                        ref_image_paths=[ref_path] if use_ref and existing_task is None else None,
+                        **({"existing_task": existing_task} if existing_task is not None else {}),
+                    )
 
-                # The provider registry may have dropped optional references on fallback.
-                if getattr(vres, "ref_images_used", None) == 0:
-                    references = {}
-                clip_sha = digest(cand)
-                frames = _extract_frames(str(cand), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
+                task = await video_tasks.acquire(
+                    shot, cand, attempt=attempt, provider=self.provider, inputs=inputs, estimate=cost,
+                    reserve=reserve, ledger=self.ledger, save=self.checkpoint, generate=generate,
+                )
+                if task is None:
+                    break
+                # The process may have exited between renaming the candidate and
+                # checkpointing the selected clip. A verified move is recoverable.
+                returned = cand if cand.is_file() else out
+                clip_sha = task.get("clip_sha256")
+                if not clip_sha or not returned.is_file() or digest(returned) != clip_sha:
+                    raise ValueError(f"镜头 {shot.index + 1} 已取回的视频缺失或变更，请核对原镜和费用")
+                frames = _extract_frames(str(returned), clips_dir / f"shot{shot.index:02d}_chk{attempt}")
                 score, issues = await score_consistency(self._ref(shot.image_index), frames)
                 shot.consistency_score = score
+                if (digest(returned) != clip_sha or digest(shot.frame_path) != frame_sha
+                        or references and digest(ref_path) != references[ref_key]):
+                    raise ValueError(f"镜头 {shot.index + 1} 生成期间素材发生变化，请核对原镜")
                 if score is None or score >= self.cfg.product_consistency_threshold:
-                    if (digest(cand) != clip_sha or digest(shot.frame_path) != frame_sha
-                            or references and digest(ref_path) != references[ref_key]):
-                        raise ValueError(f"镜头 {shot.index} 生成期间素材发生变化，请核对原镜")
-                    cand.replace(out)
-                    shot.clip_receipt = {
-                        "method": "references" if refs_only else "image_to_video",
-                        "clip_sha256": clip_sha, "references": references,
-                        "backup_sha256" if refs_only else "first_frame_sha256": frame_sha,
-                    }
-                    shot.frame_regenerated = False
+                    if returned != out:
+                        returned.replace(out)
+                    shot.clip_receipt = {**task["inputs"], "clip_sha256": clip_sha} if task["inputs"] else {}
+                    if task["inputs"] == inputs:
+                        shot.frame_regenerated = False
                     if shot.fallback == "inconsistent":
                         shot.fallback = ""
                     return str(out)
                 log.warning("[电商] 镜头%d 第%d次商品走样（%.1f：%s）", shot.index, attempt, score, issues)
                 shot.fallback = "inconsistent"
+                task["state"] = "rejected"
+                self.checkpoint()
 
         frame_sha = digest(shot.frame_path)
         F.ken_burns(shot.frame_path, out, max(duration_sec, 1.0), shot.camera)

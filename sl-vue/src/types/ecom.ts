@@ -147,6 +147,7 @@ export interface EcomJobSummary {
 }
 
 export interface EcomJobDetail extends Omit<EcomJobSummary, "percent"> {
+  voice_pending?: boolean;
   error: string;
   spec: Record<string, unknown>;
   progress: { stages: EcomStage[]; percent: number; current: string };

@@ -916,3 +916,72 @@ describe("7c.1 cross-view receipts and evidence", () => {
     expect(w.get(tid("source-status")).text()).toContain("图片用途未核实");
   });
 });
+
+describe("temporary media failures", () => {
+  it("rechecks the bundle before reloading the failed preview, then saves only after another click", async () => {
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    const old = w.get(tid("final")).attributes("src");
+    const side = w.get("img").attributes("src");
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      get.mockRejectedValueOnce({ response: { status: 503 } });
+      await w.get("a[download]").trigger("click");
+      await flushPromises();
+      expect(revoke).toHaveBeenCalledWith(old);
+      expect(w.find("a[download]").exists()).toBe(false);
+      const before = get.mock.calls.length;
+      const delayed = later<{ data: Version }>();
+      get.mockReturnValueOnce(delayed.promise);
+      await click(w, "retry-media");
+      expect(w.get(tid("retry-media")).attributes("disabled")).toBeDefined();
+      expect(get.mock.calls.length).toBe(before + 1);
+      expect(get.mock.calls.at(-1)![0]).toMatch(/projects\/MC123456789ABCDE$/);
+      delayed.finish({ data: version() });
+      await flushPromises();
+      expect(get.mock.calls.length).toBe(before + 2);
+      expect(get.mock.calls.at(-1)![0]).toMatch(/media\/F$/);
+      expect(w.get(tid("final")).attributes("src")).not.toBe(old);
+      expect(w.get("img").attributes("src")).toBe(side);
+      expect(save).not.toHaveBeenCalled();
+      await w.get("a[download]").trigger("click");
+      await flushPromises();
+      expect(get.mock.calls.length).toBe(before + 3);
+      expect(save).toHaveBeenCalledOnce();
+    } finally { save.mockRestore(); }
+  });
+
+  it.each(["changed", "missing", "revoked", "different actor"])(
+    "does not retry a dropped preview when revalidation fails (%s)", async reason => {
+      get.mockResolvedValueOnce({ data: version() }).mockRejectedValueOnce(new Error("network"));
+      const w = mount(CommercialCanvasView, { props: { id }, global });
+      await flushPromises();
+      const before = get.mock.calls.length;
+      if (reason === "revoked") get.mockRejectedValueOnce({ response: { status: 404 } });
+      else get.mockResolvedValueOnce({ data: { ...version(), ...(
+        reason === "changed" ? { fingerprint: "c".repeat(64) } :
+        reason === "missing" ? { available: false, bundle_status: "damaged" } : { actor_id: "other" }
+      ) } });
+      await click(w, "retry-media");
+      expect(get.mock.calls.length).toBe(before + 1);
+      expect(w.find("a[download],video,img").exists()).toBe(false);
+      expect(w.get("[role=alert]").text()).toContain("重试");
+    });
+
+  it("ignores revalidation completing after a user switch", async () => {
+    get.mockResolvedValueOnce({ data: version() }).mockRejectedValueOnce({ response: { status: 503 } });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    const pending = later<{ data: Version }>();
+    get.mockReturnValueOnce(pending.promise);
+    await click(w, "retry-media");
+    const auth = useAuthStore();
+    auth.me = null;
+    await flushPromises();
+    const before = get.mock.calls.length;
+    pending.finish({ data: version() });
+    await flushPromises();
+    expect(get.mock.calls.length).toBe(before);
+    expect(w.find("a[download],video,img").exists()).toBe(false);
+  });
+});

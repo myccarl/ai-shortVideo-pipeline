@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline.ecommerce_video.job_lock import JobBusy  # noqa: E402
 from pipeline.ecommerce_video.models import ProductInput  # noqa: E402
 from pipeline.ecommerce_video.runner import run_ecom_video  # noqa: E402
 
@@ -66,8 +67,11 @@ def main() -> None:
         price=args.price, price_note=args.price_note, cta_text=args.cta,
         manual_overlays=args.mask, category_hint=args.category,
     )
-    report = asyncio.run(run_ecom_video(product, job_id=args.job_id, bgm=args.bgm, budget=args.budget,
-                                        provider=args.provider))
+    try:
+        report = asyncio.run(run_ecom_video(product, job_id=args.job_id, bgm=args.bgm, budget=args.budget,
+                                           provider=args.provider))
+    except JobBusy as exc:
+        ap.exit(2, f"{exc}\n")
     print(json.dumps({k: report.get(k) for k in ("job_id", "video", "cover", "duration_sec", "playbook",
                                                   "asset_warnings", "cost", "shots")},
                      ensure_ascii=False, indent=2))
