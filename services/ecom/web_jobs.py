@@ -15,6 +15,7 @@ Jobs made with ``scripts/make_ecom_video.py`` show up too (read-only, from their
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -273,6 +274,21 @@ def new_job_id() -> str:
     return "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
 
+def _product_evidence(product_id, images):
+    """Bind the visual version to the bytes uploaded, including custom image overrides."""
+    from services.ecom import library
+    from services.generation import subjects
+
+    hashes = [hashlib.sha256(data).hexdigest() for _, data in images]
+    version = ""
+    if product_id:
+        try:
+            version = subjects._version(library.get_product(product_id), hashes)
+        except library.LibraryNotFound:
+            pass  # Historical/unlinked product. Do not infer a version from a display name.
+    return {"product_digest": version, "product_image_hashes": hashes}
+
+
 def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: str | None = None,
                offer_card: dict | None = None) -> str:
     job_id = job_id or new_job_id()
@@ -295,6 +311,7 @@ def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: st
             "status": "queued",
             "spec": asdict(spec),
             "image_paths": paths,
+            **_product_evidence(spec.product_id, images),
             "offer_card": {"spec": offer_card, "status": "waiting"} if offer_card else None,
             "error": "",
             "resumable": False,
@@ -418,6 +435,7 @@ def _update_card(job_id: str, **fields: Any) -> dict:
 async def _add_offer_card(job_id: str) -> list[str]:
     """Render the price card and join it to the video. Free (local); never fails the job:
     on an error the video stays as it was and the reason is kept on the card."""
+    from pipeline.ecommerce_video.receipt import digest
     from services.ecom import offer_card
 
     base = job_dir(job_id)
@@ -433,7 +451,11 @@ async def _add_offer_card(job_id: str) -> list[str]:
             raise offer_card.OfferCardError("没有成片或商品图，做不了价格卡")
         name = profile.get("name") or state["spec"]["title"]
         clip = await offer_card.render_card(card["spec"], name, image, base / "offer_card")
+        main_sha, card_sha = await asyncio.gather(asyncio.to_thread(digest, main), asyncio.to_thread(digest, clip))
         seconds = await asyncio.to_thread(offer_card.join, main, clip, out)
+        if main_sha != await asyncio.to_thread(digest, main) or card_sha != await asyncio.to_thread(digest, clip):
+            raise offer_card.OfferCardError("合成期间原片或价格卡已变化，请核对后重试")
+        out_sha = await asyncio.to_thread(digest, out)
         problems = _check_video(str(out))
     except asyncio.CancelledError:
         _update_card(job_id, status="failed", error="渲染被中止，请重试")
@@ -447,7 +469,9 @@ async def _add_offer_card(job_id: str) -> list[str]:
     old = resolve_job_file(job_id, card.get("video"))
     if state.get("branded"):
         _update_state(job_id, brand_pending=True)
-    _update_card(job_id, status="done", error="", video=str(out), duration_sec=seconds)
+    _update_card(job_id, status="done", error="", video=str(out), duration_sec=seconds,
+                 video_sha256=out_sha, base_sha256=main_sha, card_sha256=card_sha, render_spec=card["spec"],
+                 render_name=card["spec"].get("name") or name[:offer_card.NAME_MAX])
     _remove_quietly(old)
     return problems
 
@@ -515,6 +539,7 @@ async def _apply_brand(job_id: str, kit_id: str | None) -> list[str]:
 
     ``kit_id=None`` removes the branding again (the original video is always kept).
     """
+    from pipeline.ecommerce_video.receipt import digest
     from services.ecom import branding, library
 
     base = job_dir(job_id)
@@ -531,19 +556,43 @@ async def _apply_brand(job_id: str, kit_id: str | None) -> list[str]:
         # private generation and atomically publish only its completed paths.
         folder = base / f"branded_{uuid.uuid4().hex}"
         folder.mkdir()
+        # Render both outputs from one immutable input, even if the shop
+        # replaces its logo while FFmpeg is running.
+        from services.merchant import catalog
+        logo_sha = ""
+        if kit.get("logo_path"):
+            raw = Path(kit["logo_path"]).read_bytes()
+            frozen = folder / "logo_input.png"
+            frozen.write_bytes(raw)
+            kit = {**kit, "logo_path": str(frozen)}
+            logo_sha = hashlib.sha256(raw).hexdigest()
+        elif kit.get("logo"):
+            raise ValueError("品牌标识文件缺失")
+        config = {k: kit.get(k) for k in catalog.BRAND_FIELDS}
+        render_digest = catalog.digest({**config, "media": [logo_sha] if logo_sha else []})
         out_video = folder / "final_branded.mp4"
+        base_sha = await asyncio.to_thread(digest, video)
         await asyncio.to_thread(branding.brand_video, str(video), kit, out_video)
+        if base_sha != await asyncio.to_thread(digest, video):
+            raise ValueError("套用品牌期间底片已变化，请核对后重试")
+        media = {"video_sha256": await asyncio.to_thread(digest, out_video), "base_sha256": base_sha}
+        for key, filename in (("logo_layer", "logo_layer.png"), ("end_card", "end_card.png")):
+            layer = folder / "brand" / filename
+            if layer.is_file():
+                media[key + "_sha256"] = await asyncio.to_thread(digest, layer)
         out_cover = ""
         cover = resolve_job_file(job_id, report.get("cover"))
         if cover is not None:
             out_cover = await asyncio.to_thread(branding.brand_cover, str(cover), kit, folder / "cover_branded.jpg")
+            media["cover_sha256"] = await asyncio.to_thread(digest, out_cover)
     except Exception as exc:  # noqa: BLE001 - the unbranded video is still delivered
         log.warning("[电商网页] job=%s 套用品牌包失败：%s", job_id, exc)
         return [f"品牌包套用失败，已交付不带品牌的原片：{str(exc)[:200]}"]
     card = _read_json(base / "web_job.json").get("offer_card") or {}
-    keys = ("name", "color", "slogan", "logo_position", "logo_scale", "logo_opacity", "end_card", "end_card_sec")
     _update_state(job_id, brand_pending=False, branded={
-        "config": {k: kit.get(k) for k in keys}, "has_logo": bool(kit.get("logo_path")),
+        **media,
+        "config": config, "has_logo": bool(logo_sha),
+        "render_digest": render_digest, "logo_sha256": logo_sha,
         "base_variant": "card" if resolve_job_file(job_id, card.get("video")) == video else "original",
         "kit_id": kit_id, "kit_name": kit.get("name", ""),
         "video": str(out_video), "cover": out_cover, "applied_at": _now(),

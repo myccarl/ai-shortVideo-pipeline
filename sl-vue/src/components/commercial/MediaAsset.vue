@@ -8,6 +8,8 @@ const emit = defineEmits<{ time: [ms: number] }>();
 const video = ref<HTMLVideoElement>();
 const href = ref("");
 const invalid = ref(false);
+const downloading = ref(false);
+let previewSignal: AbortSignal | undefined;
 let position = 0;
 function seek(ms: number) {
   position = ms;
@@ -16,6 +18,28 @@ function seek(ms: number) {
 function update() {
   if (video.value) emit("time", Math.round(video.value.currentTime * 1000));
 }
+// A preview Blob cannot prove permission to fetch another copy. Re-read
+// through the authenticated media endpoint for every download attempt.
+async function download() {
+  const signal = previewSignal;
+  if (downloading.value || !props.asset || !href.value || !signal || signal.aborted) return;
+  downloading.value = true;
+  try {
+    const blob = await getCanvasMedia(props.project, props.asset, signal);
+    if (signal.aborted) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = props.project + ".mp4";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  } catch {
+    if (!signal.aborted) {
+      invalid.value = true;
+      URL.revokeObjectURL(href.value);
+      href.value = "";
+    }
+  } finally { if (!signal.aborted) downloading.value = false; }
+}
 defineExpose({ seek });
 watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) => {
   href.value = "";
@@ -23,14 +47,15 @@ watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) =
   position = 0;
   if (!aid) return;
   const signal = new AbortController();
-  let url = "";
+  previewSignal = signal.signal;
+  downloading.value = false;
   cleanup(() => {
     signal.abort();
-    if (url) URL.revokeObjectURL(url);
+    if (href.value) URL.revokeObjectURL(href.value);
   });
   try {
     const blob = await getCanvasMedia(pid, aid, signal.signal);
-    if (!signal.signal.aborted) href.value = url = URL.createObjectURL(blob);
+    if (!signal.signal.aborted) href.value = URL.createObjectURL(blob);
   } catch { if (!signal.signal.aborted) invalid.value = true; }
 }, { immediate: true });
 </script>
@@ -39,14 +64,16 @@ watch([() => props.project, () => props.asset], async ([pid, aid], _, cleanup) =
   <figure class="space-y-2 min-w-0">
     <figcaption class="flex items-baseline justify-between gap-2 flex-wrap text-xs text-neutral-500">
       {{ label }}
-      <a v-if="kind === 'final' && href" :href="href" :download="project + '.mp4'" class="underline text-gold-700">{{ tx("下载成片") }} ↓</a>
+      <a v-if="kind === 'final' && href && !invalid" role="link" tabindex="0" :download="project + '.mp4'"
+        class="underline text-gold-700 cursor-pointer" :aria-disabled="downloading"
+        @click.prevent="download" @keydown.enter.prevent="download">{{ downloading ? tx("正在核对…") : tx("下载成片") }} ↓</a>
     </figcaption>
     <p v-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
     <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>
     <img v-else-if="kind === 'frame'" class="aspect-video w-full object-contain bg-ink" :src="href" :alt="label" @error="invalid = true" />
     <audio v-else-if="kind === 'audio'" class="w-full max-w-full" controls :src="href" :aria-label="label" @error="invalid = true" />
     <video v-else ref="video" class="w-full bg-ink object-contain" :class="kind === 'final' ? 'h-[48vh]' : 'aspect-video'"
-      :data-testid="'canvas-' + kind" :aria-label="label" controls playsinline :src="href" @error="invalid = true"
+      :data-testid="'canvas-' + kind" :aria-label="label" controls controlslist="nodownload" playsinline :src="href" @error="invalid = true"
       @loadedmetadata="seek(position)" @seeked="update" @timeupdate="update" />
   </figure>
 </template>

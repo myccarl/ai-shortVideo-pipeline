@@ -77,6 +77,7 @@ class Shot:
     consistency_score: float | None = None
     attempts: int = 0
     fallback: str = ""         # 非空表示走了兜底（如 "ken_burns"）
+    voice_receipt: dict = field(default_factory=dict)  # 逐镜有效参数及所对应的干声，随断点保存
 
 
 @dataclass

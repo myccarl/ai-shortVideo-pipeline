@@ -193,6 +193,7 @@ async def test_c01_c03_c06_card_and_source_binding_survive_reopens(desk, env, mo
     from services.merchant import canvas_source
 
     url, story, _ = await _story(desk)
+    story["draft"].update(mode="local_store", cta="欢迎到店")
     await _post(desk, url, _write(await _preview(desk, url, story)))
     path = url.removesuffix("/briefs")
     target = {**desk.scope, "expected_revision": 2, "brief_version": 1, "job_id": JOB, "variant": "card"}

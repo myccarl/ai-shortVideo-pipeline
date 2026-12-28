@@ -3,9 +3,15 @@ import client from "./client";
 import { authHeaders } from "./token";
 
 export type WebVariant = "original" | "card" | "branded";
+type TextStatus = "verified" | "derived" | "unknown";
 export type SourceShot = {
   shot_id: string; index: number; type: string; role: string;
   narration: string | null; onscreen_text: string | null;
+  script_onscreen_text?: string | null; onscreen_status?: TextStatus;
+  source_verified?: boolean;
+  source_status?: Partial<Record<"clip" | "frame" | "audio" | "part" | "overlay", "verified" | "unverified" | "missing" | "mismatch">>;
+  voice?: string | null; voice_type?: string | null; speed?: number | null; style?: string | null;
+  voice_source?: "synthesized" | "reused" | "unknown";
   frame: string | null; clip: string | null; audio: string | null;
   start_ms: number | null; end_ms: number | null; duration_ms: number | null;
   missing: string[]; word_timestamps?: { word: string; start_ms: number; end_ms: number }[];
@@ -22,6 +28,7 @@ export type Source = {
   fingerprint: string; duration_ms: number; has_audio: boolean; has_card: boolean; has_brand: boolean;
   voice?: string | null; speed?: number | null; brand?: { kit_name: string; kit_id: string } | null;
   card?: { name: string; price: string; note: string; cta: string; points: { key: string; text: string }[] } | null;
+  body_offer?: { price: string; note: string; cta: string; status: TextStatus } | null;
   cover?: string | null; final: string; warnings: string[]; shots: SourceShot[]; timeline: Span[];
 };
 export type Identity = Scope & { order_id: string };
@@ -29,7 +36,7 @@ export type Asset = { id: string; sha256: string; mime_type: string; size: numbe
 export type Version = Identity & Source & {
   project_id: string; source_id: string; version: number; brief_version: number;
   parent_version: number | null; assets: Record<string, Asset>; request_id: string;
-  available: boolean;
+  available: boolean; bundle_status?: "verified" | "damaged" | "restricted";
 };
 export type OrderVersions = Identity & {
   revision: number; brief_version: number; brief_status: string; versions: Version[];
@@ -38,6 +45,7 @@ export type OrderVersions = Identity & {
 export type Check = Source & {
   preview_hash: string; existing_project_id: string | null; order_id: string;
   brief_version: number; incremental_cny: string;
+  parent_version: number | null; existing_brief_version: number | null; reauthorization_of?: number | null;
 };
 type Fields = Scope & { expected_revision: number; brief_version: number };
 export type ImportInput =

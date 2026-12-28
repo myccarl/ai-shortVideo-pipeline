@@ -119,7 +119,7 @@ def _window(value: str | None, size: int):
 
 @router.get("/projects/{project_id}/media/{asset_id}")
 async def read_media(project_id: str, asset_id: str, request: Request, principal: Principal = _identity):
-    view = await canvas.project(principal, project_id)
+    view = await canvas.project(principal, project_id, check_bundle=False)
     for key, meta in view["assets"].items():
         if meta["id"] == asset_id:
             start, end, headers = _window(request.headers.get("range"), meta["size"])
@@ -127,7 +127,7 @@ async def read_media(project_id: str, asset_id: str, request: Request, principal
                                            view["fingerprint"], key, meta, start, end)
             # A revocation can commit while a long file is being verified.
             try:
-                await canvas.project(principal, project_id)
+                await canvas.project(principal, project_id, check_bundle=False)
             except BaseException:
                 data.close()
                 raise

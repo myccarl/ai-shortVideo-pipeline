@@ -15,13 +15,21 @@ defineProps<{ source: Source }>();
         source.has_brand ? (source.brand?.kit_name || tx('含品牌')) : ''].filter(Boolean)"
         :key="item" class="border border-neutral-200 px-2 py-1 text-xs">{{ item }}</span>
     </div>
+    <div v-if="source.body_offer" class="text-xs">
+      <p>{{ tx("正文价格与引导") }} · {{ source.body_offer.status === "verified" ? tx("已核实")
+        : source.body_offer.status === "derived" ? tx("按记录推断，需复核") : tx("未核实") }}</p>
+      <p>{{ [source.body_offer.price, source.body_offer.note, source.body_offer.cta].filter(Boolean).join(" · ") }}</p>
+    </div>
     <div v-if="source.card" class="text-xs">
+      <p>{{ tx("价格卡") }}</p>
       <p>{{ [source.card.name, source.card.price, source.card.note, source.card.cta].filter(Boolean).join(" · ") }}</p>
       <p v-for="(point, index) in source.card.points" :key="index">{{ point.key }} {{ point.text }}</p>
     </div>
     <div v-if="source.mode === 'whole'" class="text-amber-700">{{ tx("仅整片可用，可播放和上传新版。无可靠分镜，不拆镜。") }}</div>
     <div v-else>
       {{ tx("可查看 {0} 个镜头的来源并定位成片。", [source.shots.length]) }}
+      <p v-if="source.shots.some(s => !s.source_verified)" class="text-amber-700">
+        {{ tx("部分轨道来源未核实，时间定位不代表素材已核实。") }}</p>
       <p v-for="shot in source.shots.filter(s => s.missing.length)" :key="shot.shot_id" class="text-amber-700">
         {{ shot.shot_id }} · {{ tx("缺失，相关操作已锁定") }} · {{ missingNames(shot.missing) }}
       </p>

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from dataclasses import asdict
 from pathlib import Path
 
 from config.settings import get_settings
-from layers.L4_audio.voiceover import synthesize
+from layers.L4_audio.voiceover import DEFAULT_VOICE, build_audio_params, synthesize
+from pipeline.ecommerce_video.receipt import digest
 
 # 电商新管线：不走 Whisper 兜底（本机版本不兼容且每段要 50s+），没时间戳时按字数在实测时长内分配
 synthesize_with_fallback = synthesize
@@ -23,7 +25,7 @@ async def synthesize_shots(shots: list[Shot], work_dir: Path, ledger: CostLedger
                            voice: str = "", speed: float | None = None, style: str | None = None) -> None:
     """为每个镜头合成口播，回填 audio_path / audio_duration_ms / word_timestamps。"""
     cfg = get_settings()
-    voice = voice or cfg.product_voice
+    voice = voice or cfg.product_voice or DEFAULT_VOICE
     speed = cfg.product_voice_speed if speed is None else speed
     style = cfg.product_voice_style if style is None else style
     out_dir = work_dir / "audio"
@@ -31,7 +33,15 @@ async def synthesize_shots(shots: list[Shot], work_dir: Path, ledger: CostLedger
     sem = asyncio.Semaphore(_TTS_CONCURRENCY)
 
     async def _one(shot: Shot) -> None:
+        text_sha = hashlib.sha256(shot.narration.encode()).hexdigest()
         if shot.audio_path and Path(shot.audio_path).is_file() and shot.audio_duration_ms > 0:
+            record = shot.voice_receipt
+            audio_sha = digest(shot.audio_path)
+            if record and (record.get("audio_sha256") != audio_sha
+                           or record.get("text_sha256", text_sha) != text_sha):
+                raise ValueError(f"镜头 {shot.index} 的口播或干声已变化，请核对后再续跑")
+            # An old dry track alone cannot prove either its voice or the words spoken.
+            shot.voice_receipt = {**record, "source": "reused", "audio_sha256": audio_sha}
             if not shot.word_timestamps:
                 shot.word_timestamps = estimate_word_timestamps(shot.narration, shot.audio_duration_ms)
             return  # 断点续跑
@@ -45,6 +55,12 @@ async def synthesize_shots(shots: list[Shot], work_dir: Path, ledger: CostLedger
             )
         shot.audio_path = str(res.audio_path)
         shot.audio_duration_ms = int(res.duration_ms)
+        rate = build_audio_params(speed=speed).get("speech_rate", 0)
+        shot.voice_receipt = {
+            "source": "synthesized", "voice": voice, "voice_type": res.voice_type,
+            "speed": (100 + rate) / 100, "style": (style or "").strip(),
+            "audio_sha256": digest(shot.audio_path), "text_sha256": text_sha,
+        }
         shot.word_timestamps = [asdict(w) for w in res.word_timestamps] or estimate_word_timestamps(
             shot.narration, shot.audio_duration_ms
         )

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -16,7 +18,7 @@ from db.models import (
     BriefVersion, CommercialEvent, CommercialSource, ConversationState,
     DeliveryVersion, WebAsset, WebProject, WebProjectEvent,
 )
-from services.merchant import briefs, canvas_files, canvas_projection, canvas_source, catalog, intake
+from services.merchant import briefs, canvas_checks, canvas_files, canvas_projection, canvas_source, catalog, intake
 from services.merchant.brief_contracts import Draft
 from services.merchant.contracts import Form
 
@@ -110,12 +112,33 @@ async def _one(ctx, **filters):
 
 
 def _allowed(order, src):
-    effective = {g["id"] for g in order["grants"] if "production" in g["effective"]}
-    required = src.snapshot["permissions"]
-    return bool(required) and set(required) <= effective
+    # Historical reads check the exact copied version. New production always
+    # runs _check against the *current* library. Revocation applies to both.
+    if "licensed_versions" not in src.snapshot:
+        # 038 legacy rows had no independently frozen visual-grant mapping.
+        active = {g["id"] for g in order["grants"] if "production" in g["effective"]}
+        return bool(src.snapshot["permissions"]) and set(src.snapshot["permissions"]) <= active
+    frozen = src.snapshot["licensed_versions"]
+    now = datetime.now(timezone.utc)
+    required = set(src.snapshot["permissions"])
+    effective = {g["id"] for g in order["grants"] if g["id"] in required and
+                 g["production"] and "production" not in g["revoked"] and
+                 not intake._blocked(g, frozen, now, g["selected"])}
+    return bool(required) and required == effective
 
 
-def _version(ctx, row, order, request_id="", *, listing=False):
+async def _intact(ctx, src):
+    try:
+        await asyncio.to_thread(canvas_files.verify_bundle, ctx.ws, src.order_id, src.fingerprint,
+                                src.snapshot["assets"])
+        return True
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return False
+
+
+def _version(ctx, row, order, request_id="", *, listing=False, intact=True):
     if not row:
         raise intake._not_found()
     src, version = row
@@ -127,10 +150,14 @@ def _version(ctx, row, order, request_id="", *, listing=False):
         "title": "许可已失效", "assets": {}, "variant": data["source"]["variant"],
         "warnings": ["原稿制作许可已失效"], "shots": [], "timeline": [], "duration_ms": 0,
     }
+    if allowed and not intact:
+        result.update(assets={}, warnings=["独立副本缺失或损坏，请核对备份，暂不可播放"])
     return {**result, **ctx.scope, "order_id": src.order_id, "project_id": src.project_id,
             "version": version.version, "parent_version": version.parent_version,
             "source_id": src.id, "brief_version": src.brief_version, "request_id": request_id,
-            "available": allowed, "media_sha256": version.media_sha256,
+            "available": allowed and intact, "authorized": allowed,
+            "bundle_status": ("verified" if intact else "damaged") if allowed else "restricted",
+            "media_sha256": version.media_sha256,
             "timeline_digest": version.timeline_digest, "incremental_cny": "0.00"}
 
 
@@ -140,12 +167,16 @@ async def versions(principal, oid):
         order = await ctx.read_orders(oid, recheck_sources=True)
         version, status, _ = await _brief(ctx, oid)
         rows = (await db.execute(_bindings(ctx, order_id=oid).order_by(DeliveryVersion.version.desc()))).all()
+        views = []
+        for row in rows:
+            intact = _allowed(order, row[0]) and await _intact(ctx, row[0])
+            views.append(_version(ctx, row, order, listing=True, intact=intact))
         return {**ctx.scope, "order_id": oid, "revision": order["revision"], "brief_version": version,
-                "brief_status": status, "versions": [_version(ctx, row, order, listing=True) for row in rows],
+                "brief_status": status, "versions": views,
                 "active_review_id": None, "approved_package_id": None}
 
 
-async def project(principal, pid):
+async def project(principal, pid, *, check_bundle=True):
     async with connection.get_session_factory()() as db:
         ctx = await _context(db, principal)
         row = await _one(ctx, project_id=pid)
@@ -169,7 +200,8 @@ async def project(principal, pid):
                 or review.get("final_asset_id") != ids["final"]):
             raise HTTPException(409, "项目记录与交付稿不一致，已暂停打开")
         # The editable project read model lives in the conversation. Graph nodes are a projection.
-        result.update({k: source[k] for k in src.snapshot["source"]})
+        if check_bundle:
+            return _version(ctx, row, order, intact=await _intact(ctx, src))
         return result
 
 
@@ -203,11 +235,15 @@ async def _stage(ctx, oid, target, plan, assets, live, number):
                         title=key, rel_path=path, mime_type=meta["mime_type"]))
     db.add(WebProjectEvent(project_id=pid, type="commercial_import",
                            payload={"order_id": oid, "version": number, "source_id": sid}))
-    permissions = [g["id"] for g in live["scope"] if "production" in g["effective"]]
+    permissions = _permissions(live, target)
+    licensed = {g["source_id"]: {"digest": g["source_digest"]} for g in live["scope"]
+                if g["kind"] != "manual" and g["id"] in permissions}
     source = CommercialSource(
         id=sid, workspace_id=ctx.ws, order_id=oid, project_id=pid, brief_version=target.brief_version,
         fingerprint=snapshot["fingerprint"], job_id=snapshot["job_id"],
         snapshot={"source": snapshot, "assets": assets, "permissions": permissions,
+                  "licensed_versions": licensed,
+                  "decision_digest": canvas_checks.decision_digest(live, permissions),
                   "brief_digest": live["content_hash"], "facts_hash": live["facts_hash"],
                   "import": target.model_dump()},
     )
@@ -221,18 +257,17 @@ async def _stage(ctx, oid, target, plan, assets, live, number):
     return source, version
 
 
-def _preview(plan, target, live, oid):
+def _permissions(live, target):
+    return canvas_checks.permission_ids(live, job_id=getattr(target, "job_id", ""),
+                                        grant_id=getattr(target, "grant_id", ""))
+
+
+def _preview(plan, target, live, oid, now):
     snapshot = plan.snapshot
     duration, draft = snapshot["duration_ms"], live["draft"]
     if duration > live["timeline"]["limit_ms"]:
         raise HTTPException(422, "成片超过工单约定时长，请先重新核对")
-    if isinstance(target, WebInput):
-        product, brand = live["facts"]["product_id"], live["opening_profile"]["brand_id"]
-        if product and snapshot.get("product_id") and product != snapshot["product_id"]:
-            raise HTTPException(422, "带货任务的商品编号与工单不符")
-        kit = (snapshot.get("brand") or {}).get("kit_id")
-        if brand and kit and brand != kit:
-            raise HTTPException(422, "所选成片的品牌包与工单不符")
+    canvas_checks.validate(plan, live, now, grant_id=getattr(target, "grant_id", ""))
     if draft["path"] == "existing":
         first = not isinstance(target, FileInput) or not target.parent_version
         if first and abs(duration - draft["existing_duration_ms"]) > 42:
@@ -261,12 +296,31 @@ async def _replay(ctx, oid, key, digest):
 
 async def _binding(ctx, oid, target, plan, confirm):
     live = await _check(ctx, oid, target)
-    expected = _preview(plan, target, live, oid)
-    existing = await _one(ctx, order_id=oid, fingerprint=plan.snapshot["fingerprint"])
-    if existing:
+    # Work from a fresh snapshot at each gate, including after the copy.
+    base = plan.snapshot["fingerprint"]
+    plan = replace(plan, snapshot={**plan.snapshot, "warnings": list(plan.snapshot["warnings"])})
+    expected = await asyncio.to_thread(_preview, plan, target, live, oid, ctx.now)
+    original = await _one(ctx, order_id=oid, fingerprint=base)
+    existing = original
+    if original:
         current = await ctx.read_orders(oid, recheck_sources=True)
-        if not _allowed(current, existing[0]):
-            raise HTTPException(409, "该成片已关联的制作许可失效，请先核对原稿授权")
+        if not _allowed(current, original[0]):
+            required = _permissions(live, target)
+            if original[0].snapshot.get("decision_digest") != canvas_checks.decision_digest(live, required):
+                raise HTTPException(409, "原稿许可已失效，补证须与原稿事实、来源和方案一致")
+            # No mutation or resurrection of the withdrawn version. Bind the
+            # new permission set to a separate project and immutable bundle.
+            fp = catalog.digest(["relicense", base, required])
+            plan.snapshot.update(fingerprint=fp, reauthorization_of=original[1].version)
+            existing = await _one(ctx, order_id=oid, fingerprint=fp)
+            if existing and not _allowed(current, existing[0]):
+                raise HTTPException(409, "补证许可已失效，请核对工单")
+        if existing and existing[0].brief_version != target.brief_version:
+            raise HTTPException(409, f"原稿属于简报 V{existing[0].brief_version}，与当前简报 "
+                                f"V{target.brief_version} 不同，请从工单查看历史稿或选择新成片")
+    if existing:
+        if not confirm and not await _intact(ctx, existing[0]):
+            raise HTTPException(409, "原稿独立副本缺失或损坏，请先核对备份")
         parent = existing[1].parent_version or 0
     else:
         parent = (await ctx.db.execute(select(DeliveryVersion.version).filter_by(
@@ -274,12 +328,14 @@ async def _binding(ctx, oid, target, plan, confirm):
         )).scalar_one_or_none() or 0
         if isinstance(target, FileInput) and target.parent_version != parent:
             raise HTTPException(409, "请基于本单最新成片提交替换稿")
+    if existing and isinstance(target, FileInput) and existing[0].snapshot["import"]["grant_id"] != target.grant_id:
+        raise HTTPException(409, "该成片已使用另一许可登记，请核对原稿凭证")
     # A concurrent different import must not silently change the parent shown at preview.
     # A same-source race is still a replay of the original parent.
-    proof = catalog.digest([expected, parent])
+    proof = catalog.digest([expected, parent, plan.snapshot["fingerprint"]])
     if confirm and confirm.preview_hash != proof:
         raise HTTPException(409, "成片来源、工单或当前稿已变化，请重新预检")
-    return live, existing, parent, proof
+    return live, existing, parent, proof, plan
 
 
 async def transfer(principal, oid: str, target: Target, confirm: Confirm | None = None,
@@ -305,21 +361,22 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
 
         async with factory() as db:
             ctx = await _context(db, principal, target)
-            _, existing, parent, proof = await _binding(ctx, oid, target, plan, confirm)
+            _, existing, parent, proof, checked = await _binding(ctx, oid, target, plan, confirm)
             if not confirm:
-                return {**plan.snapshot, "preview_hash": proof, "parent_version": parent or None,
+                return {**checked.snapshot, "preview_hash": proof, "parent_version": parent or None,
+                        "existing_brief_version": existing[0].brief_version if existing else None,
                         "incremental_cny": "0.00", "order_id": oid, "brief_version": target.brief_version,
                         "existing_project_id": existing[0].project_id if existing else None}
 
         # Probe and stage large movie files without blocking other orders or permission changes.
-        prepared = None if existing else await asyncio.to_thread(canvas_files.prepare, ws, oid, plan)
+        prepared = None if existing else await asyncio.to_thread(canvas_files.prepare, ws, oid, checked)
         with prepared or nullcontext() as staging:
             try:
                 async with factory() as db:
                     ctx = await _context(db, principal, target, writing=True)
                     if done := await _replay(ctx, oid, confirm.request_id, digest):
                         return done
-                    live, row, parent, _ = await _binding(ctx, oid, target, plan, confirm)
+                    live, row, parent, _, plan = await _binding(ctx, oid, target, plan, confirm)
                     event = "reopen" if row else "import"
                     if not row:
                         assets = await asyncio.to_thread(canvas_files.publish, ws, oid, plan, staging)
@@ -327,13 +384,22 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
                     db.add(CommercialEvent(**ctx.scope, request_id=confirm.request_id, order_id=oid,
                                            source_id=row[0].id, event=event, digest=digest))
                     await db.flush()
-                    result = await _verified(ctx, row, await ctx.read_orders(oid, recheck_sources=True),
-                                             confirm.request_id)
                     await asyncio.to_thread(canvas_source.recheck, plan)
                     current = await _check(ctx, oid, target)
                     if not intake.canvas_enabled(ws) or live["content_hash"] != current["content_hash"]:
                         raise HTTPException(409, "绑定前来源发生变化，已取消导入")
+                    await asyncio.to_thread(canvas_checks.validate, plan, current, ctx.now,
+                                            grant_id=getattr(target, "grant_id", ""))
+                    order = await ctx.read_orders(oid, recheck_sources=True)
+                    result = _version(ctx, row, order, confirm.request_id)
+                    await asyncio.to_thread(canvas_files.verify_bundle, ws, oid, result["fingerprint"], result["assets"])
+                    if not _allowed(order, row[0]):
+                        raise HTTPException(409, "许可已失效，请核对原稿")
                     await db.commit()
-                    return result
+                # An acknowledged commit is not proof of readable storage.
+                # Recheck in a new transaction, including current permission.
+                async with factory() as db:
+                    ctx = await _context(db, principal, target)
+                    return await _replay(ctx, oid, confirm.request_id, digest)
             except IntegrityError:
                 raise HTTPException(409, "该工单已发生并发变更，请用原请求号核对") from None

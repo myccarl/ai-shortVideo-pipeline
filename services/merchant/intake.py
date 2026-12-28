@@ -94,10 +94,7 @@ def _retire(order, items):
     order.fields = {**order.fields, _DETACHED: sorted(ids)}
 
 
-def _grant_view(row, sources, now, detached, required):
-    t = row.terms
-    revoked = sorted({p for w in row.withdrawals for p in w["purposes"]})
-    selected = row.id not in detached
+def _blocked(t, sources, now, selected):
     blocked = ""
     if not selected:
         blocked = "已移出本次制作"
@@ -107,6 +104,14 @@ def _grant_view(row, sources, now, detached, required):
         blocked = "已过保留期限"
     elif t["kind"] != "manual" and _changed(sources, t["source_id"], t["source_digest"]):
         blocked = "素材已变化或不可用，请重新核对授权"
+    return blocked
+
+
+def _grant_view(row, sources, now, detached, required):
+    t = row.terms
+    revoked = sorted({p for w in row.withdrawals for p in w["purposes"]})
+    selected = row.id not in detached
+    blocked = _blocked(t, sources, now, selected)
     allowed = [p for p in _scopes(t) if p not in revoked and not blocked]
     return {**t, "id": row.id, "name": row.name, "withdrawals": row.withdrawals, "revoked": revoked,
             "selected": selected, "removable": selected and (t["kind"], t["source_id"]) not in required,

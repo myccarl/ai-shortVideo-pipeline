@@ -12,7 +12,7 @@ from services.merchant.brief_contracts import Draft, Shot
 
 # “一块排骨” describes a portion. “一块钱” and “只要 19.9” name a price.
 _AMOUNT = re.compile(
-    r"(?:¥|(?:售价|原价|价格|到手价|特价|活动价|每份|每杯|只要|仅售)[:为]?¥?)(\d+(?:\.\d+)?)(?![\d.]|秒|分钟|小时|天|毫升|克|斤)"
+    r"(?:¥|(?:售价|原价|价格|到手价|特价|活动价|店内价|到店价|会员价|折后价|券后价|现价|每份|每杯|只要|仅售)[:为]?¥?)(\d+(?:\.\d+)?)(?![\d.]|秒|分钟|小时|天|毫升|克|斤)"
     r"|(\d+(?:\.\d+)?)(?:元|块钱|块(?=[每/，。,！!]|$))"
 )
 _OFFER = re.compile(r"打折|优惠|特价|原价|立减|限时|促销|直降|折扣|半价|满.{1,6}减|买.{1,5}送|[0-9一二三四五六七八九]折")
@@ -27,7 +27,7 @@ def references(draft: Draft) -> set[str]:
             *(c.grant_id for c in draft.claims)} - {""}
 
 
-def _copy_checks(draft, fields, today, missing):
+def _copy_checks(draft, fields, today, missing, *, rendered=None):
     # Only copy intended for the audience; permissions, evidence and the client's
     # internal comments are never part of a caption, CTA or offer.
     content = [draft.product, draft.cta, draft.unit, draft.conditions, *(c.text for c in draft.claims)]
@@ -37,7 +37,7 @@ def _copy_checks(draft, fields, today, missing):
     def normalize(t):
         return "".join(unicodedata.normalize("NFKC", t).split())
 
-    lines = [normalize(t) for t in content if t]
+    lines = [normalize(t) for t in (content if rendered is None else rendered) if t]
     promises = {term for c in draft.claims if c.evidence or c.grant_id
                 for term in _PROMISE.findall(normalize(c.text))}
     price = fields["price_cny"]
@@ -134,6 +134,9 @@ def assess(d: Draft, order: dict, items: list[dict], now) -> dict:
             missing.append("补录已有成片时长")
         grant = allowed.get(d.existing_grant_id)
         unverified = not (main and grant and grant["kind"] == "manual" and d.existing_ref and d.existing_verified)
+        if (grant and grant["source_id"].startswith("web-") and d.existing_ref.startswith("web-")
+                and grant["source_id"] != d.existing_ref):
+            missing.append("成片编号与所选许可登记的带货任务不一致")
         if unverified:
             missing.append("成片来源未核实，请核对成片编号、台账授权和事实")
             warnings.append("来源未核实，仅保存补录信息，不得视为已确认成片")

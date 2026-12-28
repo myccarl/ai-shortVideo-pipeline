@@ -17,6 +17,8 @@ const active = computed(() => tracks.value.map(spanLabel).join(" + ") || tx("来
 const selected = computed(() => tracks.value.find(t => t.shot_id)?.shot_id);
 const shot = computed(() => source.value?.mode === "shots" ?
   source.value.shots.find(s => s.shot_id === selected.value) : undefined);
+const sourceLabels = { clip: tx("原镜"), audio: tx("干声"), frame: tx("首帧"), part: tx("合成片段"), overlay: tx("叠字图层") };
+const proofLabels = { verified: tx("已核实"), unverified: tx("未核实"), missing: tx("缺失"), mismatch: tx("与合成记录不符") };
 let seq = 0;
 // Revalidate the order and its production grants in active tabs and on return.
 // A rejected check unmounts every player, aborting requests and revoking blobs.
@@ -36,7 +38,14 @@ async function load() {
   try {
     const data = await getVersion(props.id);
     if (token !== seq) return;
-    if (data.project_id !== props.id || !sameUser(data, props.scope) || !data.available) throw Error();
+    if (data.project_id !== props.id || !sameUser(data, props.scope)) throw Error();
+    if (!data.available) {
+      source.value = undefined;
+      cursor.value = 0;
+      error.value = data.bundle_status === "damaged" ? tx("独立副本缺失或损坏，请核对备份，暂不可播放。") :
+        tx("来源不可用，请核对授权与文件。");
+      return;
+    }
     if (source.value && source.value.fingerprint !== data.fingerprint) throw Error();
     source.value = data;
   } catch (e) {
@@ -129,6 +138,15 @@ function asset(key: string | null) {
               </p>
               <p class="hint">{{ [shot.scene_summary, shot.camera, shot.fallback].filter(Boolean).join(" · ") }}</p>
               <p v-if="shot.missing.length" class="text-amber-700">{{ tx("缺失，相关操作已锁定") }} · {{ missingNames(shot.missing) }}</p>
+              <div data-testid="canvas-source-status" class="text-xs">
+                <p v-if="!shot.source_verified" class="text-amber-700">{{ tx("来源未核实") }}</p>
+                <div class="flex flex-wrap gap-2">
+                  <span v-for="(status, track) in shot.source_status" :key="track"
+                    :class="status === 'verified' ? 'text-neutral-500' : 'text-amber-700'">
+                    {{ sourceLabels[track] }} · {{ proofLabels[status ?? "unverified"] }}
+                  </span>
+                </div>
+              </div>
               <div class="grid gap-3 sm:grid-cols-2">
                 <MediaAsset v-if="shot.frame" :project="id" :asset="asset(shot.frame)" kind="frame" :label="tx('首帧')" />
                 <MediaAsset v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
@@ -137,8 +155,22 @@ function asset(key: string | null) {
               <MediaAsset v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
               <dl class="grid gap-3">
                 <div><dt>{{ tx("旁白") }}</dt><dd>{{ shot.narration || '—' }}</dd></div>
-                <div><dt>{{ tx("屏幕字") }}</dt><dd>{{ shot.onscreen_text || '—' }}</dd></div>
-                <div><dt>{{ tx("音色") }} / {{ tx("语速") }}</dt><dd>{{ source.voice || '—' }} / {{ source.speed ?? '—' }}</dd></div>
+                <div data-testid="canvas-rendered">
+                  <dt>{{ tx("成片屏幕字") }}</dt>
+                  <dd v-if="shot.onscreen_status === 'verified'" class="whitespace-pre-line">{{ shot.onscreen_text || tx("无") }}</dd>
+                  <dd v-else class="text-amber-700 whitespace-pre-line">
+                    <template v-if="shot.onscreen_status === 'derived'">{{ tx("按记录推断，需复核") }} · {{ shot.onscreen_text }}</template>
+                    <template v-else>{{ tx("未核实") }}</template>
+                  </dd>
+                </div>
+                <div data-testid="canvas-script-text"><dt>{{ tx("脚本屏幕字") }}</dt>
+                  <dd>{{ (shot.onscreen_status ? shot.script_onscreen_text : shot.onscreen_text) || '—' }}</dd></div>
+                <div data-testid="canvas-voice">
+                  <dt>{{ tx("音色") }} / {{ tx("语速") }} / {{ tx("风格") }}</dt>
+                  <dd>{{ shot.voice || shot.voice_type || tx("未核实") }} / {{ shot.speed ?? tx("未核实") }} / {{ shot.style === "" ? tx("默认") : shot.style ?? tx("未核实") }}</dd>
+                  <dd class="hint">{{ shot.voice_source === "synthesized" ? tx("本镜合成")
+                    : shot.voice_source === "reused" ? tx("复用干声") : tx("配音来源未核实") }}</dd>
+                </div>
               </dl>
               <details v-if="shot.overlay">
                 <summary class="cursor-pointer text-gold-700">{{ tx("叠字图层") }}</summary>
