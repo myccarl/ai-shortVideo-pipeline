@@ -12,7 +12,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
-[English](README.md) · **简体中文** · [国内镜像（AtomGit）](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
+[English](README.md) · **简体中文** · [Русский](README.ru.md) · [国内镜像（AtomGit）](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
 </div>
 
