@@ -19,7 +19,7 @@ const slots = (text: string) => [...new Set(text.match(/\{\d+/g) ?? [])].sort().
 
 afterEach(() => setupLocale("zh"));
 
-describe("Russian storyboard and clip review", () => {
+describe("Russian storyboard", () => {
   it("preserves placeholders in the UI and translated server messages", () => {
     for (const [key, text] of Object.entries(ru)) {
       expect(slots(text), key).toBe(slots(key));
@@ -40,10 +40,18 @@ describe("Russian storyboard and clip review", () => {
     expect(tx("镜头 {0} · {1} 个版本", [3, 14])).toBe("Кадр 3 · 14 версий");
   });
 
+  it("translates storyboard feedback", async () => {
+    await setupLocale("ru");
+    expect(tx("AI 短视频工作台")).toBe("Видеостудия");
+    expect(txServer("准备分镜失败：镜头不存在")).toBe("Не удалось подготовить раскадровку. Кадр не найден");
+    expect(txServer("本段成本 ¥3.81 偏高（可灵 pro 模式或重生成多次）")).toContain("Высокая стоимость клипа (¥3.81)");
+  });
+
   it("uses English for untranslated screens and preserves user content", async () => {
     await setupLocale("ru");
-    const fallback = Object.keys(en).find((key) => !(key in ru) && !key.includes("{"));
-    if (fallback) expect(tx(fallback)).toBe(en[fallback]);
+    for (const [key, text] of Object.entries(en)) {
+      if (!(key in ru) && !(key in serverRu) && !key.includes("{")) expect(tx(key), key).toBe(text);
+    }
     expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
   });
 });

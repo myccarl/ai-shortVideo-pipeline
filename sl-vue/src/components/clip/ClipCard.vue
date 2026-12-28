@@ -60,7 +60,7 @@ function handleClick(): void {
       <img
         v-if="firstFrameSrc && !imageFailed"
         :src="firstFrameSrc"
-        :alt="`clip ${props.clip.seq}`"
+        :alt="tx('镜头 {0}', [props.clip.seq])"
         class="w-full h-full object-contain"
         @error="imageFailed = true"
       />
