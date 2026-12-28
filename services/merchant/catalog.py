@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from config.settings import get_settings
-from services.ecom import library
+from services.ecom import library, web_jobs
 from services.generation import materials, subjects
 
 
@@ -15,15 +15,21 @@ def digest(data) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def _content(folder: Path, name: str) -> str:
+def _content(folder: Path, name: str, pictures=None) -> str:
     path = folder / name
     if not name or path.name != name or path.is_symlink() or not path.is_file() or not path.stat().st_size:
         raise ValueError("unavailable media")
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        if pictures is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        data = stream.read(web_jobs.MAX_IMAGE_BYTES + 1)
+        if not data or len(data) > web_jobs.MAX_IMAGE_BYTES:
+            raise ValueError("invalid picture size")
+        pictures.append(data)
+        return hashlib.sha256(data).hexdigest()
 
 
-def _source(folder, metadata, workspace_id):
+def _source(folder, metadata, workspace_id, pictures=None):
     path = folder / metadata
     if folder.is_symlink() or path.is_symlink() or not path.is_file():
         return
@@ -44,21 +50,45 @@ def _source(folder, metadata, workspace_id):
             return
         keys = ("title", "appearance")
     facts = {key: data.get(key) for key in keys}
-    facts["media"] = [_content(folder, name) for name in files]
+    if pictures is not None and len(files) > web_jobs.MAX_IMAGES:
+        raise ValueError("invalid picture count")
+    facts["media"] = [_content(folder, name, pictures) for name in files]
     name = data[keys[0]]
     if isinstance(name, str) and name and len(name) <= 100:
         version = digest(facts) if kind == "brand" else subjects._version(data, facts["media"])
         return {"kind": kind, "id": folder.name, "name": name, "digest": version}
 
 
+_LIBRARIES = (
+    ("products", "product.json", library.PRODUCT_ID_RE),
+    ("brand_kits", "kit.json", library.KIT_ID_RE),
+    ("materials", "material.json", materials.ID_RE),
+)
+
+
+def pictures(workspace_id: str, grant: dict) -> list[bytes]:
+    """Return only the exact ordered bytes that match this grant's approved visual version."""
+    key = grant["source_id"]
+    for subdir, metadata, pattern in _LIBRARIES:
+        if not pattern.fullmatch(key):
+            continue
+        root = Path(get_settings().output_dir) / subdir
+        if root.is_symlink():
+            break
+        blobs = []
+        try:
+            item = _source(root / key, metadata, workspace_id, blobs)
+        except (KeyError, OSError, TypeError, ValueError):
+            break
+        if item and item["kind"] == grant["kind"] and item["digest"] == grant["source_digest"]:
+            return blobs
+    return []
+
+
 def sources(workspace_id: str, only: set[str] | None = None) -> dict:
-    """Only immutable identifiers and hashes leave this adapter, never paths or bytes."""
+    """Project immutable identifiers and hashes only. No images or local paths."""
     result = {}
-    for subdir, metadata, pattern in (
-        ("products", "product.json", library.PRODUCT_ID_RE),
-        ("brand_kits", "kit.json", library.KIT_ID_RE),
-        ("materials", "material.json", materials.ID_RE),
-    ):
+    for subdir, metadata, pattern in _LIBRARIES:
         root = Path(get_settings().output_dir) / subdir
         if root.is_symlink() or not root.is_dir():
             continue

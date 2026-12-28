@@ -20,6 +20,7 @@ from api.clip_api import router as clip_router
 from api.web_api import router as web_router
 from api.account_api import router as account_router
 from api.merchant_api import router as merchant_router
+from api.merchant_media import router as merchant_media_router
 from api.ecom_api import router as ecom_router
 from api.effects_api import router as effects_router
 from api.frames_api import router as frames_router
@@ -133,6 +134,7 @@ app.include_router(materials_router)
 app.include_router(frames_router)
 app.include_router(account_router)
 app.include_router(merchant_router)
+app.include_router(merchant_media_router)
 
 
 @app.get("/health")
