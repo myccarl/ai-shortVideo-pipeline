@@ -163,6 +163,7 @@ async def test_b02_live_profile_order_price_and_grant_do_not_transfer_confirmati
     repriced = await shop.get(url)
     assert repriced["status"] == "stale" and repriced["facts_hash"] != revived["facts_hash"]
     assert repriced["visual_hash"] == revived["visual_hash"]
+    assert repriced["facts_changed"] and not repriced["visual_changed"] and not repriced["scope_changed"]
     current = await _post(shop, url, _write(await _preview(shop, url, repriced)))
     await shop.send(path, 3, patch=True, fields={**current["facts"], "promo_start": "2035-01-01",
                                                 "promo_end": "2035-01-31"})
@@ -178,6 +179,7 @@ async def test_b02_live_profile_order_price_and_grant_do_not_transfer_confirmati
     partial = await shop.get(url)
     assert partial["status"] == "stale" and partial["scope_hash"] != fresh["scope_hash"]
     assert partial["visual_hash"] == fresh["visual_hash"]
+    assert partial["scope_changed"] and not partial["visual_changed"] and not partial["facts_changed"]
     assert partial["scope"][0]["effective"] == ["production"]
     await shop.send(path + "/grants/" + gid + "/revoke", 5, purposes=["production"], reason="撤回制作")
     replay = await _post(shop, url, first)
@@ -200,6 +202,7 @@ async def test_b02_image_content_and_order_not_library_price_invalidate_visual(s
         library.update_product(pid, {}, patch)
         after = await shop.get(url)
         assert after["visual_hash"] != current["visual_hash"] and not after["media"]
+        assert after["visual_changed"] and after["scope_changed"]
         assert after["status"] == "stale" and not after["can_confirm"]
         await _post(shop, url, _write(current, "save"), 409)
     finally:
@@ -265,6 +268,8 @@ async def test_b03_existing_cut_has_no_script_purchase_and_loses_verification_on
     draft.update(existing_verified=True, existing_grant_id=row["grants"][0]["id"])
     p = await _preview(shop, url, saved, draft)
     assert not p["unverified"] and p["can_confirm"] and p["timeline"]["total_ms"] == 14999
+    mismatch = await _preview(shop, url, saved, dict(draft, product="上一版的单品"))
+    assert not mismatch["can_confirm"] and "单品" in str(mismatch["missing"])
     original = _write(p)
     ok = await _post(shop, url, original)
     assert not ok["draft"]["shots"] and ok["status"] == "confirmed"
@@ -333,3 +338,27 @@ async def test_b01_only_commerce_uses_cart_and_arrow_in_card_or_overlay(tmp_path
     product.cta_text = "点击下方小黄车"
     assemble.render_overlay(*args)
     assert labels == ["欢迎到店", "点击下方小黄车 ↓"]
+
+
+@pytest.mark.parametrize("price", ["", "19.90"])
+async def test_b01_portions_are_not_currency_and_offers_require_evidence(shop, price):
+    url, v, _ = await _story(shop, price=price)
+    d = v["draft"]
+    d["conditions"] = "不参与其他优惠"
+    for text in ("夹起一块排骨", "只要3分钟", "放入2块排骨"):
+        d["shots"][0]["visual"] = text
+        assert (await _preview(shop, url, v))["can_confirm"], text
+    for text in ("售价 29.9", "价格：29", "只要19.9", "每杯￥19.90"):
+        d["shots"][0]["caption"] = text
+        assert (await _preview(shop, url, v))["can_confirm"] == (bool(price) and "19" in text), text
+    if price:
+        await shop.send(url.removesuffix("/briefs"), 2, patch=True, fields={
+            **v["facts"], "promo_start": "2035-01-01", "promo_end": "2035-01-31"})
+        v = await shop.get(url)
+        d["price_type"] = "promo"
+        d["shots"][0]["caption"] = "买一送一"
+        assert not (await _preview(shop, url, v, d))["can_confirm"]
+        d["claims"].append(dict(text="活动期间买一送一", evidence="店主确认"))
+        assert (await _preview(shop, url, v, d))["can_confirm"]
+        d["shots"][0]["caption"] = "买一送二"
+        assert not (await _preview(shop, url, v, d))["can_confirm"]

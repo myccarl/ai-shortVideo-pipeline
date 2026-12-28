@@ -66,6 +66,10 @@ def _project(ctx, order, draft: Draft, media):
 def _view(ctx, projection, history, latest, *, historical=False, preview=False):
     version = latest.version if latest else 0
     changed = bool(latest and latest.snapshot["content_hash"] != projection["content_hash"])
+    changes = {
+        f"{kind}_changed": bool(latest and latest.snapshot[f"{kind}_hash"] != projection[f"{kind}_hash"])
+        for kind in ("visual", "facts", "scope")
+    }
     status = "draft"
     if latest and latest.action == "cancel":
         status = "cancelled"
@@ -80,7 +84,7 @@ def _view(ctx, projection, history, latest, *, historical=False, preview=False):
         warnings.append("仅查看历史版本，不作为本次确认或使用许可")
     return {
         **projection, "actor_id": ctx.actor, "version": version, "history": history, "status": status,
-        "changed": changed, "historical": historical, "readonly": ctx.readonly or historical,
+        **changes, "changed": changed, "historical": historical, "readonly": ctx.readonly or historical,
         "warnings": warnings, "purchase_authorized": False, "final_approved": False,
         "preview_hash": "" if historical else catalog.digest([ctx.actor, version, projection["content_hash"]]),
         "can_confirm": not (ctx.readonly or historical or projection["missing"] or status == "confirmed"),

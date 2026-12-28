@@ -10,10 +10,16 @@ from pipeline.ecommerce_video.compliance import find_violations
 from pipeline.ecommerce_video.guidance import action_text, shopping_prompt
 from services.merchant.brief_contracts import Draft, Shot
 
-_AMOUNT = re.compile(r"¥\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:元|块钱|块(?=[一每/，。,！!\s]|$))")
+# “一块排骨” describes a portion. “一块钱” and “只要 19.9” name a price.
+_AMOUNT = re.compile(
+    r"(?:¥|(?:售价|原价|价格|到手价|特价|活动价|每份|每杯|只要|仅售)[:为]?¥?)(\d+(?:\.\d+)?)(?![\d.]|秒|分钟|小时|天|毫升|克|斤)"
+    r"|(\d+(?:\.\d+)?)(?:元|块钱|块(?=[每/，。,！!]|$))"
+)
 _OFFER = re.compile(r"打折|优惠|特价|原价|立减|限时|促销|直降|折扣|半价|满.{1,6}减|买.{1,5}送|[0-9一二三四五六七八九]折")
+_NUM = r"[0-9.零一二两三四五六七八九十百千万]+"
+_PROMISE = re.compile(rf"买{_NUM}送{_NUM}|满{_NUM}减{_NUM}|{_NUM}折|半价|(?:立减|直降){_NUM}")
 _OUTREACH = re.compile(r"欢迎(?:到店|进店|光临)|到店(?:品尝|试试|购买|领取)|快来|赶快|关注我|点击|扫码|下单|私信")
-_MONEY_WORDS = re.compile(r"[零一二两三四五六七八九十百千万]+(?:块|元)|免费|免单|[¥￥]")
+_MONEY_WORDS = re.compile(r"[零一二两三四五六七八九十百千万]+(?:块钱|元|块(?=[每/，。,！!]|$))|免费|免单|[¥￥]")
 
 
 def references(draft: Draft) -> set[str]:
@@ -27,7 +33,13 @@ def _copy_checks(draft, fields, today, missing):
     content = [draft.product, draft.cta, draft.unit, draft.conditions, *(c.text for c in draft.claims)]
     for shot in draft.shots:
         content.extend([shot.visual, shot.narration, shot.caption])
-    lines = ["".join(unicodedata.normalize("NFKC", t).split()) for t in content if t]
+
+    def normalize(t):
+        return "".join(unicodedata.normalize("NFKC", t).split())
+
+    lines = [normalize(t) for t in content if t]
+    promises = {term for c in draft.claims if c.evidence or c.grant_id
+                for term in _PROMISE.findall(normalize(c.text))}
     price = fields["price_cny"]
     start, end = fields["promo_start"], fields["promo_end"]
     if price:
@@ -51,8 +63,12 @@ def _copy_checks(draft, fields, today, missing):
             missing.append("请按工单使用明确的数字金额，不承诺免费或使用模糊价格")
         if price and any(Decimal(x) != Decimal(price) for x in amounts):
             missing.append("文案金额与工单售价不一致")
-        if _OFFER.search(t) and not (draft.price_type == "promo" and start and end and price):
+        # Excluding a promotion is not a promise to offer one.
+        advertised = re.sub(r"不(?:参与|参加|叠加|享受|与)(?:其他|其它|任何)?(?:优惠|折扣|促销)", "", t)
+        if _OFFER.search(advertised) and not (draft.price_type == "promo" and start and end and price):
             missing.append("优惠文案须有活动价格和日期依据")
+        if set(_PROMISE.findall(t)) - promises:
+            missing.append("折扣或赠送承诺须单列为有依据的卖点")
         if hits := find_violations(t):
             missing.append("请核对宣传用语：" + "、".join(hits))
 
@@ -111,6 +127,8 @@ def assess(d: Draft, order: dict, items: list[dict], now) -> dict:
     existing = d.path == "existing"
     unverified = False
     if existing:
+        if d.product and d.product != fields["product"]:
+            missing.append("已有成片的单品与工单不一致，请重新核对来源")
         main = d.existing_duration_ms
         if not main:
             missing.append("补录已有成片时长")
