@@ -28,6 +28,39 @@ for (const b of document.querySelectorAll("[data-lang]")) {
   };
 }
 
+// Keep the English YouTube links and the no-script MP4 links usable as-is.
+// For Chinese, load the file only on demand and reuse one player for every seek.
+if (!en) {
+  const cover = document.querySelector(".tour-cover");
+  const chapters = [...document.querySelectorAll(".chapters a")];
+  const at = link => Number(link.hash.slice("#t=".length));
+  let player;
+  for (const link of [cover, ...chapters]) {
+    link.addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      if (!player) {
+        player = document.createElement("video");
+        Object.assign(player, { controls: true, playsInline: true, src: cover.href, poster: cover.querySelector("img").src });
+        player.setAttribute("aria-label", "华美小酒馆工作台实录");
+        player.addEventListener("timeupdate", () => {
+          const current = chapters.filter(a => at(a) <= player.currentTime).pop();
+          for (const a of chapters) {
+            if (a === current) a.setAttribute("aria-current", "time");
+            else a.removeAttribute("aria-current");
+          }
+        });
+        cover.replaceWith(player);
+      }
+      if (link !== cover) player.currentTime = at(link);
+      if (link === cover || event.detail === 0) player.focus({ preventScroll: true });
+      player.play().catch(() => {}); // Native play controls remain available.
+      const bounds = player.getBoundingClientRect();
+      if (bounds.top < 66 || bounds.bottom > innerHeight) player.scrollIntoView({ block: "center" });
+    });
+  }
+}
+
 // The same template IDs are used for the video, its poster and the demo link.
 const featured = [
   ["orbit", "环绕主角", "Orbit"],

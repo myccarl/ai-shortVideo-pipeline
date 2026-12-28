@@ -8,6 +8,7 @@
 
 [![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![在线体验](https://img.shields.io/badge/在线体验-工作台-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-267363?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
 [![官网](https://img.shields.io/badge/官网-作品与介绍-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
@@ -54,6 +55,19 @@
 <!-- SHOWCASE:END -->
 
 ## 🎛️ 创作工作台
+
+### 上手实录 · 4 张照片，怎么拍成 30 秒餐馆短片？
+
+华美小酒馆提供了老板、门头、排骨和火锅的照片。跟着这次实录，从一句拍摄需求开始，在画布上找到「沿锅边加热水」的第 8 镜，再试试让老板提前出场，同时保留原版。
+
+[<img src="site/media/huamei-walkthrough.jpg" width="720" alt="播放华美小酒馆中文实录，3 分 21 秒，720p">](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
+
+[00:14 输入需求](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=14.433) · [00:45 试拍动作](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=45) · [01:14 在画布找第 8 镜](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=73.767)<br>
+[01:38 调整开场、保留原版](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=97.533) · [01:54 看复用和点数](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=113.633) · [02:51 看完整成片](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=170.667)
+
+本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。新建分支需开启创作模式。**商家空间为开发预览**，尚未包含在主分支中。
+
+### 体验工作台
 
 [![新版工作台的创作入口和最近项目](site/media/workbench.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 
