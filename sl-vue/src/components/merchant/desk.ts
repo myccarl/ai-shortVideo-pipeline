@@ -144,7 +144,10 @@ export function useMerchantDesk(scope: Scope) {
     error.value = notice.value = "";
     try {
       const result = await writeMerchant(request);
-      if (!matches(result)) {
+      const orderId = "id" in result ? result.id : "";
+      const { receipt } = result;
+      if (!matches(result) || ("orderId" in request && request.orderId && request.orderId !== orderId) ||
+          (receipt && (receipt.request_id !== request.request_id || receipt.order_id !== orderId))) {
         outbox.set(key, { request, sending: false, persisted });
         if (active) clearDesk();
         return;
@@ -152,9 +155,12 @@ export function useMerchantDesk(scope: Scope) {
       forget(key, request.request_id);
       outbox.delete(key);
       if (!active) return;
-      notice.value = "purposes" in request ? tx("撤回已记录，相关用途已停止。") : tx("保存成功");
-      // A successful replay can return a historical snapshot. Always re-read.
-      await refresh("id" in result ? result.id : undefined);
+      // A receipt identifies an earlier write. Re-read the live order, including permissions.
+      if (await refresh(orderId || undefined)) {
+        if (receipt) notice.value = tx("已核实原请求保存成功，已读取最新记录。");
+        else if ("detach" in request) notice.value = tx("已移出本次制作，原许可和历史记录已保留。");
+        else notice.value = "purposes" in request ? tx("撤回已记录，相关用途已停止。") : tx("保存成功");
+      }
     } catch (err) {
       const code = (err as { response?: { status?: number } })?.response?.status;
       if (!code || code >= 500 || code === 408) {

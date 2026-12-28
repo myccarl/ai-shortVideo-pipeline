@@ -41,6 +41,10 @@ function submit() {
           <option v-for="item in products" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option>
         </select>
       </label>
+      <p v-if="order?.fields.product_id && fields.product_id !== order.fields.product_id"
+        class="caution col-span-full" data-testid="product-change-warning">
+        {{ tx("保存后，原商品将移出本次制作。历史记录保留，换回原商品需重新登记许可。") }}
+      </p>
       <label v-if="order?.source_changed && fields.product_id && fields.product_id === order.fields.product_id && products.some(p => p.id === fields.product_id)" class="check col-span-full">
         <input v-model="rebind" type="checkbox" name="rebind" />{{ tx("已核对商品，更新引用至当前版本") }}
       </label>

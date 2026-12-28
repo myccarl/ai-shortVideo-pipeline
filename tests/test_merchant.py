@@ -134,10 +134,11 @@ async def test_draft_handoff_preserves_profile_and_exact_replay(shop, env):
     await shop.send(SHOP, 1, patch=True, profile={**PROFILE, "name": "新名称"})
     await shop.send(ORDERS, 1, fields=FIELDS, code=409)
     await shop.send(ORDERS, 1, fields=FIELDS, key="draft-001", code=409)
-    assert await shop.send(ORDERS, 1, **body) == created
+    replay = await shop.send(ORDERS, 1, **body)
+    assert replay == {**created, "profile_changed": True}
     assert (await shop.get(SHOP + "/requests/draft-001"))["order_id"] == created["id"]
     path = ORDERS + "/" + created["id"]
-    assert (await shop.get(path))["profile_changed"]
+    assert await shop.get(path) == replay
     user = {"username": "other-maker", "password": PW}
     added = await shop.client.post(W + "/admin/users", json={**user, "workspace_id": shop.principal.workspace_id})
     actor = added.json()["id"]

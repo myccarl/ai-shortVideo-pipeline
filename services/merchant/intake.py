@@ -16,7 +16,7 @@ from db import connection
 from db.models import AssetGrant, CommercialOrder, MerchantProfile, MerchantRequest, UserAccount, Workspace
 from services.accounts.context import Principal
 from services.merchant import catalog
-from services.merchant.contracts import AddGrant, EditOrder, EditProfile, Withdraw
+from services.merchant.contracts import AddGrant, DetachGrant, EditOrder, EditProfile, Withdraw
 
 
 def enabled(workspace_id):
@@ -70,11 +70,32 @@ def _scopes(terms):
                                    ("review", "reviewers"), ("showcase", "showcase")) if terms[field]]
 
 
-def _grant_view(row, sources, now):
+# Server-only membership in the current order revision, separate from the
+# append-only permission evidence. Legacy 036 orders start with all items in use.
+_DETACHED = "_detached_grant_ids"
+
+
+def _required_sources(order):
+    return {(kind, key) for kind, key in (
+        ("product", order.fields["product_id"]), ("brand", order.profile["brand_id"])
+    ) if key}
+
+
+def _retire(order, items):
+    ids = set(order.fields.get(_DETACHED, ()))
+    ids.update(item.id for item in items)
+    # Replace the JSON object so SQLAlchemy persists the change atomically.
+    order.fields = {**order.fields, _DETACHED: sorted(ids)}
+
+
+def _grant_view(row, sources, now, detached, required):
     t = row.terms
     revoked = sorted({p for w in row.withdrawals for p in w["purposes"]})
+    selected = row.id not in detached
     blocked = ""
-    if not (t["owner"] and t["evidence_ref"] and t["expires_on"]):
+    if not selected:
+        blocked = "已移出本次制作"
+    elif not (t["owner"] and t["evidence_ref"] and t["expires_on"]):
         blocked = "权属、授权凭证或期限待补"
     elif now.astimezone(ZoneInfo(t["timezone"])).date().isoformat() > t["expires_on"]:
         blocked = "已过保留期限"
@@ -82,6 +103,7 @@ def _grant_view(row, sources, now):
         blocked = "素材已变化或不可用，请重新核对授权"
     allowed = [p for p in _scopes(t) if p not in revoked and not blocked]
     return {**t, "id": row.id, "name": row.name, "withdrawals": row.withdrawals, "revoked": revoked,
+            "selected": selected, "removable": selected and (t["kind"], t["source_id"]) not in required,
             "effective": allowed, "blocked_reason": blocked or ("" if allowed else "暂无可用许可")}
 
 
@@ -108,13 +130,10 @@ def _missing(order, grants, changed, members):
         missing.append("完整活动日期")
     if changed:
         missing.append("来源变更待核对")
-    # Every attached item needs a valid production grant. A new document can
-    # replace an expired grant, but cannot grant rights to another source.
-    needed = {(g["kind"], g["source_id"]) for g in grants}
-    if f["product_id"]:
-        needed.add(("product", f["product_id"]))
-    if order.profile["brand_id"]:
-        needed.add(("brand", order.profile["brand_id"]))
+    # Revoking a selected item must block production. Only a change of
+    # selection retires it, and the linked product and brand remain mandatory.
+    needed = _required_sources(order)
+    needed.update((g["kind"], g["source_id"]) for g in grants if g["selected"])
     permitted = {(g["kind"], g["source_id"]) for g in grants if "production" in g["effective"]}
     if not needed or needed - permitted:
         missing.append("素材制作许可")
@@ -170,10 +189,14 @@ class Intake:
             await self.recheck(command.fields.product_id)
         self.now = datetime.now(timezone.utc)
 
-    async def recheck(self, key):
-        if key:
+    async def recheck(self, *keys):
+        bound = set(keys) - {""}
+        if not bound:
+            return
+        latest = await asyncio.to_thread(catalog.sources, self.ws, bound)
+        for key in bound - latest.keys():
             self.sources.pop(key, None)
-            self.sources.update(await asyncio.to_thread(catalog.sources, self.ws, {key}))
+        self.sources.update(latest)
 
     def merchant(self):
         p = self.profile
@@ -200,16 +223,25 @@ class Intake:
             query = query.where(AssetGrant.order_id == oid)
         return (await self.db.execute(query.order_by(AssetGrant.created_at, AssetGrant.id))).scalars().all()
 
-    async def read_orders(self, oid=None):
+    async def read_orders(self, oid=None, *, recheck_sources=False):
         if oid:
             orders = [await self.order(oid)]
         else:
             orders = (await self.db.execute(select(CommercialOrder).where(
                 CommercialOrder.workspace_id == self.ws
             ).order_by(CommercialOrder.created_at.desc(), CommercialOrder.id))).scalars().all()
+        rows = await self.grants(oid)
+        if recheck_sources:
+            # A retry may refer to a different product than the current order.
+            # After the workspace lock, refresh only the bindings we will project.
+            keys = {row.terms["source_id"] for row in rows if row.terms["kind"] != "manual"}
+            for order in orders:
+                keys.update((order.profile["brand_id"], order.fields["product_id"]))
+            await self.recheck(*keys)
+            self.now = datetime.now(timezone.utc)
         by_order, history = defaultdict(list), defaultdict(list)
-        for row in await self.grants(oid):
-            by_order[row.order_id].append(_grant_view(row, self.sources, self.now))
+        for row in rows:
+            by_order[row.order_id].append(row)
         query = select(MerchantRequest.entity_id, MerchantRequest.created_at, MerchantRequest.event,
                        MerchantRequest.revision, MerchantRequest.actor_id).where(MerchantRequest.workspace_id == self.ws)
         if oid:
@@ -221,12 +253,15 @@ class Intake:
         for row in orders:
             changed = (_changed(self.sources, row.profile["brand_id"], row.brand_digest) or
                        _changed(self.sources, row.fields["product_id"], row.product_digest))
-            grants = by_order[row.id]
+            fields = dict(row.fields)
+            detached = set(fields.pop(_DETACHED, ()))
+            required = _required_sources(row)
+            grants = [_grant_view(g, self.sources, self.now, detached, required) for g in by_order[row.id]]
             missing = _missing(row, grants, changed, self.members)
             status = "materials" if missing else "production"
             counts[status] += 1
             result.append({
-                **self.scope, "id": row.id, "fields": row.fields, "revision": row.revision, "status": status,
+                **self.scope, "id": row.id, "fields": fields, "revision": row.revision, "status": status,
                 "profile": row.profile, "profile_revision": row.profile_revision,
                 "profile_changed": self.profile.revision != row.profile_revision,
                 "source_changed": changed, "missing": missing, "grants": grants, "history": history[row.id],
@@ -268,6 +303,13 @@ class Intake:
             event = f"转交经办人 {row.fields['assignee_id']} → {data['assignee_id']}"
         if not oid or data["product_id"] != row.fields["product_id"] or cmd.source_digest:
             row.product_digest = _select_source(self.sources, "product", data["product_id"], cmd.source_digest)
+        if oid:
+            previous = row.fields["product_id"]
+            if previous and previous != data["product_id"]:
+                _retire(row, (g for g in await self.grants(oid)
+                              if g.terms["kind"] == "product" and g.terms["source_id"] == previous))
+            if _DETACHED in row.fields:
+                data[_DETACHED] = row.fields[_DETACHED]
         row.fields = data
         row.revision += 1
         return row.id, row.revision, event
@@ -275,11 +317,20 @@ class Intake:
     async def change_grant(self, cmd, oid, gid):
         order = await self.order(oid)
         grants = await self.grants(oid)
-        if isinstance(cmd, Withdraw):
+        detached = set(order.fields.get(_DETACHED, ()))
+        if isinstance(cmd, (Withdraw, DetachGrant)):
             row = next((r for r in grants if r.id == gid), None)
             if not row:
                 raise _not_found()
             _revision(order.revision, cmd.expected_revision)
+            if isinstance(cmd, DetachGrant):
+                if row.id in detached:
+                    raise HTTPException(409, "该素材已移出本次制作")
+                if (row.terms["kind"], row.terms["source_id"]) in _required_sources(order):
+                    raise HTTPException(409, "关联商品或开单品牌不能单独移出")
+                _retire(order, [row])
+                order.revision += 1
+                return order.id, order.revision, "移出本次制作 " + row.id
             already = {p for w in row.withdrawals for p in w["purposes"]}
             if not set(cmd.purposes) <= set(_scopes(row.terms)) - already:
                 raise HTTPException(409, "指定许可不存在或已撤回")
@@ -298,11 +349,14 @@ class Intake:
             t["timezone"] = order.fields["timezone"]
             if t["expires_on"] and self.now.astimezone(ZoneInfo(t["timezone"])).date().isoformat() > t["expires_on"]:
                 raise HTTPException(422, "保留期限已过")
-            for old in grants:
-                if (old.terms["kind"], old.terms["source_id"]) == (kind, key):
-                    revoked = {p for w in old.withdrawals for p in w["purposes"]}
-                    if set(_scopes(old.terms)) - revoked:
-                        raise HTTPException(409, "这份素材仍有未撤回的许可，请先撤回再重新登记")
+            previous = [old for old in grants if old.id not in detached
+                        and (old.terms["kind"], old.terms["source_id"]) == (kind, key)]
+            for old in previous:
+                revoked = {p for w in old.withdrawals for p in w["purposes"]}
+                if set(_scopes(old.terms)) - revoked:
+                    raise HTTPException(409, "这份素材仍有未撤回的许可，请先撤回再重新登记")
+            if previous:
+                _retire(order, previous)
             row = AssetGrant(id=_id(), workspace_id=self.ws, order_id=order.id, terms=t, withdrawals=[],
                              name=key if kind == "manual" else self.sources[key]["name"], created_at=self.now)
             self.db.add(row)
@@ -319,18 +373,17 @@ class Intake:
         if prior:
             if prior.digest != digest:
                 raise HTTPException(409, "该请求号已用于其他操作或内容")
-            snapshot = prior.snapshot
-            if not prior.entity_id:
-                return {**self.merchant(), **snapshot}
-            # Preserve the receipt's original facts, but never re-show a withdrawn
-            # or expired right as usable, even for a lost-response retry.
-            current = await self.read_orders(prior.entity_id)
-            known = set(snapshot["grants"])
-            return {
-                **snapshot,
-                "grants": [g for g in current["grants"] if g["id"] in known],
-                "history": [h for h in current["history"] if h["revision"] <= prior.revision],
-            }
+            # Replay acknowledges the original write but returns a single live
+            # projection. Even without an edit, a grant can expire or lose its source.
+            if prior.entity_id:
+                current = await self.read_orders(prior.entity_id, recheck_sources=True)
+            else:
+                await self.recheck(self.profile.profile["brand_id"])
+                current = self.merchant()
+            if current["revision"] != prior.revision:
+                current["receipt"] = {"request_id": prior.request_id, "order_id": prior.entity_id,
+                                      "revision": prior.revision}
+            return current
         if isinstance(cmd, EditProfile):
             entity, revision, event = self.save_profile(cmd)
         elif isinstance(cmd, EditOrder):
@@ -347,6 +400,7 @@ class Intake:
             # the entire grant ledger and all prior events on every edit.
             receipt.snapshot = {k: v for k, v in result.items() if k not in ("grants", "history")}
             receipt.snapshot["grants"] = [g["id"] for g in result["grants"]]
+            receipt.snapshot["selected_grants"] = [g["id"] for g in result["grants"] if g["selected"]]
         else:
             result = self.merchant()
             receipt.snapshot = {k: result[k] for k in ("profile", "revision", "source_changed")}
@@ -380,12 +434,13 @@ async def permitted(principal: Principal, order_id: str, grant_id: str, purpose:
     async with connection.get_session_factory()() as db:
         intake = Intake(db, principal)
         await intake.load(load_catalog=False)
-        await intake.order(order_id)
+        order = await intake.order(order_id)
         for row in await intake.grants(order_id):
             if row.id == grant_id:
                 if row.terms["kind"] != "manual":
                     await intake.recheck(row.terms["source_id"])
-                grant = _grant_view(row, intake.sources, datetime.now(timezone.utc))
+                grant = _grant_view(row, intake.sources, datetime.now(timezone.utc),
+                                    set(order.fields.get(_DETACHED, ())), _required_sources(order))
                 return not intake.readonly and _permits(grant, purpose, target)
         raise _not_found()
 

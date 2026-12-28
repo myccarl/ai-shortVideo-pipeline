@@ -246,7 +246,11 @@ async def test_same_request_and_competing_revisions_across_processes(shop):
     winner = next(data for code, data in responses if code == 200)
     assert winner["revision"] == order["revision"] + 1
     assert (await client.get(path)).json() == winner
-    assert (await client.post(ORDERS, json=body)).json() == order
+    replay = (await client.post(ORDERS, json=body)).json()
+    assert replay == {**winner, "receipt": {
+        "request_id": body["request_id"], "order_id": order["id"], "revision": order["revision"],
+    }}
+    assert (await client.get(ORDERS)).json()["orders"] == [winner]
 
 
 async def test_process_exit_after_commit_before_reply_can_replay_once(shop):
@@ -297,11 +301,14 @@ async def test_concurrent_revoke_records_once_and_stale_edit_cannot_restore_gran
     assert (await client.patch(path, json=stale)).status_code == 409
     # Old receipts keep their original identity, but must not restore a revoked permission.
     replay = (await client.post(path + "/grants", json=permission)).json()
-    assert replay["revision"] == before["revision"]
+    assert replay["receipt"] == {
+        "request_id": permission["request_id"], "order_id": order["id"], "revision": before["revision"],
+    }
     assert replay["grants"][0]["id"] == asset["id"]
     assert "showcase" not in replay["grants"][0]["effective"]
     after = (await client.get(path)).json()
     assert after["revision"] == before["revision"] + 1
+    assert replay == {**after, "receipt": replay["receipt"]}
     [asset] = after["grants"]
     assert asset["revoked"] == ["showcase"] and asset["effective"] == ["production"]
     assert len(asset["withdrawals"]) == 1 and asset["withdrawals"][0]["actor_id"] == scope["actor_id"]
@@ -338,3 +345,50 @@ async def test_waiting_grant_rechecks_product_bytes_after_lock(shop):
     assert changed["digest"] != source["digest"]
     assert [code for code, _ in replies] == [409, 409], replies
     assert (await client.get(path)).json() == order
+
+
+async def test_concurrent_detach_and_replay_preserve_the_order_and_its_ledger(shop):
+    """Concurrent removals commit once and older retries see current withdrawals."""
+    schema, engine, client, scope = shop
+    new = await _prepare(client, scope)
+    new["fields"].update(approver_code="M1", channel="店铺", seconds=15, due_date="2030-01-01",
+                         fee_mode="free", rounds=1, budget_cny="0", request_text="保留实拍")
+    order = (await client.post(ORDERS, json=new)).json()
+    path = ORDERS + "/" + order["id"]
+    grant = {**scope, "request_id": "first-img", "expected_revision": 1, "grant": {
+        "kind": "manual", "source_id": "IN-USE", "owner": "商家", "evidence_ref": "SIGNED",
+        "expires_on": "2099-12-31", "production": True,
+    }}
+    saved = (await client.post(path + "/grants", json=grant)).json()
+    assert saved["status"] == "production"
+    mistake = {**scope, "request_id": "extra-img", "expected_revision": 2,
+               "grant": {"kind": "manual", "source_id": "NOT-NEEDED"}}
+    before = (await client.post(path + "/grants", json=mistake)).json()
+    assert before["status"] == "materials"
+    used, extra = before["grants"]
+    endpoint = f"{path}/grants/{extra['id']}/detach"
+    detach = {**scope, "request_id": "detach-extra", "expected_revision": 3}
+    replies = await _race(schema, engine, "POST", endpoint, [detach, detach])
+    assert [code for code, _ in replies] == [200, 200]
+    now = (await client.get(path)).json()
+    assert replies[0][1] == replies[1][1] == now
+    assert now["revision"] == 4 and now["status"] == "production"
+    assert now["grants"][0] == used and not now["grants"][1]["selected"]
+    assert len(now["history"]) == 4
+    assert (await client.patch(path, json={**new, "expected_revision": 3, "request_id": "old-edit"})).status_code == 409
+    revoke = {**scope, "request_id": "stop-use", "expected_revision": 4,
+              "purposes": ["production"], "reason": "停止"}
+    assert (await client.post(f"{path}/grants/{used['id']}/revoke", json=revoke)).status_code == 200
+    current = (await client.get(path)).json()
+    assert current["revision"] == 5 and current["status"] == "materials"
+    assert not any(g["effective"] for g in current["grants"])
+    for target, cmd in ((endpoint, detach), (path + "/grants", mistake), (path + "/grants", grant)):
+        replay = (await client.post(target, json=cmd)).json()
+        assert replay == {**current, "receipt": {
+            "request_id": cmd["request_id"], "order_id": order["id"], "revision": cmd["expected_revision"] + 1,
+        }}
+    async with engine.connect() as db:
+        assert await db.scalar(select(func.count()).select_from(MerchantRequest)) == 6
+        selected = (await db.scalar(select(MerchantRequest.snapshot).where(
+            MerchantRequest.request_id == "detach-extra")))["selected_grants"]
+        assert selected == [used["id"]]

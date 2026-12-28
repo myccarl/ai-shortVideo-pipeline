@@ -137,6 +137,10 @@ class AddGrant(Command):
     grant: GrantTerms
 
 
+class DetachGrant(Command):
+    """Stop using a supplemental asset without changing its permission history."""
+
+
 class Withdraw(Command):
     purposes: list[Purpose] = Field(min_length=1, max_length=4)
     reason: str = Field(min_length=1, max_length=300)

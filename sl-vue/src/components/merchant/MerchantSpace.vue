@@ -86,7 +86,7 @@ function close() {
               :key="order.id" type="button" class="order-row" data-testid="order-item" @click="notice = ''; refresh(order.id)">
               <span><strong class="block mb-1">{{ order.fields.product || tx("未命名单品") }}</strong><span class="hint">{{ order.id }} · v{{ order.revision }}</span></span>
               <span>{{ tx("交稿日") }} · {{ order.fields.due_date || '—' }}</span>
-              <span>{{ tx("素材授权") }} · {{ order.grants.length }}</span>
+              <span>{{ tx("本次选用") }} · {{ order.grants.filter(g => g.selected).length }}</span>
               <span class="text-gold-700">{{ statuses[order.status] }} →</span>
             </button>
           </div>

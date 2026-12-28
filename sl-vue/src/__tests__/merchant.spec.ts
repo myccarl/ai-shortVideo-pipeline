@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "@/types/account";
 import type { Grant, Merchant, Order, Scope } from "@/api/merchant";
+import { setupLocale } from "@/i18n";
 import { useAuthStore } from "@/stores/auth";
 import MerchantView from "@/views/MerchantView.vue";
 
@@ -42,10 +43,13 @@ const dashboard = (o: Order) => ({
   counts: { materials: 1, production: 0, feedback: 0, delivery: 0 },
 });
 const grant: Grant = {
-  id: "G1", name: "原片", kind: "manual", source_id: "IMG-1", source_digest: "", evidence_ref: "E-1",
+  id: "G1", selected: true, removable: true, name: "原片", kind: "manual", source_id: "IMG-1", source_digest: "", evidence_ref: "E-1",
   owner: "店方", expires_on: "2099-12-01", production: true, services: ["A"], reviewers: [], showcase: false,
   revoked: [], effective: ["production", "service"], blocked_reason: "", withdrawals: [],
 };
+const historical = (): Grant => ({
+  ...grant, selected: false, removable: false, effective: [], blocked_reason: "已移出本次制作",
+});
 let shop: Merchant, order: Order;
 function later<T>() {
   let finish!: (v: T) => void;
@@ -179,6 +183,174 @@ describe("Merchant workspace", () => {
     await w.get("form").trigger("submit");
     await flushPromises();
     expect(post.mock.calls[0][1].purposes).toEqual(["production"]);
+  });
+
+  it("A02 confirms removal without revoking rights and keeps the history visible", async () => {
+    order.grants = [grant];
+    const w = await detail();
+    expect(w.get("[data-testid=grant-selected]").text()).toContain("本次选用");
+    await w.get("[data-testid=grant-detach]").trigger("click");
+    expect(w.text()).toContain("原许可不会撤回");
+    expect(w.text()).toContain("重新登记");
+    expect(w.find("[data-testid=grant-revoke]").exists()).toBe(false);
+    await w.get("[data-testid=detach-cancel]").trigger("click");
+    expect(post).not.toHaveBeenCalled();
+    await w.get("[data-testid=grant-detach]").trigger("click");
+    order = { ...order, revision: 4, grants: [historical()] };
+    const button = w.get("[data-testid=detach-confirm]");
+    await Promise.all([button.trigger("click"), button.trigger("click")]);
+    await flushPromises();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(orders + "/O1/grants/G1/detach", {
+      ...actor, request_id: expect.any(String), expected_revision: 3,
+    }, expect.anything());
+    expect(w.get("[data-testid=grant-history]").text()).toContain("历史");
+    expect(w.text()).toContain("已移出本次制作");
+    expect(w.find("[data-testid=grant-detach]").exists()).toBe(false);
+    expect(w.find("[data-testid=grant-revoke]").exists()).toBe(true);
+    expect(w.text()).not.toContain("有效许可 · 内部制作");
+  });
+
+  it("A02 never detaches required or historical sources, even with unused permissions", async () => {
+    order.grants = [
+      { ...grant, kind: "product", removable: false },
+      { ...historical(), id: "G2", removable: true },
+    ];
+    const w = await detail();
+    expect(w.find("[data-testid=grant-detach]").exists()).toBe(false);
+    expect(w.findAll("[data-testid=grant-revoke]")).toHaveLength(2);
+  });
+
+  it("A02 read-only operators may revoke historical rights but cannot change selection", async () => {
+    useAuthStore().me = { ...me(), merchant_enabled: false, merchant_readonly: true };
+    shop.readonly = true;
+    order.grants = [historical(), { ...grant, id: "G2" }];
+    const w = await detail();
+    expect(w.find("[data-testid=grant-detach]").exists()).toBe(false);
+    const old = w.findAll("[data-testid=grant-record]").find(g => g.find("[data-testid=grant-history]").exists())!;
+    await old.get("[data-testid=grant-revoke]").trigger("click");
+    await old.get("[name=withdraw-production]").setValue(true);
+    await old.get("[name=reason]").setValue("原件撤回");
+    await old.get("form").trigger("submit");
+    await flushPromises();
+    expect(post).toHaveBeenCalledWith(orders + "/O1/grants/G1/revoke", expect.objectContaining({
+      expected_revision: 3, purposes: ["production"], reason: "原件撤回",
+    }), expect.anything());
+  });
+
+  it("A02 warns before changing or clearing a product, not when keeping its ID", async () => {
+    order.fields.product_id = "P01";
+    shop.sources.push({ ...shop.sources[0]!, id: "P02", name: "热拿铁" });
+    const w = await detail();
+    await w.get("[data-testid=order-edit]").trigger("click");
+    const warn = () => w.find("[data-testid=product-change-warning]");
+    expect(warn().exists()).toBe(false);
+    await w.get("[name=product_id]").setValue("P02");
+    expect(warn().text()).toContain("原商品");
+    await w.get("[name=product_id]").setValue("");
+    expect(warn().text()).toContain("重新登记");
+    await w.get("[name=product_id]").setValue("P01");
+    expect(warn().exists()).toBe(false);
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("A02 translates the selection, removal prompt, history and switch warning", async () => {
+    await setupLocale("en");
+    try {
+      order.fields.product_id = "P01";
+      order.grants = [
+        { ...grant, effective: [], blocked_reason: "权属、授权凭证或期限待补" },
+        { ...historical(), id: "G2" },
+      ];
+      for (const event of ["登记素材许可 G2", "移出本次制作 G2", "撤回素材许可 G2"]) {
+        order.history.push({ ...order.history[0]!, event });
+      }
+      const w = await detail();
+      expect(w.get("[data-testid=order-missing]").text()).toContain("Production permission");
+      expect(w.text()).toContain("Missing rights holder, evidence or retention date");
+      expect(w.text()).toContain("Permissions recorded for G2");
+      expect(w.text()).toContain("Permissions revoked for G2");
+      expect(w.text()).toContain("Removed from this production");
+      expect(w.text()).toContain("Removed from this production G2");
+      expect(w.get("[data-testid=grant-detach]").text()).toBe("Remove from this production");
+      await w.get("[data-testid=grant-detach]").trigger("click");
+      expect(w.text()).toContain("Register it again");
+      await w.get("[data-testid=detach-cancel]").trigger("click");
+      await w.get("[data-testid=order-edit]").trigger("click");
+      await w.get("[name=product_id]").setValue("");
+      expect(w.get("[data-testid=product-change-warning]").text()).toContain("previous product");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
+
+  it("A03 retries removal once with the same request and displays the latest order", async () => {
+    order.grants = [grant];
+    post.mockRejectedValueOnce(new Error("timeout"));
+    const w = await detail();
+    await w.get("[data-testid=grant-detach]").trigger("click");
+    await w.get("[data-testid=detach-confirm]").trigger("click");
+    await flushPromises();
+    const request = post.mock.calls[0][1];
+    order = { ...order, revision: 5, grants: [historical()], fields: { ...order.fields, product: "最新版" } };
+    post.mockResolvedValueOnce({ data: {
+      ...order, receipt: { request_id: request.request_id, order_id: order.id, revision: 4 },
+    } });
+    await w.get("[data-testid=merchant-retry]").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[1][1]).toEqual(request);
+    expect(w.text()).toContain("已读取最新记录");
+    expect(w.text()).toContain("最新版");
+    expect(w.text()).toContain("v5");
+    expect(w.find("[data-testid=grant-detach]").exists()).toBe(false);
+    expect(w.find("[data-testid=merchant-pending]").exists()).toBe(false);
+  });
+
+  it("A03 re-reads after a replay instead of displaying an earlier authorization", async () => {
+    order.grants = [grant];
+    const w = await detail();
+    await w.get("[data-testid=order-edit]").trigger("click");
+    patch.mockRejectedValueOnce(new Error("timeout"));
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    const request = patch.mock.calls[0][1];
+    patch.mockResolvedValueOnce({ data: {
+      ...order, revision: 5, status: "production", missing: [],
+      receipt: { request_id: request.request_id, order_id: order.id, revision: 4 },
+    } });
+    order = { ...order, revision: 6, grants: [{ ...grant, effective: [], revoked: ["production", "service"] }] };
+    await w.get("[data-testid=merchant-retry]").trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("已读取最新记录");
+    expect(w.text()).toContain("待补料");
+    expect(w.text()).toContain("v6");
+    expect(w.text()).not.toContain("有效许可 · 内部制作");
+  });
+
+  it("A02 can remove a manual record awaiting documentation", async () => {
+    order.grants = [{ ...grant, owner: "", evidence_ref: "", production: false, services: [], effective: [] }];
+    const w = await detail();
+    expect(w.find("[data-testid=grant-revoke]").exists()).toBe(false);
+    await w.get("[data-testid=grant-detach]").trigger("click");
+    await w.get("[data-testid=detach-confirm]").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][0]).toBe(orders + "/O1/grants/G1/detach");
+  });
+
+  it.each(["request_id", "order_id"])("A03 retains a pending write on a mismatched receipt %s", async field => {
+    const w = await detail();
+    await w.get("[data-testid=order-edit]").trigger("click");
+    patch.mockImplementationOnce(async (_, body) => ({ data: {
+      ...order, revision: 5, receipt: { request_id: body.request_id, order_id: order.id, revision: 4, [field]: "unrelated" },
+    } }));
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    expect(w.find("[data-testid=merchant-pending]").exists()).toBe(true);
+    expect(w.text()).not.toContain("保存成功");
+    await w.get("[data-testid=merchant-retry]").trigger("click");
+    await flushPromises();
+    expect(patch.mock.calls[1][1]).toEqual(patch.mock.calls[0][1]);
+    expect(w.find("[data-testid=merchant-pending]").exists()).toBe(false);
   });
 
   it.each(["brand", "product"])("A03 requires explicit consent to update the same %s ID", async kind => {

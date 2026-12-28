@@ -25,6 +25,7 @@ export type GrantFields = {
   production: boolean; services: string[]; reviewers: string[]; showcase: boolean;
 };
 export type Grant = GrantFields & {
+  selected: boolean; removable: boolean;
   id: string; name: string; revoked: Purpose[]; effective: Purpose[]; blocked_reason: string;
   withdrawals: { reason: string; at: string; actor_id: string; purposes: Purpose[];
     affected_reviews: string[]; pending_files: string[] }[];
@@ -42,8 +43,11 @@ export type Change =
   | { profile: Profile; source_digest?: string }
   | { fields: Fields; orderId?: string; source_digest?: string }
   | { grant: GrantFields; orderId: string }
+  | { detach: true; grantId: string; orderId: string }
   | { reason: string; purposes: Purpose[]; grantId: string; orderId: string };
 export type Write = Scope & { request_id: string; expected_revision: number } & Change;
+type Receipt = { request_id: string; order_id: string; revision: number };
+type Saved = (Order | Merchant) & { receipt?: Receipt };
 
 const merchant = "/api/v1/web/merchant";
 const orders = "/api/v1/web/commercial/orders";
@@ -54,8 +58,7 @@ export async function readMerchant() {
   return (await client.get<Merchant>(merchant, options())).data;
 }
 export async function readReceipt(requestId: string) {
-  type Receipt = Scope & { request_id: string; found: boolean; order_id: string; revision: number };
-  return (await client.get<Receipt>(merchant + "/requests/" + encodeURIComponent(requestId), options())).data;
+  return (await client.get<Scope & Receipt & { found: boolean }>(merchant + "/requests/" + encodeURIComponent(requestId), options())).data;
 }
 export async function listOrders() {
   return (await client.get<Dashboard>(orders, options())).data;
@@ -63,7 +66,7 @@ export async function listOrders() {
 export async function readOrder(id: string) {
   return (await client.get<Order>(url(id), options())).data;
 }
-export async function writeMerchant(change: Write): Promise<Order | Merchant> {
+export async function writeMerchant(change: Write): Promise<Saved> {
   if ("profile" in change) return (await client.patch<Merchant>(merchant, change, options())).data;
   if ("fields" in change) {
     const { orderId, ...body } = change;
@@ -75,7 +78,11 @@ export async function writeMerchant(change: Write): Promise<Order | Merchant> {
     const { orderId, ...body } = change;
     return (await client.post<Order>(url(orderId) + "/grants", body, options())).data;
   }
-  const { orderId, grantId, ...body } = change;
-  const endpoint = url(orderId) + "/grants/" + encodeURIComponent(grantId) + "/revoke";
-  return (await client.post<Order>(endpoint, body, options())).data;
+  const endpoint = url(change.orderId) + "/grants/" + encodeURIComponent(change.grantId);
+  const { workspace_id, actor_id, request_id, expected_revision } = change;
+  const body = { workspace_id, actor_id, request_id, expected_revision };
+  if ("detach" in change) return (await client.post<Order>(endpoint + "/detach", body, options())).data;
+  return (await client.post<Order>(endpoint + "/revoke", {
+    ...body, purposes: change.purposes, reason: change.reason,
+  }, options())).data;
 }

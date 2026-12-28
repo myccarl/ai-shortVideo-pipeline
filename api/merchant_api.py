@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Response
 from api.web_api import require_web_auth
 from services.accounts.context import Principal
 from services.merchant import intake
-from services.merchant.contracts import AddGrant, EditOrder, EditProfile, Withdraw
+from services.merchant.contracts import AddGrant, DetachGrant, EditOrder, EditProfile, Withdraw
 
 
 def _private(response: Response):
@@ -48,6 +48,11 @@ async def edit_order(order_id: str, body: EditOrder, principal: Principal = _ide
 @router.post("/commercial/orders/{order_id}/grants", status_code=201)
 async def grant(order_id: str, body: AddGrant, principal: Principal = _identity):
     return await intake.execute(principal, body, order_id)
+
+
+@router.post("/commercial/orders/{order_id}/grants/{grant_id}/detach")
+async def detach(order_id: str, grant_id: str, body: DetachGrant, principal: Principal = _identity):
+    return await intake.execute(principal, body, order_id, grant_id)
 
 
 @router.post("/commercial/orders/{order_id}/grants/{grant_id}/revoke")

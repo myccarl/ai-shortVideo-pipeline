@@ -61,7 +61,7 @@ const facts = computed(() => {
       <button v-if="!shop.readonly" class="primary" data-testid="grant-new" @click="$emit('grant')">{{ tx("登记素材授权") }}</button>
     </div>
     <p v-if="!order.grants.length" class="hint">{{ tx("尚未登记素材。登记前不得制作、外送或公开。") }}</p>
-    <GrantRecord v-for="g in order.grants" :key="g.id" :grant="g" :order-id="order.id" @save="$emit('save', $event)" />
+    <GrantRecord v-for="g in order.grants" :key="g.id" :grant="g" :order-id="order.id" :readonly="shop.readonly" @save="$emit('save', $event)" />
     <details>
       <summary>{{ tx("工单记录") }} · {{ order.history.length }}</summary>
       <p v-for="(entry,i) in order.history" :key="i" class="hint">
