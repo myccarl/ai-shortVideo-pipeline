@@ -6,7 +6,7 @@ import { ctaNames, statuses } from "./desk";
 import GrantRecord from "./GrantRecord.vue";
 
 const props = defineProps<{ order: Order; shop: Merchant }>();
-defineEmits<{ save: [change: Change]; edit: []; grant: [] }>();
+defineEmits<{ save: [change: Change]; edit: []; brief: []; grant: [] }>();
 const member = (id: string) => props.shop.members.find(m => m.id === id)?.name || id;
 const facts = computed(() => {
   const f = props.order.fields;
@@ -35,7 +35,10 @@ const facts = computed(() => {
         <span class="text-xs text-gold-700">{{ statuses[order.status] }} · {{ order.id }} · v{{ order.revision }}</span>
         <h2>{{ order.fields.product || tx("未命名单品") }}</h2>
       </div>
-      <button v-if="!shop.readonly" class="muted" data-testid="order-edit" @click="$emit('edit')">{{ tx("编辑工单") }}</button>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="muted" v-if="!shop.readonly" data-testid="order-edit" @click="$emit('edit')">{{ tx("编辑工单") }}</button>
+        <button type="button" class="primary" data-testid="brief-open" @click="$emit('brief')">{{ tx("门店简报与脚本") }}</button>
+      </div>
     </div>
     <p v-if="order.profile_changed" class="caution">{{ tx("门店资料已更新，本单保留开单时的资料。") }}</p>
     <p v-if="order.source_changed" class="caution">{{ tx("关联来源有变动，使用前请核实原件和许可。") }}</p>

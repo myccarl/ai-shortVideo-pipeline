@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import { tx } from "@/i18n";
 import { ctaNames, statuses, useMerchantDesk } from "./desk";
+import BriefPanel from "./BriefPanel.vue";
 import GrantForm from "./GrantForm.vue";
 import OrderDetail from "./OrderDetail.vue";
 import OrderForm from "./OrderForm.vue";
@@ -12,7 +13,13 @@ const { shop, dashboard, selected, page, loading, pending, busy, error, notice, 
   recovery, verifiedAbsent, verify, acknowledge } =
   useMerchantDesk({ workspace_id: props.workspace.id, actor_id: props.actor });
 const query = ref("");
+const brief = ref<InstanceType<typeof BriefPanel>>();
+
 function close() {
+  if (page.value === "brief" && selected.value) {
+    if (brief.value?.canLeave()) void refresh(selected.value.id);
+    return;
+  }
   error.value = notice.value = "";
   page.value = selected.value && (page.value === 'edit' || page.value === 'grant') ? 'detail' : 'list';
 }
@@ -33,7 +40,7 @@ function close() {
         </template>
       </div>
       <button v-else-if="shop?.revision" type="button" data-testid="order-back" class="muted" :disabled="busy" @click="close">
-        ← {{ page === 'edit' || page === 'grant' ? tx("工单详情") : tx("全部工单") }}
+        ← {{ page === 'edit' || page === 'grant' || page === 'brief' ? tx("工单详情") : tx("全部工单") }}
       </button>
     </header>
 
@@ -95,8 +102,10 @@ function close() {
       <ProfileForm v-else-if="page === 'profile'" :shop="shop" @save="save" @back="close" />
       <OrderForm v-else-if="page === 'new' || page === 'edit'" :shop="shop" :order="page === 'edit' ? selected : undefined" @save="save" @back="close" />
       <GrantForm v-else-if="page === 'grant' && selected" :order="selected" :shop="shop" @save="save" @back="close" />
+      <BriefPanel v-else-if="page === 'brief' && selected" ref="brief" :key="selected.id"
+        :order="selected" :shop="shop" @back="close" />
       <OrderDetail v-else-if="selected" :key="selected.id + ':' + selected.revision" :order="selected" :shop="shop"
-        @edit="notice = ''; page = 'edit'" @grant="notice = ''; page = 'grant'" @save="save" />
+        @brief="notice = ''; page = 'brief'" @edit="notice = ''; page = 'edit'" @grant="notice = ''; page = 'grant'" @save="save" />
     </fieldset>
   </div>
 </template>

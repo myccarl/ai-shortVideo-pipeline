@@ -45,7 +45,7 @@ const message = (err: unknown) => {
   return typeof d === "string" ? txServer(d) : tx("操作未完成，请核对填写内容后重试。");
 };
 
-export type Page = "list" | "profile" | "new" | "edit" | "detail" | "grant";
+export type Page = "list" | "profile" | "new" | "edit" | "detail" | "grant" | "brief";
 export function useMerchantDesk(scope: Scope) {
   const key = JSON.stringify([scope.workspace_id, scope.actor_id]);
   const pending = computed(() => outbox.get(key));
