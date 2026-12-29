@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import anyio
+from pydantic import ValidationError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from fastapi.responses import StreamingResponse
@@ -102,9 +103,29 @@ async def project(project_id: str, principal: Principal = _identity):
     return await refinement.project(principal, project_id)
 
 
+async def _edit_input(request: Request, principal: Principal = _identity) -> refinement.Refine:
+    # Bound inline recordings before validation. Never echo audio in a validation error.
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 13 * 1024**2:
+            raise HTTPException(413, "本次录音过大，请分次保存")
+        raw.extend(chunk)
+    try:
+        return refinement.Refine.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "请检查精修参数和录音格式") from None
+
+
 @router.post("/orders/{order_id}/projects/{project_id}/refine", status_code=201)
-async def refine(order_id: str, project_id: str, body: refinement.Refine, principal: Principal = _identity):
+async def refine(order_id: str, project_id: str, body: refinement.Refine = Depends(_edit_input), principal: Principal = _identity):
     return await refinement.save(principal, order_id, project_id, body)
+
+
+@router.post("/orders/{order_id}/projects/{project_id}/audition/{shot_id}")
+async def audition(order_id: str, project_id: str, shot_id: str, body: refinement.Refine = Depends(_edit_input),
+                   principal: Principal = _identity):
+    data = await refinement.save(principal, order_id, project_id, body, audition=shot_id)
+    return Response(data, media_type="video/mp4", headers=_HEADERS)
 
 
 def _window(value: str | None, size: int):

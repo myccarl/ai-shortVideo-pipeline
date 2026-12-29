@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from "vue";
 import { useRouter } from "vue-router";
-import { refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
+import DialoguePanel from "./DialoguePanel.vue";
+import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
 import { canvasRoute, clock, problem, sameUser } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
@@ -33,7 +34,64 @@ const ready = ref(false);
 const thumbs = ref<string[]>([]);
 const at = (n: number) => clock(1000 * n / fps);
 const equal = (a = initial, b = initial) => sliders.every(([k]) => a[k] === b[k]);
-const changed = computed(() => cuts.filter(c => !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id])));
+const tracks = ref(!!props.editor.cues);
+const dialogue = ref<Changes["dialogue"]>({ ...props.editor.dialogue });
+const recordings = ref<Changes["recordings"]>({});
+const auditionUrl = ref("");
+const listening = ref(false);
+const modal = ref<HTMLDialogElement>();
+const controller = new AbortController();
+const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value }));
+const hasEdits = computed(() => !!(Object.keys(edits.value).length || Object.keys(dialogue.value).length));
+function sameDialogue(a?: Dialogue, b?: Dialogue) {
+  if (!a || !b) return a === b;
+  return a.mute === b.mute && a.gain_db === b.gain_db && a.take === b.take &&
+    Object.keys(a.captions).length === Object.keys(b.captions).length &&
+    Object.keys(a.captions).every(k => a.captions[k] === b.captions[k]);
+}
+const changed = computed(() => cuts.filter(c => !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
+  !sameDialogue(dialogue.value[c.shot_id], props.editor.dialogue?.[c.shot_id])));
+function editVoice(value?: Dialogue, reset = false) {
+  const id = cut.value.shot_id;
+  if (reset || !value?.take) delete recordings.value[id];
+  if (value && (value.gain_db || value.mute || value.take || Object.keys(value.captions).length)) dialogue.value[id] = value;
+  else delete dialogue.value[id];
+  error.value = "";
+  compare.value = false;
+}
+function replaceVoice(file: Changes["recordings"][string], digest: string) {
+  const id = cut.value.shot_id;
+  recordings.value[id] = file;
+  editVoice({ ...(dialogue.value[id] ?? { captions: {}, gain_db: 0 }), take: digest, mute: false });
+}
+function releaseAudition() {
+  if (auditionUrl.value) URL.revokeObjectURL(auditionUrl.value);
+  auditionUrl.value = "";
+}
+const listeningShot = ref("");
+async function listen() {
+  if (busy.value || saved.value || !props.editor.editable) return;
+  video.value?.pause();
+  listening.value = busy.value = true;
+  listeningShot.value = cut.value.shot_id;
+  error.value = "";
+  try {
+    const blob = await audition(props.source, props.editor, edits.value, listeningShot.value, changes.value, controller.signal);
+    if (disposed) return;
+    auditionUrl.value = URL.createObjectURL(blob);
+    modal.value?.showModal();
+  } catch (e) {
+    if (disposed) return;
+    const issue = problem(e);
+    const data = (e as { response?: { data?: unknown } }).response?.data;
+    if (data instanceof Blob) {
+      const detail = await data.text().then(t => JSON.parse(t).detail).catch(() => undefined);
+      if (typeof detail === "string") issue.message = detail;
+    }
+    error.value = issue.message;
+    if ([401, 403, 404].includes(issue.status ?? 0)) emit("denied", issue.status!);
+  } finally { listening.value = busy.value = false; }
+}
 const preview = computed(() => {
   if (saved.value || compare.value) return {};
   const a = tune.value;
@@ -127,6 +185,8 @@ function loaded() {
 }
 onScopeDispose(() => {
   disposed = true;
+  controller.abort();
+  releaseAudition();
   stopSampler();
   cancelAnimationFrame(tick);
 });
@@ -138,7 +198,7 @@ async function save() {
   const id = crypto.randomUUID();
   const { source, editor } = props;
   try {
-    const result = await refineVersion(source, editor, edits.value, id);
+    const result = await refineVersion(source, editor, edits.value, id, changes.value);
     if (!sameUser(result, source) || result.order_id !== source.order_id || result.request_id !== id ||
         result.parent_version !== source.version || !result.available) throw Error();
     if (!disposed) await router.push(canvasRoute(result.project_id));
@@ -163,6 +223,13 @@ async function save() {
 
 <template>
   <section class="editor bg-white border border-neutral-200" data-testid="shot-editor">
+    <dialog ref="modal" class="m-auto p-3 bg-white text-neutral-800 w-[min(92vw,420px)] backdrop:bg-black/70" @close="releaseAudition">
+      <div class="flex justify-between items-center mb-2">
+        <b>{{ tx("本镜试听") }} · {{ listeningShot }}</b>
+        <button class="btn" @click="modal?.close()">{{ tx("关闭") }}</button>
+      </div>
+      <video v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
+    </dialog>
     <div class="grid md:grid-cols-[1fr_1.1fr]">
       <div class="min-w-0 p-4 space-y-3 bg-neutral-50">
         <MediaAsset :project="saved ? source.project_id : editor.master_id"
@@ -206,7 +273,15 @@ async function save() {
             <RouterLink class="underline" :to="'/projects/' + editor.original + '/canvas'">{{ editor.original }} ↗</RouterLink>
           </p>
         </div>
-        <fieldset class="grid gap-3 border-y border-neutral-200 py-4" :disabled="!editor.editable || saved || busy || !ready">
+        <div v-if="editor.cues" class="flex gap-2">
+          <button class="btn" :aria-pressed="tracks" data-testid="dialogue-tab" @click="tracks = true">{{ tx("字幕与配音") }}</button>
+          <button class="btn" :aria-pressed="!tracks" data-testid="picture-tab" @click="tracks = false">{{ tx("画面调整") }}</button>
+        </div>
+        <DialoguePanel v-if="tracks && editor.cues" :key="cut.shot_id" :cues="editor.cues[cut.shot_id]" :fps="fps"
+          :current="saved ? editor.dialogue?.[cut.shot_id] : dialogue[cut.shot_id]" :original="editor.dialogue?.[cut.shot_id]"
+          :disabled="!editor.editable || saved || busy || !ready" :pending="listening"
+          @focusin="video?.pause()" @edit="editVoice" @reset="editVoice($event, true)" @recording="replaceVoice" @listen="listen" @seek="select" />
+        <fieldset v-else class="grid gap-3 border-y border-neutral-200 py-4" :disabled="!editor.editable || saved || busy || !ready">
           <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[5em_1fr_3em] items-center gap-2 text-xs">
             {{ label }}
             <input type="range" class="min-w-0 w-full" :min="min" :max="max" :value="tune[key]" :data-testid="'tune-'+key"
@@ -219,17 +294,18 @@ async function save() {
             <button class="underline" @click="update({ ...(editor.adjustments[cut.shot_id] || initial) })">{{ tx("撤销本镜修改") }}</button>
           </div>
         </fieldset>
-        <p class="text-xs text-neutral-500">{{ tx("按母版预览，颜色以导出为准。字幕和标识随画面缩放，请留意边缘。保留原声和镜头时长。") }}</p>
+        <p v-if="editor.cues && !saved" class="text-xs text-neutral-500">{{ tx("左侧播放母版并预览画面调整。字幕和声音请点「合成试听本镜」，改字不会自动配音。") }}</p>
+        <p v-else-if="!editor.cues" class="text-xs text-neutral-500">{{ tx("按母版预览，颜色以导出为准。字幕和标识随画面缩放，请留意边缘。保留原声和镜头时长。") }}</p>
         <p v-if="!editor.editable" class="text-amber-700">{{ tx("本稿仅供对照，请从工单打开最新稿并核对简报。") }}</p>
         <p v-else-if="saved">{{ tx("正在播放已保存版。点击「预览精修」继续调整。") }}</p>
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs">{{ tx("本次修改") }} {{ changed.length }} {{ tx("镜") }} · ¥0.00</p>
-            <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !changed.length || !Object.keys(edits).length || compare" @click="save">
-              {{ busy ? tx("正在本机合成…") : tx("另存为") + ' V' + (source.version + 1) }}
+            <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !changed.length || !hasEdits || compare" @click="save">
+              {{ busy && !listening ? tx("正在本机合成…") : tx("另存为") + ' V' + (source.version + 1) }}
             </button>
           </div>
-          <p v-if="changed.length && !Object.keys(edits).length" class="text-xs">{{ tx("已全部还原，可从工单查看母版。") }}</p>
+          <p v-if="changed.length && !hasEdits" class="text-xs">{{ tx("已全部还原，可从工单查看母版。") }}</p>
         </template>
         <p role="alert" v-if="error" class="text-amber-700">{{ error }}</p>
       </div>
