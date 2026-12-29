@@ -61,7 +61,7 @@ const MODE_LABELS: Record<string, string> = {
       <FilmCurtain class="-z-10" />
       <div class="veil pointer-events-none absolute inset-0 -z-10" />
       <form class="rise pointer-events-none relative mx-auto w-full max-w-[1360px] px-5 pb-8 pt-40 md:px-10 md:pb-12" @submit.prevent="start()">
-        <h1 :class="['font-serif font-black text-white', locale === 'en' ? 'max-w-[12ch] text-[clamp(52px,8.4vw,128px)] leading-[0.94] tracking-[-0.02em]' : 'text-[clamp(56px,10.4vw,156px)] leading-[1.02]']">{{ tx("今天，") }}<wbr />{{ locale === "en" ? " " : "" }}<span class="inline-block">{{ tx("拍点什么？") }}</span></h1>
+        <h1 :class="['font-serif font-black text-white', locale !== 'zh' ? 'max-w-[12ch] text-[clamp(52px,8.4vw,128px)] leading-[0.94] tracking-[-0.02em]' : 'text-[clamp(56px,10.4vw,156px)] leading-[1.02]']">{{ tx("今天，") }}<wbr />{{ locale === "zh" ? "" : " " }}<span class="inline-block">{{ tx("拍点什么？") }}</span></h1>
         <div class="composer pointer-events-auto mt-6 md:mt-9 md:flex md:items-end md:gap-5">
           <div class="min-w-0 flex-1">
             <label for="idea" class="block text-sm text-slate-300">{{ tx("写下一个想法，剧本、分镜、画面和配音都会为你备好。") }}</label>

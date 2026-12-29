@@ -1,19 +1,102 @@
 # Operations Manual
 
-> Covers: Feishu bot integration → end-to-end testing → daily maintenance.
+> This guide covers client orders and delivery, Feishu bot setup, end-to-end tests and maintenance.
 > Companion docs: [`启动-停止脚本.md`](启动-停止脚本.md) (start/stop/logs/troubleshooting), [`../architecture.md`](../architecture.md) (architecture).
 
-**English** | [简体中文](操作使用手册.md)
+**English** | [简体中文](操作使用手册.md) | [Русский](operations-manual.ru.md)
 
 ---
 
 ## Table of Contents
 
+- [Client orders and delivery · Phase 7](#phase-7)
 - [1. Feishu Bot Integration](#1-feishu-bot-integration)
 - [2. Testing](#2-testing)
 - [3. Daily Maintenance](#3-daily-maintenance)
 - [4. Security](#4-security)
 - [5. Upgrade Workflow](#5-upgrade-workflow)
+- [6. Related Docs](#6-related-docs)
+
+---
+
+<a name="phase-7"></a>
+
+## Client orders and delivery · Phase 7
+
+Editors sign in with an individual account and open **Merchant workspace → Production orders**. Clients open a version-specific link on their phone without a studio account. For internal previews, stop after saving the draft in 7c.
+
+### First-time setup for administrators
+
+1. In **Clients**, create a workspace and an individual account for the shop. Sign in to that workspace and check `me.workspace.id` in the response to `GET /api/v1/web/auth/me`. Replace `shop01` below with that ID. Separate multiple IDs with commas.
+2. Before upgrading, back up the database, configuration, source library, `output/` and `DATA_DIR` together. Keep the private footage, tracks and versions with their matching database snapshot. Set the following values in the backend `.env` at the repository root. Empty lists keep each feature off.
+
+```dotenv
+MERCHANT_WORKSPACES=shop01
+ECOM_CANVAS_WORKSPACES=shop01
+CLIENT_REVIEW_WORKSPACES=shop01
+```
+
+From the repository root, use the backend environment with its dependencies installed. Phase 7 uses database revision `039`. Leave `VITE_DEMO` unset for a production build.
+
+```bash
+python -m alembic upgrade head
+python -m alembic current
+(cd sl-vue && npm ci && npm run build)
+```
+
+With Docker Compose, replace the first two commands with `docker compose exec -T orchestrator alembic upgrade head` and `docker compose exec -T orchestrator alembic current` against the updated backend container. Build the frontend separately. Deploy `sl-vue/dist/`, restart the backend and sign in again. Check for **Merchant workspace** in the top bar and verify that FFmpeg and FFprobe are available on the server.
+
+**Phone access.** The public demo omits `review.html`. On a phone, `localhost` points to the phone itself. Before sharing externally, serve `review.html`, its static assets and `/api/v1/review/` on the same trusted HTTPS origin reachable from the phone. Forward the original host, scheme and `Range` header. For a separate review domain, replace only the origin in the generated URL. Preserve everything after `#` and share the link only with the designated reviewer. Keep the internal studio, media directories and database private.
+
+### 7a · Open an order and check permissions
+
+1. Create the shop profile and open one order per product. Enter the assignee, approver alias, intended channel, deadline, maximum duration, budget and agreed revision rounds. Leave unknown amounts blank. A zero budget explicitly means no spending.
+2. For each asset, record the rights holder, evidence reference and expiry. Enter permissions separately for internal production, named external services, specific reviewers and public showcases. Save a draft and follow **Needs input** for missing items. An internal-only asset cannot be sent for client review.
+
+### 7b · Confirm the store brief and script
+
+In **Store brief and script**, identify the audience, product and key moment. Choose a store visit, an online purchase or no call to action. For a promotion, specify the price unit, terms, dates and time zone. Turn off the price card if the video should show no price.
+
+- **New three-shot script.** Enter visuals, on-screen text, narration and duration for each shot. Select authorized photos or footage. To import live footage, register its permission manually, select an H.264 MP4 or MOV (up to 100 MiB and 10 minutes), trim the range, choose crop or padding and decide whether to keep ambient audio.
+- **Existing cut.** Record its source ID, production permission and full duration including the price card and brand outro. Use the full `web-…` ID for a Web job. For a local storyboard, use the original canvas project ID as both the source ID and the asset ID on the production permission.
+
+Select **Check and preview**. For example, shots of 3, 4 and 3.4 seconds plus a 5-second card with a 0.4-second overlap total 15 seconds. Select **Confirm script**, check copy and timing, permissions and budget, then select **Confirm this script**. This records the plan. Recheck and confirm after changes to prices, assets or permissions.
+
+### 7c · Choose a canvas workflow
+
+| Source | What to do |
+|---|---|
+| Standalone authorized MP4 | Select **Import authorized MP4**, choose the manual permission and file, check the source and import. Use H.264, up to 256 MiB and 10 minutes. Review the whole cut and upload a new version after changes. A flat file cannot restore individual shots. |
+| Completed Web product video | Select **Open in canvas**, link the order, choose the original, price-card or branded cut and select **Check source**. Check duration, source, prices and missing items before saving an internal draft. To retain a three-shot script, also register production permission manually under the full job ID and reconfirm the script. |
+| Registered local storyboard | Select **Open canvas** on the latest draft in the same workspace and order. Once the original project, shot previews and cuts match, the master opens for editing. For a saved revision, select **Edit preview**. Supported cuts are 9∶16 at a constant 30 fps with up to 32 shots. If only the whole film appears, check the project link and asset records. |
+
+**Example — replace shot 2 with a milk pour and change the weekend dine-in price to ¥16.90 per cup.** Update the order and three-shot brief, including dates. In the brief, assign authorized live footage to shot 2 only, clear **Keep ambient audio** and reconfirm. The Web cut needs its underlying footage, a rebuildable card, any required brand layers, matching cuts and durations and a 0.4-second dissolve. In the order, open **Rebuild the price card from the latest brief**. Select **Also use live footage from the brief** and **Save a new internal draft · ¥0**. This replaces every live-action shot in the brief, removes its previous overlays and keeps the main soundtrack. Watch and listen for old prices before sending.
+
+**Edit a local storyboard.** Select a thumbnail and check boundaries with `±1f`. The available tools depend on the registered source files.
+
+- **Visuals and sequence.** Adjust framing, brightness, contrast and saturation. With picture layers, create a new camera move from an authorized photo, replace an image or clip, insert, delete, reorder or retime shots. Set the transition and duration on the outgoing shot. Transitions preserve total length. Reordering pictures leaves captions and master audio at their original times.
+- **Captions and voice.** With separate tracks, edit the text, style, size, position, start and end. **Duration** keeps the start fixed. If a caption spans a cut, changes apply only to its portion in the selected shot. Adjust gain, mute narration or replace it with an authorized WAV.
+- **Music and effects.** Add effects per shot and adjust their start and level. Music volume requires a separate music track. Select **Preview full edit** to check the mix and picture, then **Save as**. Earlier versions remain available and existing review links still point to their original version.
+
+On a trusted backend, production staff register the clean picture, voice, background and captions with `services.merchant.canvas_tracks.install`, then the picture and transparent overlays with `canvas_pictures.install`. Add a separate music track with `canvas_tracks.install_music`. Detailed references in Chinese cover [orders](merchant-intake.md), [briefs](merchant-briefs.md) and [canvas source files](merchant-canvas.md).
+
+### 7d · Collect comments, revise and compare
+
+1. **Editor.** In **Commercial canvas → Mobile review**, select V1 and **Preview video**. Choose a reviewer, expiry and optional note, then **Create review link for V1**. If nobody is listed, check reviewer permission on every asset. The default is 72 hours, shortened by earlier permission or promotion deadlines. Copy the link when it appears and send it directly to that person. Only one link can be active per order.
+2. **Client.** Tap **Open video**. At 6.2 seconds, tap **Comment here**, choose a category, enter “Show the milk pour in shot 2” and tap **Add comment**. Adjust the start, add an end to mark a range or comment on the whole film. Check the list before tapping **Send feedback**. Each round accepts one submission. If the receipt is missing, retry that submission. An editor can record offline feedback verbatim with a reference during an active round.
+3. **Editor.** Select **Refresh feedback → Open in canvas**. Jump to a timestamp or shot. On the latest editable version, select **Edit for this comment**. Move from **Pending** to **In progress** or **Needs clarification**. Record the outcome and new position, then choose **Resolved** or **No change for now**. You can group duplicates within a round. Status changes save immediately. Save the edit separately as V2.
+4. **Send again.** Beside the original comment, select **Review a revised version**. Compare V2 against V1 and check that the original reviewer can see both. Select **Resubmit V2 for review** and share the new link. The old one closes. The client can switch versions at the same time, review the prior comments and send more feedback. With no pending comments, select **Confirm changes to V2 → Confirm changes**. Final approval is a separate step.
+
+### 7e · Approve, deliver and open a repeat order
+
+1. **Check the package.** Close all comments across rounds, verify the current brief and check the approver’s permissions for every asset. Choose the version under **Mobile review → Draft**. Open **Final approval and delivery → Prepare delivery package**. Select a cover frame and crop or padding. Enter post copy and the AI disclosure. Select **Preview package** to verify the video, portrait and landscape covers, title, body, hashtags, disclosure, platform use and change notes.
+2. **Get approval.** Create the final approval link. Verify the approver’s identity and send the approval code through a separate channel. The client can request changes or check the list and approve with the code. Record explicit offline approval of this package with evidence if applicable. Changes to video, covers or copy require fresh approval.
+3. **Enable downloads and record receipt.** After approval, refresh, choose **Enable downloads** under **Delivery action**, enter the evidence reference and confirm. Send the download code separately. The client refreshes the page to download individual files or a ZIP containing `film.mp4`, `portrait.jpg`, `landscape.jpg`, `post.txt` and `manifest.json` with SHA-256 hashes for the first four files. Select **Record handover** once you have proof of receipt. Stopping downloads or withdrawing approval cannot recall saved files.
+4. **Publishing, accounts and repeat orders.** Record the actual platform, account alias, post ID, time and evidence. Enter cumulative receipts, refunds, costs and active hours for communication, production and revisions. Exclude waiting time. Verified figures yield a contribution estimate. Posting and payments remain manual. Once the package is approved, open **Commercial canvas → Publishing, accounts and repeat orders → New order for this shop**, enter the product and select **Start repeat order**. Use the previous style and eligible asset IDs for reference. Recheck price, goals and dates and register permissions for the new order.
+
+**Disable access and manage retention.** Revoke one link or remove the workspace from `CLIENT_REVIEW_WORKSPACES` and restart. Keep the database if reviews exist. Run `python -m scripts.retire_delivery WORKSPACE ORDER ACTOR` to list private versions affected by expired assets. Check retention and backups before adding `--apply` to delete expired copies for that order. Manage originals and backups separately.
+
+[Mobile review and hosting](client-review.en.md) · [Approval, delivery and repeat orders](merchant-delivery.en.md) · [Acceptance coverage in Chinese](phase7-acceptance.md)
 
 ---
 
@@ -405,8 +488,8 @@ docker system prune -af
 # Clean build cache only
 docker builder prune -af
 
-# Old generated videos (> 30 days)
-find output -name "*.mp4" -mtime +30 -delete
+# List videos older than 30 days. Check order references, retention and backups before removal.
+find output -name "*.mp4" -mtime +30 -print
 ```
 
 ### 3.6 Cost Monitoring
@@ -524,17 +607,7 @@ curl -s http://localhost:8080/actuator/health
 
 ### 5.2 Rollback
 
-```bash
-# Python
-cd /path/to/repo
-git log --oneline -10
-git checkout <old-SHA>
-docker compose build orchestrator
-docker compose up -d --force-recreate --no-build orchestrator worker
-
-# DB rollback is risky (most migrations are not reversible):
-docker compose exec -T orchestrator alembic stamp <old-revision>
-```
+Pause writes and client downloads. Preserve the current state, including orders placed since the last backup. Restore the database, configuration and media from the same backup set and deploy the matching frontend and backend. Check the database revision, orders and private media before resuming writes. Existing reviews prevent a direct downgrade to `038`. To disable review alone, remove the workspace as described in [Phase 7](#phase-7).
 
 ### 5.3 Database Schema Change
 
@@ -544,7 +617,7 @@ docker compose exec -T orchestrator alembic revision -m "add foo column"
 
 # 2. Edit the generated versions/xxx_add_foo_column.py
 
-# 3. Validate locally
+# 3. Validate migrations in a disposable local test database only
 docker compose exec -T orchestrator alembic upgrade head
 docker compose exec -T orchestrator alembic downgrade -1   # Reversible?
 docker compose exec -T orchestrator alembic upgrade head
@@ -566,6 +639,7 @@ git commit -m "feat: add foo column"
 - [`../gateway/README.md`](../gateway/README.md) — Java gateway details
 - [`../README.md`](../README.md) — Project entry (English)
 - [`../README.zh-CN.md`](../README.zh-CN.md) — Project entry (Chinese)
+- [`../README.ru.md`](../README.ru.md) — Project entry (Russian)
 
 ---
 

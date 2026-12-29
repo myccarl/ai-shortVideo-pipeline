@@ -79,13 +79,28 @@
 [00:14 输入需求](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=14.433) · [00:45 试拍动作](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=45) · [01:14 在画布找第 8 镜](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=73.767)<br>
 [01:38 调整开场、保留原版](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=97.533) · [01:54 看复用和点数](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=113.633) · [02:51 看完整成片](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4#t=170.667)
 
-本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。新建分支需开启创作模式。**商家空间为开发预览**，默认关闭。启用后可管理商家档案、制作工单与素材授权，暂不支持客户在线审片。
+本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。新建分支需开启创作模式。
+
+### 商家接单、审片与交付 · 阶段 7
+
+以咖啡店的样稿为例，店主可以在 **00:06.200** 留言「第二镜换成倒奶实拍，周末堂食价改为每杯 16.90 元」。制作人可以从批注回到原镜头，把修改版和原版一起发给店主对比。
+
+| 环节 | 在工作台能做什么 |
+|---|---|
+| 接单与脚本 | 建门店档案，按商品开工单，登记素材许可、预算和修改轮次。确认三镜脚本，或补录已有成片。 |
+| 商业画布 | 导入授权 MP4 看整片。符合条件的 Web 三镜稿可换实拍、重做价格卡。已登记分轨和图层的本机多镜稿可逐镜剪辑，调画面、转场、字幕、配音、配乐和音效，另存新版。 |
+| 手机审片 | 客户无需工作台账号，按时间点、区间或整片集中提交意见。制作人逐条处理并重新送审，客户对比两版后确认修改。 |
+| 终审与交付 | 核对视频、双封面和发布文案，终审通过后单独授权下载。登记签收、实际发布、收支和工时，再为同店开下一单。 |
+
+商家功能默认关闭，按工作区为个人账号启用。公开演示不含客户审片页。给客户手机发链接前，需先部署手机可访问的可信 HTTPS 站点。
+
+[启用和操作步骤](docs/操作使用手册.md#phase-7) · [手机审片](docs/client-review.md) · [终审、交付与复购](docs/merchant-delivery.md)
 
 ### 体验工作台
 
 [![新版工作台的创作入口和最近项目](site/media/workbench.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 
-[打开工作台演示](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)，从选题、参考视频或商品图开始，查看示例项目。工作台和后端提示支持中英文切换，视频文案和配音目前使用中文。
+[打开工作台演示](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)，从选题、参考视频或商品图开始，查看示例项目。工作台和审片页可切换中文、英语和俄语。切换语言不会翻译视频、文案或批注。
 
 ## 🎨 画布
 
@@ -316,7 +331,7 @@ myAiVideos/
 ## 文档目录
 
 - [`architecture.md`](architecture.md) —— 总体架构与数据流
-- [`docs/操作使用手册.md`](docs/操作使用手册.md) —— 操作使用手册：飞书接入 / 测试 / 日常维护（English: [`docs/operations-manual.md`](docs/operations-manual.md)）
+- [操作使用手册](docs/操作使用手册.md)（[English](docs/operations-manual.md) · [Русский](docs/operations-manual.ru.md)）涵盖商家工单与交付、飞书接入、测试和日常维护。
 - [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md) —— 跨平台启停 / 日志 / 排障指南
 - [`gateway/README.md`](gateway/README.md) —— Java 网关（鉴权 / 路由 / failover / 熔断 / 计量）
 - [`docs/metrics-import.md`](docs/metrics-import.md) —— 发布数据回流：飞书 / 网页接口 / 命令行导入，以及如何对应到视频

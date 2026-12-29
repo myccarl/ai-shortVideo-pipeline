@@ -19,7 +19,7 @@ const slots = (text: string) => [...new Set(text.match(/\{\d+/g) ?? [])].sort().
 
 afterEach(() => setupLocale("zh"));
 
-describe("Russian storyboard", () => {
+describe("Russian localization", () => {
   it("preserves placeholders in the UI and translated server messages", () => {
     for (const [key, text] of Object.entries(ru)) {
       expect(slots(text), key).toBe(slots(key));
@@ -47,12 +47,18 @@ describe("Russian storyboard", () => {
     expect(txServer("本段成本 ¥3.81 偏高（可灵 pro 模式或重生成多次）")).toContain("Высокая стоимость клипа (¥3.81)");
   });
 
-  it("uses English for untranslated screens and preserves user content", async () => {
+  it("covers every UI and server key in Russian", () => {
+    expect(Object.keys(en).filter(key => !ru[key])).toEqual([]);
+    expect(Object.keys(server).filter(key => !serverRu[key])).toEqual([]);
+  });
+
+  it("translates merchant warnings without rewriting unrecognized client text", async () => {
     await setupLocale("ru");
-    for (const [key, text] of Object.entries(en)) {
-      if (!(key in ru) && !(key in serverRu) && !key.includes("{")) expect(tx(key), key).toBe(text);
-    }
-    expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
+    expect(txServer("指定许可不存在或已撤回")).toBe("Разрешение не найдено или отозвано.");
+    expect(txServer("相同精修已保存在 V12，请从工单打开")).toContain("уже сохранены в V12");
+    expect(txServer("商品名称有差异，工单「Латте」、简报「Раф」，请核实为同一商品"))
+      .toContain("Заказ «Латте», Бриф «Раф»");
+    expect(txServer("海边小店「晚安」")).toBe("海边小店「晚安」");
   });
 
   it("distinguishes estimates, approvals and budget errors", async () => {
