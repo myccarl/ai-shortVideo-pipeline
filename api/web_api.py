@@ -704,11 +704,12 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
 
     est_total = round(sum(s["estimated_cost_cny"] for s in shots), 2)
     if payload.get("prepared_storyboard"):
-        est_total = gen_cost.estimate_plan_cost(review["enriched_clips"], review.get("video_provider")).total
-    if review and review.get("spent_cny") is not None:
-        spent_override: float | None = round(float(review.get("spent_cny") or 0.0), 2)
-    else:
-        spent_override = None
+        est_total = GenerationOrchestrator.start_estimate(proj.conversation_id, review).total
+    spent_override = (review or {}).get("spent_cny")
+    if proj.status == "cancelled":
+        spent_override = payload.get("cancelled_spent_cny", spent_override)
+    if spent_override is not None:
+        spent_override = round(float(spent_override), 2)
     spent_cny = spent_override if spent_override is not None else round(
         sum(
             s["estimated_cost_cny"] * (1 + s["regen_count"])
@@ -1561,9 +1562,7 @@ async def start_project_generation(
             raise HTTPException(status_code=400, detail="没有待生成的分镜，请先选择方案")
         for index, clip in enumerate(prepared.get("enriched_clips") or []):
             _validate_frame_pick(project_id, index, prepared, clip)
-        estimate = gen_cost.estimate_plan_cost(
-            prepared.get("enriched_clips") or [], prepared.get("video_provider")
-        )
+        estimate = GenerationOrchestrator.start_estimate(proj.conversation_id, prepared)
         picks = [int(c.get("frame_pick") or 0) for c in prepared.get("enriched_clips", [])]
         if body and ((body.frame_picks is not None and body.frame_picks != picks) or
                      (body.estimated_total_cny is not None and body.estimated_total_cny != estimate.total)):
@@ -1697,6 +1696,9 @@ async def review_project_clip(
                 )
                 if body.action == "cancel":
                     await take_budget.close_project(review, completed=False)
+                    # Cancelling drops the review. Clip rows alone omit earlier billed attempts and frames.
+                    if review.get("spent_cny") is not None:
+                        await _get_state_store().save(proj.conversation_id, cancelled_spent_cny=review["spent_cny"])
                 elif next_status == "postprod":
                     await take_budget.close_project(review, completed=True)
             except Exception as exc:

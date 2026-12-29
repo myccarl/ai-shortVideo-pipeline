@@ -661,3 +661,72 @@ async def test_a_cap_the_caller_did_not_pass_on_buys_no_fallback(film, backup, m
         with pytest.raises(ProviderTaskFailedError):
             await shoot(film.dir)
     assert backup.await_count == bought
+
+
+@pytest.mark.parametrize("state", ["missing", "completed"])
+async def test_restart_without_checkpointed_id_never_resubmits_fallback(second_scene, state, monkeypatch):
+    film = second_scene
+    if state == "missing":
+        film.api.stops_at = 3
+    else:
+        entry = registry._entry("wanyou")
+        original = entry.fn
+
+        async def interrupted(**kwargs):
+            await original(**kwargs)  # Receipt and video saved, project not saved yet.
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(entry, "fn", interrupted)
+    with pytest.raises(asyncio.CancelledError):
+        await film.shoot()
+    before = (await film.stored())["spent_cny"]
+    receipt, = film.dir.rglob("clip_02.mp4.wanyou.json")
+    if state == "missing":
+        receipt.unlink()
+        for _ in range(2):
+            with pytest.raises(ProviderPendingError):
+                await film.shoot()
+            assert (await film.stored())["spent_cny"] == before
+    else:
+        monkeypatch.setattr(entry, "fn", original)
+        await film.shoot()
+        assert not (await film.stored())["enriched_clips"][1].get("open_videos")
+        assert shot_of(film, 2)["task_id"] == "job-3"
+    assert film.api.submitted == ["job-1", "job-2", "job-3"]
+
+
+@pytest.mark.parametrize("real_frames", [False, True])
+async def test_first_shot_resume_uses_only_remaining_budget(web_env, pipeline_spy, real_frames):
+    from layers.L3_visual.providers import openrouter
+
+    cfg = get_settings()
+    pipeline_spy.setattr(cfg, "visual_video_provider", "openrouter")
+    pipeline_spy.setattr(cfg, "openrouter_api_key", "test-key")
+    api = FakeApi()
+    api.failing, api.outages = set(), {1: 2}
+    if real_frames:
+        # Exercise the real frame counter with local, simulated images.
+        pipeline_spy.setattr(i2v, "generate_clip", real_loop)
+        pipeline_spy.setattr(i2v, "inspect_text_artifacts", lambda *_: SimpleNamespace(has_artifacts=False))
+        pipeline_spy.setattr(i2v, "_inspect_video_text_artifacts", lambda *_: None)
+    api.serve(pipeline_spy, openrouter)
+    pipeline_spy.setattr(registry._entry("openrouter"), "fn", registry._legacy_adapter(lambda: openrouter.image_to_video))
+    c, _, url, _ = await setup(web_env)
+    total = (await c.get(url)).json()["cost"]["estimated_total_cny"]
+    pipeline_spy.setattr(cfg, "project_budget_cny", total)
+    for _ in range(2):
+        assert (await c.post(url + "/generate")).is_success
+        failed = (await c.get(url)).json()
+        assert failed["status"] == "failed" and not failed["cost"]["over_budget"]
+        async with web_env["session_factory"]() as db:
+            rows = (await db.execute(select(UsageCharge).filter_by(kind="project"))).scalars().all()
+        assert sum(float(row.amount_cny) for row in rows) == pytest.approx(failed["cost"]["spent_cny"])
+    result = await c.post(url + "/generate", json={"estimated_total_cny": failed["cost"]["estimated_total_cny"]})
+    assert result.is_success, result.text
+    assert api.submitted == ["job-1"]
+    assert (await c.get(url)).json()["status"] == "reviewing"
+    assert (await c.post(url + "/clips/0/review", json={"action": "cancel"})).is_success
+    async with web_env["session_factory"]() as db:
+        rows = (await db.execute(select(UsageCharge).filter_by(kind="project"))).scalars().all()
+    spent = (await c.get(url)).json()["cost"]["spent_cny"]
+    assert sum(float(row.amount_cny) for row in rows) == pytest.approx(spent, abs=0.01)

@@ -25,6 +25,7 @@ import time
 import uuid
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import config.settings as settings_mod
@@ -52,7 +53,7 @@ from services.generation import (
 )
 from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError
-from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS
+from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS, read_task
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
 import layers.L4_audio.cost_estimator as cost_mod
@@ -1536,9 +1537,7 @@ class GenerationOrchestrator:
             raise ValueError("没有待生成的分镜，请先选择方案")
 
         total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
-        estimate = gen_cost.estimate_plan_cost(
-            review.get("enriched_clips") or [], review.get("video_provider")
-        )
+        estimate = self.start_estimate(conversation_id, review)
         review["cost_estimate"] = estimate.to_dict()
         try:
             gen_cost.check_budget(estimate.total)
@@ -1585,6 +1584,20 @@ class GenerationOrchestrator:
         request = cls._request(conversation_id, index, review, clip) if jobs else ""
         return next((job for job in jobs if job["request"] == request), None)
 
+    @classmethod
+    def start_estimate(cls, conversation_id: str, review: dict) -> gen_cost.CostEstimate:
+        """Quote only outstanding work. A matching first video will be collected, never repurchased."""
+        estimate = gen_cost.estimate_plan_cost(review.get("enriched_clips") or [], review.get("video_provider"))
+        running = cls.open_video(conversation_id, 0, review) if estimate.clips else None
+        if running:
+            first = estimate.clips[0]
+            first.video = 0.0
+            if running.get("frame_paid"):
+                first.first_frames = 0.0
+            first.total = round(first.first_frames + first.tts, 2)
+            estimate.total = round(sum(c.total for c in estimate.clips) + estimate.postprod, 2)
+        return estimate
+
     @staticmethod
     def _book(review: dict, clip: dict, cost: float) -> None:
         review["spent_cny"] = round(float(review.get("spent_cny") or 0) + cost, 4)
@@ -1608,7 +1621,7 @@ class GenerationOrchestrator:
             price = video_registry.attempts_cost([job])
             self._book(review, clip, price)
             clip.setdefault("open_videos", []).append({
-                # No id: the provider finds the job in its own saved state.
+                "frame_paid": bool(getattr(exc, "generated_frame_count", 0)),
                 "provider": job.provider, "task_id": exc.task_id, "cost_cny": price,
                 "request": self._request(conversation_id, index, review, clip),
                 "first_frame": exc.first_frame, "chained_from": clip.get("chained_from")})
@@ -1636,8 +1649,10 @@ class GenerationOrchestrator:
         clip = review["enriched_clips"][index]
         attempts, job = getattr(exc, "video_attempts", []), getattr(exc, "job", None)
         if running:
-            if job or (running["task_id"] and not attempts):
-                return  # still running, or nobody could ask
+            if job or isinstance(exc, ProviderPendingError) or (running["task_id"] and not attempts):
+                # Starting a film pops its prepared storyboard, even on a second poll failure.
+                await self._save_books(conversation_id, review, index)
+                return
             self._settle_open(review, clip, running)  # it failed, and one that failed for free has no attempts (Fliq)
         self._book_bought(conversation_id, review, index, exc)
         if attempts:
@@ -1743,7 +1758,7 @@ class GenerationOrchestrator:
             if running:
                 spent_so_far -= running["cost_cny"]  # on the books since it was submitted
                 single_video = True
-                extra_clip_kwargs.update(provider=running["provider"], existing_task=running["task_id"] or None)
+                extra_clip_kwargs["provider"] = running["provider"]
                 chosen_first_frame, clip["chained_from"] = running["first_frame"], running["chained_from"]
             elif not take_run and len(video_registry.fallback_chain(video_provider)) > 1:
                 extra_clip_kwargs["on_fallback"] = partial(self._note_fallback, conversation_id, review, idx)
@@ -1789,6 +1804,13 @@ class GenerationOrchestrator:
                 extra_clip_kwargs["product_ref_only"] = True
             generate = partial(take_run.generate, i2v_mod.generate_clip) if take_run else i2v_mod.generate_clip
             try:
+                if running:
+                    # A crash can leave only the pre-submit checkpoint. Never let a missing
+                    # task ID turn collection into a fresh order, even for a completed receipt.
+                    name, task_id = running["provider"], running["task_id"]
+                    if not task_id and name in RESUMABLE_PROVIDERS:
+                        task_id = read_task(Path(f"{out_path}.{name}.json"), name)["task_id"]
+                    extra_clip_kwargs["existing_task"] = task_id or None
                 video_result = await generate(
                     image_prompt=image_prompt,
                     kling_prompt=kling_prompt,
