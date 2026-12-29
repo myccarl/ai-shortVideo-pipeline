@@ -105,17 +105,36 @@ export type Cut = {
   shot_id: string; start_frame: number; end_frame: number; scene_summary: string;
   script_narration: string; source_id: string | null; model: string | null;
 };
+export type Cue = { id: string; text: string; start_frame: number; end_frame: number; crossing: boolean };
+export type Dialogue = { captions: Record<string, string>; gain_db: number; mute: boolean; take: string };
+export type Changes = {
+  dialogue: Record<string, Dialogue>;
+  recordings: Record<string, { wav: string; authorized: boolean }>;
+};
 export type Editor = {
+  cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;
   shots: Cut[]; adjustments: Record<string, Adjustment>; latest: number; editable: boolean;
   revision: number; link_hash: string;
 };
-export async function refineVersion(source: Version, editor: Editor, adjustments: Editor["adjustments"], requestId: string) {
+function recipe(source: Version, editor: Editor, adjustments: Editor["adjustments"], requestId: string, changes?: Changes) {
   const body = {
     actor_id: source.actor_id, workspace_id: source.workspace_id, request_id: requestId,
     expected_revision: editor.revision, brief_version: source.brief_version, parent_version: source.version,
-    link_hash: editor.link_hash, adjustments,
+    link_hash: editor.link_hash, adjustments, ...changes,
   };
-  return (await client.post<Version>(order(source.order_id) + "/projects/" + enc(source.project_id) + "/refine",
+  return body;
+}
+const editPath = (source: Version) => order(source.order_id) + "/projects/" + enc(source.project_id);
+export async function audition(source: Version, editor: Editor, adjustments: Editor["adjustments"], shot: string,
+                               changes: Changes, signal: AbortSignal) {
+  const body = recipe(source, editor, adjustments, crypto.randomUUID(), changes);
+  return (await client.post<Blob>(editPath(source) + "/audition/" + enc(shot), body,
+    { ...options(), timeout: 120_000, responseType: "blob", signal })).data;
+}
+export async function refineVersion(source: Version, editor: Editor, adjustments: Editor["adjustments"],
+                                    requestId: string, changes?: Changes) {
+  const body = recipe(source, editor, adjustments, requestId, changes);
+  return (await client.post<Version>(editPath(source) + "/refine",
     body, { ...options(), timeout: 240_000 })).data;
 }

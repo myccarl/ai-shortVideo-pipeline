@@ -1,31 +1,36 @@
 """Exercise the local bridge through real session, media, graph and grant gates."""
+import base64
 import hashlib
+import json
 import subprocess
 
+import numpy as np
 import pytest
+import soundfile as sf
 from sqlalchemy import select
 
 from config.settings import get_settings
 from db.models import ConversationState, DeliveryVersion, WebAsset, WebProject
 from services.generation import graph
+from services.merchant import canvas_tracks
 from tests import test_merchant_canvas as base
 from tests.test_merchant_canvas import ROOT, _manual, _proof, _upload, desk, env, web_env  # noqa: F401
 
 
-def movie(path, frames):
+def movie(path, frames, audio=False):
+    sound = ["-f", "lavfi", "-i", "anullsrc=cl=stereo:r=48000:d=1", "-c:a", "aac"] if audio else []
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
-                    "color=c=gray:s=90x160:r=30", "-frames:v", str(frames), "-pix_fmt", "yuv420p",
+                    "color=c=gray:s=90x160:r=30", *sound, "-frames:v", str(frames), "-pix_fmt", "yuv420p",
                     "-c:v", "libx264", str(path)], check=True)
     return path.read_bytes()
 
 
-@pytest.mark.asyncio
-async def test_local_shots_require_a_registered_matching_master_and_preserve_history(desk, env, tmp_path, monkeypatch):
+async def _linked(desk, env, tmp_path, monkeypatch, audio=False):
     pid = "FILE-1"
     monkeypatch.setattr(base, "JOB", pid)
     monkeypatch.setattr(get_settings(), "output_dir", tmp_path)
     path, target = await _manual(desk)
-    raw = movie(tmp_path / "final.mp4", 30)
+    raw = movie(tmp_path / "final.mp4", 30, audio)
     first = await _upload(desk, path, target, raw, _proof(await _upload(desk, path, target, raw)))
     project = ROOT + first["project_id"]
     assert "editor" not in await desk.get(project)
@@ -50,6 +55,12 @@ async def test_local_shots_require_a_registered_matching_master_and_preserve_his
         for name in media:
             db.add(WebAsset(project_id=pid, kind="video", mime_type="video/mp4", rel_path=name))
         await db.commit()
+    return path, target, first, project, file
+
+
+@pytest.mark.asyncio
+async def test_local_shots_require_a_registered_matching_master_and_preserve_history(desk, env, tmp_path, monkeypatch):
+    path, target, first, project, file = await _linked(desk, env, tmp_path, monkeypatch)
     linked = await desk.get(project)
     editor = linked["editor"]
     assert linked["mode"] == "whole" and editor["editable"]
@@ -100,3 +111,73 @@ async def test_local_shots_require_a_registered_matching_master_and_preserve_his
     await desk.send(path + "/grants/" + target["grant_id"] + "/revoke", 2, purposes=["production"], reason="撤销")
     await desk.get(child, 404)
     await save(404)
+
+
+@pytest.mark.asyncio
+async def test_local_dialogue_audition_and_versioned_audio(desk, env, tmp_path, monkeypatch):
+    path, target, first, project, _ = await _linked(desk, env, tmp_path, monkeypatch, audio=True)
+    before = await desk.get(project)
+    movie(tmp_path / "plate.mp4", 30)
+    for stem in ("voice.wav", "bed.wav"):
+        sf.write(tmp_path / stem, np.zeros((48000, 2)), 48000)
+    (tmp_path / "cues.json").write_text(json.dumps([dict(start_frame=0, end_frame=19, text="原字")]))
+    digest = canvas_tracks.install(before, tmp_path)
+    linked = await desk.get(project)
+    e = linked["editor"]
+    assert e["tracks_hash"] == digest and e["link_hash"] != before["editor"]["link_hash"]
+    assert e["cues"]["S1"][0]["end_frame"] == e["cues"]["S2"][0]["start_frame"] == 11
+    assert "voice.wav" not in str(e)
+    base_url = path + "/projects/" + first["project_id"]
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
+                request_id="voice-001", link_hash=e["link_hash"], dialogue={"S2": dict(captions={"C1": "改字"}, gain_db=1)})
+
+    async def post(status, suffix="/refine", **changes):
+        r = await desk.client.post(base_url + suffix, json={**body, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:180]
+        return r
+
+    await post(409, link_hash=before["editor"]["link_hash"])
+    await post(422, dialogue={"S1": dict(captions={"C2": "bad"})})
+    await post(422, dialogue={"S2": dict(gain_db=7)})
+    await post(404, "/audition/S3")
+    preview = await post(200, "/audition/S2")
+    assert "no-store" in preview.headers["cache-control"]
+    assert preview.headers["content-type"] == "video/mp4"
+    assert len((await desk.get(path + "/versions"))["versions"]) == 1
+    sf.write(tmp_path / "dub.wav", np.ones(10000) * .1, 48000)
+    raw = (tmp_path / "dub.wav").read_bytes()
+    take = hashlib.sha256(raw).hexdigest()
+    body["dialogue"]["S2"]["take"] = take
+    await post(422)
+    recording = dict(wav=base64.b64encode(raw).decode(), authorized=False)
+    body["recordings"] = {"S2": recording}
+    await post(422)
+    recording["authorized"] = True
+    child = (await post(201)).json()
+    assert child["version"] == 2 and child["duration_ms"] == 1000
+    assert child["assets"]["dub_S2"]["sha256"] == take and recording["wav"] not in str(child)
+    assert child["shots"][0]["onscreen_text"] == "原字" and child["shots"][1]["onscreen_text"] == "改字"
+    assert child == (await post(201)).json()
+    follow = await desk.get(ROOT + child["project_id"])
+    base_url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=follow["editor"]["link_hash"], parent_version=2, request_id="voice-002",
+                recordings={}, dialogue=follow["editor"]["dialogue"])
+    body["dialogue"]["S2"]["gain_db"] = -1
+    third = (await post(201)).json()
+    assert third["assets"]["dub_S2"]["sha256"] == take
+    await desk.send(path + "/grants/" + target["grant_id"] + "/revoke", 2, purposes=["production"], reason="撤销")
+    await desk.get(ROOT + child["project_id"] + "/media/" + child["assets"]["dub_S2"]["id"], 404)
+    await post(404)
+
+
+def test_gain_and_mute_leave_bed_and_other_shots_untouched(tmp_path):
+    samples = np.full((48000, 2), 0.125)
+    sf.write(tmp_path / "voice.wav", samples, 48000)
+    sf.write(tmp_path / "bed.wav", samples / 2, 48000)
+    shots = [dict(shot_id="S1", start_frame=0, end_frame=11), dict(shot_id="S2", start_frame=11, end_frame=30)]
+    for change, gain in [(dict(gain_db=1), 10**.05), (dict(mute=True), 0)]:
+        canvas_tracks.mix({}, shots, {"S2": canvas_tracks.Dialogue(**change)}, {}, tmp_path)
+        data, rate = sf.read(tmp_path / "mix.wav")
+        assert rate == 48000 and data.shape == samples.shape
+        assert np.allclose(data[:17600], .1875)
+        assert np.allclose(data[17700:-100], .0625 + .125*gain)

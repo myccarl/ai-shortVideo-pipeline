@@ -1032,3 +1032,54 @@ describe("7c.2 local refinement", () => {
     }
   });
 });
+
+it("7c.3 edits one side of a crossing caption and only that shot's voice", async () => {
+  const source: Version = {
+    ...version(), mode: "whole", variant: "upload", shots: [], timeline: [], job_id: "",
+    editor: {
+      fps: 30, master_version: 1, master_id: id, master_asset: "F", original: "LOCAL",
+      latest: 1, editable: true, revision: 7, link_hash: "f".repeat(64), adjustments: {},
+      shots: [0, 30].map((start, i) => ({
+        shot_id: "S" + (i + 1), start_frame: start, end_frame: start + 30,
+        scene_summary: "script", script_narration: "original", source_id: null, model: null,
+      })),
+      cues: {
+        S1: [{ id: "C1", text: "Original", start_frame: 0, end_frame: 30, crossing: true }],
+        S2: [{ id: "C1", text: "Original", start_frame: 30, end_frame: 60, crossing: true }],
+      },
+    },
+  };
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    const caption = () => w.get<HTMLInputElement>('[data-testid="caption-C1"]');
+    const volume = () => w.get<HTMLInputElement>('[data-testid="voice-gain"]');
+    await caption().setValue("New");
+    await volume().setValue("1");
+    await click(w, "shot-S2");
+    expect(caption().element.value).toBe("Original");
+    expect(volume().element.value).toBe("0");
+    await click(w, "shot-S1");
+    expect(caption().element.value).toBe("New");
+    expect(volume().element.value).toBe("1");
+    await w.get('[data-testid="save-edit"]').trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].dialogue).toEqual({
+      S1: { captions: { C1: "New" }, gain_db: 1, mute: false, take: "" },
+    });
+    expect(post.mock.calls[0][1].adjustments).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
