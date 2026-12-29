@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError, VideoResult
-from layers.L3_visual.providers.task_receipt import find_task
+from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS, find_task
 from pipeline.ecommerce_video import runner, visual
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.job_lock import writer_lock
@@ -95,7 +95,7 @@ async def test_before_acceptance_failure_never_resubmits(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["openrouter", "wanyou", "imagineart", "fliq"])
+@pytest.mark.parametrize("provider", RESUMABLE_PROVIDERS)
 @pytest.mark.parametrize("cause", ["changed", "lost_receipt", "wrong_id", "old_job"])
 async def test_retrieve_only_the_submitted_task(tmp_path, monkeypatch, provider, cause):
     producer, shot, _ = _setup(tmp_path, monkeypatch, provider)
@@ -127,7 +127,7 @@ async def test_retrieve_only_the_submitted_task(tmp_path, monkeypatch, provider,
         (tmp_path / "manifest.json").unlink()
     first.write_bytes(b"blue")
     # Even switching the default provider must not select a new model for the old order.
-    producer, shot, ledger = _setup(tmp_path, monkeypatch, "kling3")
+    producer, shot, ledger = _setup(tmp_path, monkeypatch, "kling3" if provider != "kling3" else "fliq")
     if cause in ("wrong_id", "lost_receipt"):
         with pytest.raises(ProviderPendingError, match="不匹配"):
             await producer.make_clip(shot, 4)
@@ -139,6 +139,28 @@ async def test_retrieve_only_the_submitted_task(tmp_path, monkeypatch, provider,
             assert not shot.clip_receipt
         else:
             assert shot.clip_receipt["first_frame_sha256"] == old != digest(first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swapped", [False, True])
+async def test_a_clip_made_from_references_alone_is_tied_to_them(tmp_path, monkeypatch, swapped):
+    producer, shot, _ = _setup(tmp_path, monkeypatch, "kling4_flash")
+    shot.type = "lifestyle"
+
+    async def video(prompt, output_path, *, ref_image_paths, **kw):
+        sent = "0" * 64 if swapped else digest(ref_image_paths[0])
+        Path(output_path).write_bytes(b"red video")
+        doc = _record(output_path, "kling4_flash", submitted_images=[sent], video_sha256=digest(output_path))
+        return VideoResult("local", task_id=doc["task_id"], ref_images_used=1)
+
+    monkeypatch.setattr(visual, "kling40_flash_refs_to_video", video)
+    await producer.make_clip(shot, 4)
+
+    if swapped:
+        assert not shot.clip_receipt
+    else:
+        assert shot.clip_receipt["method"] == "references"
+        assert list(shot.clip_receipt["references"].values()) == [digest(shot.frame_path)]
 
 
 @pytest.mark.asyncio

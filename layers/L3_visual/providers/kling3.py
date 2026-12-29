@@ -30,8 +30,9 @@ import os
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.base import ImageResult, ProviderTaskFailedError, VideoResult, failure_text
 from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.task_receipt import paid_task, payload_sha256
 
 log = logging.getLogger(__name__)
 
@@ -120,54 +121,73 @@ def build_kling40_flash_payload(
     return payload, len(refs)
 
 
+async def _submit(client: httpx.AsyncClient, path: str, payload: dict, headers: dict[str, str]) -> str:
+    resp = await client.post(f"{_base_url()}{path}", headers=headers, json=payload)
+    data = resp.json()
+    if data.get("code") != 0:
+        raise RuntimeError(f"可灵提交失败 code={data.get('code')} msg={data.get('message')}")
+    task_id = str((data.get("data") or {}).get("id") or "")
+    if not task_id:
+        raise RuntimeError(f"可灵返回缺少任务 id: {data}")
+    log.info("[KlingNext] %s task=%s 开始轮询", path, task_id)
+    return task_id
+
+
+async def _wait(
+    client: httpx.AsyncClient, task_id: str, output_path: str, headers: dict[str, str], *,
+    timeout_sec: int, poll_interval_sec: float, output_type: str,
+) -> tuple[str, str, float]:
+    elapsed = 0.0
+    delay = poll_interval_sec
+    while elapsed < timeout_sec:
+        await asyncio.sleep(delay)
+        elapsed += delay
+        try:
+            st = await client.get(f"{_base_url()}{TASKS_PATH}", params={"task_ids": task_id}, headers=headers)
+            items = (st.json() or {}).get("data") or []
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("[KlingNext] 轮询异常 elapsed=%.0fs: %s", elapsed, exc)
+            continue
+        item = items[0] if items else {}
+        status = item.get("status")
+        if status == "succeeded":
+            videos = [o for o in item.get("outputs") or [] if o.get("type") == output_type and o.get("url")]
+            if not videos:
+                raise RuntimeError(f"可灵任务成功但没有{output_type}输出 task={task_id}")
+            url = videos[0]["url"]
+            raw = await client.get(url, timeout=300)
+            raw.raise_for_status()
+            os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+            with open(output_path, "wb") as f:
+                f.write(raw.content)
+            try:
+                dur = float(videos[0].get("duration") or 0)
+            except (TypeError, ValueError):
+                dur = 0.0
+            return url, task_id, dur
+        if status == "failed":
+            error = f"可灵生成失败 task={task_id}: {failure_text(item.get('message'), status)}"
+            raise ProviderTaskFailedError(error, task_id) if output_type == "video" else RuntimeError(error)
+        delay = min(delay * 1.3, 20)
+    raise RuntimeError(f"可灵生成超时（{timeout_sec}s） task={task_id}")
+
+
 async def _submit_and_wait(
     path: str, payload: dict, output_path: str, *, timeout_sec: int = 900, poll_interval_sec: float = 5,
-    output_type: str = "video",
+    output_type: str = "video", provider: str = "", first_frame: str | None = None, existing_task: str | None = None,
 ) -> tuple[str, str, float]:
-    base = _base_url()
+    """``provider``: the registry name a video keeps its receipt under. Pictures keep none."""
+    wait = dict(timeout_sec=timeout_sec, poll_interval_sec=poll_interval_sec, output_type=output_type)
     async with httpx.AsyncClient(timeout=120) as client:
         headers = _headers(image=output_type == "image")
-        resp = await client.post(f"{base}{path}", headers=headers, json=payload)
-        data = resp.json()
-        if data.get("code") != 0:
-            raise RuntimeError(f"可灵提交失败 code={data.get('code')} msg={data.get('message')}")
-        task_id = str((data.get("data") or {}).get("id") or "")
-        if not task_id:
-            raise RuntimeError(f"可灵返回缺少任务 id: {data}")
-        log.info("[KlingNext] %s task=%s 开始轮询", path, task_id)
-
-        elapsed = 0.0
-        delay = poll_interval_sec
-        while elapsed < timeout_sec:
-            await asyncio.sleep(delay)
-            elapsed += delay
-            try:
-                st = await client.get(f"{base}{TASKS_PATH}", params={"task_ids": task_id}, headers=headers)
-                items = (st.json() or {}).get("data") or []
-            except (httpx.HTTPError, ValueError) as exc:
-                log.warning("[KlingNext] 轮询异常 elapsed=%.0fs: %s", elapsed, exc)
-                continue
-            item = items[0] if items else {}
-            status = item.get("status")
-            if status == "succeeded":
-                videos = [o for o in item.get("outputs") or [] if o.get("type") == output_type and o.get("url")]
-                if not videos:
-                    raise RuntimeError(f"可灵任务成功但没有{output_type}输出 task={task_id}")
-                url = videos[0]["url"]
-                raw = await client.get(url, timeout=300)
-                raw.raise_for_status()
-                os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-                with open(output_path, "wb") as f:
-                    f.write(raw.content)
-                try:
-                    dur = float(videos[0].get("duration") or 0)
-                except (TypeError, ValueError):
-                    dur = 0.0
-                return url, task_id, dur
-            if status == "failed":
-                raise RuntimeError(f"可灵生成失败 task={task_id}: {item.get('message')}")
-            delay = min(delay * 1.3, 20)
-    raise RuntimeError(f"可灵生成超时（{timeout_sec}s） task={task_id}")
+        if output_type == "image":
+            return await _wait(client, await _submit(client, path, payload, headers), output_path, headers, **wait)
+        contents = [{**c, "url": first_frame} if c["type"] == "first_frame" else c for c in payload["contents"]]
+        async with paid_task(provider, output_path, {**payload, "contents": contents}, existing_task) as task:
+            if not task.id:
+                images = [payload_sha256(c["url"]) for c in payload["contents"] if "url" in c]
+                task.accepted(await _submit(client, path, payload, headers), images)
+            return await _wait(client, task.id, output_path, headers, **wait)
 
 
 async def kling30_image_to_video(
@@ -180,6 +200,7 @@ async def kling30_image_to_video(
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,
     end_image_path: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     cfg = get_settings()
     native = bool(cfg.kling30_native_audio)
@@ -192,7 +213,9 @@ async def kling30_image_to_video(
         end_image_path=end_image_path,
     )
     # 官方 Kling 3.0 图生视频没有 camera_control 字段；多参考需先建 Element（本轮未接入）
-    url, task_id, dur = await _submit_and_wait(KLING30_PATH, payload, output_path)
+    url, task_id, dur = await _submit_and_wait(
+        KLING30_PATH, payload, output_path, provider="kling3", first_frame=image_path,
+        existing_task=existing_task)
     return VideoResult(
         url=url,
         local_path=output_path,
@@ -212,6 +235,7 @@ async def kling40_flash_image_to_video(
     quality: str = "standard",
     ref_image_paths: list[str] | None = None,
     camera_control: dict | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     payload, n_refs = build_kling40_flash_payload(
         image_path=image_path,
@@ -220,7 +244,9 @@ async def kling40_flash_image_to_video(
         aspect_ratio=aspect_ratio,
         ref_image_paths=list(ref_image_paths or []),
     )
-    url, task_id, dur = await _submit_and_wait(KLING40_FLASH_PATH, payload, output_path)
+    url, task_id, dur = await _submit_and_wait(
+        KLING40_FLASH_PATH, payload, output_path, provider="kling4_flash", first_frame=image_path,
+        existing_task=existing_task)
     return VideoResult(
         url=url,
         local_path=output_path,
@@ -336,7 +362,7 @@ async def kling40_flash_refs_to_video(
     )
     if not n_refs:
         raise ValueError("只带参考图生成至少需要 1 张存在的参考图")
-    url, task_id, dur = await _submit_and_wait(KLING40_FLASH_PATH, payload, output_path)
+    url, task_id, dur = await _submit_and_wait(KLING40_FLASH_PATH, payload, output_path, provider="kling4_flash")
     return VideoResult(
         url=url, local_path=output_path, duration_sec=dur or float(duration_sec), task_id=task_id,
         model="kling-4.0-flash/720p/refs", has_audio=True, ref_images_used=n_refs,

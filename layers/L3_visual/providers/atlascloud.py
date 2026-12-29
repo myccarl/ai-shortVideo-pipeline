@@ -9,9 +9,10 @@ from typing import Any
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.base import ImageResult, ProviderTaskFailedError, VideoResult, failure_text
 from layers.L3_visual.providers.image_backends import ImageBackend
 from layers.L3_visual.providers.safe_download import Kind, safe_download
+from layers.L3_visual.providers.task_receipt import paid_task, payload_sha256
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +136,7 @@ async def _poll_prediction(
     *,
     timeout_sec: int,
     poll_interval_sec: float,
+    video: bool = False,
 ) -> dict[str, Any]:
     deadline = asyncio.get_running_loop().time() + timeout_sec
     while True:
@@ -145,8 +147,8 @@ async def _poll_prediction(
         if status in {"completed", "succeeded", "success"}:
             return data
         if status in {"failed", "error", "canceled", "cancelled"}:
-            message = data.get("error") or data.get("message") or status
-            raise RuntimeError(f"Atlas Cloud generation failed: {message}")
+            error = f"Atlas Cloud generation failed: {failure_text(data.get('error') or data.get('message'), status)}"
+            raise ProviderTaskFailedError(error, task_id) if video else RuntimeError(error)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"Atlas Cloud generation timed out for task {task_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -217,6 +219,7 @@ async def image_to_video(
     character_ref_path: str | None = None,
     camera_control: dict | None = None,
     timeout_sec: int = 600,
+    existing_task: str | None = None,
 ) -> VideoResult:
     cfg = get_settings()
     model_id = getattr(cfg, "atlascloud_video_model", "") or DEFAULT_VIDEO_MODEL
@@ -244,19 +247,25 @@ async def image_to_video(
     }
     headers = _headers()
 
-    async with httpx.AsyncClient(timeout=timeout_sec) as client:
-        resp = await client.post(f"{_media_base_url()}/model/generateVideo", headers=headers, json=payload)
-        resp.raise_for_status()
-        task_id = _prediction_id(resp.json())
-        if not task_id:
-            raise RuntimeError("Atlas Cloud video generation returned no prediction id")
+    async with (
+        httpx.AsyncClient(timeout=timeout_sec) as client,
+        paid_task("atlascloud", output_path, {**payload, "image": image_path}, existing_task) as task,
+    ):
+        if not task.id:
+            resp = await client.post(f"{_media_base_url()}/model/generateVideo", headers=headers, json=payload)
+            resp.raise_for_status()
+            task_id = _prediction_id(resp.json())
+            if not task_id:
+                raise RuntimeError("Atlas Cloud video generation returned no prediction id")
+            task.accepted(task_id, [payload_sha256(image_b64)])
 
         result_payload = await _poll_prediction(
             client,
-            task_id,
+            task.id,
             headers,
             timeout_sec=timeout_sec,
             poll_interval_sec=5,
+            video=True,
         )
         urls = _collect_urls(result_payload)
         if not urls:
@@ -268,7 +277,7 @@ async def image_to_video(
         url=urls[0],
         local_path=output_path,
         duration_sec=duration,
-        task_id=task_id,
+        task_id=task.id,
         model=model_id,
     )
 

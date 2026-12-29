@@ -154,7 +154,8 @@ def test_uberllm_image_payload_maps_ratio_to_pixel_size():
 
 
 @pytest.mark.anyio
-async def test_uberllm_image_to_video_uploads_frame_and_snaps_duration(monkeypatch, tmp_path):
+@pytest.mark.parametrize("length", [{"duration_seconds": 5}, {}])
+async def test_uberllm_image_to_video_uploads_frame_and_snaps_duration(monkeypatch, tmp_path, length):
     import layers.L3_visual.providers.uberllm as module
 
     model = "bytedance/seedance-2-0-fast-image-to-video"
@@ -169,7 +170,7 @@ async def test_uberllm_image_to_video_uploads_frame_and_snaps_duration(monkeypat
                 "id": "job-1",
                 "status": "succeeded",
                 "model": model,
-                "results": [{"url": artifact, "content_type": "video/mp4", "duration_seconds": 5}],
+                "results": [{"url": artifact, "content_type": "video/mp4", **length}],
             }),
         ],
         ("GET", artifact): [FakeResponse(content=mp4_bytes(b"mp4-bytes"))],

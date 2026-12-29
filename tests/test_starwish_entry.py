@@ -125,6 +125,36 @@ async def test_pending_video_task_is_reported_incomplete_not_delivered(tmp_path,
     assert "未完成" in text and "不会重复提交" in text
 
 
+@pytest.mark.skipif(not HAS_FFMPEG, reason="需要 ffmpeg/ffprobe")
+@pytest.mark.asyncio
+async def test_a_late_video_is_collected_within_the_same_order(tmp_path, monkeypatch):
+    """The platform calls the tool once and drops its folder: no later run could collect the video."""
+    from layers.L3_visual.providers.base import ProviderPendingError
+    from pipeline.ecommerce_video import fakes, visual
+
+    real_install, asked = fakes.install, []
+
+    def install_with_a_late_video():
+        real_install()
+        ready = visual.image_to_video
+
+        async def late(**kw):
+            asked.append(kw.get("existing_task"))
+            if len(asked) == 1:
+                receipt = {"provider": "kling4_flash", "task_id": "job-1", "status": "submitted"}
+                Path(f"{kw['output_path']}.kling4_flash.json").write_text(json.dumps(receipt), encoding="utf-8")
+                raise ProviderPendingError("kling4_flash 任务 job-1 的视频还没取回", "job-1")
+            return await ready(**kw)
+
+        visual.image_to_video = late  # uninstall() puts the real one back
+
+    monkeypatch.setattr(fakes, "install", install_with_a_late_video)
+    req, inp, out = _job(tmp_path)
+    assert await J.run_job(req, inp, out, work_root=tmp_path / "work", fake=True) == J.EXIT_OK
+    assert (out / "video.mp4").is_file() and not (out / "FAILED.md").exists()
+    assert asked[:2] == [None, "job-1"]
+
+
 @pytest.mark.asyncio
 async def test_pipeline_error_is_failed_and_removes_stale_video(tmp_path, monkeypatch):
     req, inp, out = _job(tmp_path)

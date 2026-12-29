@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ProviderTaskFailedError, VideoResult, failure_text
 from layers.L3_visual.providers.safe_download import Kind, safe_download
+from layers.L3_visual.providers.task_receipt import file_sha256, paid_task
 
 log = logging.getLogger(__name__)
 
@@ -163,8 +164,8 @@ async def _poll_prediction(
         if status in {"completed", "succeeded", "success"}:
             return data
         if status in {"failed", "error", "cancelled", "canceled", "timeout"}:
-            message = data.get("error") or data.get("message") or status
-            raise RuntimeError(f"MuAPI video generation failed: {message}")
+            message = failure_text(data.get("error") or data.get("message"), status)
+            raise ProviderTaskFailedError(f"MuAPI video generation failed: {message}", request_id)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"MuAPI video generation timed out for request {request_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -185,6 +186,7 @@ async def image_to_video(
     character_ref_path: str | None = None,
     camera_control: dict | None = None,
     timeout_sec: int = 600,
+    existing_task: str | None = None,
 ) -> VideoResult:
     """Generate a video from a local start frame through MuAPI Seedance 2."""
     if not os.path.isfile(image_path):
@@ -203,23 +205,30 @@ async def image_to_video(
         "duration": duration,
     }
     headers = _headers()
+    request = {**payload, "model": model_id, "image": image_path}
 
-    async with httpx.AsyncClient(timeout=timeout_sec) as client:
-        image_url = await _upload_image(client, image_path, headers)
-        payload["images_list"] = [image_url]
-        response = await client.post(
-            f"{_media_base_url()}/{model_id}",
-            headers=headers,
-            json=payload,
-        )
-        response.raise_for_status()
-        request_id = _prediction_id(response.json())
-        if not request_id:
-            raise RuntimeError("MuAPI video generation returned no prediction id")
+    async with (
+        httpx.AsyncClient(timeout=timeout_sec) as client,
+        paid_task("muapi", output_path, request, existing_task) as task,
+    ):
+        if not task.id:
+            frame = file_sha256(image_path)
+            image_url = await _upload_image(client, image_path, headers)
+            payload["images_list"] = [image_url]
+            response = await client.post(
+                f"{_media_base_url()}/{model_id}",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            request_id = _prediction_id(response.json())
+            if not request_id:
+                raise RuntimeError("MuAPI video generation returned no prediction id")
+            task.accepted(request_id, [frame])
 
         result_payload = await _poll_prediction(
             client,
-            request_id,
+            task.id,
             headers,
             timeout_sec=timeout_sec,
             poll_interval_sec=5,
@@ -233,6 +242,6 @@ async def image_to_video(
         url=urls[0],
         local_path=output_path,
         duration_sec=duration,
-        task_id=request_id,
+        task_id=task.id,
         model=model_id,
     )

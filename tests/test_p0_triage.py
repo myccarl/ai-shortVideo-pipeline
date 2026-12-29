@@ -185,6 +185,9 @@ def test_models_without_camera_control_skipped(monkeypatch, tmp_path):
         def json(self):
             return self._data
 
+        def raise_for_status(self):
+            pass
+
     class FakeAsyncClient:
         def __init__(self, *args, **kwargs):
             pass

@@ -11,9 +11,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import ImageResult, VideoResult
+from layers.L3_visual.providers.base import ImageResult, ProviderTaskFailedError, VideoResult, failure_text
 from layers.L3_visual.providers.image_backends import ImageBackend
 from layers.L3_visual.providers.safe_download import Kind, safe_download
+from layers.L3_visual.providers.task_receipt import file_sha256, paid_task
 
 log = logging.getLogger(__name__)
 
@@ -206,8 +207,8 @@ async def _poll_job(
         if status == "succeeded":
             return job
         if status in {"failed", "canceled", "expired"}:
-            error = job.get("error") if isinstance(job.get("error"), dict) else {}
-            raise RuntimeError(f"MartLLM video generation {status}: {error.get('message') or status}")
+            message = failure_text(job.get("error"), status)
+            raise ProviderTaskFailedError(f"MartLLM video generation {status}: {message}", job_id)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"MartLLM video generation timed out for job {job_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -308,6 +309,7 @@ async def image_to_video(
     character_ref_path: str | None = None,
     camera_control: dict | None = None,
     timeout_sec: int = 900,
+    existing_task: str | None = None,
 ) -> VideoResult:
     """Generate a video from a local start frame through MartLLM /video/generations."""
     if not os.path.isfile(image_path):
@@ -319,34 +321,39 @@ async def image_to_video(
     if camera_control:
         log.info("[MartLLM] camera_control is ignored by %s schema", model_id)
 
-    async with httpx.AsyncClient(timeout=timeout_sec) as client:
-        options = await _model_options(client, model_id)
-        file_id = await _upload_image(client, image_path)
-        payload = _video_payload(
-            options,
-            model_id=model_id,
-            prompt=prompt,
-            image_ref=file_id,
-            duration_sec=duration_sec,
-            aspect_ratio=aspect_ratio,
-            resolution=getattr(cfg, "uberllm_video_resolution", "") or DEFAULT_VIDEO_RESOLUTION,
-            audio=bool(getattr(cfg, "uberllm_video_audio", False)),
-        )
-        resp = await client.post(
-            f"{_base_url()}/video/generations",
-            headers={
-                **_auth_headers(),
-                "Content-Type": "application/json",
-                "Idempotency-Key": str(uuid.uuid4()),
-            },
-            json=payload,
-        )
-        resp.raise_for_status()
-        job_id = resp.json().get("id")
-        if not job_id:
-            raise RuntimeError("MartLLM video generation returned no job id")
+    ask = {
+        "model_id": model_id,
+        "prompt": prompt,
+        "duration_sec": duration_sec,
+        "aspect_ratio": aspect_ratio,
+        "resolution": getattr(cfg, "uberllm_video_resolution", "") or DEFAULT_VIDEO_RESOLUTION,
+        "audio": bool(getattr(cfg, "uberllm_video_audio", False)),
+    }
+    async with (
+        httpx.AsyncClient(timeout=timeout_sec) as client,
+        paid_task("uberllm", output_path, {**ask, "image": image_path}, existing_task) as task,
+    ):
+        if not task.id:
+            options = await _model_options(client, model_id)
+            frame = file_sha256(image_path)
+            payload = _video_payload(options, image_ref=await _upload_image(client, image_path), **ask)
+            duration_sec = payload["duration_seconds"]
+            resp = await client.post(
+                f"{_base_url()}/video/generations",
+                headers={
+                    **_auth_headers(),
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": str(uuid.uuid4()),
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            job_id = resp.json().get("id")
+            if not job_id:
+                raise RuntimeError("MartLLM video generation returned no job id")
+            task.accepted(str(job_id), [frame])
 
-        job = await _poll_job(client, job_id, timeout_sec=timeout_sec, poll_interval_sec=5)
+        job = await _poll_job(client, task.id, timeout_sec=timeout_sec, poll_interval_sec=5)
         results = [r for r in job.get("results") or [] if isinstance(r, dict) and r.get("url")]
         if not results:
             raise RuntimeError("MartLLM video generation completed without an output URL")
@@ -356,8 +363,8 @@ async def image_to_video(
     return VideoResult(
         url=output_path,
         local_path=output_path,
-        duration_sec=results[0].get("duration_seconds") or payload["duration_seconds"],
-        task_id=job_id,
+        duration_sec=results[0].get("duration_seconds") or duration_sec,
+        task_id=task.id,
         model=job.get("model") or model_id,
     )
 
