@@ -119,7 +119,8 @@ def attach(view, sheet):
         digest = catalog.digest(meta)
         if sheet.get("pictures_hash", digest) != digest:
             return
-        return dict(pictures_hash=digest, photo_shots=[s["shot_id"] for s in sheet["shots"]
+        return dict(pictures_hash=digest, photo_origins=[s["shot_id"] for s in sheet.get("master_shots", sheet["shots"])
+                    if s.get("source_id") in meta["photos"]], photo_shots=[s["shot_id"] for s in sheet["shots"]
                     if s.get("source_id") in meta["photos"]])
     except (KeyError, ValueError, OSError, TypeError, HTTPException):
         return
@@ -180,7 +181,7 @@ def _generate(p, shot, source, dest, w, h):
         inputs = ["-i", str(normalized)]
         before = ""
     else:
-        start = shot["start_frame"]/FPS if p.source == "original" else p.start_ms/1000
+        start = shot.get("source_frame", shot["start_frame"])/FPS if p.source == "original" else p.start_ms/1000
         if p.source == "video":
             try:
                 info = footage._probe(source)
@@ -189,7 +190,8 @@ def _generate(p, shot, source, dest, w, h):
             if info["duration_ms"] < p.start_ms + count * 1000 // FPS:
                 raise HTTPException(422, "所选视频区间短于本镜")
         inputs = ["-ss", str(start), *canvas_source._VIDEO_ARGS, "-i", str(source)]
-        before = f"fps={FPS},trim=end_frame={count},"
+        available = shot.get("source_end", shot["end_frame"]) - round(start * FPS) if p.source == "original" else count
+        before = f"fps={FPS},trim=end_frame={min(count, available)},tpad=stop_mode=clone:stop={max(0, count-available)},"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
                     *inputs, "-an", "-map_metadata", "-1", "-filter_threads", "2", "-vf",
                     before + _motion(p, w, h, count, photo), "-frames:v", str(count),
@@ -202,7 +204,8 @@ def _generate(p, shot, source, dest, w, h):
 def prepare(parent, sheet, shots, body, folder):
     """Return normalized silent takes. Carried takes always use the exact adopted bytes."""
     selected = [s for s in shots if s["shot_id"] in body.pictures]
-    if not selected:
+    moved = any(s["shot_id"] not in body.pictures and needs_source(s) for s in shots)
+    if not selected and not moved:
         return {}
     identity = _identity(parent, sheet)
     try:
@@ -222,51 +225,86 @@ def prepare(parent, sheet, shots, body, folder):
         return dest
 
     private("titles.mov")
+    if moved:
+        private("background.mp4")
+    if any(d.captions for d in body.dialogue.values()):
+        private("marks.mov")
+    previous = {s["shot_id"]: s for s in parent["editor"]["shots"]}
     result = {}
     for shot in selected:
         sid = shot["shot_id"]
         p = body.pictures[sid]
         key = "picture_" + sid
         dest = folder / (key + ".mp4")
-        if sid in body.dialogue and body.dialogue[sid].captions:
-            private("marks.mov")
         if p.model_dump() == sheet.get("pictures", {}).get(sid) and sid not in body.media:
-            canvas_files.copy_asset(parent, key, dest)
+            old = previous[sid]
+            count = shot["end_frame"] - shot["start_frame"]
+            if count == old["end_frame"] - old["start_frame"] and (
+                    p.source != "original" or shot.get("source_frame") == old.get("source_frame")):
+                canvas_files.copy_asset(parent, key, dest)
+                result[sid] = dest
+                continue
+            if p.source in ("image", "video"):
+                # Imported originals are private to the upload. Resize the frozen take.
+                prior = folder / ("prior_" + sid + ".mp4")
+                canvas_files.copy_asset(parent, key, prior)
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(prior), "-an",
+                                "-vf", "tpad=stop_mode=clone:stop=-1", "-frames:v", str(count),
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "13", str(dest)],
+                               timeout=120, check=True, capture_output=True)
+                result[sid] = dest
+                continue
+        if p.source == "original":
+            source = private("background.mp4")
+        elif p.source == "photo":
+            source = private(meta["photos"][shot["source_id"]] + ".jpg")
         else:
-            if p.source == "original":
-                source = private("background.mp4")
-            elif p.source == "photo":
-                source = private(meta["photos"][shot["source_id"]] + ".jpg")
-            else:
-                source = folder / ("input_" + sid + ".mp4" if p.source == "video" else "input_" + sid + ".img")
-                try:
-                    data = base64.b64decode(body.media[sid].data, validate=True)
-                    if hashlib.sha256(data).hexdigest() != p.digest:
-                        raise ValueError
-                except ValueError:
-                    raise HTTPException(422, "替换画面与选定文件不一致") from None
-                source.write_bytes(data)
-            _generate(p, shot, source, dest, parent["width"], parent["height"])
+            source = folder / ("input_" + sid + ".mp4" if p.source == "video" else "input_" + sid + ".img")
+            try:
+                data = base64.b64decode(body.media[sid].data, validate=True)
+                if hashlib.sha256(data).hexdigest() != p.digest:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(422, "替换画面与选定文件不一致") from None
+            source.write_bytes(data)
+        _generate(p, shot, source, dest, parent["width"], parent["height"])
         result[sid] = dest
     return result
+
+
+def needs_source(shot):
+    return "source_frame" in shot and (shot["start_frame"] != shot["source_frame"]
+                                       or shot["end_frame"] > shot["source_end"])
 
 
 def layers(args, shots, sheet, takes, edits, folder, w, h):
     """Composite the original transparent titles at the original times, after camera movement."""
     inputs, graph = {}, []
+    sections = sheet.get("master_shots", sheet["shots"])
     for shot in shots:
         sid = shot["shot_id"]
-        if sid not in takes:
+        if sid not in takes and not needs_source(shot):
             continue
-        start = shot["start_frame"]
-        duration = (shot["end_frame"]-start)/FPS
+        start, end = shot["start_frame"], shot["end_frame"]
+        count = end - start
         i = args.count("-i")
-        args += ["-threads", "1", "-i", str(takes[sid])]
-        seek = ["-threads", "1", "-ss", str(start/FPS), "-t", str(duration)]
+        picture = f"[{i}:v]"
+        if sid in takes:
+            args += ["-threads", "1", "-i", str(takes[sid])]
+        else:
+            actual = min(count, shot["source_end"] - shot["source_frame"])
+            args += ["-threads", "1", "-ss", str(shot["source_frame"]/FPS), "-i", str(folder / "background.mp4")]
+            graph.append(f"{picture}trim=end_frame={actual},setpts=PTS-STARTPTS,"
+                         f"tpad=stop_mode=clone:stop={count-actual}[{sid}base]")
+            picture = f"[{sid}base]"
+        if start >= sections[-1]["end_frame"]:
+            inputs[sid] = picture
+            continue
+        seek = ["-threads", "1", "-ss", str(start/FPS), "-t", str(count/FPS)]
         args += [*seek, "-i", str(folder / "titles.mov")]
-        changes = list(canvas_tracks.caption_changes([shot], sheet, edits))
+        changes = list(canvas_tracks.caption_changes(sections, sheet, edits, (start, end)))
         full = f"[{sid}full]"
-        titles = f"[{i}:v][{i+1}:v]overlay=shortest=1"
+        titles = f"{picture}[{i+1}:v]overlay=eof_action=pass"
         if not changes:
             graph.append(titles + full)
             inputs[sid] = full
@@ -275,7 +313,7 @@ def layers(args, shots, sheet, takes, edits, folder, w, h):
         windows = "+".join(window for window, _ in changes)
         graph.append(f"{titles}:enable='not({windows})'{full}")
         active = f"[{sid}marked]"
-        graph.append(f"{full}[{i+2}:v]overlay=shortest=1:enable='{windows}'{active}")
+        graph.append(f"{full}[{i+2}:v]overlay=eof_action=pass:enable='{windows}'{active}")
         labels, inputs[sid] = canvas_tracks.draw_captions(args, active, changes, folder, w, h)
         if labels:
             graph.append(labels.rstrip(";"))

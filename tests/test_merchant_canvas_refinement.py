@@ -183,10 +183,7 @@ def test_gain_and_mute_leave_bed_and_other_shots_untouched(tmp_path):
         assert np.allclose(data[17700:-100], .0625 + .125*gain)
 
 
-@pytest.mark.asyncio
-async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, monkeypatch):
-    from PIL import Image
-
+async def _layers(desk, env, tmp_path, monkeypatch):
     from services.merchant import canvas_pictures
 
     path, target, first, project, _ = await _linked(desk, env, tmp_path, monkeypatch, audio=True)
@@ -206,6 +203,14 @@ async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, m
     digest = canvas_pictures.install(before, tmp_path, {})
     e = (await desk.get(project))["editor"]
     assert e["pictures_hash"] == digest and e["photo_shots"] == []
+    return path, target, first, before, e
+
+
+@pytest.mark.asyncio
+async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, monkeypatch):
+    from PIL import Image
+
+    path, target, first, before, e = await _layers(desk, env, tmp_path, monkeypatch)
     base_url = path + "/projects/" + first["project_id"]
     pic = dict(source="original", motion="push", zoom=104, amount=6, x=0, y=0, start_ms=0, digest="")
     body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
@@ -258,3 +263,63 @@ async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, m
     await desk.send(path + "/grants/" + target["grant_id"] + "/revoke", 2, purposes=["production"], reason="撤销")
     await desk.get(ROOT + child["project_id"] + "/media/" + child["assets"]["picture_S1"]["id"], 404)
     await post(409, "/audition/S1")
+
+
+@pytest.mark.asyncio
+async def test_recuts_keep_the_dialogue_clock_and_can_be_reedited(desk, env, tmp_path, monkeypatch):
+    path, _, first, _, e = await _layers(desk, env, tmp_path, monkeypatch)
+    url = path + "/projects/" + first["project_id"]
+    first_cut = dict(shot_id="S1", origin_id="S1", frames=11)
+    second = dict(shot_id="S2", origin_id="S2", frames=19)
+    added = dict(shot_id="S3", origin_id="S1", frames=8)
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
+                request_id="recut-001", link_hash=e["link_hash"],
+                dialogue={"S2": dict(captions={"C1": "新字"}, gain_db=1)})
+
+    async def post(status, seq, suffix="/refine", **changes):
+        r = await desk.client.post(url + suffix, json={**body, "sequence": seq, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:160]
+        return r
+
+    for invalid in ([], [first_cut, first_cut], [dict(added, origin_id="S9")],
+                    [dict(second, frames=0)], [dict(first_cut, origin_id="S2")]):
+        await post(422, invalid)
+    seq = [dict(second, frames=14), added, dict(first_cut, frames=8)]
+    preview = await post(200, seq, "/audition/all")
+    assert "no-store" in preview.headers["cache-control"]
+    assert len((await desk.get(path + "/versions"))["versions"]) == 1
+    child = (await post(201, seq)).json()
+    assert child == (await post(201, seq)).json()
+    assert child["duration_ms"] == 1000
+    assert [(s["shot_id"], s["start_frame"], s["end_frame"]) for s in child["shots"]] == [
+        ("S2", 0, 14), ("S3", 14, 22), ("S1", 22, 30)]
+    assert child["shots"][0]["onscreen_text"] == "原字\n新字"
+    assert child["shots"][1]["caption_cues"][0]["end_frame"] == 19
+    assert child["timeline"][-1]["end_ms"] == 1000
+    cur = (await desk.get(ROOT + child["project_id"]))["editor"]
+    assert cur["master_shots"] == e["shots"] and cur["editable"]
+    url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=cur["link_hash"], parent_version=2, request_id="recut-002")
+    shorter = [dict(added, frames=17)]
+    await post(200, shorter, "/audition/S3")
+    third = (await post(201, shorter)).json()
+    assert third["duration_ms"] == 567 and len(third["shots"]) == 1
+    assert third["shots"][0]["origin_id"] == "S1"
+    cur = (await desk.get(ROOT + third["project_id"]))["editor"]
+    url = path + "/projects/" + third["project_id"]
+    body.update(link_hash=cur["link_hash"], parent_version=3, request_id="recut-003")
+    await post(200, [first_cut, second, added], "/audition/all")
+    assert not (await desk.get(ROOT + child["project_id"]))["editor"]["editable"]
+
+
+def test_caption_crossing_old_cut_merges_only_when_text_matches():
+    from services.merchant.canvas_sequence import cues
+
+    sheet = dict(master_shots=[dict(shot_id=sid) for sid in ("S1", "S2")], shots=[], cues={
+        "S1": [dict(id="C1", start_frame=4, end_frame=11, text="原字", crossing=True)],
+        "S2": [dict(id="C1", start_frame=11, end_frame=19, text="原字", crossing=True)],
+    })
+    shot = dict(start_frame=0, end_frame=14)
+    assert cues(sheet, shot, {}) == [dict(id="C1", start_frame=4, end_frame=14, text="原字", crossing=True)]
+    edited = cues(sheet, shot, {"S2": dict(captions={"C1": "新字"})})
+    assert [c["text"] for c in edited] == ["原字", "新字"]

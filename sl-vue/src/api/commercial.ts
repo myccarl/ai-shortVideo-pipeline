@@ -101,7 +101,9 @@ export const importSource = (id: string, input: ImportInput, confirm: Confirmati
 export type Adjustment = {
   zoom: number; x: number; y: number; brightness: number; contrast: number; saturation: number;
 };
+export type Slot = { shot_id: string; origin_id: string; frames: number };
 export type Cut = {
+  origin_id?: string; source_frame?: number;
   shot_id: string; start_frame: number; end_frame: number; scene_summary: string;
   script_narration: string; source_id: string | null; model: string | null;
 };
@@ -122,11 +124,13 @@ export async function encodeMedia(bytes: Uint8Array<ArrayBuffer>) {
 export type PictureUpload = { data: string; authorized: boolean };
 export type Proposal = { picture: Picture; upload?: PictureUpload };
 export type Changes = {
+  sequence?: Slot[];
   pictures?: Record<string, Picture>; media?: Record<string, PictureUpload>;
   dialogue: Record<string, Dialogue>;
   recordings: Record<string, { wav: string; authorized: boolean }>;
 };
 export type Editor = {
+  master_shots?: Cut[]; photo_origins?: string[];
   photo_shots?: string[]; pictures_hash?: string; pictures?: Record<string, Picture>;
   cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;

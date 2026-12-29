@@ -16,7 +16,7 @@ from db import connection
 from db.models import ConversationState, DeliveryVersion, WebAsset, WebProject
 from services.generation import graph
 from services.generation.web_notifier import resolve_output_relative_path, resolve_safe_asset_path
-from services.merchant import canvas, canvas_files, canvas_pictures, canvas_source, canvas_tracks, catalog, intake
+from services.merchant import canvas, canvas_files, canvas_pictures, canvas_sequence, canvas_source, canvas_tracks, catalog, intake
 from services.merchant.contracts import Form
 
 FPS = 30
@@ -37,6 +37,7 @@ class Refine(canvas.Target):
     request_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{8,64}$")
     parent_version: int = Field(ge=1, lt=2**31-1)
     link_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    sequence: list[canvas_sequence.Slot] | None = Field(default=None, min_length=1, max_length=MAX_SHOTS)
     adjustments: dict[str, Adjustment] = Field(max_length=MAX_SHOTS)
     dialogue: dict[str, canvas_tracks.Dialogue] = Field(default_factory=dict, max_length=MAX_SHOTS)
     pictures: dict[str, canvas_pictures.Picture] = Field(default_factory=dict, max_length=MAX_SHOTS)
@@ -169,7 +170,7 @@ async def project(principal, pid):
         pictures = await asyncio.to_thread(canvas_pictures.attach, view, sheet)
         if pictures:
             sheet = {**sheet, **pictures}
-        elif sheet.get("pictures"):
+        elif sheet.get("pictures") or sheet.get("master_shots"):
             return view
         view["editor"] = dict(**sheet, revision=order["revision"], link_hash=catalog.digest([pid, sheet]),
                               latest=latest, editable=(view["version"] == latest and status == "confirmed"
@@ -204,29 +205,33 @@ def _render(master, sheet, body, folder, parent, audition):
     adjustments, edits = body.adjustments, body.dialogue
     src, dst = folder / "master.mp4", folder / "refined.mp4"
     canvas_files.copy_asset(master, "final", src)
-    shots = [s for s in sheet["shots"] if not audition or s["shot_id"] == audition]
+    # After a recut the video and the speech sections no longer share cut points.
+    window = next((s for s in sheet["shots"] if s["shot_id"] == audition), None)
+    direct = window is not None and "master_shots" not in sheet
+    shots = [window] if direct else sheet["shots"]
+    sections = sheet.get("master_shots", shots)
     count = shots[-1]["end_frame"] - shots[0]["start_frame"]
-    selected = {s["shot_id"]: edits[s["shot_id"]] for s in shots if s["shot_id"] in edits}
+    selected = {s["shot_id"]: edits[s["shot_id"]] for s in sections if s["shot_id"] in edits}
     audio = any(d.gain_db or d.mute or d.take for d in selected.values())
     takes = canvas_pictures.prepare(parent, sheet, shots, body, folder)
-    reuse_audio = (audio and not audition and not body.recordings
+    reuse_audio = (audio and parent["duration_ms"] == round(count * 1000 / FPS) and not audition and not body.recordings
                    and {k: v.model_dump() for k, v in edits.items()} == sheet.get("dialogue", {}))
     if reuse_audio:
         audio = False
-    regular = {sid: edit for sid, edit in selected.items() if sid not in takes}
+    regular = {sid: edit for sid, edit in selected.items() if sid not in takes or "master_shots" in sheet}
     text = any(d.captions for d in regular.values())
     if audio or text:
         names = (["plate.mp4"] if text else []) + (["voice.wav", "bed.wav"] if audio else [])
         canvas_tracks.verify(master, sheet, folder, names)
-    seek = ["-ss", str(shots[0]["start_frame"]/FPS), "-t", str(count/FPS)] if audition else []
+    seek = ["-ss", str(shots[0]["start_frame"]/FPS), "-t", str(count/FPS)] if direct else []
     args = ["ffmpeg", "-v", "error", "-xerror", "-nostdin", *seek, "-protocol_whitelist", "file",
             *canvas_source._VIDEO_ARGS, "-i", str(src)]
     w, h = master["width"], master["height"]
-    prefix, source = canvas_tracks.overlays(shots, sheet, regular, folder, w, h, args, seek)
+    prefix, source = canvas_tracks.overlays(sections, sheet, regular, folder, w, h, args, seek)
     layers, replacements = canvas_pictures.layers(args, shots, sheet, takes, selected, folder, w, h)
     track = "0:a:0?"
     if audio:
-        canvas_tracks.mix(parent, shots, selected, body.recordings, folder)
+        canvas_tracks.mix(parent, sections, selected, body.recordings, folder)
         track = str(args.count("-i")) + ":a:0"
         args += ["-i", str(folder / "mix.wav")]
     elif reuse_audio:
@@ -238,15 +243,23 @@ def _render(master, sheet, body, folder, parent, audition):
                 canvas_files.copy_asset(parent, "dub_" + sid, folder / f"dub_{sid}.wav")
         track = str(args.count("-i")) + ":a:0"
         args += ["-i", str(prior)]
-    if not audition and not text and not adjustments and not takes:
+    if not audition and not text and not adjustments and not takes and "master_shots" not in sheet:
         args += ["-map", "0:v:0", "-c:v", "copy"]
     else:
         args += ["-filter_complex_threads", "2", "-filter_complex",
                  prefix + layers + _filter(shots, adjustments, w, h, source, replacements), "-map", "[out]",
                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "4",
                  "-crf", "15", "-preset", "veryfast", "-r", str(FPS)]
+    if window and not direct:
+        count = window["end_frame"] - window["start_frame"]
+        args += ["-ss", str(window["start_frame"]/FPS), "-t", str(count/FPS)]
+    resize_audio = master["has_audio"] and not reuse_audio and "master_shots" in sheet and (
+        shots[-1]["end_frame"] != sections[-1]["end_frame"])
+    if resize_audio:
+        samples = shots[-1]["end_frame"] * canvas_tracks.SAMPLES
+        args += ["-af", f"apad=whole_len={samples},atrim=end_sample={samples}"]
     args += ["-map", track, "-map_metadata", "-1", "-c:a"]
-    args += ["aac", "-b:a", "192k"] if audio or audition else ["copy"]
+    args += ["aac", "-b:a", "192k"] if audio or audition or resize_audio else ["copy"]
     args += ["-movflags", "+faststart", str(dst)]
     subprocess.run(args, check=True, capture_output=True, timeout=180)
     _frames(dst, count)
@@ -284,14 +297,20 @@ def _render(master, sheet, body, folder, parent, audition):
                        picture_sha256=plan.hashes[key], clip_duration_ms=row["duration_ms"])
         if "cues" in saved:
             edit = saved["dialogue"].get(sid, {})
-            row["caption_cues"] = [{**c, "text": edit.get("captions", {}).get(c["id"], c["text"])}
-                                   for c in saved["cues"][sid]]
+            row["caption_cues"] = canvas_sequence.cues(saved, row, saved["dialogue"])
             row["onscreen_text"] = "\n".join(c["text"] for c in row["caption_cues"] if c["text"])
             row["onscreen_status"] = "derived"
-            row["voice_edit"] = edit
+            if "master_shots" in sheet:
+                active = [s for s in sections if s["start_frame"] < row["end_frame"]
+                          and s["end_frame"] > row["start_frame"]]
+                row["voice_sections"] = [s["shot_id"] for s in active]
+                row["script_narration"] = " / ".join(s["script_narration"] for s in active if s["script_narration"])
+            else:
+                row["voice_edit"] = edit
     plan.snapshot.update(mode="shots", title="逐镜精修", cut_sheet=saved, shots=rows, timeline=timeline,
                          fingerprint=catalog.digest(["refine", saved, plan.hashes]),
-                         warnings=["已按分轨精修，请复核字幕、口播和音量。" if edits else
+                         warnings=["已调整画面时间线，字幕和声音保持原时间，请核对衔接。" if "master_shots" in sheet else
+                                   "已按分轨精修，请复核字幕、口播和音量。" if edits else
                                    "按原画布切点精修，字幕随画面调整。"])
     return plan
 
@@ -299,6 +318,8 @@ def _render(master, sheet, body, folder, parent, audition):
 async def save(principal, oid, pid, body: Refine, *, audition=""):
     # Keep old picture-only request receipts replayable. Do not serialize voice bytes into the digest payload.
     request = body.model_dump(exclude={"recordings", "media"})
+    if body.sequence is None:
+        request.pop("sequence")
     if not body.pictures and not body.media:
         request.pop("pictures")
     elif body.media:
@@ -324,18 +345,22 @@ async def save(principal, oid, pid, body: Refine, *, audition=""):
     editor = parent.get("editor")
     if not editor or not editor["editable"] or editor["link_hash"] != body.link_hash:
         raise HTTPException(409, "分镜来源或最新稿已变化，请刷新工单")
+    previous = editor
+    editor = canvas_sequence.arrange(previous, body.sequence)
+    reordered = previous is not editor
+    if reordered and not audition and editor["shots"][-1]["end_ms"] > row[2]["timeline"]["limit_ms"]:
+        raise HTTPException(422, "成片超过工单约定时长，请先重新核对")
     adjustments = body.adjustments
     canvas_tracks.validate(editor, body)
     canvas_pictures.validate(editor, body)
-    if audition and audition not in {s["shot_id"] for s in editor["shots"]}:
+    if audition and audition != "all" and audition not in {s["shot_id"] for s in editor["shots"]}:
         raise intake._not_found()
-    recipe = body.model_dump(exclude={"recordings", "media"})
-    unchanged = (recipe["adjustments"] == editor["adjustments"]
-                 and recipe["dialogue"] == editor.get("dialogue", {})
-                 and recipe["pictures"] == editor.get("pictures", {}))
+    unchanged = not reordered and all(request.get(key, {}) == editor.get(key, {})
+                                     for key in ("adjustments", "dialogue", "pictures"))
+    original = not (adjustments or body.dialogue or body.pictures or editor.get("master_shots"))
     if (not adjustments.keys() <= {s["shot_id"] for s in editor["shots"]}
             or any(a == Adjustment() or (a.zoom == 100 and (a.x or a.y)) for a in adjustments.values())
-            or (not audition and (unchanged or not (adjustments or body.dialogue or body.pictures)))):
+            or (not audition and (unchanged or original))):
         raise HTTPException(422, "请调整有效镜头，恢复全部原值可直接查看原稿")
     master = await canvas.project(principal, editor["master_id"], require_intact=True)
     sheet = {k: v for k, v in editor.items() if k not in {"revision", "link_hash", "latest", "editable"}}
