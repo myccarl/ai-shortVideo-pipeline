@@ -8,6 +8,7 @@
 
 [![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Live demo](https://img.shields.io/badge/Live_demo-Workbench-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles](https://img.shields.io/badge/Travel_in_a_Snap-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-267363?style=for-the-badge)](https://youtu.be/P93NH0ErwW4)
 [![Website](https://img.shields.io/badge/Website-Showcase-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
@@ -55,6 +56,15 @@ These animations illustrate the templates. Click one to open it in the **read-on
 <!-- SHOWCASE:END -->
 
 ## 🎛️ The workbench
+
+### Travel in a Snap · From one selfie to a 30-second comedy
+
+One snap takes you from your desk to a riverside hot pot. Follow the English walkthrough to compare five scenes, edit dialogue, switch subtitles and fine-tune lip sync. The video includes English and Chinese subtitles.
+
+[<img src="site/media/snap-trip-walkthrough.jpg" width="720" alt="Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles">](https://youtu.be/3pTYo5gn92c)
+
+[00:17 Choose a selfie](https://youtu.be/3pTYo5gn92c?t=17) · [00:22 Compare five scenes](https://youtu.be/3pTYo5gn92c?t=22) · [00:36 Edit dialogue and subtitles](https://youtu.be/3pTYo5gn92c?t=36)<br>
+[01:03 Check lip sync](https://youtu.be/3pTYo5gn92c?t=63) · [01:18 Watch the short](https://youtu.be/3pTYo5gn92c?t=78)
 
 ### Walkthrough · From four photos to a 30-second restaurant ad
 
