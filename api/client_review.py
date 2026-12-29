@@ -39,6 +39,11 @@ async def record(order_id: str, rid: str, body: reviews.Record, principal: Princ
     return await reviews.manage(principal, order_id, rid, body)
 
 
+@router.post(STAFF + "/{rid}/comments/{index}/status")
+async def resolve(order_id: str, rid: str, index: int, body: reviews.Resolution, principal: Principal = _identity):
+    return await reviews.resolve(principal, order_id, rid, index, body)
+
+
 def _session(request: Request):
     origin = request.headers.get("origin")
     if origin and origin != str(request.base_url).rstrip("/"):

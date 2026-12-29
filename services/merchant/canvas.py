@@ -226,7 +226,10 @@ async def project(principal, pid, *, check_bundle=True, require_intact=False):
         if require_intact:
             return await _verified(ctx, row, order, "")
         if check_bundle:
-            return _version(ctx, row, order, intact=await _intact(ctx, src))
+            from services.merchant import reviews
+            result = _version(ctx, row, order, intact=await _intact(ctx, src))
+            if result["available"] and reviews.enabled(ctx.ws):
+                result["reviews"] = await reviews.for_canvas(ctx, result)
         return result
 
 

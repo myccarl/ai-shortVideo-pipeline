@@ -51,13 +51,17 @@ async def test_concurrent_review_submissions(shop, monkeypatch, tmp_path):
     invited = await reviews.invite(actor, oid, body, "a"*64)
     rid = invited["id"]
     sessions = [await reviews.access(rid, key="a"*64) for _ in range(2)]
-    batches = [reviews.Batch(request_id=f"feedback-{n}", comments=[dict(text=str(n), category="字幕", start_ms=100)])
-               for n in range(2)]
+    batches = [reviews.Batch(request_id=f"feedback-{n}", comments=[
+        dict(text=str(n), category="字幕", start_ms=100), dict(text="music", category="声音"),
+    ]) for n in range(2)]
     results = await asyncio.gather(*(reviews.access(rid, session=s, batch=b)
                                      for (_, s), b in zip(sessions, batches)), return_exceptions=True)
-    assert sorted(r.status_code if isinstance(r, HTTPException) else r["count"] for r in results) == [1, 409]
+    assert sorted(r.status_code if isinstance(r, HTTPException) else r["count"] for r in results) == [2, 409]
     saved, = await reviews.manage(actor, oid, None)
     i = int(saved["feedback"]["comments"][0]["text"])
+    await asyncio.gather(*(reviews.resolve(actor, oid, rid, j, reviews.Resolution(status="done")) for j in (0, 1)))
+    updated, = await reviews.manage(actor, oid, None)
+    assert set(updated["feedback"]["handling"]) == {"0", "1"}
     assert await reviews.access(rid, session=sessions[i][1], batch=batches[i]) == results[i]
     async with engine.begin() as conn:
         with pytest.raises(RuntimeError, match="review records"):

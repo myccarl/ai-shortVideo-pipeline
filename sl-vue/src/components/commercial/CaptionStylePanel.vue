@@ -22,10 +22,10 @@ const sliders = [
       <button type="button" class="option" data-testid="caption-original" :aria-pressed="!current" @click="emit('edit')">{{ tx("原样") }}</button>
       <button v-for="(label, key) in presets" :key="key" type="button" class="option" :data-testid="'caption-'+key"
         :aria-pressed="current?.preset === key" @click="emit('edit', { ...style, preset: key })">
-        <span :class="key" aria-hidden="true">字</span> {{ label }}
+        <span :class="key" aria-hidden="true">{{ tx('字') }}</span> {{ label }}
       </button>
     </div>
-    <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[5em_1fr_3.5em] items-center gap-2">
+    <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[min(10em,34%)_1fr_3.5em] items-center gap-2">
       {{ label }}
       <input type="range" class="min-w-0 w-full" :data-testid="'caption-'+key" :min="min" :max="max" :value="style[key]"
         @input="emit('edit', { ...style, [key]: Number(($event.target as HTMLInputElement).value) })" />

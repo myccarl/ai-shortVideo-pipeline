@@ -2720,5 +2720,21 @@ const messages: Record<string, string> = {
   "代录 · {0} · {1}": "Entered by {0} · Record {1}",
   "链接反馈": "Via review link",
   "{0} 条意见": "{0} {0|comment|comments}",
+
+  // 7d.2
+  "字": "Aa",
+  "待处理": "Pending",
+  "客户批注": "Client comments",
+  "上一条批注": "Previous comment",
+  "选择批注": "Select a comment",
+  "下一条批注": "Next comment",
+  "处理状态": "Status",
+  "标记状态不会保存剪辑或确认交付。": "Changing status does not save edits or approve delivery.",
+  "按此条修改": "Edit for this comment",
+  "在画布中处理": "Open in canvas",
+  "处理中": "In progress",
+  "已处理": "Resolved",
+  "暂不修改": "No change for now",
+  "草稿中已删除该镜头，可切回已保存版查看。": "This shot was removed from the draft. Switch to the saved version to see it.",
 };
 export default messages;
