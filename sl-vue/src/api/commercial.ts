@@ -127,7 +127,10 @@ export async function encodeMedia(bytes: Uint8Array<ArrayBuffer>) {
 
 export type PictureUpload = { data: string; authorized: boolean };
 export type Proposal = { picture: Picture; upload?: PictureUpload };
+export type ShotEffect = { take: string; gain_db: number; offset_frames: number };
+export type Soundtrack = { music_db: number; mute_music: boolean; effects: Record<string, ShotEffect> };
 export type Changes = {
+  soundtrack?: Soundtrack;
   sequence?: Slot[];
   pictures?: Record<string, Picture>; media?: Record<string, PictureUpload>;
   dialogue: Record<string, Dialogue>;
@@ -136,6 +139,7 @@ export type Changes = {
 export type Editor = {
   master_shots?: Cut[]; photo_origins?: string[];
   photo_shots?: string[]; pictures_hash?: string; pictures?: Record<string, Picture>;
+  music_hash?: string; soundtrack?: Soundtrack;
   cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;
   shots: Cut[]; adjustments: Record<string, Adjustment>; latest: number; editable: boolean;

@@ -392,3 +392,84 @@ def test_adjacent_transitions_keep_both_clocks(effect):
         # Exact affected frames around the two cuts, with no lost or duplicated frames.
         assert np.where((y > 20) & (y < 230))[0].tolist() == [*range(27, 33), *range(56, 65)]
         assert np.all(np.diff(y[26:34]) > 0) and np.all(np.diff(y[55:66]) < 0)
+
+
+def test_music_and_effects_use_separate_clocks(tmp_path):
+    samples = np.full((48000, 2), .125)
+    sf.write(tmp_path / "voice.wav", samples, 48000)
+    sf.write(tmp_path / "bed.wav", samples, 48000)
+    sf.write(tmp_path / "music.wav", samples / 2, 48000)
+    sf.write(tmp_path / "effect.wav", samples[:, 0], 48000)
+    data = (tmp_path / "effect.wav").read_bytes()
+    fx = canvas_tracks.Effect(take=hashlib.sha256(data).hexdigest(), gain_db=-6, offset_frames=2)
+    uploads = {"fx_S1": canvas_tracks.Recording(wav=base64.b64encode(data).decode(), authorized=True)}
+    master = [dict(shot_id="S1", start_frame=0, end_frame=30)]
+    cuts = [dict(shot_id="S2", start_frame=0, end_frame=27), dict(shot_id="S1", start_frame=27, end_frame=33)]
+    for mute in [False, True]:
+        sound = canvas_tracks.Soundtrack(music_db=-3, mute_music=mute, effects={"S1": fx})
+        canvas_tracks.mix({}, master, {}, uploads, tmp_path, sound, cuts)
+        mixed, _ = sf.read(tmp_path / "mix.wav")
+        assert mixed.shape == (33*1600, 2)
+        base = .125 + .0625 + (0 if mute else .0625 * 10**(-3/20))
+        assert np.allclose(mixed[:29*1600], base)
+        assert np.allclose(mixed[29*1600+144:48000], base + .125 * 10**(-6/20))
+        assert np.allclose(mixed[48000:-144], .125 * 10**(-6/20))
+        assert np.allclose(mixed[-1], 0)
+
+
+@pytest.mark.asyncio
+async def test_soundtrack_preview_reorder_and_history(desk, env, tmp_path, monkeypatch):
+    path, _, first, _, editor = await _layers(desk, env, tmp_path, monkeypatch)
+    url = path + "/projects/" + first["project_id"]
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
+                request_id="sound-001", link_hash=editor["link_hash"])
+
+    async def post(status, suffix="/refine", **changes):
+        r = await desk.client.post(url + suffix, json={**body, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:180]
+        return r
+
+    await post(422, soundtrack={"music_db": -3})
+    master = await desk.get(ROOT + first["project_id"])
+    music = tmp_path / "music.wav"
+    sf.write(music, np.zeros((47999, 2)), 48000)
+    with pytest.raises(ValueError):
+        canvas_tracks.install_music(master, music)
+    sf.write(music, np.full((48000, 2), .02), 48000)
+    music_hash = canvas_tracks.install_music(master, music)
+    editor = (await desk.get(ROOT + first["project_id"]))["editor"]
+    assert editor["music_hash"] == music_hash
+    body["link_hash"] = editor["link_hash"]
+    sf.write(tmp_path / "shot.wav", np.full(30000, .1), 48000)
+    data = (tmp_path / "shot.wav").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    fx = dict(take=digest, offset_frames=2)
+    body["soundtrack"] = dict(music_db=-3, effects={"S1": fx})
+    await post(422)
+    upload = dict(wav=base64.b64encode(data).decode(), authorized=False)
+    body["recordings"] = {"fx_S1": upload}
+    await post(422)
+    upload["authorized"] = True
+    await post(422, soundtrack=dict(effects={"S1": dict(fx, offset_frames=11)}))
+    await post(422, soundtrack=dict(effects={"S1": dict(fx, take="a"*64)}))
+    await post(200, "/audition/S1")
+    preview = await post(200, "/audition/all")
+    child = (await post(201)).json()
+    assert child["media_sha256"] == hashlib.sha256(preview.content).hexdigest()
+    assert child["assets"]["fx_S1"]["sha256"] == digest
+    assert upload["wav"] not in str(child)
+    assert child == (await post(201)).json()
+    cur = (await desk.get(ROOT + child["project_id"]))["editor"]
+    url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=cur["link_hash"], parent_version=2, request_id="sound-002", recordings={})
+    body.pop("soundtrack")
+    await post(409)
+    body["soundtrack"] = cur["soundtrack"]
+    moved = (await post(201, sequence=[dict(shot_id=s, origin_id=s, frames=n)
+                                       for s, n in [("S2", 19), ("S1", 11)]])).json()
+    assert moved["assets"]["fx_S1"]["sha256"] == digest
+    url = path + "/projects/" + moved["project_id"]
+    cur = (await desk.get(ROOT + moved["project_id"]))["editor"]
+    body.update(link_hash=cur["link_hash"], parent_version=3, request_id="sound-003")
+    removed = (await post(201, soundtrack=dict(mute_music=True))).json()
+    assert "fx_S1" not in removed["assets"]

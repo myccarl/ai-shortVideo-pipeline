@@ -95,7 +95,7 @@ function remove() {
       </div>
     </div>
     <p v-else>{{ tx("末镜没有转场。") }}</p>
-    <p>{{ tx("新增镜头可换图或视频。字幕和声音保留原时间，片尾随总时长裁切或静音延长。") }}</p>
+    <p>{{ tx("音效跟随镜头，字幕、旁白和配乐保留原时间。") }}</p>
     <button class="btn border-amber-400" data-testid="preview-sequence" @click="emit('preview', 'all')">{{ tx("合成预览全片") }}</button>
   </fieldset>
 </template>

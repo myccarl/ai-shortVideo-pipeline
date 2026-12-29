@@ -42,6 +42,18 @@ class Dialogue(Form):
     take: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
 
 
+class Effect(Form):
+    take: str = Field(pattern=r"^[0-9a-f]{64}$")
+    gain_db: int = Field(default=0, ge=-48, le=6)
+    offset_frames: int = Field(default=0, ge=0)
+
+
+class Soundtrack(Form):
+    music_db: int = Field(default=0, ge=-30, le=6)
+    mute_music: bool = False
+    effects: dict[str, Effect] = Field(default_factory=dict)
+
+
 class Recording(Form):
     wav: str = Field(min_length=60, max_length=MAX_WAV)
     authorized: bool
@@ -71,6 +83,36 @@ def _intervals(items, length):
     return result
 
 
+def _check_stem(path, count):
+    with sf.SoundFile(path) as f:
+        if f.format != "WAV" or f.samplerate != RATE or len(f) != count*SAMPLES or f.channels != 2:
+            raise ValueError("分轨须为同长的 48 kHz 双声道 WAV")
+        for data in f.blocks(blocksize=RATE):
+            if not np.isfinite(data).all():
+                raise ValueError("音频样本异常")
+
+
+def install_music(view, source: Path):
+    """Add the exact post-fader music component of a registered bed, without changing its manifest."""
+    sheet = view["editor"]
+    identity = _identity(view, sheet)
+    root = _folder(identity)
+    if not view["available"] or catalog.digest(_manifest(identity)) != sheet["tracks_hash"]:
+        raise ValueError("请核对原分轨")
+    digest = canvas_source._sha(source, canvas_files.MAX_UPLOAD)
+    music = root / "music.wav"
+    if music.exists():
+        if canvas_source._sha(music) != digest:
+            raise ValueError("已有不同的配乐分轨")
+        return digest
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        staged = Path(tmp) / "music.wav"
+        canvas_files._copy_verified(source, staged, digest)
+        _check_stem(staged, sheet.get("master_shots", sheet["shots"])[-1]["end_frame"])
+        staged.rename(music)
+    return digest
+
+
 def install(view, source: Path):
     """Local operator only. The supplied view is the authenticated master project response."""
     from services.merchant.refinement import _frames
@@ -96,12 +138,7 @@ def install(view, source: Path):
             raise ValueError("净画面规格不符")
         _frames(video, count)
         for name in FILES[1:]:
-            with sf.SoundFile(staged / name) as f:
-                if f.format != "WAV" or f.samplerate != RATE or len(f) != count*SAMPLES or f.channels != 2:
-                    raise ValueError("分轨须为同长的 48 kHz 双声道 WAV")
-                for data in f.blocks(blocksize=RATE):
-                    if not np.isfinite(data).all():
-                        raise ValueError("音频样本异常")
+            _check_stem(staged / name, count)
         meta = dict(identity=identity, hashes=hashes, cues=cues)
         (staged / "tracks.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         if root.exists():
@@ -123,7 +160,13 @@ def _manifest(identity):
 def attach(view, sheet):
     """Intersect cues with shots. Editing one side of a crossing never changes its neighbour."""
     try:
-        meta = _manifest(_identity(view, sheet))
+        identity = _identity(view, sheet)
+        meta = _manifest(identity)
+        # Optional post-fader music is already part of bed.wav. Leave old track manifests intact.
+        music = _folder(identity) / "music.wav"
+        music_hash = canvas_source._sha(music) if music.exists() else None
+        if sheet.get("music_hash", music_hash) != music_hash:
+            return
         digest = catalog.digest(meta)
         if sheet.get("tracks_hash", digest) != digest:
             return
@@ -138,7 +181,10 @@ def attach(view, sheet):
                      text=c["text"], crossing=c["start_frame"] < start or c["end_frame"] > end)
                 for i, c in enumerate(cues, 1) if c["start_frame"] < end and c["end_frame"] > start]
         slots[s["shot_id"]] = rows or [dict(id="C0", start_frame=start, end_frame=end, text="", crossing=False)]
-    return dict(tracks_hash=digest, cues=slots)
+    tracks = dict(tracks_hash=digest, cues=slots)
+    if music_hash:
+        tracks["music_hash"] = music_hash
+    return tracks
 
 
 def verify(view, sheet, folder, names):
@@ -147,6 +193,8 @@ def verify(view, sheet, folder, names):
         meta = _manifest(identity)
         if catalog.digest(meta) != sheet["tracks_hash"]:
             raise ValueError
+        if "music.wav" in names:
+            meta["hashes"]["music.wav"] = sheet["music_hash"]
         for name in names:
             canvas_files._copy_verified(_folder(identity) / name, folder / name, meta["hashes"][name])
     except (KeyError, ValueError, OSError, HTTPException):
@@ -158,7 +206,22 @@ def validate(editor, body):
     original = editor.get("dialogue", {})
     if original and "dialogue" not in body.model_fields_set:
         raise HTTPException(409, "请刷新画布后核对已保存的字幕与配音")
-    if (not uploads.keys() <= edits.keys() or (edits and not editor.get("cues"))
+    sound = body.soundtrack
+    saved = editor.get("soundtrack", {})
+    if saved and "soundtrack" not in body.model_fields_set:
+        raise HTTPException(409, "请刷新画布后核对已保存的配乐与音效")
+    if (sound.music_db or sound.mute_music) and not editor.get("music_hash"):
+        raise HTTPException(422, "母版未登记独立配乐")
+    lengths = {s["shot_id"]: s["end_frame"] - s["start_frame"] for s in editor["shots"]}
+    for sid, fx in sound.effects.items():
+        if not editor.get("cues") or fx.offset_frames >= lengths.get(sid, 0):
+            raise HTTPException(422, "音效起点必须在当前镜头内")
+        if "fx_" + sid in uploads:
+            if not uploads["fx_" + sid].authorized:
+                raise HTTPException(422, "请确认音效已获本单内部制作许可")
+        elif fx.take != saved.get("effects", {}).get(sid, {}).get("take"):
+            raise HTTPException(422, "音效与当前稿不匹配")
+    if (not uploads.keys() <= edits.keys() | {"fx_" + sid for sid in sound.effects} or (edits and not editor.get("cues"))
             or sum(len(r.wav) for r in uploads.values()) > MAX_WAV):
         raise HTTPException(422, "请核对分轨和录音大小")
     for sid, edit in edits.items():
@@ -176,8 +239,13 @@ def validate(editor, body):
             raise HTTPException(422, "替换录音与当前稿不匹配")
 
 
-def _take(parent, sid, digest, uploads, folder, samples):
-    key = "dub_" + sid
+def recordings(edits, sound):
+    return {**{"dub_" + sid: edit.take for sid, edit in edits.items() if edit.take},
+            **{"fx_" + sid: fx.take for sid, fx in sound.effects.items()}}
+
+
+def _take(parent, sid, digest, uploads, folder, samples=None):
+    key = "dub_" + sid if samples is not None else sid
     try:
         if sid in uploads:
             data = base64.b64decode(uploads[sid].wav, validate=True)
@@ -191,7 +259,7 @@ def _take(parent, sid, digest, uploads, folder, samples):
         with wave.open(io.BytesIO(data)) as audio:
             n, channels = audio.getnframes(), audio.getnchannels()
             if (audio.getframerate() != RATE or audio.getsampwidth() != 2 or channels not in (1, 2)
-                    or not 0 < n <= samples):
+                    or not n or (samples is not None and n > samples)):
                 raise ValueError
             pcm = np.frombuffer(audio.readframes(n), dtype="<i2").reshape(n, channels) / 32768.
         if not pcm.any():
@@ -199,11 +267,21 @@ def _take(parent, sid, digest, uploads, folder, samples):
         (folder / (key + ".wav")).write_bytes(data)
         return pcm
     except (KeyError, ValueError, wave.Error, EOFError):
+        if samples is None:
+            raise HTTPException(422, "音效须为 48 kHz、16 位单声道或双声道 PCM WAV") from None
         raise HTTPException(422, f"{sid} 录音须为 48 kHz、16 位单声道或双声道 PCM WAV，时长不能超过本镜") from None
 
 
-def mix(parent, shots, edits, uploads, folder):
-    """Apply gain only to the voice. Work at sample boundaries; never stretch or truncate a take."""
+def _fade(pcm):
+    ramp = np.linspace(0, 1, min(144, len(pcm)//2))[:, None]
+    pcm[:len(ramp)] *= ramp
+    pcm[len(pcm)-len(ramp):] *= ramp[::-1]
+
+
+def mix(parent, shots, edits, uploads, folder, sound=None, cuts=None):
+    """Dialogue and music use the master clock. Effects follow the current picture cuts."""
+    sound = sound or Soundtrack()
+    cuts = cuts or shots
     voice, bed = (sf.read(folder / name, always_2d=True)[0] for name in FILES[1:])
     for shot in shots:
         sid = shot["shot_id"]
@@ -215,12 +293,9 @@ def mix(parent, shots, edits, uploads, folder):
         previous = segment.copy()
         if edit.take:
             pcm = _take(parent, sid, edit.take, uploads, folder, b-a)
+            _fade(pcm)
             segment[:] = 0
             segment[:len(pcm)] = pcm
-            ramp = np.linspace(0, 1, min(144, len(pcm)//2))[:, None]
-            if len(ramp):
-                segment[:len(ramp)] *= ramp
-                segment[len(pcm)-len(ramp):len(pcm)] *= ramp[::-1]
         if edit.mute:
             segment[:] = 0
         elif edit.gain_db:
@@ -230,10 +305,25 @@ def mix(parent, shots, edits, uploads, folder):
             edge = np.linspace(0, 1, 96)[:, None]
             segment[:96] = previous[:96] * (1-edge) + segment[:96] * edge
             segment[-96:] = previous[-96:] * edge + segment[-96:] * (1-edge)
-    a, b = shots[0]["start_frame"] * SAMPLES, shots[-1]["end_frame"] * SAMPLES
-    mixed = bed[a:b] + voice[a:b]
+    if sound.music_db or sound.mute_music:
+        music, _ = sf.read(folder / "music.wav", always_2d=True)
+        gain = 0 if sound.mute_music else 10 ** (sound.music_db / 20)
+        bed += music * (gain - 1)
+    end = cuts[-1]["end_frame"] * SAMPLES
+    mixed = (bed + voice)[:end]
+    if end > len(mixed):
+        mixed = np.pad(mixed, ((0, end - len(mixed)), (0, 0)))
+    for shot in cuts:
+        sid = shot["shot_id"]
+        if fx := sound.effects.get(sid):
+            start = (shot["start_frame"] + fx.offset_frames) * SAMPLES
+            stop = shot["end_frame"] * SAMPLES
+            pcm = _take(parent, "fx_" + sid, fx.take, uploads, folder)[:stop-start]
+            _fade(pcm)
+            mixed[start:start+len(pcm)] += pcm * 10 ** (fx.gain_db / 20)
+    mixed = mixed[cuts[0]["start_frame"] * SAMPLES:]
     if np.abs(mixed).max() >= 1:
-        raise HTTPException(422, "混音会削波，请调低本镜旁白音量或更换录音")
+        raise HTTPException(422, "混音会削波，请调低旁白、配乐或音效音量")
     sf.write(folder / "mix.wav", mixed, RATE, subtype="PCM_24")
 
 

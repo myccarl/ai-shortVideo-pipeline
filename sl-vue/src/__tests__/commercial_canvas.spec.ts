@@ -1226,3 +1226,51 @@ it("7c.6 edits an outgoing transition in seconds or frames and undoes a move to 
     ctx.mockRestore();
   }
 });
+
+it("7c.7 changes music globally and keeps the effect on its shot through a recut", async () => {
+  const source = localVersion();
+  const fx = { take: "f".repeat(64), gain_db: -6, offset_frames: 3 };
+  Object.assign(source.editor!, {
+    music_hash: "a".repeat(64), pictures_hash: "d".repeat(64),
+    soundtrack: { music_db: 0, mute_music: false, effects: { S1: fx } },
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const el = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await el("sound-tab").trigger("click");
+    await el("music-mute").setValue(true);
+    expect(el("music-gain").element.disabled).toBe(true);
+    await el("music-reset").trigger("click");
+    await el("effect-remove").trigger("click");
+    expect(w.find('[data-testid="effect-S1"]').exists()).toBe(false);
+    await el("effect-reset").trigger("click");
+    expect(el("save-edit").element.disabled).toBe(true);
+    await el("music-gain").setValue("-3");
+    await el("effect-offset").setValue("5");
+    await el("effect-gain").setValue("-8");
+    await el("move-next").trigger("click");
+    await click(w, "shot-S2");
+    expect(el("music-gain").element.value).toBe("-3");
+    expect(w.find('[data-testid="effect-gain"]').exists()).toBe(false);
+    await el("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].soundtrack).toEqual({
+      music_db: -3, mute_music: false, effects: { S1: { ...fx, gain_db: -8, offset_frames: 5 } },
+    });
+    expect(post.mock.calls[0][1].recordings).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
