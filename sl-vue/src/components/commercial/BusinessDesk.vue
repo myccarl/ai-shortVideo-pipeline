@@ -6,7 +6,7 @@ import type { OrderVersions } from "@/api/commercial";
 import type { Order } from "@/api/merchant";
 import { url, scope, options } from "@/api/delivery";
 import { orderRoute, problem } from "./labels";
-import { randomKey, reviewDate } from "@/review/notes";
+import { channelName, randomKey, reviewDate } from "@/review/notes";
 
 const props = defineProps<{ state: OrderVersions }>();
 const money = {
@@ -116,7 +116,7 @@ const shown = (k: string, v: unknown) =>
       ? checks[v as keyof typeof checks]
       : k === "published"
         ? reviewDate(String(v))
-        : v;
+        : k === "platform" ? channelName(String(v)) : v;
 async function run(action: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true;
@@ -193,7 +193,7 @@ async function repeat() {
       <div v-if="state.summary" class="grid gap-2 border-l-2 border-gold-500 pl-3">
         <strong
           >{{ tx("净实收") }} {{ state.summary.net ? "¥" + state.summary.net : "—" }} · {{ tx("外部净实付") }}
-          {{ state.summary.spent ? "¥" + state.summary.spent : "—" }} · {{ state.summary.minutes }} min</strong
+          {{ state.summary.spent ? "¥" + state.summary.spent : "—" }} · {{ state.summary.minutes }} {{ tx("min") }}</strong
         >
         <span
           >{{ tx("单笔贡献估算") }} ·
@@ -212,7 +212,7 @@ async function repeat() {
             <input type="text" inputmode="decimal" v-model.trim="accounts[k]" :data-testid="'money-' + k"
           /></label>
           <label v-for="(label, k) in time" :key="k"
-            >{{ label }} · min<input type="number" v-model="accounts[k]" min="0"
+            >{{ label }} · {{ tx("min") }}<input type="number" v-model="accounts[k]" min="0"
           /></label>
           <label>{{ evidence }}<input v-model="accounts.evidence" data-testid="bill-proof" /></label>
           <label>{{ tx("备注") }}<input v-model="note" /></label>

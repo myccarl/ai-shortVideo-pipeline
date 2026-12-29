@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { tx, txServer } from "@/i18n";
+import { tx } from "@/i18n";
+import { hintLabel } from "@/components/clip/hints";
 import { computed } from "vue";
 import type { ClipReviewEvent } from "@/types/events";
 import { formatTime } from "@/utils/time";
@@ -123,7 +124,7 @@ function clickEvent(event: ClipReviewEvent): void {
             :key="hint"
             class="px-1.5 py-0.5 bg-indigo-500/20 text-indigo-200 rounded text-[10px]"
           >
-            {{ txServer(hint) }}
+            {{ hintLabel(hint) }}
           </span>
         </div>
       </div>

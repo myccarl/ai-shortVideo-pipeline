@@ -3,7 +3,8 @@ import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { getVersion, type ReviewNote, type SourceShot, type Span, type Version } from "@/api/commercial";
 import type { Scope } from "@/api/merchant";
 import { tx } from "@/i18n";
-import { clock, locate, missingNames, orderRoute, problem, sameUser, spanLabel, variantNames } from "./labels";
+import { SHOT_ROLE_LABELS } from "@/types/ecom";
+import { clock, locate, missingNames, orderRoute, problem, sameUser, spanLabel, variantNames, versionTitle } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 import ReviewQueue from "./ReviewQueue.vue";
 import ShotEditor from "./ShotEditor.vue";
@@ -22,8 +23,32 @@ const shot = computed(() => source.value?.mode === "shots" ?
 const sourceLabels = { clip: tx("原镜"), audio: tx("干声"), frame: tx("首帧"), part: tx("合成片段"), overlay: tx("叠字图层") };
 const frameLabels = { first_frame: tx("已采用首帧"), backup: tx("备用图，未用作首帧"),
   regenerated: tx("补生图，未用于原镜"), unknown: tx("图片用途未核实") };
-const methods = { local_motion: tx("本机运镜"), references: tx("参考图生成"), image_to_video: tx("图生视频"),
+const methods = { footage: tx("实拍片段"), local_motion: tx("本机运镜"), references: tx("参考图生成"), image_to_video: tx("图生视频"),
   ken_burns: tx("静图运镜"), unknown: tx("生成方式未核实") };
+const shotTypes: Record<string, string> = {
+  hero: tx("商品主图"), scene: tx("场景"), detail: tx("细节特写"), cta: tx("下单卡"),
+  motion: tx("商品动效"), part: tx("局部特写"), lifestyle: tx("穿搭场景"), fit: tx("版型展示"),
+  local: tx("本机运镜"), product: tx("商品"), hook: tx("开场钩子"),
+};
+const shotRoles: Record<string, string> = { ...SHOT_ROLE_LABELS, shot: tx("镜头") };
+const cameras: Record<string, string> = {
+  push_in: tx("缓推"), pull_out: tx("拉远"), pan_left: tx("左移"), pan_right: tx("右移"), static: tx("固定机位"),
+};
+const fallbacks: Record<string, string> = {
+  ken_burns: methods.ken_burns, budget_ken_burns: tx("预算不足，改用静图运镜"), budget_hero: tx("预算不足，改用主图"),
+  budget_fit: tx("预算不足，改用全身图"), ref_scene_rejected: tx("参考场景未通过核对"), part_missing_fit: tx("未找到细节，改用全身图"),
+  lifestyle_error_fit: tx("穿搭场景生成失败，改用全身图"), lifestyle_rejected_fit: tx("穿搭场景未通过核对，改用全身图"),
+  i2v_error: tx("图生视频失败"), inconsistent: tx("画面不一致"),
+};
+const shotDetails = computed(() => {
+  if (!shot.value) return "";
+  const { scene_summary, camera, fallback } = shot.value;
+  return [
+    scene_summary,
+    camera && (cameras[camera] || camera),
+    fallback?.split("+").map(code => fallbacks[code] || code).join(" + "),
+  ].filter(Boolean).join(" · ");
+});
 const frameRole = computed(() => {
   const row = shot.value;
   if (row?.frame_role === "first_frame" && (!row.frame || row.source_status?.frame !== "verified")) return "unknown";
@@ -131,7 +156,7 @@ function asset(key: string | null) {
         :revalidate="load" @denied="denied" />
       <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section class="panel">
-          <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
+          <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="versionTitle(source) || tx('完整成片')"
             ref="player" @time="cursor = $event" />
           <div class="space-y-2">
             <p class="flex flex-wrap items-center justify-between gap-1">
@@ -169,10 +194,10 @@ function asset(key: string | null) {
               <span class="hint">→ {{ tx("完整成片") }} V{{ source.version }}</span>
             </div>
             <div v-if="shot" class="space-y-4" :key="shot.shot_id">
-              <p>{{ [shot.shot_id, shot.type, shot.role].filter(Boolean).join(" · ") }}
+              <p>{{ [shot.shot_id, shotTypes[shot.type] || shot.type, shotRoles[shot.role] || shot.role].filter(Boolean).join(" · ") }}
                 <small v-if="shot.start_ms != null && shot.end_ms != null" class="block mt-1 font-mono">{{ clock(shot.start_ms) }} – {{ clock(shot.end_ms) }} {{ shot.estimated ? tx("估算") : "" }}</small>
               </p>
-              <p class="hint">{{ [shot.scene_summary, shot.camera, shot.fallback].filter(Boolean).join(" · ") }}</p>
+              <p class="hint">{{ shotDetails }}</p>
               <p v-if="shot.missing.length" class="text-amber-700">{{ tx("缺失，相关操作已锁定") }} · {{ missingNames(shot.missing) }}</p>
               <div data-testid="canvas-source-status" class="text-xs">
                 <p>{{ methods[shot.clip_method ?? "unknown"] }} · {{ frameLabels[frameRole] }}</p>
@@ -193,7 +218,7 @@ function asset(key: string | null) {
                   :project="id" :asset="asset(key)" kind="frame" :label="tx('实际参考图 {0}', [i + 1])" />
                 <MediaAsset :revalidate="load" @denied="denied" v-if="shot.clip" :project="id" :asset="asset(shot.clip)" kind="clip" :label="tx('原镜')" />
               </div>
-              <p class="hint" v-if="shot.freeze_ms || shot.trim_ms">{{ tx("定格") }} {{ shot.freeze_ms ?? 0 }} ms · {{ tx("裁短") }} {{ shot.trim_ms ?? 0 }} ms</p>
+              <p class="hint" v-if="shot.freeze_ms || shot.trim_ms">{{ tx("定格") }} {{ shot.freeze_ms ?? 0 }} {{ tx("ms") }} · {{ tx("裁短") }} {{ shot.trim_ms ?? 0 }} {{ tx("ms") }}</p>
               <MediaAsset :revalidate="load" @denied="denied" v-if="shot.audio" :project="id" :asset="asset(shot.audio)" kind="audio" :label="tx('干声')" />
               <dl class="grid gap-3">
                 <div><dt>{{ tx("旁白") }}</dt>

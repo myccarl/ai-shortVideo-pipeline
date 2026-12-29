@@ -1,5 +1,6 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setupLocale } from "@/i18n";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/webApi", () => ({
   fetchCharacterLibrary: vi.fn(),
@@ -61,6 +62,30 @@ function lib(chars: CharacterLibraryItem[]): CharacterLibraryResponse {
 
 describe("CharactersView", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => setupLocale("zh"));
+
+  it("shows Russian preset fields and preserves editable text when copied", async () => {
+    await setupLocale("ru");
+    const tags = "young Chinese woman, shoulder-length copper brown hair with air bangs, bright expressive eyes, shallow dimples, denim jacket over striped tee, playful and energetic, youthful sporty casual style";
+    const preset = item({ key: "chen_xing", display_name: "陈星", visual_tags: tags });
+    preset.profile.identity.profession = "短视频博主";
+    preset.profile.props.items = ["运动相机", "运动饮料", "口袋零食", "潮牌帽子", "蓝牙耳机"];
+    vi.mocked(api.fetchCharacterLibrary).mockResolvedValue(lib([preset]));
+    const w = mount(CharactersView);
+    await flushPromises();
+    const values = () => w.findAll<HTMLInputElement>("input").map(i => i.element.value);
+    expect(values()).toContain("Автор коротких видео");
+    expect(values().join(" ")).toContain("Экшен-камера");
+    expect(w.get<HTMLTextAreaElement>("#char-tags").element.value).toContain("Молодая китаянка");
+    const mine = { ...preset, key: "c_0123456789", builtin: false, display_name: "陈星（副本）" };
+    vi.mocked(api.copyCharacter).mockResolvedValue(mine);
+    vi.mocked(api.fetchCharacterLibrary).mockResolvedValue(lib([preset, mine]));
+    await w.get("[data-testid=copy-character]").trigger("click");
+    await flushPromises();
+    expect(api.copyCharacter).toHaveBeenCalledWith("chen_xing");
+    expect(values()).toContain("短视频博主");
+    expect(w.get<HTMLTextAreaElement>("#char-tags").element.value).toBe(tags);
+  });
 
   it("examples are read-only; copy offers an editable version", async () => {
     vi.mocked(api.fetchCharacterLibrary).mockResolvedValue(lib([item({})]));

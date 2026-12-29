@@ -58,12 +58,12 @@ function change(index: number, field: string, event: Event) {
     <div v-for="([a,b], index) in visible" :key="index" class="space-y-1">
       <div class="flex items-center gap-2">
         <button type="button" class="font-mono text-gold-700" @click="emit('seek', a)">{{ at(a) }} – {{ at(b) }}</button>
-        <span class="text-neutral-500">{{ b-a }} {{ tx("帧") }}</span>
+        <span class="text-neutral-500">{{ tx("{0} 帧", [b-a]) }}</span>
         <span v-if="cue.crossing || cue.start_frame < cut.start_frame || cue.end_frame > cut.end_frame">{{ tx("跨镜，仅改本段") }}</span>
       </div>
       <div class="grid grid-cols-3 gap-2">
         <label v-for="([key, label], k) in fields" :key="key" class="min-w-0">
-          {{ label }} (s)
+          {{ label }} ({{ tx("秒") }})
           <input type="number" class="w-full mt-1 p-1.5 border border-neutral-200 font-mono bg-white"
             :data-testid="'caption-'+key+'-'+cue.id" :step="1/fps" :value="seconds([a,b,b-a][k])"
             @change="change(index, key, $event)" @keydown.enter="($event.target as HTMLInputElement).blur()" />

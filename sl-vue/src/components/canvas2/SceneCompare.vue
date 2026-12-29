@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tx, txServer } from "@/i18n";
+import { formatTime } from "@/utils/time";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import client from "@/api/client";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -208,6 +209,10 @@ const choiceLabels: Record<Choice, string> = {
   right: tx("采用右侧"),
   neither: tx("均不采用"),
 };
+const orderStates: Record<string, string> = {
+  unknown: tx("未知"), unverified: tx("待核实"), submitting: tx("提交中"), submitted: tx("已提交"),
+  pending: tx("等待回执"), done: tx("已完成"), failed: tx("失败"),
+};
 const stateLabels: Record<ChecklistState, string> = {
   pass: tx("通过"),
   issue: tx("异常"),
@@ -344,7 +349,7 @@ function money(val: number | null | undefined) {
 
 function durationText(sec: number | null | undefined) {
   if (sec == null || !Number.isFinite(sec)) return tx("未测");
-  return `${sec.toFixed(2)}s`;
+  return tx("{0}s", [sec.toFixed(2)]);
 }
 
 function coverageText(costs: SideCosts) {
@@ -717,7 +722,7 @@ onBeforeUnmount(() => {
       <div class="cmp-title">
         <strong>{{ tx("A/B 并排对比") }}</strong>
         <span class="pill warn">{{ tx("跨模式对比 · 不进入 4b 一致率 · 不触发 4d 自动通过") }}</span>
-        <span class="pill">{{ reviewPolicy?.native_whole_scene_status || tx("原生整场未实测（离线模拟）") }}</span>
+        <span class="pill">{{ txServer(reviewPolicy?.native_whole_scene_status || "") || tx("原生整场未实测（离线模拟）") }}</span>
       </div>
       <button type="button" class="outline" @click="emit('close')">{{ tx("关闭（Esc）") }}</button>
     </header>
@@ -797,7 +802,7 @@ onBeforeUnmount(() => {
           @input="seek(Number(($event.target as HTMLInputElement).value))"
         />
         <span class="time-readout" data-testid="cmp-time">
-          {{ currentTime.toFixed(2) }}s / {{ maxDuration.toFixed(2) }}s
+          {{ durationText(currentTime) }} / {{ durationText(maxDuration) }}
         </span>
         <div class="audio-group" role="group" :aria-label="tx('单侧试听')">
           <button type="button" :class="{ active: audioSide === 'none' }" data-testid="cmp-audio-none" @click="setAudio('none')">{{ tx("静音（M）") }}</button>
@@ -860,12 +865,12 @@ onBeforeUnmount(() => {
             </template>
             <div v-else class="unavailable-box">
               <strong>{{ tx("当前不可用") }}</strong>
-              <p>{{ side.unavailable_reason || tx("素材缺失或未合成") }}</p>
+              <p>{{ txServer(side.unavailable_reason || "") || tx("素材缺失或未合成") }}</p>
               <p v-if="side.fallback_quote?.total_cny != null" class="muted">
                 {{ tx("逐镜替代参考报价（仅只读报价，禁止自动购买）：{0}", [money(side.fallback_quote.total_cny)]) }}
               </p>
               <p v-else-if="side.fallback_quote?.unavailable" class="muted">
-                {{ tx("替代报价暂不可用：{0}", [side.fallback_quote.unavailable]) }}
+                {{ tx("替代报价暂不可用：{0}", [txServer(side.fallback_quote.unavailable)]) }}
               </p>
             </div>
           </div>
@@ -949,7 +954,7 @@ onBeforeUnmount(() => {
             <strong>{{ tx("未核实项（不会显示为 ¥0.00）") }}</strong>
             <ul>
               <li v-for="(u, ui) in side.costs.unverified_items" :key="ui">
-                {{ tx("{0} · 状态 {1}", [u.reason, u.state]) }}
+                {{ tx("{0} · 状态 {1}", [txServer(u.reason), orderStates[u.state] ?? u.state]) }}
                 <span v-if="u.limit_cny != null"> {{ tx("· 上限 {0}", [money(u.limit_cny)]) }}</span>
               </li>
             </ul>
@@ -990,7 +995,7 @@ onBeforeUnmount(() => {
         <strong>{{ tx("差异摘要") }}</strong>
         <span>{{ comparison.diff.cross_mode ? tx("跨渲染方式对比") : tx("同渲染方式对比") }}</span>
         <span data-testid="cmp-diff-summary">{{ diffSummaryText(comparison.diff) }}</span>
-        <span>{{ tx("时长差：{0}", [comparison.diff.duration_diff_sec != null ? `${comparison.diff.duration_diff_sec > 0 ? "+" : ""}${comparison.diff.duration_diff_sec}s` : tx("无法比较")]) }}</span>
+        <span>{{ tx("时长差：{0}", [comparison.diff.duration_diff_sec != null ? tx("{0}s", [(comparison.diff.duration_diff_sec > 0 ? "+" : "") + comparison.diff.duration_diff_sec]) : tx("无法比较")]) }}</span>
         <span>
           {{ tx("成本差：{0}", [comparison.diff.cost_diff_cny != null ? `${comparison.diff.cost_diff_cny > 0 ? "+" : ""}${money(comparison.diff.cost_diff_cny)}` : tx("无法比较（含待核实项）")]) }}
           <span v-if="comparison.diff.cost_diff_cny == null && comparison.diff.known_cost_diff_cny != null" class="muted">
@@ -1084,7 +1089,7 @@ onBeforeUnmount(() => {
           {{ tx("左 {0} r{1} / 右 {2} r{3}", [branchName(d.left_branch_id), d.left_revision, branchName(d.right_branch_id), d.right_revision]) }}
         </span>
         <span v-if="d.note" class="muted">{{ tx("说明：{0}", [d.note]) }}</span>
-        <small>{{ d.actor }} · {{ new Date(d.created_at).toLocaleString() }}</small>
+        <small>{{ d.actor }} · {{ formatTime(d.created_at, { includeDate: true }) }}</small>
       </article>
     </details>
   </section>

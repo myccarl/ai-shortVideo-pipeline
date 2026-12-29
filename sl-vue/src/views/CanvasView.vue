@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { tx } from "@/i18n";
-import { computed, onMounted, ref } from "vue";
+import { locale, tx } from "@/i18n";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { VueFlow, type Edge, type Node } from "@vue-flow/core";
+import { VueFlow, useVueFlow, type Edge, type Node } from "@vue-flow/core";
 import { useStoryboardStore } from "@/stores/storyboard";
 import { useEventsStore } from "@/stores/events";
 import ClipFlowNode from "@/components/canvas/ClipFlowNode.vue";
@@ -21,6 +21,16 @@ const selectedClip = ref<ClipNodeData | null>(null);
 const showTimeline = ref(true);
 const jwtToken = ref(import.meta.env.VITE_DEV_JWT || "");
 
+// Vue Flow exposes its live region but hard-codes the keyboard move announcement.
+const { ariaLiveMessage } = useVueFlow();
+if (locale !== "en") {
+  const directions: Record<string, string> = { up: tx("向上"), down: tx("向下"), left: tx("向左"), right: tx("向右") };
+  watch(ariaLiveMessage, message => {
+    const move = /^Moved selected node (up|down|left|right)\. New position, x: (-?\d+), y: (-?\d+)$/.exec(message);
+    if (move) ariaLiveMessage.value = tx("节点{0}移动，坐标 {1}, {2}", [directions[move[1]], move[2], move[3]]);
+  }, { flush: "sync" });
+}
+
 onMounted(async () => {
   await sbStore.load(props.storyboardId);
   await evStore.load(props.storyboardId);
@@ -33,6 +43,7 @@ const nodes = computed<Node[]>(() =>
   sbStore.clipNodes.map((clip, index) => ({
     id: clip.clip_id,
     type: "clipNode",
+    domAttributes: { "aria-roledescription": tx("画布节点"), "aria-describedby": "clip-node-help" },
     position: { x: index * NODE_SPACING_X, y: NODE_Y },
     data: {
       clip,
@@ -53,7 +64,9 @@ const edges = computed<Edge[]>(() => {
       id: `e_${source.clip_id}_${target.clip_id}`,
       source: source.clip_id,
       target: target.clip_id,
+      ariaLabel: tx("连线：{0} → {1}", [tx("镜头 {0}", [source.seq]), tx("镜头 {0}", [target.seq])]),
       type: "smoothstep",
+      domAttributes: { "aria-roledescription": tx("连线"), "aria-describedby": "clip-edge-help" },
       animated: dirty,
       style: dirty
         ? { stroke: "#dc2626", strokeWidth: 2, strokeDasharray: "6 4" }
@@ -94,6 +107,8 @@ async function handleRegenerateCompleted(result: unknown): Promise<void> {
 
 <template>
   <div class="flex flex-col h-[calc(100vh-3.5rem)]">
+    <span hidden id="clip-node-help">{{ tx("按回车或空格键选择，方向键移动节点，Delete 删除，Esc 取消选择。") }}</span>
+    <span hidden id="clip-edge-help">{{ tx("按回车或空格键选择，Delete 删除，Esc 取消选择。") }}</span>
     <CostSummaryBar :summary="sbStore.costSummary" :storyboard-title="sbStore.title" />
 
     <div class="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-900/90 border-b border-slate-800 text-sm">

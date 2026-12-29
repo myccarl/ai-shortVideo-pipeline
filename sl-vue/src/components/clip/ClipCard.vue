@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tx, txServer } from "@/i18n";
+import { hintLabel } from "./hints";
 import { computed, ref, watch } from "vue";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import StatusBadge from "./StatusBadge.vue";
@@ -137,7 +138,7 @@ function handleClick(): void {
       <div v-if="props.clip.text.character_id"><span class="text-slate-500">{{ tx("角色：") }}</span>{{ props.clip.text.character_id }}</div>
       <div v-if="props.clip.text.environment_id"><span class="text-slate-500">{{ tx("场景：") }}</span>{{ props.clip.text.environment_id }}</div>
       <div v-if="props.clip.review.last_hints.length">
-        <span class="text-slate-500">{{ tx("上次 hints：") }}</span>{{ props.clip.review.last_hints.map(txServer).join(", ") }}
+        <span class="text-slate-500">{{ tx("上次 hints：") }}</span>{{ props.clip.review.last_hints.map(hintLabel).join(", ") }}
       </div>
       <div v-if="props.clip.cost.risk_warning" class="text-amber-400">{{ tx("提示：{0}", [txServer(props.clip.cost.risk_warning)]) }}</div>
     </div>

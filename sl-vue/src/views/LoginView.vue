@@ -103,7 +103,7 @@ async function useToken(): Promise<void> {
             v-model="token"
             data-testid="login-token"
             type="password"
-            placeholder="WEB_ACCESS_TOKEN"
+            :placeholder="tx('访问令牌')"
             class="flex-1 rounded-lg border border-neutral-200 px-3 py-1.5 text-xs focus:outline-none focus:border-blue-700"
             @keyup.enter="useToken"
           />

@@ -41,7 +41,7 @@ function caption(c: Cue, text: string) {
       <label for="voice-db">{{ tx("旁白音量") }}</label>
       <input id="voice-db" class="min-w-0 flex-1" type="range" data-testid="voice-gain" min="-18" max="6"
         :disabled="value.mute" :value="value.gain_db" @input="emit('edit', { ...value, gain_db: Number(($event.target as HTMLInputElement).value) })" />
-      <output class="font-mono">{{ value.gain_db > 0 ? '+' : '' }}{{ value.gain_db }} dB</output>
+      <output class="font-mono">{{ value.gain_db > 0 ? '+' : '' }}{{ value.gain_db }} {{ tx("dB") }}</output>
       <label><input type="checkbox" data-testid="voice-mute" :checked="value.mute"
         @change="emit('edit', { ...value, mute: !value.mute, gain_db: 0 })" /> {{ tx("静音旁白") }}</label>
     </div>

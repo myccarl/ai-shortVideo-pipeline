@@ -1,3 +1,4 @@
+import { tx } from "@/i18n";
 import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 
 export interface JobStreamState {
@@ -95,7 +96,7 @@ export function useJobStream(jobId: string, token: string): JobStreamState {
       const data = parseJson((ev as MessageEvent).data);
       status.value = "failed";
       progressStage.value = "failed";
-      error.value = String(data.error ?? "unknown error");
+      error.value = String(data.error ?? tx("未知错误"));
       close();
     });
 

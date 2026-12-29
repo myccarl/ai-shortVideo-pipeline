@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tx, txServer } from "@/i18n";
+import { formatTime } from "@/utils/time";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import client from "@/api/client";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
@@ -485,7 +486,7 @@ function keydown(e: KeyboardEvent) {
             <details v-if="history.length">
               <summary>{{ tx("最近操作") }}</summary>
               <p v-for="(e, i) in history" :key="i">
-                {{ tx("{0} · {1} {2} · 修订 {3}", [managed[e.action], txServer(e.details.name || ''), txServer(e.details.new_name || ''), e.revision]) }}<small>{{ e.actor }} · {{ new Date(e.created_at).toLocaleString() }}</small>
+                {{ tx("{0} · {1} {2} · 修订 {3}", [managed[e.action], txServer(e.details.name || ''), txServer(e.details.new_name || ''), e.revision]) }}<small>{{ e.actor }} · {{ formatTime(e.created_at, { includeDate: true }) }}</small>
               </p>
             </details>
           </section>

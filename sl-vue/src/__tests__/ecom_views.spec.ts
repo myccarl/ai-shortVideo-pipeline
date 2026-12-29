@@ -28,6 +28,8 @@ vi.mock("@/api/webApi", () => ({
   extractApiError: vi.fn((err: unknown, fallback = "error") => (err instanceof Error ? err.message : fallback)),
 }));
 
+import EcomBrandView from "@/views/ecom/EcomBrandView.vue";
+import { setupLocale } from "@/i18n";
 import * as ecomApi from "@/api/ecomApi";
 import EcomNewJobView from "@/views/ecom/EcomNewJobView.vue";
 import EcomJobView from "@/views/ecom/EcomJobView.vue";
@@ -80,7 +82,10 @@ beforeEach(() => {
   globalThis.URL.createObjectURL = vi.fn(() => "blob:x");
   globalThis.URL.revokeObjectURL = vi.fn();
 });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  return setupLocale("zh");
+});
 
 describe("ecom status helpers", () => {
   it("marks queued and running as active", () => {
@@ -258,6 +263,68 @@ const KIT = {
   created_at: "",
   updated_at: "",
 };
+
+describe("Russian product video UI", () => {
+  beforeEach(() => setupLocale("ru"));
+
+  it("uses localized defaults that fit the offer card and keeps saved product copy", async () => {
+    vi.mocked(ecomApi.fetchEcomOptions).mockResolvedValueOnce({
+      ...OPTIONS, video_providers: [{ ...OPTIONS.video_providers[0], label: "可灵 3.0" }],
+    });
+    vi.mocked(ecomApi.listProducts).mockResolvedValueOnce([PRODUCT]);
+    const w = mount(EcomNewJobView);
+    await flushPromises();
+    expect(w.text()).toContain("По умолчанию (Kling 3.0)");
+    const fields = () => w.findAll<HTMLInputElement>('input[maxlength="20"]').map(i => i.element.value);
+    expect(fields()).toEqual(["", "Итоговая цена", "Нажмите на корзину"]);
+    await w.get("[data-testid=offer-toggle]").setValue(true);
+    expect(fields().slice(-2)).toEqual(["Итоговая цена", "Нажмите на корзину"]);
+    expect(fields().every(s => s.length <= 20)).toBe(true);
+    await w.get("[data-testid=ecom-product]").setValue(PRODUCT.id);
+    expect(fields().slice(1, 3)).toEqual([PRODUCT.price_note, PRODUCT.cta]);
+  });
+
+  it("translates the stage in the preview, asset warnings and itemized costs", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValueOnce(detail({
+      status: "running", video_url: "", download_url: "",
+      progress: { current: "写带货脚本", stages: [], percent: 20 },
+      cost: { items: [
+        { kind: "video", amount: 0.6, note: "shot3 图生视频 第2次（实际，预估 ¥0.75）" },
+        { kind: "tts", amount: 0.1 },
+      ] },
+      asset_warnings: ["第 1 张图有 2 处角标/贴纸/文字，已自动抹掉"],
+    }));
+    const w = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(w.text()).toContain("Пишем сценарий ролика о товаре…");
+    expect(w.text()).toContain("Кадр 3 · Видео по фото, попытка 2");
+    expect(w.get("table").text()).toContain("Озвучка");
+    expect(w.text()).toContain("Автоматически удалено");
+    expect(w.text()).toContain("秋冬必备");
+    w.unmount();
+  });
+
+  it("keeps every session number in a Russian pending voice warning", async () => {
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValueOnce(detail({
+      status: "failed", voice_pending: true,
+      error: "镜头 1 的配音会话 aaa、镜头 2 的配音会话 bbb 结果未确认，已暂停重发，请核对供应商记录、干声和费用",
+    }));
+    const w = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    const notice = w.get("[data-testid=ecom-voice-pending]").text();
+    expect(notice).toContain("Кадр 1, сеанс озвучки aaa, Кадр 2, сеанс озвучки bbb");
+    expect(notice).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it("labels the brand preview when there is no end card", async () => {
+    vi.mocked(ecomApi.listBrandKits).mockResolvedValueOnce({ brand_kits: [{ ...KIT, end_card: false }], logo_positions: [] });
+    const w = mount(EcomBrandView);
+    await flushPromises();
+    expect(w.text()).toContain("Кадр ролика");
+    expect(w.text()).toContain("Без финальной заставки");
+    expect(w.get("img").attributes("alt")).toBe("Логотип бренда");
+  });
+});
 
 describe("EcomNewJobView with the merchant library", () => {
   afterEach(() => {

@@ -17,7 +17,7 @@ onMounted(async () => {
       .filter((c) => c.usable)
       .map((c) => ({
         key: c.key,
-        name: txServer(c.display_name),
+        name: c.builtin ? txServer(c.display_name) : c.display_name,
         images: c.assets.filter((a) => a.enabled && a.url).slice(0, 2).map((a) => buildAuthorizedAssetUrl(`${a.url}?thumb=1`)),
       }))
       .filter((c) => c.images.length);

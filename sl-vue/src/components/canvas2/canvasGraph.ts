@@ -85,6 +85,18 @@ export interface SectionNodeData {
 
 export type CanvasNodeData = SectionNodeData | CharacterNodeData | SubjectNodeData | TextNodeData | FrameNodeData | VideoNodeData | FinalNodeData;
 
+function nodeTitle(data: CanvasNodeData): string {
+  switch (data.kind) {
+    case "character": return data.character.title;
+    case "subject": return data.subject.title;
+    case "section": return data.group.name;
+    case "text": return tx("镜头 {0} · {1}", [data.shot.no, tx("脚本")]);
+    case "frame": return tx("镜头 {0} · 首帧", [data.shot.no]);
+    case "video": return tx("镜头 {0} · {1}", [data.shot.no, data.version ? tx("视频") + " v" + data.version.n : tx("视频")]);
+    case "final": return tx("成片");
+  }
+}
+
 export type SavedPositions = Record<string, { x: number; y: number }>;
 
 export interface GraphInput {
@@ -351,6 +363,16 @@ export function buildCanvasGraph(input: GraphInput): { nodes: Node<CanvasNodeDat
     }
   }
 
+  const titles = new Map<string, string>();
+  for (const node of nodes) {
+    titles.set(node.id, nodeTitle(node.data!));
+    node.domAttributes = { "aria-roledescription": tx("画布节点"), "aria-describedby": "canvas-node-help" };
+  }
+  for (const edge of edges) {
+    edge.ariaLabel = tx("连线：{0} → {1}", [titles.get(edge.source), titles.get(edge.target)]);
+    // Connections on this canvas are read-only. Vue Flow's default help suggests deleting them.
+    edge.domAttributes = { "aria-roledescription": tx("连线"), "aria-describedby": undefined };
+  }
   return { nodes, edges };
 }
 

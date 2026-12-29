@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
 import { ref } from "vue";
 import { encodeMedia, type Changes } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -30,7 +31,7 @@ async function choose(event: Event) {
 <template>
   <div class="space-y-2">
     <label class="flex gap-1"><input type="checkbox" v-model="consent" :data-testid="kind+'-consent'" />{{ tx("我确认该录音在本工单内部制作许可范围内") }}</label>
-    <input type="file" class="max-w-full" accept=".wav,audio/wav" :data-testid="kind+'-file'" :disabled="!consent || loading" @change="choose" />
+    <FilePicker class="max-w-full" accept=".wav,audio/wav" :data-testid="kind+'-file'" :disabled="!consent || loading" @change="choose" />
     <p v-if="error" role="alert">{{ error }}</p>
   </div>
 </template>

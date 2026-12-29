@@ -168,7 +168,7 @@ function change(o: Order, action: "select" | "resume" | "cancel") {
     <div v-if="items.length" class="grid gap-2" :class="{ 'sm:grid-cols-2': items.length === 2 }">
       <section v-for="{ mode, quote: q, unavailable, request } in items" :key="mode" class="rounded-lg border bg-white p-3 space-y-2">
         <strong>{{ modes[mode] }}{{ mode === initialMode && sid === initialScene ? tx(" · 已规划") : "" }}</strong>
-        <p v-if="unavailable">{{ unavailable }}</p>
+        <p v-if="unavailable">{{ txServer(unavailable) }}</p>
         <template v-if="q">
           <p v-for="(s,i) in q.steps" :key="i" class="text-xs">
             {{ s.shots.map(c => tx("镜") + c.clip_no + ' · ' + c.seconds + 's').join(' / ') }}

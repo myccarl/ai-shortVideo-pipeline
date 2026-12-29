@@ -1,3 +1,4 @@
+import { setupLocale } from "@/i18n";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -112,4 +113,30 @@ describe("AdminView", () => {
     );
     expect(w.get("[data-testid=admin-notice]").text()).toContain("账号已开通");
   });
+});
+
+it("localizes login and administration without changing customer names", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const login = mount(LoginView);
+  await login.findAll("button").find(button => button.text().includes("администратора"))!.trigger("click");
+  expect(login.get("[data-testid=login-token]").attributes("placeholder")).toBe("Токен доступа");
+  expect(login.text()).not.toMatch(/\p{Script=Han}/u);
+  login.unmount();
+
+  useAuthStore().me = me({ is_admin: true });
+  vi.mocked(api.listWorkspaces).mockResolvedValue({ month: "2026-12", workspaces: [
+    { id: "default", name: "默认工作区", monthly_budget_cny: null, budget_version: 0, disabled: false, is_default: true, members: 1, created_at: null },
+  ] });
+  vi.mocked(api.listAccounts).mockResolvedValue([{
+    id: "1", username: "user", display_name: "李明", is_admin: false, workspace_id: "default", workspace_name: "默认工作区",
+    disabled: false, last_login_at: null, created_at: null,
+  }]);
+  const admin = mount(AdminView);
+  await flushPromises();
+  expect(admin.text()).toContain("Личная студия");
+  expect(admin.text()).toContain("李明");
+  expect(admin.text()).not.toContain("默认工作区");
+  expect(admin.findAll("button").map(b => b.text()).join(" ")).not.toMatch(/\p{Script=Han}|[a-z]{3,}/u);
+  admin.unmount();
 });

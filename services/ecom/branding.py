@@ -167,21 +167,17 @@ def render_preview(kit: dict, out: Path, size: tuple[int, int] = (540, 960)) -> 
     """A still for the brand-kit page: grey frame with the logo where it will sit + the end card."""
     W, H = size
     frame = Image.new("RGBA", (W, H), (200, 204, 210, 255))
-    draw = ImageDraw.Draw(frame)
-    font = _font(28)
-    left, top, right, bottom = draw.textbbox((0, 0), "成片画面", font=font)
-    draw.text(((W - (right - left)) // 2 - left, (H - (bottom - top)) // 2 - top), "成片画面", font=font, fill=(110, 110, 120))
+    # The UI labels both halves in the current language.
     logo = logo_layer(kit, W)
     if logo is not None:
         frame.alpha_composite(logo, logo_xy(kit, (W, H), logo.size))
-    card_path = out.with_name(out.stem + "_card.png")
-    render_end_card(kit, (W, H), card_path)
     sheet = Image.new("RGB", (W * 2 + 24, H), (255, 255, 255))
     sheet.paste(frame.convert("RGB"), (0, 0))
     if kit.get("end_card"):
-        sheet.paste(Image.open(card_path), (W + 24, 0))
-    else:
-        ImageDraw.Draw(sheet).text((W + 24 + W // 2 - 60, H // 2), "（不加片尾）", font=_font(26), fill=(150, 150, 150))
-    card_path.unlink(missing_ok=True)
+        card_path = out.with_name(out.stem + "_card.png")
+        render_end_card(kit, (W, H), card_path)
+        with Image.open(card_path) as card:
+            sheet.paste(card, (W + 24, 0))
+        card_path.unlink(missing_ok=True)
     sheet.save(out)
     return str(out)

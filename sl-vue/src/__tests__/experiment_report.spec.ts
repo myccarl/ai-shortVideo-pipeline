@@ -1,3 +1,4 @@
+import { setupLocale } from "@/i18n";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, it, vi } from "vitest";
 import ExperimentPreferences from "@/components/ExperimentPreferences.vue";
@@ -91,4 +92,21 @@ it("never applies simulation and clears stale suggestions when the scope changes
   expect(await w.vm.apply("主题")).toBe("主题");
   await w.setProps({ styleName: "news" });
   expect(w.text()).not.toContain("试用俯拍");
+});
+
+it("translates Russian report findings, source labels and approval states", async ({onTestFinished}) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const report = { ...current, limitation: "仅描述同账号下的观察关联，不证明因果或统计显著性。", rows: {
+    B: { ...current.rows.B, explanation: "镜头 8 画面", derived: [{reason:"chain_tail_dependency"}],
+      missing: ["请绑定唯一且符合计划的主发布"], publication: { manifest:{code:"R"}, traffic_type:"organic", platform:"douyin" } },
+  } };
+  api.get.mockResolvedValue({ data: { current: report, history: [{ ...frozen, report }], audit: [] } });
+  const w = mount(ExperimentReport, { props });
+  await w.get("button").trigger("click");
+  await flushPromises();
+  await w.get("select").setValue("report");
+  expect(w.text()).toContain("Изображение в кадре 8");
+  expect(w.text()).toContain("Ожидает утверждения");
+  expect(w.text()).not.toMatch(/镜头 8|仅描述|请绑定|chain_tail_dependency|organic|pending/);
 });

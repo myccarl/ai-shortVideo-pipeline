@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
 import { computed, ref } from "vue";
 import { encodeMedia, type Picture, type PictureUpload, type Proposal } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -78,7 +79,7 @@ function candidate() {
           tx("使用 H.264 MP4 或 MOV。只取画面，片段需覆盖本镜时长。") }}</p>
         <label><input v-model="consent" data-testid="take-license" type="checkbox" />
           {{ tx("我确认替换画面在本工单内部制作许可范围内") }}</label>
-        <input data-testid="take-file" class="max-w-full" type="file" @change="choose"
+        <FilePicker data-testid="take-file" class="max-w-full" @change="choose"
           :accept="draft.source === 'image' ? 'image/jpeg,image/png' : 'video/mp4,video/quicktime'" />
         <p v-if="notice">{{ notice }}</p>
         <label v-if="draft.source === 'video'">{{ tx("入点（毫秒）") }}

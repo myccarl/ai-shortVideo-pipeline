@@ -944,7 +944,7 @@ onBeforeUnmount(() => {
         {{ tx("存在 {0} 项历史成本回执未知（已知小计 {1}）。", [quote.unknowns.length, fmtMoney(quote.known_history_subtotal_cny)]) }}
       </p>
       <ul v-if="quote.blockers.length" class="err small">
-        <li v-for="(b, idx) in quote.blockers" :key="idx">{{ b }}</li>
+        <li v-for="(b, idx) in quote.blockers" :key="idx">{{ txServer(b) }}</li>
       </ul>
 
       <div class="table-wrap">
@@ -1066,7 +1066,7 @@ onBeforeUnmount(() => {
           <p
             v-if="activeBatch.outcome.variants?.[lbl]?.deliverable === false || activeBatch.outcome.variants?.[lbl]?.status === 'delivery_unavailable'"
             class="err small"
-          >{{ activeBatch.outcome.variants?.[lbl]?.delivery_error }}</p>
+          >{{ txServer(activeBatch.outcome.variants?.[lbl]?.delivery_error ?? "") }}</p>
           <template v-else-if="activeBatch.outcome.variants?.[lbl]?.asset_id">
             <video
               controls

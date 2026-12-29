@@ -265,7 +265,7 @@ function toggleUser(a: Account): Promise<void> {
               <span v-if="a.is_admin" class="ml-1 text-xs rounded bg-amber-50 text-amber-700 px-1.5">{{ tx("管理员") }}</span>
               <span v-if="a.disabled" class="ml-1 text-xs text-red-500">{{ tx("已停用") }}</span>
             </td>
-            <td class="py-2">{{ wsName[a.workspace_id] ?? a.workspace_name }}</td>
+            <td class="py-2">{{ txServer(wsName[a.workspace_id] ?? a.workspace_name) }}</td>
             <td class="py-2 text-neutral-500">{{ a.last_login_at ? a.last_login_at.slice(0, 16).replace("T", " ") : tx("从未") }}</td>
             <td class="py-2 text-right space-x-3">
               <button type="button" class="text-xs text-blue-700" :disabled="busy" @click="resetPassword(a)">{{ tx("重置密码") }}</button>

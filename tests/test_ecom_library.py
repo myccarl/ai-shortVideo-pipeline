@@ -104,6 +104,15 @@ async def test_brand_kit_crud_default_and_logo(client):
     assert missing.status_code == 400 and "品牌包" in missing.json()["detail"]
 
 
+def test_brand_preview_leaves_labels_to_the_localized_ui(tmp_path):
+    from PIL import Image
+
+    path = branding.render_preview({"end_card": False}, tmp_path / "preview.png")
+    with Image.open(path) as preview:
+        # Without a logo or end card, only the grey frame and white sheet remain.
+        assert len(preview.getcolors()) == 2
+
+
 @pytest.mark.skipif(not HAS_FFMPEG, reason="需要 ffmpeg / ffprobe")
 def test_brand_video_adds_logo_and_end_card(tmp_path):
     import subprocess

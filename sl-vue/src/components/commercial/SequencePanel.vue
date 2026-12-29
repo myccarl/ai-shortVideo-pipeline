@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { transitionNames } from "./labels";
+import { sceneLabel, transitionNames } from "./labels";
 import type { Cut, Slot, Transition } from "@/api/commercial";
 import { tx } from "@/i18n";
 
@@ -50,9 +50,9 @@ function remove() {
         <input class="font-mono border border-neutral-200 bg-white w-20 p-2" type="number" step="0.1"
           min="0" max="60" :value="seconds" data-testid="shot-duration" @change="duration" @keydown.enter="($event.target as HTMLInputElement).blur()" />
       </label>
-      <button class="btn" data-testid="shorten" :disabled="slot.frames <= 1" @click="resize(slot.frames-1)">−1f</button>
-      <button class="btn" data-testid="extend" :disabled="slot.frames >= 1800" @click="resize(slot.frames+1)">+1f</button>
-      <span>{{ slot.frames }} {{ tx("帧") }}</span>
+      <button class="btn" data-testid="shorten" :disabled="slot.frames <= 1" @click="resize(slot.frames-1)">−{{ tx("{0}f", [1]) }}</button>
+      <button class="btn" data-testid="extend" :disabled="slot.frames >= 1800" @click="resize(slot.frames+1)">+{{ tx("{0}f", [1]) }}</button>
+      <span>{{ tx("{0} 帧", [slot.frames]) }}</span>
     </div>
     <div class="flex gap-2 items-center flex-wrap">
       <button class="btn" data-testid="move-prev" :disabled="!index" @click="emit('move', index, index-1)">← {{ tx("前移") }}</button>
@@ -64,7 +64,7 @@ function remove() {
       <select class="min-w-0 flex-1 p-2 border border-neutral-200 bg-white" v-model="origin"
         data-testid="insert-source" :aria-label="tx('选取原镜素材')">
         <option value="">{{ tx("本镜原素材") }}</option>
-        <option v-for="s in masters" :key="s.shot_id" :value="s.shot_id">{{ s.shot_id }} · {{ s.scene_summary.replace(/（[0-9.]+ 秒）$/, "") }}</option>
+        <option v-for="s in masters" :key="s.shot_id" :value="s.shot_id">{{ s.shot_id }} · {{ sceneLabel(s.scene_summary) }}</option>
       </select>
       <button class="btn" data-testid="insert-shot" :disabled="sequence.length>=32" @click="$emit('insert', origin || slot.origin_id)">
         ＋ {{ tx("插到本镜后") }}
@@ -88,10 +88,10 @@ function remove() {
             @change="transitionDuration" @keydown.enter="($event.target as HTMLInputElement).blur()" />
         </label>
         <button class="btn" data-testid="transition-minus" :disabled="slot.transition.frames<=1"
-          @click="transition(slot.transition.effect,slot.transition.frames-1)">−1f</button>
+          @click="transition(slot.transition.effect,slot.transition.frames-1)">−{{ tx("{0}f", [1]) }}</button>
         <button class="btn" data-testid="transition-plus" :disabled="slot.transition.frames>=maxFrames"
-          @click="transition(slot.transition.effect,slot.transition.frames+1)">+1f</button>
-        <span>{{ slot.transition.frames }} {{ tx("帧") }} · {{ tx("片长不变") }}</span>
+          @click="transition(slot.transition.effect,slot.transition.frames+1)">+{{ tx("{0}f", [1]) }}</button>
+        <span>{{ tx("{0} 帧", [slot.transition.frames]) }} · {{ tx("片长不变") }}</span>
       </div>
     </div>
     <p v-else>{{ tx("末镜没有转场。") }}</p>

@@ -1,3 +1,4 @@
+import { setupLocale } from "@/i18n";
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import SessionTimeline from "@/components/canvas/SessionTimeline.vue";
@@ -25,8 +26,8 @@ describe("SessionTimeline", () => {
 
   it("shows hints chips for regen events", () => {
     const wrapper = mount(SessionTimeline, { props: { events: MOCK_EVENTS } });
-    expect(wrapper.text()).toContain("closer_shot");
-    expect(wrapper.text()).toContain("no_text");
+    expect(wrapper.text()).toContain("人物近");
+    expect(wrapper.text()).toContain("不要文字");
   });
 
   it("highlights matching clip when prop set", () => {
@@ -65,4 +66,15 @@ describe("CostSummaryBar", () => {
     });
     expect(wrapper.text()).toContain("AI 短视频");
   });
+});
+
+it("localizes clip hint identifiers without translating customer comments", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const event = { ...MOCK_EVENTS[5], comment: "把镜头再拉近一些" };
+  const w = mount(SessionTimeline, { props: { events: [event] } });
+  expect(w.text()).toContain("Приблизить");
+  expect(w.text()).toContain("Без текста");
+  expect(w.text()).toContain(event.comment);
+  expect(w.text()).not.toMatch(/closer_shot|no_text/);
 });

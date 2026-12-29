@@ -1,3 +1,4 @@
+import { setupLocale } from "@/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import ExperimentPreview from "@/components/canvas2/ExperimentPreview.vue";
@@ -1269,4 +1270,24 @@ it("isolates batch confirmations between two actors opening the same experiment"
   try {
     expect(b.find("[data-testid='batch-unresolved']").exists()).toBe(false);
   } finally { b.unmount(); }
+});
+
+it("localizes the sample fields, licenses and server labels without translating entered narration", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const w = mount(ExperimentPreview, { props: { projectId: "P", branches, initialBranchId: "B1" } });
+  await flushPromises();
+  const narration = w.get<HTMLTextAreaElement>("[data-testid='exp-a-narration']");
+  expect(narration.element.value).toContain("Кофе");
+  expect(w.text()).toContain("Синтезированная музыка");
+  await narration.setValue("自家新鲜咖啡");
+  const preview = previewPayload("a".repeat(64), "自家新鲜咖啡");
+  preview.variants[0].pending_outputs[0].label = "镜 1 配音";
+  post.mockResolvedValueOnce({ data: preview });
+  await w.get("[data-testid='exp-preview-btn']").trigger("click");
+  await flushPromises();
+  expect(w.text()).toContain("Кадр 1 · озвучка");
+  expect(w.text()).toContain("自家新鲜咖啡");
+  expect(w.text()).not.toMatch(/开头画面|镜 1 配音|generated|fade/);
+  w.unmount();
 });

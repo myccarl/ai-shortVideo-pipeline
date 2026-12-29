@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tx, txServer } from "@/i18n";
+import { metricLabel, platformLabels } from "./experimentLabels";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getActivePinia } from "pinia";
 import client from "@/api/client";
@@ -191,6 +192,13 @@ const unresolvedNotice = ref("");
 const notice = ref("");
 
 const platforms = ref<OptionItem[]>([]);
+const platformNames = platformLabels();
+const variantStatuses: Record<string, string> = { draft: tx("草稿"), ready: tx("已就绪"), completed: tx("已完成") };
+const transitions: Record<string, string> = { cut: tx("硬切"), fade: tx("场间淡入淡出") };
+const licenses: Record<string, string> = {
+  generated: tx("合成音乐"), licensed: tx("已获授权"), owned: tx("自有版权"),
+  royalty_free: tx("免版税"), cc0: "CC0", "cc-by": "CC BY", unknown: tx("未知"),
+};
 const importsEnabled = ref(false);
 const trafficTypes = ref<OptionItem[]>([]);
 const primaryMetrics = ref<OptionItem[]>([]);
@@ -213,9 +221,9 @@ const windowHours = ref(72);
 const primaryMetric = ref("completion_rate");
 
 const hookShotId = ref("");
-const hookNarration = ref("手冲总发苦？");
+const hookNarration = ref(tx("手冲总发苦？"));
 const openingShotId = ref("");
-const openingVisual = ref("俯拍蓝色手冲杯，保留首帧光影展示釉面");
+const openingVisual = ref(tx("俯拍蓝色手冲杯，保留首帧光影展示釉面"));
 const bgmFilename = ref("");
 const bgmInSec = ref(0);
 const bgmVolume = ref(0.3);
@@ -907,8 +915,8 @@ async function confirmCreate() {
 }
 
 function summarizeItem(it: DiffItem): string {
-  if (it.message) return it.message;
-  if (it.label) return it.label;
+  if (it.message) return txServer(it.message);
+  if (it.label) return txServer(it.label);
   if (it.kind === "whole_scene_video") {
     const count = it.members?.length ?? 0;
     return tx("{0} 整场视频（含 {1} 镜，估算边界）", [txServer(it.scene_name ?? tx("整场")), count]);
@@ -1070,7 +1078,7 @@ onBeforeUnmount(() => {
                   {{ tx("本地已授权曲目") }}
                   <select v-model="bgmFilename" data-testid="exp-c-bgm">
                     <option v-for="t in bgmCatalog" :key="t.filename" :value="t.filename" :disabled="!t.authorized">
-                      {{ t.filename }}{{ tx("（{0}s · {1}）", [t.duration_sec, t.license]) }}
+                      {{ t.filename }}{{ tx("（{0}s · {1}）", [t.duration_sec, licenses[t.license] ?? t.license]) }}
                     </option>
                   </select>
                 </label>
@@ -1115,7 +1123,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="meta">
                 {{ tx("成片资产 {0} · SHA-256", [previewData.baseline.final.asset_id]) }}
-                <code>{{ previewData.baseline.final.sha256.slice(0, 12) }}</code> {{ tx("· 转场 {0} · 规则 {1} · 摘要", [previewData.baseline.final.transition ?? tx("未知"), previewData.rule_version]) }}
+                <code>{{ previewData.baseline.final.sha256.slice(0, 12) }}</code> {{ tx("· 转场 {0} · 规则 {1} · 摘要", [transitions[previewData.baseline.final.transition ?? ""] ?? tx("未知"), previewData.rule_version]) }}
                 <code>{{ previewData.preview_hash.slice(0, 12) }}</code>
               </div>
               <div v-if="previewData.baseline.has_unknowns" class="warn" data-testid="exp-unknowns">
@@ -1199,7 +1207,7 @@ onBeforeUnmount(() => {
                   @click="selectedExp = item"
                 >
                   <strong>{{ item.name }}</strong>
-                  <span class="small">{{ item.platform }} · {{ item.account }} · r{{ item.parent_revision }}</span>
+                  <span class="small">{{ platformNames[item.platform] ?? item.platform }} · {{ item.account }} · r{{ item.parent_revision }}</span>
                 </button>
               </div>
               <div v-if="selectedExp" class="exp-detail">
@@ -1208,12 +1216,12 @@ onBeforeUnmount(() => {
                   <span v-if="selectedExp.is_simulated" class="tag sim">{{ tx("模拟") }}</span>
                 </h3>
                 <p class="meta">
-                  {{ tx("实验 ID") }} <code>{{ selectedExp.id }}</code> {{ tx("· 选用修订 r{0} · 来源修订 {1} · 窗口 {2}h · 主指标 {3} · 指标导入{4}", [selectedExp.parent_revision, selectedExp.source_revision ?? tx("未知"), selectedExp.window_hours, selectedExp.primary_metric, importsEnabled ? tx("已开放") : tx("未开放")]) }}
+                  {{ tx("实验 ID") }} <code>{{ selectedExp.id }}</code> {{ tx("· 选用修订 r{0} · 来源修订 {1} · 窗口 {2}h · 主指标 {3} · 指标导入{4}", [selectedExp.parent_revision, selectedExp.source_revision ?? tx("未知"), selectedExp.window_hours, metricLabel(selectedExp.primary_metric), importsEnabled ? tx("已开放") : tx("未开放")]) }}
                 </p>
                 <div class="tree-grid">
                   <article v-for="v in selectedExp.variants" :key="v.label" class="v-card">
                     <h4>{{ v.label }} · {{ txServer(v.title ?? "") }}</h4>
-                    <p class="small">{{ tx("分支 {0} · r{1} · 状态 {2}", [v.branch_id, v.branch_revision, v.status]) }}</p>
+                    <p class="small">{{ tx("分支 {0} · r{1} · 状态 {2}", [v.branch_id, v.branch_revision, variantStatuses[v.status] ?? v.status]) }}</p>
                     <p v-if="v.intentional_changes.length" class="small">
                       {{ tx("改动：{0}", [v.intentional_changes.map(summarizeItem).join(tx("；"))]) }}
                     </p>

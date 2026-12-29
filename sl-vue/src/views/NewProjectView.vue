@@ -51,8 +51,8 @@ const selectedProvider = computed(() => {
 const AUDIO_LABEL: Record<string, string> = { none: tx("无原生音频"), optional: tx("可选原生音频"), always: tx("自带原生音频") };
 
 function durationText(p: { min_duration: number; max_duration: number; durations: number[] }): string {
-  if (p.durations.length <= 3) return p.durations.map((d) => `${d}s`).join(" / ");
-  return `${p.min_duration}–${p.max_duration}s`;
+  if (p.durations.length <= 3) return p.durations.map((d) => tx("{0}s", [d])).join(" / ");
+  return tx("{0}s", [`${p.min_duration}–${p.max_duration}`]);
 }
 
 onMounted(async () => {
@@ -205,8 +205,8 @@ async function handleSubmit(): Promise<void> {
           >
             <option value="">{{ tx("不指定角色") }}</option>
             <optgroup v-if="myCharacters.length" :label="tx('我的角色')">
-              <option v-for="c in myCharacters" :key="c.value" :value="c.value" :title="txServer(c.description)">
-                {{ txServer(c.label) }}
+              <option v-for="c in myCharacters" :key="c.value" :value="c.value" :title="c.description">
+                {{ c.label }}
               </option>
             </optgroup>
             <optgroup :label="tx('示例角色')">
@@ -216,7 +216,7 @@ async function handleSubmit(): Promise<void> {
             </optgroup>
           </select>
           <p v-if="selectedCharacter?.description" class="text-[11px] text-neutral-500 leading-relaxed">
-            {{ txServer(selectedCharacter.description) }}
+            {{ selectedCharacter.builtin === false ? selectedCharacter.description : txServer(selectedCharacter.description) }}
           </p>
         </div>
 
@@ -274,7 +274,9 @@ async function handleSubmit(): Promise<void> {
               selectedProvider.price_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700',
             ]"
           >
-            {{ selectedProvider.scene ? tx("逐镜") : "" }}{{ selectedProvider.price_verified ? tx("单价已按官方核实") : tx("单价为估算") }}
+            {{ selectedProvider.scene
+              ? selectedProvider.price_verified ? tx("逐镜单价已按官方核实") : tx("逐镜单价为估算")
+              : selectedProvider.price_verified ? tx("单价已按官方核实") : tx("单价为估算") }}
           </span>
           <span v-if="!selectedProvider.verified" class="px-2 py-0.5 rounded-sm bg-amber-50 text-amber-700">{{ tx("接口未核实") }}</span>
           <span v-if="!selectedProvider.available" class="px-2 py-0.5 rounded-sm bg-rose-50 text-rose-700">{{ tx("未配置密钥，生成会失败或回退") }}</span>

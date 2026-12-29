@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { tx } from "@/i18n";
+import { tx, txServer } from "@/i18n";
+import { platformLabels } from "./experimentLabels";
 import { computed, ref } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
@@ -24,7 +25,10 @@ interface Book {
 const props = defineProps<{projectId: string; experimentId: string}>();
 const root = `/api/v1/web/projects/${encodeURIComponent(props.projectId)}/experiments/${encodeURIComponent(props.experimentId)}`;
 const labels = ["R", "A", "B", "C"];
-const platforms = {douyin:tx("抖音"), kuaishou:tx("快手"), shipinhao:tx("视频号"), xiaohongshu:tx("小红书"), bilibili:tx("哔哩哔哩"), other:tx("其他")};
+const platforms = platformLabels();
+const statuses: Record<string, string> = {
+  bound: tx("已绑定"), pending: tx("待绑定"), deleted: tx("已删帖"), withdrawn: tx("已撤回"),
+};
 const error = ref("");
 const busy = ref(false);
 const book = ref<Book>();
@@ -69,7 +73,7 @@ async function load() {
 function start(m:Manifest, p?:Publication, repost=false) {
   selected.value = m;
   editing.value = repost ? undefined : p;
-  form.value = {...defaults(), title:m.suggested_title, cover:m.suggested_cover};
+  form.value = {...defaults(), title:m.suggested_title, cover:txServer(m.suggested_cover)};
   if (p) {
     const {platform, account, item_id, published_at, channel, conditions, link, traffic_type, title, cover, primary, repost_of} = p;
     Object.assign(form.value, {platform, account, channel, conditions, traffic_type, title, cover, primary:!repost && primary,
@@ -144,13 +148,13 @@ async function download(m: Manifest, video: boolean) {
       <h4>{{ tx("已登记作品 · {0}", [book.publications.length]) }}</h4>
       <article v-for="p in book.publications" :key="p.id" class="pair">
         <strong>{{ p.manifest.label }} {{ p.manifest.simulated ? tx("模拟") : "" }} · {{ p.primary ? tx("主发布") : tx("补充") }}</strong>
-        <span>{{ p.platform }} / {{ p.account }} / {{ p.item_id || tx("待绑定") }} · {{ p.published_at }}</span>
+        <span>{{ platforms[p.platform] ?? p.platform }} / {{ p.account }} / {{ p.item_id || tx("待绑定") }} · {{ p.published_at }}</span>
         <button v-if="['pending','bound'].includes(p.status)" :disabled="busy" @click="start(p.manifest,p)">{{ tx("更正或撤回") }}</button>
         <span v-else>{{ p.status==="deleted" ? tx("已删帖") : tx("已撤回") }}</span>
         <button :disabled="busy" @click="start(p.manifest,p,true)">{{ tx("另记重发") }}</button>
       </article>
       <form v-if="selected" @submit.prevent="save()">
-        <h4>{{ selected.label }} · {{ selected.authorization }} · {{ selected.code }}</h4>
+        <h4>{{ selected.label }} · {{ txServer(selected.authorization) }} · {{ selected.code }}</h4>
         <div class="fields">
           <label>{{ tx("平台") }}<select v-model="form.platform"><option v-for="(name,key) in platforms" :key="key" :value="key">{{ name }}</option></select></label>
           <label>{{ tx("账号") }}<input v-model.trim="form.account" required /></label>
@@ -177,7 +181,7 @@ async function download(m: Manifest, video: boolean) {
         </div>
       </form>
       <details><summary>{{ tx("登记历史") }}</summary>
-        <p v-for="h in book.history" :key="h.result.id+h.result.version">{{ h.at }} · {{ h.actor }} · {{ h.result.manifest.label }} · {{ h.result.item_id }} · {{ h.result.status }} · {{ h.reason }}</p>
+        <p v-for="h in book.history" :key="h.result.id+h.result.version">{{ h.at }} · {{ h.actor }} · {{ h.result.manifest.label }} · {{ h.result.item_id }} · {{ statuses[h.result.status] ?? h.result.status }} · {{ h.reason }}</p>
       </details>
       <ExperimentImport v-if="book.import_enabled" :root="root" :publications="book.publications" @changed="reportVersion++" />
       <ExperimentReport :key="reportVersion" :root="root" :insights="book.insight_enabled === true" />

@@ -23,7 +23,7 @@ const emit = defineEmits<{
       <div class="flex gap-3 items-center">
         <input type="range" class="flex-1 min-w-0" min="-30" max="6" data-testid="music-gain" :aria-label="tx('全片配乐')"
           :value="gain" :disabled="muted" @input="emit('level', Number(($event.target as HTMLInputElement).value), false)" />
-        <output class="font-mono">{{ gain }} dB</output>
+        <output class="font-mono">{{ gain }} {{ tx("dB") }}</output>
         <label><input type="checkbox" data-testid="music-mute" :checked="muted" @change="emit('level', gain, !muted)" /> {{ tx("静音配乐") }}</label>
       </div>
     </template>
@@ -37,12 +37,12 @@ const emit = defineEmits<{
       <label class="flex gap-2 items-center">{{ tx("音效音量") }}
         <input class="flex-1 min-w-0" type="range" data-testid="effect-gain" min="-48" max="6" :value="effect.gain_db"
           @input="emit('edit', { ...effect, gain_db: Number(($event.target as HTMLInputElement).value) })" />
-        <output class="font-mono">{{ effect.gain_db }} dB</output>
+        <output class="font-mono">{{ effect.gain_db }} {{ tx("dB") }}</output>
       </label>
       <label class="flex gap-2 items-center">{{ tx("镜内起点") }}
         <input class="flex-1 min-w-0" type="range" data-testid="effect-offset" min="0" :max="frames-1" :value="effect.offset_frames"
           @input="emit('edit', { ...effect, offset_frames: Number(($event.target as HTMLInputElement).value) })" />
-        <output class="font-mono">{{ (effect.offset_frames / fps).toFixed(2) }}s · {{ effect.offset_frames }}f</output>
+        <output class="font-mono">{{ tx("{0} 秒", [(effect.offset_frames / fps).toFixed(2)]) }} · {{ tx("{0}f", [effect.offset_frames]) }}</output>
       </label>
     </template>
     <p v-else>{{ tx("本镜未加音效") }}</p>

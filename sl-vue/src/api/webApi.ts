@@ -1,4 +1,4 @@
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 import axios from "axios";
 import client from "./client";
 import type { EcomImagePayload } from "@/types/ecom";
@@ -65,14 +65,23 @@ export function buildEventsStreamUrl(projectId: string, after?: number): string 
 
 export function extractApiError(err: unknown, fallback = tx("请求失败，请稍后重试")): string {
   if (axios.isAxiosError(err)) {
-    const data = err.response?.data as { detail?: string; message?: string } | undefined;
-    if (data?.detail) return txServer(data.detail);
-    if (data?.message) return txServer(data.message);
-    if (err.response?.status === 401) return tx("请先登录");
-    if (err.response?.status === 409) return tx("当前有其他任务正在运行，请稍后再试");
-    return err.message || fallback;
+    const data = err.response?.data;
+    const detail = typeof data?.detail === "string" ? data.detail : data?.message;
+    const status = err.response?.status;
+    if (locale === "ru") {
+      if (err.code === "ECONNABORTED" || err.code === "ETIMEDOUT") return tx("请求超时，请稍后重试。");
+      if (err.code === "ERR_NETWORK") return tx("连接失败，请检查网络后重试。");
+      if (status === 404 && (!detail || /not found/i.test(detail))) return tx("未找到所请求的内容");
+      if (detail === "Forbidden") return tx("访问被拒绝");
+      if (detail === "Unauthorized") return tx("请先登录");
+      if (detail === "Internal Server Error") return fallback;
+    }
+    if (typeof detail === "string" && detail) return txServer(detail);
+    if (status === 401) return tx("请先登录");
+    if (status === 409) return tx("当前有其他任务正在运行，请稍后再试");
+    return locale === "ru" ? fallback : err.message || fallback;
   }
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) return txServer(err.message);
   return fallback;
 }
 

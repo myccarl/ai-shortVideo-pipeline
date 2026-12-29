@@ -2,18 +2,19 @@
 import { computed } from "vue";
 import type { Change, Merchant, Order } from "@/api/merchant";
 import { tx, txServer } from "@/i18n";
-import { ctaNames, statuses } from "./desk";
+import { channelName } from "@/review/notes";
+import { ctaNames, memberName, statuses } from "./desk";
 import CanvasTransfer from "@/components/commercial/CanvasTransfer.vue";
 import GrantRecord from "./GrantRecord.vue";
 
 const props = defineProps<{ order: Order; shop: Merchant; canvasEnabled?: boolean }>();
 defineEmits<{ save: [change: Change]; edit: []; brief: []; grant: [] }>();
-const member = (id: string) => props.shop.members.find(m => m.id === id)?.name || id;
+const member = (id: string) => memberName(props.shop.members.find(m => m.id === id)?.name || id);
 const facts = computed(() => {
   const f = props.order.fields;
   const money = (v: string) => v ? '¥' + v : '';
   return [
-    [tx("发布渠道"), f.channel],
+    [tx("发布渠道"), channelName(f.channel)],
     [tx("约定时长（秒）"), f.seconds],
     [tx("交稿日"), f.due_date && f.due_date + ' · ' + f.timezone],
     [tx("费用方式"), f.fee_mode === 'free' ? tx("免费试做") : f.fee_mode === 'paid' ? tx("付费制作") : ''],

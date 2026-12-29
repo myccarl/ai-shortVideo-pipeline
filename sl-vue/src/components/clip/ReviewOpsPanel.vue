@@ -3,22 +3,7 @@ import { locale, tx } from "@/i18n";
 import { computed, ref } from "vue";
 import type { ClipNodeData } from "@/types/clip_node";
 import { formatClipStatus } from "@/types/web";
-
-const HINT_LABELS: Array<{ key: string; label: string; group: string }> = [
-  { key: "closer_shot", label: tx("人物近"), group: tx("镜头") },
-  { key: "wider_shot", label: tx("镜头远"), group: tx("镜头") },
-  { key: "more_realistic", label: tx("更真实"), group: tx("风格") },
-  { key: "more_dramatic", label: tx("更戏剧"), group: tx("风格") },
-  { key: "no_text", label: tx("不要文字"), group: tx("约束") },
-  { key: "brighter", label: tx("亮一点"), group: tx("光线") },
-  { key: "darker", label: tx("暗一点"), group: tx("光线") },
-  { key: "warmer_tone", label: tx("暖色调"), group: tx("光线") },
-  { key: "cooler_tone", label: tx("冷色调"), group: tx("光线") },
-  { key: "more_motion", label: tx("更动态"), group: tx("运动") },
-  { key: "static_shot", label: tx("固定镜头"), group: tx("运动") },
-  { key: "different_character", label: tx("换主角"), group: tx("高级") },
-  { key: "different_scene", label: tx("换场景"), group: tx("高级") },
-];
+import { reviewHints } from "./hints";
 
 const props = withDefaults(
   defineProps<{
@@ -46,8 +31,8 @@ const regenerateLabel = computed(() => {
 });
 
 const groups = computed(() => {
-  const grouped = new Map<string, typeof HINT_LABELS>();
-  for (const hint of HINT_LABELS) {
+  const grouped = new Map<string, ReturnType<typeof reviewHints>>();
+  for (const hint of reviewHints()) {
     if (!grouped.has(hint.group)) grouped.set(hint.group, []);
     grouped.get(hint.group)!.push(hint);
   }

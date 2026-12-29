@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { locale, tx } from "@/i18n";
+import { hintLabel } from "@/components/clip/hints";
 import { computed, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useStoryboardStore } from "@/stores/storyboard";
@@ -34,7 +35,7 @@ function handleRegen(payload: { hints: string[]; customNote: string }): void {
   console.log("[clip-detail] regenerate", props.clipId, payload);
   alert(
     tx("重生成 clip {0}\n", [props.clipId]) +
-      `${locale === "zh" ? "hints" : tx("修改项")}: ${payload.hints.join(", ") || tx("（无）")}\n` +
+      `${locale === "zh" ? "hints" : tx("修改项")}: ${payload.hints.map(hintLabel).join(", ") || tx("（无）")}\n` +
       tx("备注：{0}\n", [payload.customNote || tx("（无）")]) +
       tx("（真调用留 F3 后续）"),
   );
@@ -88,11 +89,11 @@ function handleCancel(): void {
           <h3 class="font-serif text-sm text-slate-100 mb-2">{{ tx("完整 Prompt") }}</h3>
           <div class="text-xs space-y-2">
             <div>
-              <div class="text-slate-500">visual_prompt</div>
+              <div class="text-slate-500">{{ tx("画面描述") }}</div>
               <div class="text-slate-300 font-mono break-all">{{ clip.text.visual_prompt }}</div>
             </div>
             <div>
-              <div class="text-slate-500">kling_prompt</div>
+              <div class="text-slate-500">{{ tx("可灵视频提示词") }}</div>
               <div class="text-slate-300 font-mono break-all">{{ clip.text.kling_prompt }}</div>
             </div>
           </div>

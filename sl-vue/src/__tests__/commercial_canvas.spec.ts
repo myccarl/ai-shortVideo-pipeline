@@ -10,7 +10,7 @@ import { setWebToken } from "@/api/token";
 import CommercialCanvasView from "@/views/CommercialCanvasView.vue";
 import CanvasTransfer from "@/components/commercial/CanvasTransfer.vue";
 import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
-import { locate } from "@/components/commercial/labels";
+import { locate, priceNotice, problem } from "@/components/commercial/labels";
 import router from "@/router";
 import { setupLocale } from "@/i18n";
 
@@ -126,6 +126,36 @@ describe("7c.1 source transfer", () => {
       await setupLocale("zh");
     }
   });
+  it("localizes system version titles in Russian without translating a merchant’s job title", async () => {
+    await setupLocale("ru");
+    try {
+      const source = { ...localVersion(), title: "逐镜精修" };
+      const web = { ...version(), title: "原片", project_id: "MCSECOND", version: 2 };
+      get.mockResolvedValueOnce({ data: state([source, web]) });
+      const w = await open(false);
+      expect(w.text()).toContain("Монтаж по кадрам");
+      expect(w.text()).not.toContain("逐镜精修");
+      expect(w.text()).toContain("原片");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
+
+  it("translates combined shot and price-card issues without translating quoted copy", async () => {
+    await setupLocale("ru");
+    try {
+      const detail = "成片文字与确认方案冲突，S1 正文标题「商品」，文案金额与工单售价不一致。价格卡标价「¥19」，适用条件与已确认简报不一致";
+      const { message } = problem({ response: { data: { detail } } });
+      expect(message).toContain("S1 Заголовок в ролике «商品»");
+      expect(message).toContain("Цена на карточке «¥19»");
+      expect(message.replace("商品", "")).not.toMatch(/[一-龥]/);
+      expect(priceNotice("价格卡标价「¥19」请逐项核实金额、计价单位和适用条件"))
+        .toContain("Цена на карточке «¥19» — проверьте сумму");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
+
   it("requires an explicit order, signed-off brief, variant preview and attestation before confirming", async () => {
     const w = mount(EcomCanvas, { props: { scope, job }, global });
     await w.get("[data-testid=job-canvas]").trigger("click");
@@ -1066,6 +1096,48 @@ function localVersion(): Version {
     },
   };
 }
+
+it("localizes shot motion, fallback and timing without changing the narration", async () => {
+  await setupLocale("ru");
+  try {
+    const source = version();
+    Object.assign(source.shots[0], { type: "hero", camera: "push_in", fallback: "inconsistent+ken_burns", trim_ms: 120 });
+    get.mockResolvedValueOnce({ data: source });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    expect(w.text()).toContain("Главное фото товара");
+    expect(w.text()).toContain("Плавное приближение");
+    expect(w.text()).toContain("Изображения не совпадают + Движение по фотографии");
+    expect(w.text()).toContain("120 мс");
+    expect(w.text()).toContain("开场");
+  } finally {
+    await setupLocale("zh");
+  }
+});
+
+it("uses Russian editing controls, durations and audio levels", async () => {
+  await setupLocale("ru");
+  const source = localVersion();
+  source.editor!.pictures_hash = "a".repeat(64);
+  source.editor!.shots[0].scene_summary = "Специи（1 秒）";
+  source.editor!.shots[0].transition = { effect: "fade", frames: 6 };
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    expect(w.get(tid("shot-S1")).attributes("title")).toBe("Специи (1 с)");
+    expect(w.get('[data-testid="shorten"]').text()).toBe("−1 кадр");
+    expect(w.get('[data-testid="transition-summary"]').text()).toContain("0.2 с · 6 кадров");
+    expect(w.text()).toContain("30 кадр/с");
+    await w.get('[data-testid="dialogue-tab"]').trigger("click");
+    expect(w.text()).toContain("0 дБ");
+    expect(w.text()).not.toMatch(/\(s\)|[0-9]f|\bfps\b|\bdB\b/);
+  } finally {
+    ctx.mockRestore();
+    await setupLocale("zh");
+  }
+});
 
 it("7c.3 edits one side of a crossing caption and only that shot's voice", async () => {
   const source = localVersion();

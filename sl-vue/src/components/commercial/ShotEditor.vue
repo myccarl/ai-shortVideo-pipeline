@@ -9,8 +9,8 @@ import { clip, spans, sameTimes } from "./captionTiming";
 import type { CaptionTimes, Cue, FramePair, CaptionStyle, ShotEffect, Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
-import { tx } from "@/i18n";
-import { canvasRoute, clock, problem, sameUser, transitionNames } from "./labels";
+import { tx, txServer } from "@/i18n";
+import { canvasRoute, clock, problem, sameUser, sceneLabel, transitionNames } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 
 const props = defineProps<{ source: Version; editor: Editor; revalidate: () => Promise<boolean | undefined> }>();
@@ -467,8 +467,8 @@ async function save() {
         </MediaAsset>
         <div class="flex flex-wrap gap-2 items-center">
           <button class="btn" :disabled="!ready" @click="play">{{ playing ? tx("暂停") : tx("播放") }}</button>
-          <button class="btn" :aria-label="tx('上一帧')" @click="select(frame-1)">−1f</button>
-          <button class="btn" :aria-label="tx('下一帧')" @click="select(frame+1)">+1f</button>
+          <button class="btn" :aria-label="tx('上一帧')" @click="select(frame-1)">−{{ tx("{0}f", [1]) }}</button>
+          <button class="btn" :aria-label="tx('下一帧')" @click="select(frame+1)">+{{ tx("{0}f", [1]) }}</button>
           <label class="text-xs flex items-center gap-1"><input type="checkbox" v-model="loop" />{{ tx("单镜循环") }}</label>
           <span class="ml-auto font-mono text-xs">{{ at(frame) }} / {{ at(length) }}</span>
         </div>
@@ -490,14 +490,14 @@ async function save() {
           </button>
         </div>
         <div class="space-y-1">
-          <p class="font-mono text-xs text-gold-700">{{ at(cut.start_frame) }} – {{ at(cut.end_frame) }} · {{ cut.end_frame - cut.start_frame }} {{ tx("帧") }}</p>
+          <p class="font-mono text-xs text-gold-700">{{ at(cut.start_frame) }} – {{ at(cut.end_frame) }} · {{ tx("{0} 帧", [cut.end_frame - cut.start_frame]) }}</p>
           <p v-if="cut.transition" class="text-xs text-gold-700 font-medium" data-testid="transition-summary">
             {{ cut.shot_id }} → {{ cuts[index+1]?.shot_id }} · {{ transitionNames[cut.transition.effect] }} ·
-            {{ Number((cut.transition.frames / fps).toFixed(3)) }}s · {{ cut.transition.frames }} {{ tx("帧") }}
+            {{ tx("{0} 秒", [Number((cut.transition.frames / fps).toFixed(3))]) }} · {{ tx("{0} 帧", [cut.transition.frames]) }}
           </p>
-          <p class="font-medium">{{ cut.scene_summary.replace(/（[0-9.]+ 秒）$/, "") }}</p>
+          <p class="font-medium">{{ sceneLabel(cut.scene_summary) }}</p>
           <p class="text-neutral-600">{{ tx("脚本旁白") }} · {{ sections.map(s => s.script_narration).filter(Boolean).join(" / ") || "—" }}</p>
-          <p class="text-xs text-neutral-500">{{ cut.source_id || cut.model }} · {{ tx("原画布") }}
+          <p class="text-xs text-neutral-500">{{ cut.source_id || txServer(cut.model || "") }} · {{ tx("原画布") }}
             <RouterLink class="underline" :to="'/projects/' + editor.original + '/canvas'">{{ editor.original }} ↗</RouterLink>
           </p>
         </div>
@@ -559,7 +559,7 @@ async function save() {
         <p v-else-if="saved">{{ tx("正在播放已保存版。点击「预览精修」继续调整。") }}</p>
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xs">{{ arranged ? tx("已调整时间线") : musicChanged && !changed.length ? tx("全片配乐") : tx("本次修改") + " " + changed.length + " " + tx("镜") }} · ¥0.00</p>
+            <p class="text-xs">{{ arranged ? tx("已调整时间线") : musicChanged && !changed.length ? tx("全片配乐") : tx("本次修改") + " " + tx("{0} 个镜头", [changed.length]) }} · ¥0.00</p>
             <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !dirty || !hasEdits || compare" @click="save">
               {{ busy && !listening ? tx("正在本机合成…") : tx("另存为") + ' V' + (source.version + 1) }}
             </button>
@@ -570,17 +570,17 @@ async function save() {
       </div>
     </div>
     <div class="space-y-3 p-4 border-t border-neutral-200">
-      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ cuts.length }} {{ tx("镜") }} · {{ at(length) }} · {{ fps }} fps · {{ canArrange ? tx("可拖动镜头排序。") : "" }}{{ tx("金点标记本次修改，离开前请另存。") }}</p>
-      <div class="grid gap-1 grid-cols-7 lg:grid-cols-[repeat(14,minmax(0,1fr))]">
-        <button v-for="(c,i) in cuts" :key="c.shot_id" class="tile relative" :title="c.scene_summary"
+      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ tx("{0} 个镜头", [cuts.length]) }} · {{ at(length) }} · {{ fps }} {{ tx("fps") }} · {{ canArrange ? tx("可拖动镜头排序。") : "" }}{{ tx("金点标记本次修改，离开前请另存。") }}</p>
+      <div class="grid gap-1 grid-cols-4 sm:grid-cols-7 lg:grid-cols-[repeat(14,minmax(0,1fr))]">
+        <button v-for="(c,i) in cuts" :key="c.shot_id" class="tile relative" :title="sceneLabel(c.scene_summary, true)"
           :draggable="!!canArrange && !busy && ready" @dragstart="dragging=i" @dragend="dragging=-1"
           @dragover.prevent @drop.prevent="moveShot(dragging, i)"
           :data-testid="'canvas-shot-'+c.shot_id" :aria-current="c===cut" @click="select(c.start_frame)">
           <img draggable="false" class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="(!saved && posters[c.shot_id]) || thumbs[saved ? i : masters.findIndex(s => s.shot_id === originId(c))]" alt="" />
           <span class="text-xs font-mono">{{ c.shot_id }}</span>
-          <small v-if="editor.pictures_hash" class="block text-[10px] font-mono">{{ ((c.end_frame-c.start_frame)/fps).toFixed(2) }}s</small>
+          <small v-if="editor.pictures_hash" class="block text-[10px] font-mono">{{ tx("{0} 秒", [((c.end_frame-c.start_frame)/fps).toFixed(2)]) }}</small>
           <small v-if="c.transition" class="absolute bottom-10 inset-x-0 bg-black/80 text-amber-200 py-0.5 text-[10px]"
-            :data-testid="'transition-'+c.shot_id">{{ transitionNames[c.transition.effect] }} {{ c.transition.frames }}f</small>
+            :data-testid="'transition-'+c.shot_id">{{ transitionNames[c.transition.effect] }} {{ tx("{0}f", [c.transition.frames]) }}</small>
           <small v-if="styleAt(c)" :data-testid="'style-'+c.shot_id" class="absolute top-6 left-1 bg-black/80 text-amber-200 px-1 text-[10px]">{{ tx("字幕") }}</small>
           <small v-if="effectAt(c)" :data-testid="'effect-'+c.shot_id" class="absolute top-1 left-1 bg-black/80 text-amber-200 px-1 text-[10px]">{{ tx("音效") }}</small>
           <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />

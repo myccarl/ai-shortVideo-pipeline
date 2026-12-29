@@ -1,4 +1,5 @@
 import { tx } from "@/i18n";
+import { extractApiError } from "@/api/webApi";
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { fetchStoryboard } from "@/api/storyboard";
@@ -21,7 +22,7 @@ export const useStoryboardStore = defineStore("storyboard", () => {
     try {
       current.value = await fetchStoryboard(planId, includeFrames);
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = extractApiError(err);
       current.value = null;
     } finally {
       loading.value = false;
