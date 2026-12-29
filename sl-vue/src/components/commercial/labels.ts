@@ -46,3 +46,8 @@ export const orderRoute = (order: string) => ({ name: "merchant", query: { order
 export const missingNames = (keys: string[]) => keys.map(key => ({
   frame: tx("首帧"), clip: tx("原镜"), audio: tx("干声"),
 }[key] || key)).join(" / ");
+
+export const transitionNames = {
+  fade: tx("叠化"), fadeblack: tx("淡黑"), wipeleft: tx("向左擦除"), wiperight: tx("向右擦除"),
+  slideleft: tx("向左推移"), circleopen: tx("圆形展开"),
+};

@@ -1,19 +1,27 @@
 """Picture edits use integer frames. Voice and caption tracks keep their master clock."""
+from typing import Literal
+
 from fastapi import HTTPException
 from pydantic import Field
 
 from services.merchant.contracts import Form
 
 
+class Transition(Form):
+    effect: Literal["fade", "fadeblack", "wipeleft", "wiperight", "slideleft", "circleopen"]
+    frames: int = Field(ge=1)
+
+
 class Slot(Form):
     shot_id: str = Field(pattern=r"^S[1-9][0-9]{0,8}$")
     origin_id: str
+    transition: Transition | None = None
     frames: int = Field(ge=1, le=1800)
 
 
 def arrangement(shots):
     return [Slot(shot_id=s["shot_id"], origin_id=s.get("origin_id", s["shot_id"]),
-                 frames=s["end_frame"] - s["start_frame"]) for s in shots]
+                 transition=s.get("transition"), frames=s["end_frame"] - s["start_frame"]) for s in shots]
 
 
 def arrange(editor, sequence):
@@ -37,6 +45,10 @@ def arrange(editor, sequence):
         shots.append(dict(source, index=i, shot_id=sid, origin_id=origin, source_frame=first,
                           source_end=source["end_frame"], start_frame=start, end_frame=end,
                           start_ms=a, end_ms=b, duration_ms=b-a))
+        if t := slot.transition:
+            if i+1 == len(sequence) or t.frames > min(slot.frames, sequence[i+1].frames):
+                raise HTTPException(422, "转场需要下一镜，时长不能超过相邻镜头中较短的一镜")
+            shots[-1]["transition"] = t.model_dump()
         start = end
     return dict(editor, master_shots=masters, shots=shots,
                 photo_shots=[s["shot_id"] for s in shots if s["origin_id"] in editor["photo_origins"]])
@@ -61,3 +73,47 @@ def cues(sheet, shot, edits):
                 rows.append(dict(c, start_frame=a, end_frame=b, text=text,
                                  crossing=c["crossing"] or a != c["start_frame"] or b != c["end_frame"]))
     return rows
+
+
+def transition_shots(shots):
+    return {s["shot_id"] for a, b in zip(shots, shots[1:]) if a.get("transition") for s in (a, b)}
+
+
+def transitions(graph, shots, pictures, fps):
+    """Blend clean shots before drawing titles. Each run keeps its original frame count."""
+    i = 0
+    while i < len(shots) - 1:
+        if not shots[i].get("transition"):
+            i += 1
+            continue
+        start = i
+        while i < len(shots) - 1 and shots[i].get("transition"):
+            i += 1
+        run = shots[start:i+1]
+        base = run[0]["start_frame"]
+        for j, shot in enumerate(run):
+            sid = shot["shot_id"]
+            before = run[j-1]["transition"] if j else None
+            after = shot.get("transition")
+            # xfade starts at 0% on the first frame. One extra handle gives
+            # exactly N intermediate frames, including for a one-frame cut.
+            head = before["frames"] // 2 + 1 if before else 0
+            tail = (after["frames"] + 1) // 2 if after else 0
+            clip = f"[pad{sid}]"
+            graph.append(f"{pictures[sid]}fps={fps},tpad=start_mode=clone:start={head}:stop_mode=clone:stop={tail},"
+                         f"format=yuv444p,settb=1/{fps},setpts=N{clip}")
+            if not before:
+                stream = clip
+                continue
+            offset = shot["start_frame"] - base - head
+            duration = (before["frames"] + 1) / fps
+            graph.append(f"{stream}{clip}xfade=transition={before['effect']}:duration={duration:.8f}:"
+                         f"offset={offset/fps:.8f}[mix{sid}]")
+            stream = f"[mix{sid}]"
+        # Restore shot boundaries for the same per-shot title and adjustment path.
+        graph.append(f"{stream}format=yuv420p,split={len(run)}" + "".join(f"[part{s['shot_id']}]" for s in run))
+        for shot in run:
+            sid = shot["shot_id"]
+            a, b = shot["start_frame"] - base, shot["end_frame"] - base
+            pictures[sid] = f"[joined{sid}]"
+            graph.append(f"[part{sid}]trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS{pictures[sid]}")

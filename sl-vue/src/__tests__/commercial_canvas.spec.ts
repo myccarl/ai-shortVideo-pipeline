@@ -1184,3 +1184,45 @@ it("7c.5 edits the picture sequence without shifting dialogue or reusing deleted
     ctx.mockRestore();
   }
 });
+
+it("7c.6 edits an outgoing transition in seconds or frames and undoes a move to the end", async () => {
+  const source = localVersion();
+  source.editor!.pictures_hash = "d".repeat(64);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const element = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await element("transition-effect").setValue("fade");
+    expect(element("transition-seconds").element.value).toBe("0.3");
+    await element("transition-seconds").setValue("0.2");
+    await element("transition-plus").trigger("click");
+    expect(element("transition-S1").text()).toContain("7f");
+    await element("transition-minus").trigger("click");
+    await element("move-next").trigger("click");
+    expect(w.find('[data-testid="transition-effect"]').exists()).toBe(false);
+    await element("undo-sequence").trigger("click");
+    expect(element("transition-S1").text()).toContain("6f");
+    await element("transition-effect").setValue("");
+    expect(element("save-edit").element.disabled).toBe(true);
+    await element("undo-sequence").trigger("click");
+    await element("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].sequence).toEqual([
+      { shot_id: "S1", origin_id: "S1", frames: 30, transition: { effect: "fade", frames: 6 } },
+      { shot_id: "S2", origin_id: "S2", frames: 30 },
+    ]);
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
