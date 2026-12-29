@@ -283,3 +283,26 @@ async def test_recorded_web_digest_blocks_manual_after_original_disappears(desk,
     (folder / "web_job.json").write_text(json.dumps(dict(state, workspace_id="different")))
     # Do not use evidence belonging to a different workspace.
     assert (await _upload(desk, path, target, blob, stale))["version"] == 1
+
+
+@pytest.mark.parametrize("key", ["offer_card", "branded"])
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_deleted_version_still_requires_web_review(desk, env, tmp_path, key, legacy):
+    path, target = await _manual(desk)
+    blob = film(tmp_path / "known.mp4")
+    proof = _proof(await _upload(desk, path, target, blob))
+    folder = web_jobs.job_dir(JOB)
+    folder.mkdir(parents=True)
+    rendition = folder / "earlier.mp4"
+    layer = {"video": str(rendition)}
+    if legacy:
+        rendition.write_bytes(blob)
+    else:
+        layer["video_sha256"] = hashlib.sha256(blob).hexdigest()
+    state = dict(source="web", status="done", job_id=JOB, workspace_id=target["workspace_id"])
+    (folder / "web_job.json").write_text(json.dumps({**state, key: layer}))
+    web_jobs._update_state(JOB, **{key: None})
+    rendition.unlink(missing_ok=True)
+    await _upload(desk, path, target, blob, code=409)
+    await _upload(desk, path, target, blob, proof, code=409)
+    assert await _counts(env) == [0] * 6

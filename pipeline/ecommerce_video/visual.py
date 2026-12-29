@@ -169,6 +169,27 @@ class VisualProducer:
             self._cutouts[idx] = F.cutout(self._image(idx), self.dir / "cutout" / f"img{idx}.png")
         return self._cutouts[idx]
 
+    def _begin_image(self, shot: Shot, path: Path, label: str) -> bool:
+        """Check the paid input before any local post-processing or retry."""
+        record = shot.image_receipt
+        if record:
+            index = record["charge_index"]
+            if (record["label"] != label or not 0 <= index < len(self.ledger.items)
+                    or self.ledger.items[index].kind != "image"
+                    or self.ledger.items[index].amount != record["amount"]
+                    or not path.is_file() or record.get("sha256") != digest(path)):
+                raise ValueError(f"镜头 {shot.index + 1} 生图结果未确认或文件已变化，请核对原图和费用")
+            return False
+        self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} {label}（预估）")
+        shot.image_receipt = {"label": label, "charge_index": len(self.ledger.items) - 1,
+                              "amount": self.ledger.items[-1].amount}
+        self.checkpoint()
+        return True
+
+    def _received_image(self, shot: Shot, path: Path) -> None:
+        shot.image_receipt["sha256"] = digest(path)
+        self.checkpoint()
+
     # ── 首帧 ────────────────────────────────────────────────────────
     async def make_frame(self, shot: Shot) -> str:
         out = self.dir / "frames" / f"shot{shot.index:02d}.jpg"
@@ -192,7 +213,7 @@ class VisualProducer:
             return F.make_detail_frame(src, out)
 
         # scene：优先「真图抠图 + AI 空场景」合成，商品像素 100% 真实
-        if not self.ledger.can_afford(CostLedger.image_cost()):
+        if not shot.image_receipt and not self.ledger.can_afford(CostLedger.image_cost()):
             log.info("[电商] 镜头%d 预算不足，scene 降级为 hero", shot.index)
             shot.fallback = "budget_hero"
             return F.make_hero_frame(src, out)
@@ -201,24 +222,26 @@ class VisualProducer:
         if cut:
             bg = self.dir / "frames" / f"shot{shot.index:02d}_bg.jpg"
             bg.parent.mkdir(parents=True, exist_ok=True)
-            await generate_image(
-                prompt=_SCENE_BG_PROMPT.format(scene=shot.scene_prompt),
-                output_path=str(bg),
-                negative_prompt=_SCENE_BG_NEGATIVE,
-                aspect_ratio="9:16",
-            )
-            self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 场景背景")
+            if self._begin_image(shot, bg, "场景背景"):
+                await generate_image(
+                    prompt=_SCENE_BG_PROMPT.format(scene=shot.scene_prompt),
+                    output_path=str(bg),
+                    negative_prompt=_SCENE_BG_NEGATIVE,
+                    aspect_ratio="9:16",
+                )
+                self._received_image(shot, bg)
             return F.composite_on_scene(cut, bg, out)
 
         # 无法抠图：用参考图生图，并校验商品是否走样
         out.parent.mkdir(parents=True, exist_ok=True)
-        await generate_image(
-            prompt=_SCENE_REF_PROMPT.format(appearance=self.profile.appearance, scene=shot.scene_prompt),
-            output_path=str(out),
-            aspect_ratio="9:16",
-            character_ref_path=src,
-        )
-        self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 参考图场景")
+        if self._begin_image(shot, out, "参考图场景"):
+            await generate_image(
+                prompt=_SCENE_REF_PROMPT.format(appearance=self.profile.appearance, scene=shot.scene_prompt),
+                output_path=str(out),
+                aspect_ratio="9:16",
+                character_ref_path=src,
+            )
+            self._received_image(shot, out)
         score, issues = await score_consistency(src, [str(out)])
         if score is not None and score < self.cfg.product_consistency_threshold:
             log.warning("[电商] 镜头%d 参考图场景走样(%.1f: %s)，改用真图主视觉", shot.index, score, issues)
@@ -237,30 +260,30 @@ class VisualProducer:
         if self.lifestyle_refs_mode():
             # 首帧只作兜底和封面用，真正画面在 make_clip 里由 4.0 Flash 直接生成
             return A.vertical_frame(src, box, out)
-        if not self.ledger.can_afford(CostLedger.image_cost()):
+        if not shot.image_receipt and not self.ledger.can_afford(CostLedger.image_cost()):
             shot.fallback = "budget_fit"
             return A.vertical_frame(src, box, out)
         ref = self._ref(shot.image_index)
         out.parent.mkdir(parents=True, exist_ok=True)
         prompt = _LIFESTYLE_PROMPT.format(scene=shot.scene_prompt, appearance=self.profile.appearance)
-        try:
-            if (self.cfg.kling_api_key or "").strip():
-                # 配了 API Key：用新版 Kling Image 3.0（旧版 kling-v1-5 已下线）
-                await kling_image30_generate(prompt, str(out), ref_image_path=ref, aspect_ratio="9:16")
-            else:
-                await generate_image(
-                    prompt=prompt,
-                    output_path=str(out),
-                    negative_prompt=_LIFESTYLE_NEGATIVE,
-                    aspect_ratio="9:16",
-                    character_ref_path=ref,
-                )
-        except Exception as e:  # noqa: BLE001
-            log.warning("[电商] 镜头%d 上身场景生成失败: %s", shot.index, e)
-            self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 上身场景失败（可能已扣费）")
-            shot.fallback = "lifestyle_error_fit"
-            return A.vertical_frame(src, box, out)
-        self.ledger.add("image", CostLedger.image_cost(), f"shot{shot.index} 上身场景")
+        if self._begin_image(shot, out, "上身场景"):
+            try:
+                if (self.cfg.kling_api_key or "").strip():
+                    # 配了 API Key：用新版 Kling Image 3.0（旧版 kling-v1-5 已下线）
+                    await kling_image30_generate(prompt, str(out), ref_image_path=ref, aspect_ratio="9:16")
+                else:
+                    await generate_image(
+                        prompt=prompt,
+                        output_path=str(out),
+                        negative_prompt=_LIFESTYLE_NEGATIVE,
+                        aspect_ratio="9:16",
+                        character_ref_path=ref,
+                    )
+            except Exception as e:  # noqa: BLE001
+                log.warning("[电商] 镜头%d 上身场景生成失败: %s", shot.index, e)
+                shot.fallback = "lifestyle_error_fit"
+                return A.vertical_frame(src, box, out)
+            self._received_image(shot, out)
         score, issues = await score_consistency(ref, [str(out)])
         shot.consistency_score = score
         if score is not None and score < self.cfg.product_consistency_threshold:

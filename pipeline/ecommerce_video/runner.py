@@ -117,13 +117,19 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
         if not ledger.can_afford(CostLedger.llm_cost(calls)):
             raise ValueError("预算不足，已暂停后续商品理解或文案请求")
 
+    def charge_llm(note: str, calls: int = 1) -> None:
+        # Persist each paid attempt before dispatch, even when parsing fails
+        # or the next step retries it within the same run.
+        require_llm_budget(calls)
+        ledger.add("llm", CostLedger.llm_cost(calls), note)
+        checkpoint()
+
     # 1. 商品理解
     if "profile" in m.data:
         profile = ProductProfile(**m.data["profile"])
     else:
         require_llm_budget(1 + len(product.image_paths))
-        profile = await understand_product(product)
-        ledger.add("llm", CostLedger.llm_cost(1 + len(product.image_paths)), "商品理解")
+        profile = await understand_product(product, charge=lambda n: charge_llm("商品理解", n))
         m.data["profile"] = asdict(profile)
         checkpoint("understand")
 
@@ -139,9 +145,7 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
         script = ProductScript(hook_title=sd["hook_title"], shots=[shot_from_dict(s) for s in sd["shots"]],
                                compliance_flags=sd.get("compliance_flags", []))
     else:
-        require_llm_budget()
-        script = await write_script(product, profile)
-        ledger.add("llm", CostLedger.llm_cost(), "带货脚本")
+        script = await write_script(product, profile, charge=lambda: charge_llm("带货脚本"))
         m.data["script"] = asdict(script)
         checkpoint("script")
 
@@ -151,9 +155,7 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
 
     # 2.5 卖点校验（电商新管线）：无依据的卖点删改、结尾方位词统一
     if "claims" not in m.data.get("steps", []):
-        require_llm_budget()
-        m.data["claims_removed"] = await review_claims(script, product)
-        ledger.add("llm", CostLedger.llm_cost(), "卖点校验")
+        m.data["claims_removed"] = await review_claims(script, product, charge=lambda: charge_llm("卖点校验"))
         save_script("claims")
 
     # 3. 逐镜头口播（先拿时长，再定画面长度）

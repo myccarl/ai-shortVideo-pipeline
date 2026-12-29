@@ -242,3 +242,31 @@ async def test_fallback_only_before_dispatch(tmp_path, monkeypatch, ready):
     with pytest.raises(ProviderPendingError):
         await prod.make_clip(shot, 4)
     assert calls == [("openrouter" if ready else "wanyou", False)]
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_composite_uses_paid_background_once(tmp_path, monkeypatch):
+    producer, shot, _ = _setup(tmp_path, monkeypatch)
+    shot.type, shot.frame_path = "scene", ""
+    calls = []
+
+    async def image(**kw):
+        calls.append(kw["output_path"])
+        Path(calls[-1]).write_bytes(b"paid background")
+
+    def fail(*args):
+        raise OSError("composite failed")
+
+    monkeypatch.setattr(visual.VisualProducer, "_cutout", lambda self, i: self._image(i))
+    monkeypatch.setattr(visual, "generate_image", image)
+    monkeypatch.setattr(visual.F, "composite_on_scene", fail)
+    with pytest.raises(OSError, match="composite failed"):
+        await producer.make_frame(shot)
+    resumed, shot, ledger = _setup(tmp_path, monkeypatch)
+    assert ledger.total == CostLedger.image_cost()
+    monkeypatch.setattr(visual.F, "composite_on_scene", lambda cut, bg, out: Path(bg).read_bytes())
+    assert await resumed.make_frame(shot) == b"paid background"
+    Path(calls[0]).write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="生图"):
+        await resumed.make_frame(shot)
+    assert len(calls) == 1 and ledger.total == CostLedger.image_cost()

@@ -218,6 +218,8 @@ async def resume_ecom_job(job_id: str) -> dict[str, Any]:
     with ExitStack() as lock:
         lock.enter_context(web_jobs.job_lock(job_id, write=True))
         detail = _job_or_404(job_id)
+        if detail["status"] == "done" and detail["source"] == "web":
+            await web_jobs.reconcile_done(job_id)
         if detail["voice_pending"]:
             raise HTTPException(status_code=409, detail=detail["error"])
         reserving = detail["resumable"]

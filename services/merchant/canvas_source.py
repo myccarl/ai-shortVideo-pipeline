@@ -639,6 +639,7 @@ def reject_known_upload(ws: str, job_ids: set[str], plan: SourcePlan) -> None:
                 card, brand = _object(state.get("offer_card")), _object(state.get("branded"))
                 recorded = {layer.get(key) for layer in (report, card, brand)
                             for key in ("video_sha256", "base_sha256")}
+                recorded.update(state.get("retired_video_hashes", []))
                 manifest, _ = _metadata(base, "manifest.json")
                 for doc in (report, _object(manifest.get("result"))):
                     recorded.add(_object(doc.get("render_evidence")).get("original_sha256"))

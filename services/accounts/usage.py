@@ -298,6 +298,8 @@ async def settle(kind: str, ref_id: str, actual_total: float) -> None:
             return
         settled = sum((_money(r.amount_cny) for r in rows if r.status != "reserved"), Decimal(0))
         open_rows = [r for r in rows if r.status == "reserved"]
+        if kind == "ecom" and (not open_rows or actual < settled):
+            return  # A replay must never rewrite a previously settled month.
         target = open_rows or rows[-1:]
         if not open_rows:
             settled -= _money(target[0].amount_cny)

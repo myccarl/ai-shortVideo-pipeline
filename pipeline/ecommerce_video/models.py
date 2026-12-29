@@ -81,6 +81,7 @@ class Shot:
     voice_pending: dict = field(default_factory=dict)  # 已进入发送阶段，未取得明确成功或拒绝结果
     video_tasks: list[dict] = field(default_factory=list)  # 逐次发单、取回、计费和验片状态
     clip_receipt: dict = field(default_factory=dict)  # 原镜生成当时实际使用的图片，续跑不重建凭据
+    image_receipt: dict = field(default_factory=dict)  # 已发出的生图请求及返回文件摘要
     frame_regenerated: bool = False  # 复用原镜时另补的图片不能充任旧镜的首帧
 
 

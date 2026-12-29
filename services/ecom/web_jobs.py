@@ -177,6 +177,22 @@ def _now() -> str:
 def _update_state(job_id: str, **fields: Any) -> dict:
     path = job_dir(job_id) / "web_job.json"
     state = _read_json(path)
+    # Keep retired versions in the same atomic write that replaces their
+    # pointers. Legacy renders may only have the file, without a digest.
+    for key in ("offer_card", "branded"):
+        old = state.get(key)
+        if key not in fields or not old or not old.get("video"):
+            continue
+        if old["video"] == (fields[key] or {}).get("video"):
+            continue
+        from pipeline.ecommerce_video.receipt import digest
+
+        known = set(state.get("retired_video_hashes", []))
+        known.update(old[k] for k in ("video_sha256", "base_sha256") if old.get(k))
+        previous = resolve_job_file(job_id, old["video"])
+        if previous:
+            known.add(digest(previous))
+        state["retired_video_hashes"] = sorted(known)
     state.update(fields, updated_at=_now())
     _write_json(path, state)
     return state
@@ -251,8 +267,10 @@ def validate_request(
             raise EcomJobError(f"视频模型 {provider} 未配置密钥，不可用")
     cfg = get_settings()
     budget = float(budget_cny if budget_cny is not None else cfg.product_budget_cny)
-    if not math.isfinite(budget) or round(budget, 2) <= 0:
+    if not math.isfinite(budget) or budget <= 0:
         raise EcomJobError("预算必须大于 0")
+    if round(budget, 4) != budget:
+        raise EcomJobError("预算最多保留四位小数")
     if budget > HARD_BUDGET_CAP_CNY:
         raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
     return EcomJobSpec(
@@ -263,7 +281,7 @@ def validate_request(
         cta=action_text("commerce", _clean(cta, 20)),
         category=category,
         provider=provider or None,
-        budget_cny=round(budget, 2),
+        budget_cny=budget,
         image_names=[_clean(Path(n).name, 120) for n, _ in images],
     )
 
@@ -394,8 +412,27 @@ async def _run(job_id: str) -> None:
         log.error("[电商网页] job=%s 失败：%s", job_id, exc, exc_info=True)
         _update_state(job_id, status="failed", error=str(exc)[:500], resumable=True)
     finally:
-        # the month's usage counts what the job really spent (its budget was held until now)
-        await usage.settle("ecom", job_id, spent_cny(job_id))
+        # Unconfirmed submissions may still be billable. Preserve the hold
+        # until the provider is reconciled or the pending task is recovered.
+        manifest = _read_json(job_dir(job_id) / "manifest.json")
+        shots = (manifest.get("script") or {}).get("shots") or []
+        pending = any(s.get("voice_pending") or any(
+            t.get("state") in ("submitting", "pending") for t in s.get("video_tasks", [])
+        ) for s in shots)
+        if not pending:
+            await usage.settle("ecom", job_id, spent_cny(job_id))
+
+
+async def reconcile_done(job_id: str) -> None:
+    """Retry a lost settlement under the job lock, without dispatching work."""
+    folder = job_dir(job_id)
+    report = _read_json(folder / "report.json").get("cost")
+    manifest = _read_json(folder / "manifest.json").get("cost")
+    if not isinstance(report, dict) or report != manifest:
+        return
+    total = report.get("total")
+    if isinstance(total, (float, int)) and math.isfinite(total) and total >= 0:
+        await usage.settle("ecom", job_id, total)
 
 
 def spent_cny(job_id: str) -> float:
