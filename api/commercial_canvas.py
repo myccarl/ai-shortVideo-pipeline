@@ -14,7 +14,7 @@ from starlette.background import BackgroundTask
 
 from api.web_api import require_web_auth
 from services.accounts.context import Principal
-from services.merchant import canvas, canvas_files, intake, refinement
+from services.merchant import canvas, canvas_files, intake, recut, refinement
 
 _HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -172,3 +172,8 @@ def _stream(data, meta, headers, start, end):
     return StreamingResponse(chunks(), media_type=meta["mime_type"], headers=headers,
                              background=BackgroundTask(data.close),
                              status_code=206 if "Content-Range" in headers else 200)
+
+
+@router.post("/orders/{order_id}/recut", status_code=201)
+async def rebuild(order_id: str, body: recut.Recut, principal: Principal = _identity):
+    return await recut.save(principal, order_id, body)

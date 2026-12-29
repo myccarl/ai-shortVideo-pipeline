@@ -182,3 +182,48 @@ it("submits further changes on the revised film without also confirming it", asy
   expect(w.get(".done h2").text()).toBe("已收到 1 条修改意见");
   w.unmount();
 });
+
+it.each([
+  ["zh", "通过 V8 交付包终审", "已通过终审"],
+  ["en", "Give final approval for package V8", "Final approval recorded"],
+  ["ru", "Согласовать комплект V8", "Окончательно согласовано"],
+] as const)("separates final approval from feedback and downloads in %s", async (lang, label, approved) => {
+  await setupLocale(lang);
+  const packet = { digest:"b".repeat(64), manifest:{ version:8, product:"咖啡", channel:"抖音", price:"",
+    content:{title:"咖啡", topics:["新品"], caption:"本机测试", disclosure:"AI",checklist:"check"},
+    files:{"film.mp4":"a".repeat(64)} } };
+  api.mockResolvedValueOnce(answer({...sample, package:packet, covers:{}}));
+  const w=view();
+  await flushPromises();
+  const button='[data-testid="approve-package"]';
+  expect(w.get(button).text()).toBe(label);
+  expect(w.get(button).attributes("disabled")).toBeDefined();
+  await w.get(".playbar button").trigger("click");
+  expect(w.find(button).exists()).toBe(false);
+  await w.get("form button").trigger("click");
+  await w.get('[data-testid="approval-code"]').setValue("a".repeat(32));
+  api.mockRejectedValueOnce(new Error("lost reply"));
+  await w.get(button).trigger("click");
+  await flushPromises();
+  const [path, request]=api.mock.calls.at(-1)!;
+  expect(path).toBe("/api/v1/review/"+id+"/approve");
+  const body=JSON.parse(request.body);
+  expect(body.digest).toBe(packet.digest);
+  expect(JSON.stringify(sessionStorage)).not.toContain(body.code);
+  api.mockResolvedValueOnce(answer({request_id:body.request_id,package:{...packet,approved_at:"2026-10-01T00:00:00Z"}}));
+  await w.get(button).trigger("click");
+  await flushPromises();
+  expect(api.mock.calls.at(-1)![1].body).toBe(request.body);
+  expect(w.text()).toContain(approved);
+  expect(w.find('[data-testid="pickup"]').exists()).toBe(false);
+  expect(w.find("footer").exists()).toBe(false);
+  w.unmount();
+  api.mockResolvedValueOnce(answer({...sample, submitted:true, covers:{},
+    package:{...packet,approved_at:"2026-10-01T00:00:00Z",allowed:true}}));
+  const released = view();
+  await flushPromises();
+  expect(released.find('[data-testid="pickup"]').exists()).toBe(true);
+  const status = released.get(".notes > small").text();
+  expect(status).not.toMatch(/仅供审看|For review only|Только для просмотра/);
+  released.unmount();
+});

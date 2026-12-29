@@ -82,7 +82,7 @@ function close() {
         <dl class="grid grid-cols-2 md:grid-cols-4 bg-white border border-neutral-200">
           <div v-for="(label, key) in statuses" :key="key" class="px-5 py-4 flex gap-3 items-center justify-between">
             <dt class="text-neutral-600">{{ label }}</dt>
-            <dd class="font-serif text-3xl text-gold-700">{{ dashboard.counts[key] }}</dd>
+            <dd class="font-serif text-3xl text-gold-700">{{ dashboard.counts[key] ?? 0 }}</dd>
           </div>
         </dl>
         <section class="sheet">

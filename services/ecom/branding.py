@@ -113,11 +113,11 @@ def _run(cmd: list[str]) -> None:
         raise RuntimeError(f"ffmpeg 失败：{proc.stderr[-400:]}")
 
 
-def brand_video(video: str, kit: dict, out: Path) -> str:
+def brand_video(video: str, kit: dict, out: Path, *, logo_file: Path | None = None, end_file: Path | None = None) -> str:
     """Logo over the whole video, then the end card (with silence if the video has sound)."""
     info = probe(video)
     W, H, fps, has_audio = info["width"], info["height"], info["fps"], info["has_audio"]
-    logo = logo_layer(kit, W)
+    logo = Image.open(logo_file).convert("RGBA") if logo_file else logo_layer(kit, W)
     if logo is None and not kit.get("end_card"):
         raise ValueError("品牌包里没有 logo 也没开片尾，没什么可套用的")
     work = out.parent / "brand"
@@ -136,7 +136,7 @@ def brand_video(video: str, kit: dict, out: Path) -> str:
 
     if kit.get("end_card"):
         sec = f"{float(kit.get('end_card_sec', 2.0)):.2f}"
-        card_png = render_end_card(kit, (W, H), work / "end_card.png")
+        card_png = str(end_file) if end_file else render_end_card(kit, (W, H), work / "end_card.png")
         card_idx = inputs.count("-i")
         inputs += ["-loop", "1", "-framerate", f"{fps}", "-t", sec, "-i", card_png]
         filters.append(f"[{card_idx}:v]scale={W}:{H},{norm}[card]")

@@ -30,14 +30,14 @@ export type Grant = GrantFields & {
   withdrawals: { reason: string; at: string; actor_id: string; purposes: Purpose[];
     affected_reviews: string[]; pending_files: string[] }[];
 };
-export type Status = "materials" | "production" | "feedback" | "delivery";
+export type Status = "materials" | "production" | "feedback" | "delivery" | "editing" | "final" | "delivered";
 export type Order = Scope & {
   id: string; revision: number; status: Status; fields: Fields; profile: Profile;
   profile_revision: number; profile_changed: boolean; source_changed: boolean;
   missing: string[]; grants: Grant[];
   history: { actor_id: string; event: string; at: string; revision: number }[];
 };
-export type Dashboard = Scope & { counts: Record<Status, number>; orders: Order[] };
+export type Dashboard = Scope & { counts: Partial<Record<Status, number>>; orders: Order[] };
 
 export type Change =
   | { profile: Profile; source_digest?: string }
