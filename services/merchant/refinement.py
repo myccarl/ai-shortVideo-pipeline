@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import subprocess
 import tempfile
 from fractions import Fraction
@@ -204,15 +203,16 @@ def _filter(shots, adjustments, width, height, source="[0:v]", replacements=None
 def _render(master, sheet, body, folder, parent, audition):
     adjustments, edits = body.adjustments, body.dialogue
     src, dst = folder / "master.mp4", folder / "refined.mp4"
-    meta = master["assets"]["final"]
-    with canvas_files.read_asset(master["workspace_id"], master["order_id"], master["fingerprint"],
-                                 "final", meta, 0, meta["size"]) as data, src.open("xb") as out:
-        shutil.copyfileobj(data, out)
+    canvas_files.copy_asset(master, "final", src)
     shots = [s for s in sheet["shots"] if not audition or s["shot_id"] == audition]
     count = shots[-1]["end_frame"] - shots[0]["start_frame"]
     selected = {s["shot_id"]: edits[s["shot_id"]] for s in shots if s["shot_id"] in edits}
     audio = any(d.gain_db or d.mute or d.take for d in selected.values())
     takes = canvas_pictures.prepare(parent, sheet, shots, body, folder)
+    reuse_audio = (audio and not audition and not body.recordings
+                   and {k: v.model_dump() for k, v in edits.items()} == sheet.get("dialogue", {}))
+    if reuse_audio:
+        audio = False
     regular = {sid: edit for sid, edit in selected.items() if sid not in takes}
     text = any(d.captions for d in regular.values())
     if audio or text:
@@ -229,17 +229,15 @@ def _render(master, sheet, body, folder, parent, audition):
         canvas_tracks.mix(parent, shots, selected, body.recordings, folder)
         track = str(args.count("-i")) + ":a:0"
         args += ["-i", str(folder / "mix.wav")]
-    # A picture-only change to a previously mixed version keeps its exact compressed audio.
-    if (takes and not audition and audio and not body.recordings
-            and {k: v.model_dump() for k, v in edits.items()} == sheet.get("dialogue", {})):
+    elif reuse_audio:
+        # Keep the exact parent mix and any voice takes needed for future edits.
         prior = folder / "previous.mp4"
-        meta = parent["assets"]["final"]
-        with canvas_files.read_asset(parent["workspace_id"], parent["order_id"], parent["fingerprint"],
-                                     "final", meta, 0, meta["size"]) as data, prior.open("xb") as out:
-            shutil.copyfileobj(data, out)
+        canvas_files.copy_asset(parent, "final", prior)
+        for sid, edit in selected.items():
+            if edit.take:
+                canvas_files.copy_asset(parent, "dub_" + sid, folder / f"dub_{sid}.wav")
         track = str(args.count("-i")) + ":a:0"
         args += ["-i", str(prior)]
-        audio = False
     if not audition and not text and not adjustments and not takes:
         args += ["-map", "0:v:0", "-c:v", "copy"]
     else:

@@ -112,6 +112,13 @@ export type Picture = {
   motion: "push" | "pull" | "left" | "right" | "still";
   zoom: number; amount: number; x: number; y: number; start_ms: number; digest: string;
 };
+export async function encodeMedia(bytes: Uint8Array<ArrayBuffer>) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  let raw = "";
+  for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  return { data: btoa(raw), digest: Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") };
+}
+
 export type PictureUpload = { data: string; authorized: boolean };
 export type Proposal = { picture: Picture; upload?: PictureUpload };
 export type Changes = {

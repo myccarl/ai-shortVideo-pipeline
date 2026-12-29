@@ -52,21 +52,22 @@ function resetPicture(value?: Picture) {
   panelKey.value++;
   error.value = "";
 }
-function adopt() {
-  const item = proposal.value;
-  const id = listeningShot.value;
-  if (!item || !props.editor.editable || saved.value) return;
+function thumbnail(canvas: HTMLCanvasElement, source: HTMLVideoElement) {
+  canvas.width = 108;
+  canvas.height = 148;
+  const height = source.videoWidth * canvas.height / canvas.width;
+  canvas.getContext("2d")?.drawImage(source, 0, (source.videoHeight - height) / 2,
+    source.videoWidth, height, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", .82);
+}
+function adopt(item: Proposal, id = cut.value.shot_id) {
   pictures.value[id] = item.picture;
   if (item.upload) media.value[id] = item.upload;
   else delete media.value[id];
   const el = auditionVideo.value;
-  if (el && el.readyState >= 2) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 108; canvas.height = 148;
-    canvas.getContext("2d")?.drawImage(el, 0, (el.videoHeight - el.videoWidth*148/108)/2,
-      el.videoWidth, el.videoWidth*148/108, 0, 0, 108, 148);
-    posters.value[id] = canvas.toDataURL("image/jpeg", .82);
-  }
+  if (el && el.readyState >= 2) posters.value[id] = thumbnail(document.createElement("canvas"), el);
+  else delete posters.value[id];
+  error.value = "";
   compare.value = false;
   modal.value?.close();
 }
@@ -216,17 +217,12 @@ function loaded() {
   const sample = sampler = document.createElement("video");
   sample.muted = true;
   const canvas = document.createElement("canvas");
-  canvas.width = 108;
-  canvas.height = 148;
-  const ctx = canvas.getContext("2d");
-  if (!ctx || !video.value) return;
+  if (!canvas.getContext("2d") || !video.value) return;
   let n = 0;
   const next = () => { sample.currentTime = (cuts[n].start_frame + cuts[n].end_frame) / (2 * fps); };
   sample.onloadedmetadata = next;
   sample.onseeked = () => {
-    const height = sample.videoWidth * canvas.height / canvas.width;
-    ctx.drawImage(sample, 0, (sample.videoHeight - height) / 2, sample.videoWidth, height, 0, 0, canvas.width, canvas.height);
-    thumbs.value.push(canvas.toDataURL("image/jpeg", .8));
+    thumbs.value.push(thumbnail(canvas, sample));
     if (++n < cuts.length) next();
     else stopSampler();
   };
@@ -280,7 +276,7 @@ async function save() {
       <video ref="auditionVideo" :loop="!!proposal" v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
       <div v-if="proposal" class="mt-3 flex justify-between items-center gap-2">
         <button class="btn" @click="modal?.close()">{{ tx("返回调整") }}</button>
-        <button class="btn primary" data-testid="adopt-take" @click="adopt">{{ tx("采用本镜") }}</button>
+        <button class="btn primary" data-testid="adopt-take" @click="adopt(proposal, listeningShot)">{{ tx("采用本镜") }}</button>
       </div>
     </dialog>
     <div class="grid md:grid-cols-[1fr_1.1fr]">
@@ -335,7 +331,7 @@ async function save() {
           :photo="!!editor.photo_shots?.includes(cut.shot_id)" :saved="saved" :original="editor.pictures?.[cut.shot_id]"
           :current="saved ? editor.pictures?.[cut.shot_id] : pictures[cut.shot_id]" :upload="media[cut.shot_id]"
           :disabled="!editor.editable || busy || !ready" :pending="listening" @focusin="video?.pause()"
-          @generate="listen" @reset="resetPicture" />
+          @generate="listen" @adopt="adopt" @reset="resetPicture" />
         <DialoguePanel v-else-if="tab === 'dialogue' && editor.cues" :key="cut.shot_id" :cues="editor.cues[cut.shot_id]" :fps="fps"
           :current="saved ? editor.dialogue?.[cut.shot_id] : dialogue[cut.shot_id]" :original="editor.dialogue?.[cut.shot_id]"
           :disabled="!editor.editable || saved || busy || !ready" :pending="listening"

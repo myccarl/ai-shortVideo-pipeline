@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -58,7 +57,7 @@ def _manifest(identity):
 def _photo(path, dest=None):
     try:
         with Image.open(path, formats=["JPEG", "PNG"]) as im:
-            if min(im.size) < 2 or im.width * im.height > 24000000 or max(im.size) > 6 * min(im.size) or getattr(im, "is_animated", False):
+            if min(im.size) < 2 or im.width * im.height > 24000000 or getattr(im, "is_animated", False):
                 raise ValueError
             im.load()
             if dest:
@@ -183,10 +182,12 @@ def _generate(p, shot, source, dest, w, h):
     else:
         start = shot["start_frame"]/FPS if p.source == "original" else p.start_ms/1000
         if p.source == "video":
-            info = canvas_source.inspect_mp4(source).snapshot
-            if (info["rotation"] or info["variable_timing"] or info["duration_ms"] < round((start+count/FPS)*1000)
-                    or max(info["width"], info["height"]) > 6 * min(info["width"], info["height"])):
-                raise HTTPException(422, "替换视频须为正向恒帧率 MP4，选取区间不能短于本镜")
+            try:
+                info = footage._probe(source)
+            except (ValueError, KeyError, ArithmeticError, subprocess.CalledProcessError):
+                raise HTTPException(422, "请选用可解码的 H.264 视频") from None
+            if info["duration_ms"] < p.start_ms + count * 1000 // FPS:
+                raise HTTPException(422, "所选视频区间短于本镜")
         inputs = ["-ss", str(start), *canvas_source._VIDEO_ARGS, "-i", str(source)]
         before = f"fps={FPS},trim=end_frame={count},"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
@@ -230,10 +231,7 @@ def prepare(parent, sheet, shots, body, folder):
         if sid in body.dialogue and body.dialogue[sid].captions:
             private("marks.mov")
         if p.model_dump() == sheet.get("pictures", {}).get(sid) and sid not in body.media:
-            info = parent["assets"][key]
-            with canvas_files.read_asset(parent["workspace_id"], parent["order_id"], parent["fingerprint"],
-                                         key, info, 0, info["size"]) as data, dest.open("xb") as out:
-                shutil.copyfileobj(data, out)
+            canvas_files.copy_asset(parent, key, dest)
         else:
             if p.source == "original":
                 source = private("background.mp4")
@@ -266,30 +264,19 @@ def layers(args, shots, sheet, takes, edits, folder, w, h):
         args += ["-threads", "1", "-i", str(takes[sid])]
         seek = ["-threads", "1", "-ss", str(start/FPS), "-t", str(duration)]
         args += [*seek, "-i", str(folder / "titles.mov")]
-        caption = edits[sid].captions if sid in edits else {}
+        changes = list(canvas_tracks.caption_changes([shot], sheet, edits))
         full = f"[{sid}full]"
-        if not caption:
-            graph.append(f"[{i}:v][{i+1}:v]overlay=shortest=1{full}")
+        titles = f"[{i}:v][{i+1}:v]overlay=shortest=1"
+        if not changes:
+            graph.append(titles + full)
             inputs[sid] = full
             continue
         args += [*seek, "-i", str(folder / "marks.mov")]
-        windows = "+".join(f"between(t,{(c['start_frame']-start-.5)/FPS},{(c['end_frame']-start-.5)/FPS})"
-                           for c in sheet["cues"][sid] if c["id"] in caption)
-        graph.append(f"[{i}:v][{i+1}:v]overlay=shortest=1:enable='not({windows})'{full}")
+        windows = "+".join(window for window, _ in changes)
+        graph.append(f"{titles}:enable='not({windows})'{full}")
         active = f"[{sid}marked]"
         graph.append(f"{full}[{i+2}:v]overlay=shortest=1:enable='{windows}'{active}")
-        for cue in sheet["cues"][sid]:
-            if cue["id"] not in caption:
-                continue
-            a, b = cue["start_frame"]-start, cue["end_frame"]-start
-            window = f"between(t,{(a-.5)/FPS},{(b-.5)/FPS})"
-            text = caption[cue["id"]]
-            if text:
-                file = folder / f"{sid}_{cue['id']}.png"
-                canvas_tracks._label(file, text, w, max(8, 2*round(h*.04)))
-                n = args.count("-i")
-                args.extend(["-i", str(file)])
-                graph.append(f"{active}[{n}:v]overlay=0:{round(.71*h)}:enable='{window}'[{sid}{n}]")
-                active = f"[{sid}{n}]"
-        inputs[sid] = active
-    return ";".join(graph) + (";" if graph else ""), inputs
+        labels, inputs[sid] = canvas_tracks.draw_captions(args, active, changes, folder, w, h)
+        if labels:
+            graph.append(labels.rstrip(";"))
+    return "".join(part + ";" for part in graph), inputs

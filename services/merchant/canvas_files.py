@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -142,3 +143,10 @@ def read_asset(ws, oid, fp, key, item, start, end):
     except (OSError, ValueError):
         buf.close()
         raise HTTPException(409, "独立副本缺失或发生变化，已停止读取") from None
+
+
+def copy_asset(view, key, dest):
+    item = view["assets"][key]
+    with read_asset(view["workspace_id"], view["order_id"], view["fingerprint"],
+                    key, item, 0, item["size"]) as src, dest.open("xb") as out:
+        shutil.copyfileobj(src, out)

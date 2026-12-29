@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, onScopeDispose } from "vue";
-import type { Picture, PictureUpload, Proposal } from "@/api/commercial";
+import { computed, ref } from "vue";
+import { encodeMedia, type Picture, type PictureUpload, type Proposal } from "@/api/commercial";
 import { tx } from "@/i18n";
 
 const props = defineProps<{
   photo: boolean; current?: Picture; original?: Picture; upload?: PictureUpload;
   disabled: boolean; saved: boolean; pending: boolean;
 }>();
-const emit = defineEmits<{ generate: [proposal: Proposal]; reset: [value?: Picture] }>();
+const emit = defineEmits<{ generate: [proposal: Proposal]; adopt: [proposal: Proposal]; reset: [value?: Picture] }>();
 const motions = { push: tx("缓推"), pull: tx("拉远"), left: tx("左移"), right: tx("右移"), still: tx("固定机位") };
 const names = { photo: tx("本镜原图"), original: tx("本镜原视频"), image: tx("替换图片"), video: tx("替换视频") };
 const draft = ref<Picture>(props.current ? { ...props.current } : {
@@ -22,8 +22,8 @@ const upload = ref(props.upload);
 const consent = ref(false);
 const reading = ref(false);
 const notice = ref("");
-let disposed = false;
-onScopeDispose(() => { disposed = true; });
+const canUse = computed(() => (!local.value || (upload.value && consent.value)) &&
+  !(draft.value.motion === "still" && draft.value.zoom === 100 && draft.value.source === "original"));
 function clearFile() {
   draft.value.digest = "";
   draft.value.start_ms = 0;
@@ -36,27 +36,23 @@ async function choose(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || !consent.value) return;
+  if (!file) return;
   reading.value = true;
   upload.value = undefined;
   draft.value.digest = "";
   try {
     if (file.size > 24 * 1024 * 1024 || !file.size) throw Error();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    if (disposed) return;
-    let raw = "";
-    for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
-    draft.value.digest = Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
-    upload.value = { data: btoa(raw), authorized: true };
+    const { data, digest } = await encodeMedia(new Uint8Array(await file.arrayBuffer()));
+    draft.value.digest = digest;
+    upload.value = { data, authorized: true };
     notice.value = file.name;
   } catch { notice.value = tx("请选取不超过 24 MiB 的有效文件。"); }
   finally { reading.value = false; }
 }
-function generate() {
+function candidate() {
   const picture = { ...draft.value };
   if (picture.motion === "still") picture.amount = 0;
-  emit("generate", { picture, upload: upload.value });
+  return { picture, upload: upload.value };
 }
 </script>
 
@@ -79,11 +75,11 @@ function generate() {
       </label>
       <div v-if="local" class="grid gap-2">
         <p>{{ draft.source === 'image' ? tx("使用 JPG 或 PNG 图片，按画幅居中裁切。") :
-          tx("使用正向恒帧率 H.264 MP4。只取画面，片段需覆盖本镜时长。") }}</p>
+          tx("使用 H.264 MP4 或 MOV。只取画面，片段需覆盖本镜时长。") }}</p>
         <label><input v-model="consent" data-testid="take-license" type="checkbox" />
           {{ tx("我确认替换画面在本工单内部制作许可范围内") }}</label>
-        <input data-testid="take-file" class="max-w-full" :disabled="!consent" type="file" @change="choose"
-          :accept="draft.source === 'image' ? 'image/jpeg,image/png' : 'video/mp4'" />
+        <input data-testid="take-file" class="max-w-full" type="file" @change="choose"
+          :accept="draft.source === 'image' ? 'image/jpeg,image/png' : 'video/mp4,video/quicktime'" />
         <p v-if="notice">{{ notice }}</p>
         <label v-if="draft.source === 'video'">{{ tx("入点（毫秒）") }}
           <input type="number" class="border border-neutral-200 bg-white w-24 p-1" min="0" max="600000" step="1" v-model.number="draft.start_ms" />
@@ -100,13 +96,13 @@ function generate() {
           <span class="font-mono text-right">{{ draft[key] }}%</span>
         </label>
       </template>
-      <p class="text-neutral-500">{{ tx("本机生成，保留字幕、标识和声音。预览后点「采用本镜」，再另存新版。") }}</p>
+      <p class="text-neutral-500">{{ tx("本机生成，保留字幕、标识和声音。可先预览，也可直接采用到草稿。") }}</p>
       <div class="flex flex-wrap gap-3 items-center">
-        <button class="choice" data-testid="generate-take" :disabled="(local && (!upload || !consent)) ||
-          (draft.motion === 'still' && draft.zoom === 100 && draft.source === 'original')" @click="generate">
+        <button class="choice" data-testid="generate-take" :disabled="!canUse" @click="emit('generate', candidate())">
           {{ pending ? tx("正在生成本镜…") : tx("生成候选画面") }}
         </button>
-        <button class="underline" @click="emit('reset', original)">{{ tx("撤销换镜") }}</button>
+        <button class="choice" data-testid="use-take" :disabled="!canUse" @click="emit('adopt', candidate())">{{ tx("直接采用") }}</button>
+        <button class="underline" data-testid="undo-take" @click="emit('reset', original)">{{ tx("撤销换镜") }}</button>
         <button v-if="current" class="underline" @click="emit('reset')">{{ tx("恢复母版画面") }}</button>
       </div>
     </fieldset>

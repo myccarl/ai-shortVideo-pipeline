@@ -1110,8 +1110,14 @@ it("7c.4 previews separately, adopts just one take and preserves dialogue", asyn
     await click(w, "shot-S2");
     expect(w.find('option[value="photo"]').exists()).toBe(false);
     await w.get('[data-testid="take-source"]').setValue("video");
-    expect(w.get<HTMLInputElement>('[data-testid="take-file"]').element.disabled).toBe(true);
+    expect(w.get<HTMLButtonElement>('[data-testid="use-take"]').element.disabled).toBe(true);
     await click(w, "shot-S1");
+    await w.get('[data-testid="use-take"]').trigger("click");
+    expect(save().element.disabled).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+    await w.get('[data-testid="undo-take"]').trigger("click");
+    await flushPromises();
+    expect(save().element.disabled).toBe(true);
     await w.get('[data-testid="take-zoom"]').setValue("116");
     await w.get('[data-testid="generate-take"]').trigger("click");
     await flushPromises();

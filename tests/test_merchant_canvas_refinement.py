@@ -229,7 +229,7 @@ async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, m
     preview = await post(200, "/audition/S2")
     assert "no-store" in preview.headers["cache-control"]
     assert len((await desk.get(path + "/versions"))["versions"]) == 1
-    Image.new("RGB", (160, 90), "red").save(tmp_path / "still.jpg")
+    Image.new("RGB", (720, 90), "red").save(tmp_path / "still.jpg")
     raw = (tmp_path / "still.jpg").read_bytes()
     imported = dict(pic, source="image", motion="still", amount=0, digest="a" * 64)
     body["pictures"]["S1"] = imported
@@ -251,6 +251,7 @@ async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, m
     body.pop("pictures")
     await post(409)
     await post(422, pictures={"S1": dict(imported, zoom=109)})
+    monkeypatch.setattr(canvas_tracks, "mix", lambda *args: pytest.fail("picture-only changes must reuse audio"))
     third = (await post(201, pictures={"S1": imported})).json()
     assert third["assets"]["picture_S1"]["sha256"] == child["assets"]["picture_S1"]["sha256"]
     assert "picture_S2" not in third["assets"]
