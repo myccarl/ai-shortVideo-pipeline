@@ -8,9 +8,11 @@
 
 [![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![在线体验](https://img.shields.io/badge/在线体验-工作台-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕](https://img.shields.io/badge/响指旅行-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-267363?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
 [![官网](https://img.shields.io/badge/官网-作品与介绍-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
+
+[![在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕](https://img.shields.io/badge/响指旅行-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
+[![打开「响指旅行」在线演示](https://img.shields.io/badge/响指旅行-在线演示-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
@@ -60,6 +62,8 @@
 ### 响指旅行 · 一张自拍，怎么拍成 30 秒喜剧？
 
 一个响指，从家里到江边吃火锅。跟着英文界面实录，对比五场人物造型、修改台词、切换字幕，再逐句核对口型。视频采用英式英语讲解，配中英双语字幕。
+
+**[观看 YouTube 宣传片（1 分 53 秒）](https://youtu.be/3pTYo5gn92c) · [打开在线演示（只读）](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)**
 
 [<img src="site/media/snap-trip-walkthrough.jpg" width="720" alt="在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕">](https://youtu.be/3pTYo5gn92c)
 

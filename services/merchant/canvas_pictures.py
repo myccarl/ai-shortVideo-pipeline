@@ -228,7 +228,7 @@ def prepare(parent, sheet, shots, body, folder):
     private("titles.mov")
     if moved:
         private("background.mp4")
-    if any(d.captions for d in body.dialogue.values()):
+    if body.caption_times or body.caption_styles or any(d.captions for d in body.dialogue.values()):
         private("marks.mov")
     previous = {s["shot_id"]: s for s in parent["editor"]["shots"]}
     result = {}

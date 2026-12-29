@@ -158,13 +158,17 @@ async def read_media(project_id: str, asset_id: str, request: Request, principal
                 data.close()
                 raise
 
-            def chunks():
-                with data:
-                    while block := data.read(256 * 1024):
-                        yield block
-
-            headers["Content-Length"] = str(end - start)
-            return StreamingResponse(chunks(), media_type=meta["mime_type"], headers=headers,
-                                     background=BackgroundTask(data.close),
-                                     status_code=206 if "Content-Range" in headers else 200)
+            return _stream(data, meta, headers, start, end)
     raise intake._not_found()
+
+
+def _stream(data, meta, headers, start, end):
+    def chunks():
+        with data:
+            while block := data.read(256 * 1024):
+                yield block
+
+    headers["Content-Length"] = str(end - start)
+    return StreamingResponse(chunks(), media_type=meta["mime_type"], headers=headers,
+                             background=BackgroundTask(data.close),
+                             status_code=206 if "Content-Range" in headers else 200)

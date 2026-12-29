@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import RecordingInput from "./RecordingInput.vue";
-import { type Changes, type Cue, type Dialogue } from "@/api/commercial";
+import type { Changes, Cue, Dialogue, CaptionTimes, FramePair, Cut } from "@/api/commercial";
 import { tx } from "@/i18n";
-import { clock } from "./labels";
+import CaptionTiming from "./CaptionTiming.vue";
+import { clip, spans } from "./captionTiming";
 
 const props = defineProps<{
+  section: Cut; cut: Cut; times?: CaptionTimes; savedTimes?: CaptionTimes;
   cues: Cue[]; current?: Dialogue; fps: number; original?: Dialogue; disabled: boolean; pending: boolean;
 }>();
 const emit = defineEmits<{
-  edit: [value?: Dialogue]; listen: []; recording: [value: Changes["recordings"][string], digest: string];
+  timing: [cue: Cue, ranges: FramePair[]]; edit: [value?: Dialogue]; listen: []; recording: [value: Changes["recordings"][string], digest: string];
   reset: [value?: Dialogue]; seek: [frame: number];
 }>();
 const value = computed<Dialogue>(() => props.current || { captions: {}, gain_db: 0, mute: false, take: "" });
-const at = (f: number) => clock(f * 1000 / props.fps);
+const visible = computed(() => props.cues.filter(cue =>
+  [undefined, props.times, props.savedTimes].some(times => clip(spans(times, props.section, cue), props.cut).length)));
 function caption(c: Cue, text: string) {
   const captions = { ...value.value.captions };
   if (text === c.text) delete captions[c.id];
@@ -24,17 +27,15 @@ function caption(c: Cue, text: string) {
 
 <template>
   <fieldset class="grid gap-3 text-xs" :disabled="disabled">
-    <div v-for="cue in cues" :key="cue.id" class="space-y-1">
-      <div class="flex flex-wrap gap-2 items-center">
-        <button type="button" class="font-mono text-gold-700" @click="emit('seek', cue.start_frame)">
-          {{ at(cue.start_frame) }} – {{ at(cue.end_frame) }}
-        </button>
-        <span v-if="cue.crossing" class="text-neutral-500">{{ tx("跨镜，仅改本段") }}</span>
-        <button type="button" class="ml-auto underline" @click="caption(cue, cue.text)">{{ tx("恢复原字") }}</button>
+    <div v-for="cue in visible" :key="cue.id" class="space-y-2">
+      <CaptionTiming :key="cut.shot_id" :cue="cue" :cues="cues" :section="section" :cut="cut" :times="times"
+        :original="savedTimes" :fps="fps" @seek="emit('seek', $event)" @edit="emit('timing', cue, $event)" />
+      <div class="flex items-center gap-2">
+        <input type="text" class="w-full border border-neutral-200 p-2 text-sm bg-white" maxlength="32"
+          :data-testid="'caption-'+cue.id" :aria-label="tx('字幕') + ' ' + cue.id" :placeholder="tx('留空隐藏此段字幕')"
+          :value="value.captions[cue.id] ?? cue.text" @input="caption(cue, ($event.target as HTMLInputElement).value)" />
+        <button type="button" class="underline shrink-0" @click="caption(cue, cue.text)">{{ tx("恢复原字") }}</button>
       </div>
-      <input type="text" class="w-full border border-neutral-200 p-2 text-sm bg-white" maxlength="32"
-        :data-testid="'caption-'+cue.id" :aria-label="tx('字幕') + ' ' + cue.id" :placeholder="tx('留空隐藏此段字幕')"
-        :value="value.captions[cue.id] ?? cue.text" @input="caption(cue, ($event.target as HTMLInputElement).value)" />
     </div>
     <div class="flex gap-2 items-center border-t border-neutral-200 pt-3">
       <label for="voice-db">{{ tx("旁白音量") }}</label>

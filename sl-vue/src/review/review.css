@@ -1,0 +1,56 @@
+:root {font: 16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; color:#183b36; background:#f7f7f2; --teal:#106354; --line:#d9dfd9}
+* {box-sizing:border-box; min-width:0; overflow-wrap:anywhere}
+body, h1, h2, p {margin:0}
+main {max-width:980px; margin:auto; padding:16px 16px calc(22px + env(safe-area-inset-bottom))}
+header, .row, .actions {display:flex; gap:10px; justify-content:space-between; align-items:center}
+.languages {display:flex; align-items:center; justify-content:flex-end; color:#80958e; margin:-8px -6px 4px}
+.languages button {padding:6px 10px; font-size:14px; color:#637572; font-weight:400}
+.languages button[aria-pressed=true] {color:var(--teal); font-weight:700; text-decoration:underline; text-underline-offset:5px}
+header {margin-bottom:14px}
+header b, .done b {font-size:13px; color:var(--teal); background:#deeee6; padding:6px 11px; border-radius:20px; flex-shrink:0}
+h1 {font-size:22px; line-height:1.3}
+h2 {font-size:18px}
+small, .notes > p, .intro p, .done p {font-size:14px; color:#637572}
+button,input,textarea,select {font:inherit; color:inherit; border:1px solid var(--line); border-radius:10px; background:#fff; padding:8px 12px; min-height:44px}
+button {cursor:pointer; font-weight:600; color:var(--teal); font-size:15px; border:none; background:transparent}
+button:disabled {opacity:.45; cursor:default}
+.primary {background:var(--teal); color:white; padding:10px 16px}
+.intro {margin:18vh auto 0; display:grid; gap:18px; max-width:320px; text-align:center}
+.emblem {display:grid; place-items:center; margin:auto; width:60px; height:60px; padding-left:4px; border-radius:50%; background:#d9eee1; color:var(--teal); font-size:22px}
+video {display:block; width:100%; height:clamp(205px,44svh,560px); background:#0e1615; border-radius:14px; object-fit:contain}
+.playbar {padding:12px 0; flex-wrap:wrap}
+.playbar button {flex:auto; padding-inline:8px}
+time {flex-shrink:0}
+time,.at {font:600 14px ui-monospace,monospace}
+time small {font-size:12px}
+.message {border-left:3px solid #83b29f; padding-left:10px; margin:2px 0 14px; font-size:14px}
+.notes {display:flex; flex-direction:column; gap:12px; border-top:1px solid var(--line); padding-top:10px}
+article,form,.done {border-radius:14px; padding:12px 16px; background:#fff; border:1px solid var(--line)}
+.at,.actions button {padding:0; min-height:36px}
+p {white-space:pre-wrap}
+.actions {justify-content:flex-end; gap:18px; margin-top:6px}
+.actions button:last-child {color:#8e5245}
+form, .done {display:grid; gap:12px}
+.done b {justify-self:start}
+.fields {display:grid; grid-template-columns:1fr 1fr; gap:14px}
+label {display:flex; flex-direction:column; justify-content:space-between; font-size:13px; color:#586961}
+input,textarea {width:100%; font-size:16px; resize:vertical; color:#183b36}
+input {margin-top:4px}
+footer {position:sticky; bottom:0; padding:8px 0 calc(8px + env(safe-area-inset-bottom)); background:#f7f7f2}
+footer button {width:100%}
+[role=alert] {color:#9b422e}
+@media (min-width:760px) {
+  main {padding:32px}
+  header {margin-bottom:20px}
+  .layout {display:grid; grid-template-columns:1fr 1fr; gap:28px; align-items:start}
+  video {height:clamp(240px,68svh,700px)}
+  .layout > section:first-child {position:sticky; top:12px}
+  .notes {padding-top:0; border:none}
+}
+
+.compare {display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:4px; margin-bottom:10px; background:#e4ece7; border-radius:12px}
+.compare button[aria-pressed=true] {background:white; box-shadow:0 1px 4px #173d3520}
+.history summary {cursor:pointer; color:var(--teal); font-weight:600; padding:8px 0}
+.history article {margin-top:8px}
+.decision {display:grid; gap:10px}
+.decision p {font-size:14px}

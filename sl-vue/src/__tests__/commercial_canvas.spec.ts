@@ -1,3 +1,4 @@
+import { clip, replaceInside } from "@/components/commercial/captionTiming";
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1273,4 +1274,206 @@ it("7c.7 changes music globally and keeps the effect on its shot through a recut
     load.mockRestore();
     ctx.mockRestore();
   }
+});
+
+it("7c.8 changes caption style only in the selected cut and retains it on moves", async () => {
+  const source = localVersion();
+  source.editor!.pictures_hash = "d".repeat(64);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const el = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await el("dialogue-tab").trigger("click");
+    await el("caption-box").trigger("click");
+    await el("caption-undo").trigger("click");
+    expect(el("save-edit").element.disabled).toBe(true);
+    await el("caption-warm").trigger("click");
+    await el("caption-size").setValue("110");
+    await el("caption-x").setValue("45");
+    await el("caption-y").setValue("70");
+    await click(w, "shot-S2");
+    expect(el("caption-original").attributes("aria-pressed")).toBe("true");
+    expect(el("caption-size").element.value).toBe("100");
+    await el("move-prev").trigger("click");
+    await click(w, "shot-S1");
+    expect(el("caption-warm").attributes("aria-pressed")).toBe("true");
+    expect(el("caption-size").element.value).toBe("110");
+    await el("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].caption_styles).toEqual({ S1: { preset: "warm", size: 110, x: 45, y: 70 } });
+    expect(post.mock.calls[0][1].dialogue).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
+
+it("7c.9 edits start, end and duration in seconds, saving only the changed frames", async () => {
+  const source = localVersion();
+  source.editor!.cues!.S1[0].end_frame = 24;
+  source.editor!.cues!.S1.push({ id: "C2", text: "Next", start_frame: 24, end_frame: 30, crossing: false });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const el = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await el("dialogue-tab").trigger("click");
+    const field = (key: string) => el("caption-" + key + "-C1");
+    await field("start").setValue("0.1");
+    expect(field("duration").element.value).toBe("0.7");
+    await field("end").setValue("0.9");
+    expect(field("end").element.value).toBe("0.8");
+    expect(el("timing-S1-C1").find('[role="alert"]').exists()).toBe(true);
+    await field("end").setValue("0.6");
+    expect(field("duration").element.value).toBe("0.5");
+    await field("time-undo").trigger("click");
+    expect(el("save-edit").element.disabled).toBe(true);
+    await field("start").setValue("0.101");
+    await field("duration").setValue("0.4");
+    expect(field("end").element.value).toBe("0.5");
+    await click(w, "shot-S2");
+    expect(field("start").element.value).toBe("1");
+    await el("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].caption_times).toEqual({ "S1.C1": [[3, 15]] });
+    expect(post.mock.calls[0][1].dialogue).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
+
+it("7c.9 keeps both sides of a recut independent and rejoins them on undo", () => {
+  const [left, right] = localVersion().editor!.shots;
+  const times = replaceInside([[22, 44]], right, [[33, 41]]);
+  expect(clip(times, left)).toEqual([[22, 30]]);
+  expect(clip(times, right)).toEqual([[33, 41]]);
+  expect(replaceInside(times, right, [[30, 44]])).toEqual([[22, 44]]);
+});
+
+function withFeedback(source: Version) {
+  source.reviews = [{
+    id: "round1", version: 1, reviewer: "店主", revoked: true, message: "",
+    created_at: "2026-10-01T01:00:00Z", expires_at: "2026-10-02T01:00:00Z",
+    feedback: { source: { kind: "link" }, submitted_at: "2026-10-01T02:00:00Z", comments: [
+      { category: "字幕", text: "Keep this text", start_ms: 500, end_ms: 1250, spans: [
+        { kind: "shot", shot_id: "S1", start_ms: 0, end_ms: 1000 },
+        { kind: "shot", shot_id: "S2", start_ms: 1000, end_ms: 2000 },
+      ] },
+      { category: "声音", text: "Music", start_ms: null, end_ms: null, spans: [] },
+    ] },
+  }];
+  return source;
+}
+
+it("7d.2 seeks both sides of an interval and keeps unsaved edits when moving to a whole-film note", async () => {
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    const src = withFeedback(localVersion());
+    src.editor!.master_id = "MCMASTER";
+    get.mockResolvedValueOnce({ data: src });
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    const frame = () => w.get<HTMLInputElement>(tid("seek")).element.value;
+    const edit = () => w.get('[data-testid="edit-note"]').trigger("click");
+    await w.get('[data-testid="note-time"]').trigger("click");
+    expect(frame()).toBe("15");
+    await w.findAll('[data-testid="note-span"]')[1].trigger("click");
+    expect(frame()).toBe("30");
+    await edit();
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    expect(frame()).toBe("30");
+    const caption = () => w.get<HTMLInputElement>('[data-testid="caption-C1"]');
+    await caption().setValue("Adjusted");
+    await w.get('[data-testid="next-note"]').trigger("click");
+    await edit();
+    expect(w.get('[data-testid="sound-tab"]').attributes("aria-pressed")).toBe("true");
+    expect(frame()).toBe("30");
+    expect(w.find('[data-testid="note-time"]').exists()).toBe(false);
+    await w.get('[data-testid="dialogue-tab"]').trigger("click");
+    expect(caption().element.value).toBe("Adjusted");
+    expect(post).not.toHaveBeenCalled();
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
+
+it("7d.2 keeps handling separate from media, including failed changes on an MP4-only version", async () => {
+  const source = withFeedback({ ...version(), mode: "whole", shots: [], timeline: [] });
+  source.reviews![0].feedback!.comments[0].spans = [];
+  get.mockResolvedValueOnce({ data: source });
+  const w = mount(CommercialCanvasView, { props: { id }, global });
+  await flushPromises();
+  expect(w.find('[data-testid="edit-note"]').exists()).toBe(false);
+  await w.get('[data-testid="note-time"]').trigger("click");
+  expect(w.get<HTMLInputElement>(tid("seek")).element.value).toBe("500");
+  const status = w.get<HTMLSelectElement>('[data-testid="note-status"]');
+  post.mockResolvedValueOnce({ data: { status: "working", actor_id: "editor", at: "2026-10-01T03:00:00Z" } });
+  await status.setValue("working");
+  await flushPromises();
+  expect(post.mock.calls[0].slice(0, 2)).toEqual([
+    "/api/v1/web/commercial/orders/O1/reviews/round1/comments/0/status", { status: "working" },
+  ]);
+  expect(status.element.value).toBe("working");
+  post.mockRejectedValueOnce(new Error("offline"));
+  await status.setValue("done");
+  await flushPromises();
+  expect(status.element.value).toBe("working");
+  expect(w.get('[data-testid="review-queue"] [role=alert]').text()).toBeTruthy();
+  expect(w.text()).toContain("Keep this text");
+});
+
+it("7d.3 resubmits to the same reviewer and shows the version-specific receipt separately from final approval", async () => {
+  const original = withFeedback(version());
+  const old = { ...original.reviews![0], revoked: false };
+  const revised = { ...version(), project_id: "MCSECOND", version: 2, parent_version: 1 };
+  const initial = { ...state([revised, original]), reviews: [old], active_review_id: old.id,
+    reviewers: { 1: [old.reviewer], 2: ["另一人", old.reviewer] } };
+  const ack = { ...old, id: "round2", version: 2, previous_version: 1, feedback: null,
+    confirmed_at: "2026-10-01T03:00:00Z" };
+  get.mockImplementation(async (url: string) => {
+    if (url.endsWith("/versions")) return { data: post.mock.calls.length ?
+      { ...initial, active_review_id: ack.id, reviews: [ack, { ...old, revoked: true }] } : initial };
+    if (url.includes("/media/")) return { data: new Blob(["media"]) };
+    throw Error(url);
+  });
+  post.mockResolvedValueOnce({ data: ack });
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+  try {
+    const w = await open(false);
+    await w.get('[data-testid="resend"]').trigger("click");
+    const desk = w.get('[data-testid="review-desk"]');
+    expect(desk.text()).toContain("重新送审 V2");
+    expect(post).not.toHaveBeenCalled();
+    await desk.get("fieldset button.primary").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1]).toMatchObject({ previous_id: old.id, version: 2, reviewer: old.reviewer });
+    expect(desk.get('[data-testid="revision-receipt"]').text()).toContain("已确认 V2 的修改");
+    expect(w.text()).toContain("仅确认修改结果，不代表终审或交付。");
+  } finally { scroll.mockRestore(); }
 });

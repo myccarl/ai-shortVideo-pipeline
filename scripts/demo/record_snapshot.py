@@ -244,7 +244,8 @@ async def record(client: httpx.AsyncClient, h: dict[str, str]) -> dict[str, Any]
         return None
 
     for path in (f"{W}/auth/me", f"{W}/usage", f"{W}/options", f"{W}/characters", f"{W}/materials", f"{E}/options",
-                 f"{E}/products", f"{E}/brand-kits", f"{W}/effects/templates", f"{W}/effects/jobs", f"{W}/admin/users"):
+                 f"{E}/products", f"{E}/brand-kits", f"{W}/effects/templates", f"{W}/effects/jobs",
+                 f"{W}/effects/stories", f"{W}/admin/users"):
         await get(path)
     for p in (await get(f"{W}/projects") or {}).get("items", []):
         detail = await get(f"{W}/projects/{p['id']}")

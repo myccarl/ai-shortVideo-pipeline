@@ -349,9 +349,11 @@ class Intake:
             already = {p for w in row.withdrawals for p in w["purposes"]}
             if not set(cmd.purposes) <= set(_scopes(row.terms)) - already:
                 raise HTTPException(409, "指定许可不存在或已撤回")
+            from services.merchant import reviews
+            affected = await reviews.affected(self, oid, gid) if {"review", "production"} & set(cmd.purposes) else []
             row.withdrawals = [*row.withdrawals, {
                 "actor_id": self.actor, "at": self.now.isoformat(), "reason": cmd.reason,
-                "purposes": sorted(set(cmd.purposes)), "affected_reviews": [],
+                "purposes": sorted(set(cmd.purposes)), "affected_reviews": affected,
                 "pending_files": [row.terms["source_id"]],
             }]
             event = "撤回素材许可 " + row.id

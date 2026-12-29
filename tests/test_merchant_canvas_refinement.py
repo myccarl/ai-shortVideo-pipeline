@@ -473,3 +473,110 @@ async def test_soundtrack_preview_reorder_and_history(desk, env, tmp_path, monke
     body.update(link_hash=cur["link_hash"], parent_version=3, request_id="sound-003")
     removed = (await post(201, soundtrack=dict(mute_music=True))).json()
     assert "fx_S1" not in removed["assets"]
+
+
+@pytest.mark.parametrize("preset", ["white", "warm", "box"])
+def test_caption_label_fits_edges_and_respects_size(preset):
+    def label(size, x=50, y=75, text="热水"):
+        style = canvas_tracks.CaptionStyle(preset=preset, size=size, x=x, y=y)
+        return canvas_tracks._styled_label(text, style, 1080, 1920)
+
+    small, _, _ = label(100)
+    large, x, y = label(110, y=70)
+    assert large.width > small.width
+    assert abs(x + large.width/2 - 540) <= 1 and abs(y + large.height/2 - 1344) <= 1
+    pixels = np.asarray(large)
+    if preset == "box":
+        assert (pixels[:, :, 3] == 168).any()
+    elif preset == "warm":
+        assert (pixels[:, :, 0].astype(int) - pixels[:, :, 2] > 120).any()
+    for edge in (0, 100):
+        image, x, y = label(200, edge, edge, "长字幕" * 10)
+        assert 0 <= x <= 1080-image.width and 0 <= y <= 1920-image.height
+
+
+@pytest.mark.asyncio
+async def test_caption_style_stops_at_current_cut_and_survives_reopen(desk, env, tmp_path, monkeypatch):
+    path, _, first, _, editor = await _layers(desk, env, tmp_path, monkeypatch)
+    url = path + "/projects/" + first["project_id"]
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1,
+                adjustments={}, request_id="styling-01", link_hash=editor["link_hash"])
+
+    async def post(status, suffix="/refine", **changes):
+        r = await desk.client.post(url + suffix, json={**body, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:160]
+        return r
+
+    style = dict(preset="warm", size=160, x=50, y=20)
+    await post(422, caption_styles={"S9": style})
+    await post(422, caption_styles={"S1": dict(style, size=0)})
+    await post(422, caption_styles={"S1": dict(style, preset="other")})
+    body["caption_styles"] = {"S1": style}
+    await post(200, "/audition/S1")
+    # The first caption crosses the old cut at 11 and the new cut at 14.
+    body["sequence"] = [dict(shot_id=sid, origin_id=sid, frames=n) for sid, n in (("S1", 14), ("S2", 16))]
+    preview = await post(200, "/audition/all")
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "rawvideo",
+                                   "-pix_fmt", "rgb24", "-"], input=preview.content)
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(30, 160, 90, 3)
+    # The first shot is grey, the second orange. Only the label has a dark outline.
+    dark = frames[:, 18:46, :, 0].min(axis=(1, 2)) < 85
+    assert dark[:14].all() and not dark[14:].any()
+    child = (await post(201)).json()
+    assert child == (await post(201)).json()
+    assert child["shots"][0]["onscreen_text"] == child["shots"][1]["onscreen_text"] == "原字"
+    cur = (await desk.get(ROOT + child["project_id"]))["editor"]
+    assert cur["caption_styles"] == {"S1": style} and cur["dialogue"] == {}
+    url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=cur["link_hash"], parent_version=2, request_id="styling-02")
+    body.pop("caption_styles")
+    await post(409)
+    restored = (await post(201, caption_styles={})).json()
+    assert "caption_styles" not in (await desk.get(ROOT + restored["project_id"]))["editor"]
+
+
+def test_trim_across_recut_preserves_baked_neighbour():
+    shots = [dict(shot_id="S2", start_frame=11, end_frame=30)]
+    sheet = dict(shots=[dict(shot_id="S1", start_frame=0, end_frame=14),
+                        dict(shot_id="S2", start_frame=14, end_frame=30)],
+                 cues={"S2": [dict(id="C1", start_frame=11, end_frame=19, text="原字")]},
+                 caption_times={"S2.C1": [[11, 14], [16, 18]]})
+    assert list(canvas_tracks.caption_changes(shots, sheet, {}, (11, 14))) == []
+    assert list(canvas_tracks.caption_changes(shots, sheet, {}, (14, 30))) == [
+        (canvas_tracks._window(14, 16, 14), ""), (canvas_tracks._window(18, 19, 14), "")]
+
+
+@pytest.mark.asyncio
+async def test_caption_timing_preview_save_reopen_and_reset(desk, env, tmp_path, monkeypatch):
+    path, _, first, _, editor = await _layers(desk, env, tmp_path, monkeypatch)
+    url = path + "/projects/" + first["project_id"]
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1,
+                adjustments={}, request_id="timing-01", link_hash=editor["link_hash"])
+
+    async def post(status, suffix="/refine", **changes):
+        r = await desk.client.post(url + suffix, json={**body, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:160]
+        return r
+
+    await post(422, caption_times={"S1.C2": [[1, 3]]})
+    for invalid in ([], [[2]], [[2, 2]], [[5, 3]], [[1, 12]], [[1, 4], [3, 8]]):
+        await post(422, caption_times={"S1.C1": invalid})
+    body["caption_times"] = {"S1.C1": [[3, 9]], "S2.C1": [[13, 23]]}
+    await post(200, "/audition/S2")
+    body["caption_styles"] = {"S1": dict(preset="warm", size=160, x=50, y=20)}
+    preview = await post(200, "/audition/all")
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "rawvideo",
+                                   "-pix_fmt", "rgb24", "-"], input=preview.content)
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(30, 160, 90, 3)
+    assert np.where(frames[:, 18:46, :, 0].min(axis=(1, 2)) < 85)[0].tolist() == list(range(3, 9))
+    child = (await post(201)).json()
+    assert child == (await post(201)).json()
+    assert [(c["start_frame"], c["end_frame"]) for shot in child["shots"]
+            for c in shot["caption_cues"]] == [(3, 9), (13, 23)]
+    cur = (await desk.get(ROOT + child["project_id"]))["editor"]
+    assert cur["caption_times"] == body.pop("caption_times") and cur["cues"] == editor["cues"]
+    url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=cur["link_hash"], parent_version=2, request_id="timing-02")
+    await post(409)
+    restored = (await post(201, caption_times={})).json()
+    assert "caption_times" not in (await desk.get(ROOT + restored["project_id"]))["editor"]

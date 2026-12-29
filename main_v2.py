@@ -19,6 +19,7 @@ from api.storyboard_api import router as storyboard_router
 from api.clip_api import router as clip_router
 from api.web_api import router as web_router
 from api.account_api import router as account_router
+from api import client_review
 from api.commercial_canvas import router as commercial_canvas_router
 from api.merchant_api import router as merchant_router
 from api.merchant_media import router as merchant_media_router
@@ -137,6 +138,7 @@ app.include_router(account_router)
 app.include_router(merchant_router)
 app.include_router(merchant_media_router)
 app.include_router(commercial_canvas_router)
+app.include_router(client_review.router)
 
 
 @app.get("/health")

@@ -45,6 +45,7 @@ export type Identity = Scope & { order_id: string };
 export type Asset = { id: string; sha256: string; mime_type: string; size: number };
 export type Version = Identity & Source & {
   editor?: Editor;
+  reviews?: ReviewRound[];
   project_id: string; source_id: string; version: number; brief_version: number;
   parent_version: number | null; assets: Record<string, Asset>; request_id: string;
   available: boolean; bundle_status?: "verified" | "damaged" | "restricted";
@@ -52,6 +53,7 @@ export type Version = Identity & Source & {
 export type OrderVersions = Identity & {
   revision: number; brief_version: number; brief_status: string; versions: Version[];
   active_review_id?: string | null; approved_package_id?: string | null;
+  reviews?: ReviewRound[]; reviewers?: Record<number, string[]>;
 };
 export type Check = Source & {
   preview_hash: string; existing_project_id: string | null; order_id: string;
@@ -112,6 +114,9 @@ export type Cut = {
   script_narration: string; source_id: string | null; model: string | null;
 };
 export type Cue = { id: string; text: string; start_frame: number; end_frame: number; crossing: boolean };
+export type FramePair = [number, number];
+export type CaptionTimes = Record<string, FramePair[]>;
+export type CaptionStyle = { preset: "white" | "warm" | "box"; size: number; x: number; y: number };
 export type Dialogue = { captions: Record<string, string>; gain_db: number; mute: boolean; take: string };
 export type Picture = {
   source: "original" | "photo" | "image" | "video";
@@ -130,6 +135,8 @@ export type Proposal = { picture: Picture; upload?: PictureUpload };
 export type ShotEffect = { take: string; gain_db: number; offset_frames: number };
 export type Soundtrack = { music_db: number; mute_music: boolean; effects: Record<string, ShotEffect> };
 export type Changes = {
+  caption_times?: CaptionTimes;
+  caption_styles?: Record<string, CaptionStyle>;
   soundtrack?: Soundtrack;
   sequence?: Slot[];
   pictures?: Record<string, Picture>; media?: Record<string, PictureUpload>;
@@ -140,6 +147,8 @@ export type Editor = {
   master_shots?: Cut[]; photo_origins?: string[];
   photo_shots?: string[]; pictures_hash?: string; pictures?: Record<string, Picture>;
   music_hash?: string; soundtrack?: Soundtrack;
+  caption_times?: CaptionTimes;
+  caption_styles?: Changes["caption_styles"];
   cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;
   shots: Cut[]; adjustments: Record<string, Adjustment>; latest: number; editable: boolean;
@@ -165,4 +174,32 @@ export async function refineVersion(source: Version, editor: Editor, adjustments
   const body = recipe(source, editor, adjustments, requestId, changes);
   return (await client.post<Version>(editPath(source) + "/refine",
     body, { ...options(), timeout: 240_000 })).data;
+}
+
+export type Handling = { status: "pending" | "working" | "done" | "skipped"; actor_id: string; at: string };
+export type ReviewNote = import("@/review/notes").Note & { spans: Span[] };
+export type ReviewRound = {
+  id: string; version: number; reviewer: string; created_at: string; expires_at: string;
+  revoked: boolean; message: string; previous_version?: number | null; confirmed_at?: string | null;
+  feedback: null | { submitted_at: string; source: { kind: "link" | "offline"; evidence?: string; actor_id?: string };
+    comments: ReviewNote[]; handling?: Record<number, Handling> };
+};
+export async function inviteReviewer(state: OrderVersions, version: number, reviewer: string, hours: number,
+  message: string, key: string, request_id: string, previous_id?: string) {
+  return (await client.post<ReviewRound>(order(state.order_id) + "/reviews", {
+    actor_id: state.actor_id, workspace_id: state.workspace_id, expected_revision: state.revision,
+    request_id, version, reviewer, hours, message, previous_id,
+  }, { headers: { ...authHeaders(), "X-Review-Invite": key } })).data;
+}
+export async function revokeReview(id: string, round: string) {
+  await client.post(order(id) + "/reviews/" + enc(round) + "/revoke", {}, options());
+}
+export async function recordReview(id: string, round: string, evidence: string, text: string, request_id: string) {
+  await client.post(order(id) + "/reviews/" + enc(round) + "/record",
+    { evidence, request_id, comments: [{ text, category: "其他" }] }, options());
+}
+
+export async function setCommentStatus(id: string, round: string, index: number, status: Handling["status"]) {
+  return (await client.post<Handling>(order(id) + "/reviews/" + enc(round) + "/comments/" + index + "/status",
+    { status }, options())).data;
 }

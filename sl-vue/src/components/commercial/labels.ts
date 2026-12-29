@@ -1,3 +1,4 @@
+import { reviewLabels } from "@/review/notes";
 import { tx, txServer } from "@/i18n";
 import type { EcomJobDetail } from "@/types/ecom";
 import type { Scope } from "@/api/merchant";
@@ -51,3 +52,5 @@ export const transitionNames = {
   fade: tx("叠化"), fadeblack: tx("淡黑"), wipeleft: tx("向左擦除"), wiperight: tx("向右擦除"),
   slideleft: tx("向左推移"), circleopen: tx("圆形展开"),
 };
+
+export const handlingNames = reviewLabels();

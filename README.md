@@ -8,9 +8,11 @@
 
 [![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Live demo](https://img.shields.io/badge/Live_demo-Workbench-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles](https://img.shields.io/badge/Travel_in_a_Snap-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-267363?style=for-the-badge)](https://youtu.be/P93NH0ErwW4)
 [![Website](https://img.shields.io/badge/Website-Showcase-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
+
+[![Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles](https://img.shields.io/badge/Travel_in_a_Snap-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
+[![Open the Travel in a Snap demo](https://img.shields.io/badge/Travel_in_a_Snap-Live_demo-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
@@ -60,6 +62,8 @@ These animations illustrate the templates. Click one to open it in the **read-on
 ### Travel in a Snap · From one selfie to a 30-second comedy
 
 One snap takes you from your desk to a riverside hot pot. Follow the English walkthrough to compare five scenes, edit dialogue, switch subtitles and fine-tune lip sync. The video includes English and Chinese subtitles.
+
+**[Watch on YouTube (1:53)](https://youtu.be/3pTYo5gn92c) · [Open the read-only demo](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)**
 
 [<img src="site/media/snap-trip-walkthrough.jpg" width="720" alt="Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles">](https://youtu.be/3pTYo5gn92c)
 

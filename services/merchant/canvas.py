@@ -192,9 +192,11 @@ async def versions(principal, oid):
         for row in rows:
             intact = _allowed(order, row) and await _intact(ctx, row[0])
             views.append(_version(ctx, row, order, listing=True, intact=intact))
+        from services.merchant import reviews
+        review = await reviews.panel(ctx, order, rows) if reviews.enabled(ctx.ws) else {"active_review_id": None}
         return {**ctx.scope, "order_id": oid, "revision": order["revision"], "brief_version": version,
                 "brief_status": status, "versions": views,
-                "active_review_id": None, "approved_package_id": None}
+                **review, "approved_package_id": None}
 
 
 async def project(principal, pid, *, check_bundle=True, require_intact=False):
@@ -224,7 +226,10 @@ async def project(principal, pid, *, check_bundle=True, require_intact=False):
         if require_intact:
             return await _verified(ctx, row, order, "")
         if check_bundle:
-            return _version(ctx, row, order, intact=await _intact(ctx, src))
+            from services.merchant import reviews
+            result = _version(ctx, row, order, intact=await _intact(ctx, src))
+            if result["available"] and reviews.enabled(ctx.ws):
+                result["reviews"] = await reviews.for_canvas(ctx, result)
         return result
 
 
