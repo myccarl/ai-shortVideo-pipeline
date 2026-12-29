@@ -283,7 +283,7 @@ async function submit(confirm = false) {
             </button>
           </footer>
         </template>
-        <small>{{ tx("仅供审看") }} · {{ tx("有效至") }} {{ reviewDate(film.expires_at) }}</small>
+        <small>{{ film.package?.allowed ? tx("已开放下载") : tx("仅供审看") }} · {{ tx("有效至") }} {{ reviewDate(film.expires_at) }}</small>
       </section>
     </div>
   </template>

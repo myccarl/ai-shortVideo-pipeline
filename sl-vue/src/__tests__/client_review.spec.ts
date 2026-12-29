@@ -218,4 +218,12 @@ it.each([
   expect(w.find('[data-testid="pickup"]').exists()).toBe(false);
   expect(w.find("footer").exists()).toBe(false);
   w.unmount();
+  api.mockResolvedValueOnce(answer({...sample, submitted:true, covers:{},
+    package:{...packet,approved_at:"2026-10-01T00:00:00Z",allowed:true}}));
+  const released = view();
+  await flushPromises();
+  expect(released.find('[data-testid="pickup"]').exists()).toBe(true);
+  const status = released.get(".notes > small").text();
+  expect(status).not.toMatch(/仅供审看|For review only|Только для просмотра/);
+  released.unmount();
 });
