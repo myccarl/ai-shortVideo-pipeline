@@ -985,3 +985,50 @@ describe("temporary media failures", () => {
     expect(w.find("a[download],video,img").exists()).toBe(false);
   });
 });
+
+describe("7c.2 local refinement", () => {
+  it("seeks at fractional cuts, isolates changes and submits only the selected recipe", async () => {
+    const source: Version = {
+      ...version(), mode: "whole", job_id: "", variant: "upload", shots: [], timeline: [], duration_ms: 1000,
+      editor: {
+        fps: 30, original: "LOCAL", editable: true, revision: 7, latest: 1, master_version: 1, master_id: id,
+        master_asset: "F", link_hash: "a".repeat(64), adjustments: {},
+        shots: [0, 11].map((start, i) => ({
+          shot_id: "S" + (i + 1), start_frame: start, end_frame: i ? 30 : 11,
+          scene_summary: "scene" + i, script_narration: "line" + i, model: null, source_id: null,
+        })),
+      },
+    };
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      get.mockResolvedValueOnce({ data: source });
+      post.mockImplementationOnce(async (_url, body) => ({
+        data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+      }));
+      const w = mount(CommercialCanvasView, { props: { id }, global });
+      await flushPromises();
+      await w.get(tid("final")).trigger("loadedmetadata");
+      await click(w, "shot-S2");
+      expect((w.get(tid("final")).element as HTMLVideoElement).currentTime).toBeCloseTo(11 / 30, 2);
+      const zoom = w.get<HTMLInputElement>('[data-testid="tune-zoom"]');
+      await zoom.setValue("115");
+      await click(w, "shot-S1");
+      expect(zoom.element.value).toBe("100");
+      await click(w, "shot-S2");
+      expect(zoom.element.value).toBe("115");
+      await w.get('[data-testid="save-edit"]').trigger("click");
+      await flushPromises();
+      expect(post.mock.calls[0][0]).toBe("/api/v1/web/commercial/orders/O1/projects/" + id + "/refine");
+      expect(post.mock.calls[0][1]).toMatchObject({ ...scope, expected_revision: 7, parent_version: 1 });
+      expect(Object.keys(post.mock.calls[0][1].adjustments)).toEqual(["S2"]);
+      expect(push).toHaveBeenCalledWith({ name: "commercial-canvas", params: { id: "MCSECOND" } });
+      w.unmount();
+    } finally {
+      pause.mockRestore();
+      load.mockRestore();
+      context.mockRestore();
+    }
+  });
+});

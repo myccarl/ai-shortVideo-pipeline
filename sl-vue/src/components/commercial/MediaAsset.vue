@@ -6,6 +6,7 @@ import { problem } from "./labels";
 
 const props = defineProps<{
   project: string; asset?: string; kind: "final" | "frame" | "audio" | "clip"; label: string;
+  hideDownload?: boolean;
   revalidate: () => Promise<boolean | undefined>;
 }>();
 const emit = defineEmits<{ time: [ms: number]; denied: [status: number] }>();
@@ -85,7 +86,7 @@ watch([() => props.project, () => props.asset, retryCount], async ([pid, aid], _
   <figure class="space-y-2 min-w-0">
     <figcaption class="flex items-baseline justify-between gap-2 flex-wrap text-xs text-neutral-500">
       {{ label }}
-      <a v-if="kind === 'final' && href" role="link" tabindex="0" :download="project + '.mp4'"
+      <a v-if="kind === 'final' && href && !hideDownload" role="link" tabindex="0" :download="project + '.mp4'"
         class="underline text-gold-700 cursor-pointer" :aria-disabled="downloading"
         @click.prevent="download" @keydown.enter.prevent="download">{{ downloading ? tx("正在核对…") : tx("下载成片") }} ↓</a>
     </figcaption>
@@ -101,6 +102,7 @@ watch([() => props.project, () => props.asset, retryCount], async ([pid, aid], _
     <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>
     <img v-else-if="kind === 'frame'" class="aspect-video w-full object-contain bg-ink" :src="href" :alt="label" @error="invalid = true" />
     <audio v-else-if="kind === 'audio'" class="w-full max-w-full" controls :src="href" :aria-label="label" @error="invalid = true" />
+    <slot v-else-if="$slots.default" :href="href" />
     <video v-else ref="video" class="w-full bg-ink object-contain" :class="kind === 'final' ? 'h-[48vh]' : 'aspect-video'"
       :data-testid="'canvas-' + kind" :aria-label="label" controls controlslist="nodownload" playsinline :src="href" @error="invalid = true"
       @loadedmetadata="seek(position)" @seeked="update" @timeupdate="update" />

@@ -44,6 +44,7 @@ export type Source = {
 export type Identity = Scope & { order_id: string };
 export type Asset = { id: string; sha256: string; mime_type: string; size: number };
 export type Version = Identity & Source & {
+  editor?: Editor;
   project_id: string; source_id: string; version: number; brief_version: number;
   parent_version: number | null; assets: Record<string, Asset>; request_id: string;
   available: boolean; bundle_status?: "verified" | "damaged" | "restricted";
@@ -96,3 +97,25 @@ async function submit<T>(id: string, input: ImportInput, confirm?: Confirmation)
 export const inspectSource = (id: string, input: ImportInput) => submit<Check>(id, input);
 export const importSource = (id: string, input: ImportInput, confirm: Confirmation) =>
   submit<Version>(id, input, confirm);
+
+export type Adjustment = {
+  zoom: number; x: number; y: number; brightness: number; contrast: number; saturation: number;
+};
+export type Cut = {
+  shot_id: string; start_frame: number; end_frame: number; scene_summary: string;
+  script_narration: string; source_id: string | null; model: string | null;
+};
+export type Editor = {
+  original: string; master_id: string; master_asset: string; master_version: number; fps: number;
+  shots: Cut[]; adjustments: Record<string, Adjustment>; latest: number; editable: boolean;
+  revision: number; link_hash: string;
+};
+export async function refineVersion(source: Version, editor: Editor, adjustments: Editor["adjustments"], requestId: string) {
+  const body = {
+    actor_id: source.actor_id, workspace_id: source.workspace_id, request_id: requestId,
+    expected_revision: editor.revision, brief_version: source.brief_version, parent_version: source.version,
+    link_hash: editor.link_hash, adjustments,
+  };
+  return (await client.post<Version>(order(source.order_id) + "/projects/" + enc(source.project_id) + "/refine",
+    body, { ...options(), timeout: 240_000 })).data;
+}

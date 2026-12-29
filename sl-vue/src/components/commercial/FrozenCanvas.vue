@@ -5,6 +5,7 @@ import type { Scope } from "@/api/merchant";
 import { tx } from "@/i18n";
 import { clock, locate, missingNames, orderRoute, problem, sameUser, spanLabel, variantNames } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
+import ShotEditor from "./ShotEditor.vue";
 import SourceSummary from "./SourceSummary.vue";
 
 const props = defineProps<{ id: string; scope: Scope }>();
@@ -118,7 +119,9 @@ function asset(key: string | null) {
         </div>
         <RouterLink :to="orderRoute(source.order_id)" class="text-gold-700 underline" data-testid="canvas-back">← {{ tx("回到工单") }}</RouterLink>
       </header>
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+      <ShotEditor v-if="source.editor" :key="source.editor.link_hash" :source="source" :editor="source.editor"
+        :revalidate="load" @denied="denied" />
+      <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section class="panel">
           <MediaAsset :revalidate="load" @denied="denied" :project="id" :asset="asset(source.final)" kind="final" :label="source.title || tx('完整成片')"
             ref="player" @time="cursor = $event" />
