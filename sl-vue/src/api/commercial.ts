@@ -101,9 +101,13 @@ export const importSource = (id: string, input: ImportInput, confirm: Confirmati
 export type Adjustment = {
   zoom: number; x: number; y: number; brightness: number; contrast: number; saturation: number;
 };
-export type Slot = { shot_id: string; origin_id: string; frames: number };
+export type Transition = {
+  effect: "fade" | "fadeblack" | "wipeleft" | "wiperight" | "slideleft" | "circleopen";
+  frames: number;
+};
+export type Slot = { shot_id: string; origin_id: string; frames: number; transition?: Transition };
 export type Cut = {
-  origin_id?: string; source_frame?: number;
+  origin_id?: string; source_frame?: number; transition?: Transition;
   shot_id: string; start_frame: number; end_frame: number; scene_summary: string;
   script_narration: string; source_id: string | null; model: string | null;
 };

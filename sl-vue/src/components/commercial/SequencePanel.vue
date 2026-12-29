@@ -1,12 +1,30 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { Cut, Slot } from "@/api/commercial";
+import { transitionNames } from "./labels";
+import type { Cut, Slot, Transition } from "@/api/commercial";
 import { tx } from "@/i18n";
 
 const props = defineProps<{ sequence: Slot[]; masters: Cut[]; index: number; fps: number; undoable: boolean }>();
-const emit = defineEmits<{ change: [slots: Slot[], index: number]; undo: []; preview: []; insert: [source: string]; move: [from: number, to: number] }>();
+const emit = defineEmits<{ change: [slots: Slot[], index: number]; undo: []; preview: [target: string]; insert: [source: string]; move: [from: number, to: number] }>();
 const slot = computed(() => props.sequence[props.index]);
+const following = computed(() => props.sequence[props.index + 1]);
+const maxFrames = computed(() => Math.min(slot.value.frames, following.value?.frames ?? 0));
 const origin = ref("");
+function transition(effect: string, frames = slot.value.transition?.frames ?? Math.round(.3 * props.fps)) {
+  const next = props.sequence.slice();
+  const item = { ...slot.value };
+  if (!effect) delete item.transition;
+  else item.transition = { effect: effect as Transition["effect"], frames: Math.min(maxFrames.value, Math.max(1, frames)) };
+  next[props.index] = item;
+  emit("change", next, props.index);
+}
+function transitionDuration(event: Event) {
+  const el = event.target as HTMLInputElement;
+  const t = slot.value.transition!;
+  const frames = Math.round(el.valueAsNumber * props.fps);
+  if (frames > 0 && frames !== t.frames) transition(t.effect, frames);
+  el.value = String(Number((t.frames / props.fps).toFixed(3)));
+}
 const seconds = computed(() => Number((slot.value.frames / props.fps).toFixed(3)));
 function resize(frames: number) {
   const next = props.sequence.slice();
@@ -52,8 +70,33 @@ function remove() {
         ＋ {{ tx("插到本镜后") }}
       </button>
     </div>
+    <div v-if="following" class="grid gap-2 border-y border-neutral-200 py-3">
+      <div class="flex items-center flex-wrap gap-2">
+        <b>{{ tx("转场") }} · {{ slot.shot_id }} → {{ following.shot_id }}</b>
+        <select class="flex-1 min-w-0 p-2 border border-neutral-200 bg-white" data-testid="transition-effect"
+          :aria-label="tx('转场效果')" :value="slot.transition?.effect ?? ''"
+          @change="transition(($event.target as HTMLSelectElement).value)">
+          <option value="">{{ tx("硬切") }}</option>
+          <option v-for="(label,key) in transitionNames" :key="key" :value="key">{{ label }}</option>
+        </select>
+        <button class="btn" data-testid="preview-transition" @click="emit('preview', 'join-'+slot.shot_id)">{{ tx("预览转场") }}</button>
+      </div>
+      <div v-if="slot.transition" class="flex flex-wrap items-center gap-2">
+        <label>{{ tx("转场时长（秒）") }}
+          <input type="number" class="font-mono border border-neutral-200 bg-white w-20 p-2" data-testid="transition-seconds"
+            min="0" :max="maxFrames/fps" step="0.1" :value="Number((slot.transition.frames/fps).toFixed(3))"
+            @change="transitionDuration" @keydown.enter="($event.target as HTMLInputElement).blur()" />
+        </label>
+        <button class="btn" data-testid="transition-minus" :disabled="slot.transition.frames<=1"
+          @click="transition(slot.transition.effect,slot.transition.frames-1)">−1f</button>
+        <button class="btn" data-testid="transition-plus" :disabled="slot.transition.frames>=maxFrames"
+          @click="transition(slot.transition.effect,slot.transition.frames+1)">+1f</button>
+        <span>{{ slot.transition.frames }} {{ tx("帧") }} · {{ tx("片长不变") }}</span>
+      </div>
+    </div>
+    <p v-else>{{ tx("末镜没有转场。") }}</p>
     <p>{{ tx("新增镜头可换图或视频。字幕和声音保留原时间，片尾随总时长裁切或静音延长。") }}</p>
-    <button class="btn border-amber-400" data-testid="preview-sequence" @click="emit('preview')">{{ tx("合成预览全片") }}</button>
+    <button class="btn border-amber-400" data-testid="preview-sequence" @click="emit('preview', 'all')">{{ tx("合成预览全片") }}</button>
   </fieldset>
 </template>
 

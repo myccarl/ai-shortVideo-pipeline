@@ -17,20 +17,23 @@ from tests import test_merchant_canvas as base
 from tests.test_merchant_canvas import ROOT, _manual, _proof, _upload, desk, env, web_env  # noqa: F401
 
 
-def movie(path, frames, audio=False):
+def movie(path, frames, audio=False, split=False):
+    source = "color=c=gray:s=90x160:r=30"
+    if split:
+        source += ",drawbox=color=orange:t=fill:enable='gte(n,11)'"
     sound = ["-f", "lavfi", "-i", "anullsrc=cl=stereo:r=48000:d=1", "-c:a", "aac"] if audio else []
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
-                    "color=c=gray:s=90x160:r=30", *sound, "-frames:v", str(frames), "-pix_fmt", "yuv420p",
+                    source, *sound, "-frames:v", str(frames), "-pix_fmt", "yuv420p",
                     "-c:v", "libx264", str(path)], check=True)
     return path.read_bytes()
 
 
-async def _linked(desk, env, tmp_path, monkeypatch, audio=False):
+async def _linked(desk, env, tmp_path, monkeypatch, audio=False, split=False):
     pid = "FILE-1"
     monkeypatch.setattr(base, "JOB", pid)
     monkeypatch.setattr(get_settings(), "output_dir", tmp_path)
     path, target = await _manual(desk)
-    raw = movie(tmp_path / "final.mp4", 30, audio)
+    raw = movie(tmp_path / "final.mp4", 30, audio, split)
     first = await _upload(desk, path, target, raw, _proof(await _upload(desk, path, target, raw)))
     project = ROOT + first["project_id"]
     assert "editor" not in await desk.get(project)
@@ -186,14 +189,14 @@ def test_gain_and_mute_leave_bed_and_other_shots_untouched(tmp_path):
 async def _layers(desk, env, tmp_path, monkeypatch):
     from services.merchant import canvas_pictures
 
-    path, target, first, project, _ = await _linked(desk, env, tmp_path, monkeypatch, audio=True)
-    movie(tmp_path / "plate.mp4", 30)
+    path, target, first, project, _ = await _linked(desk, env, tmp_path, monkeypatch, audio=True, split=True)
+    movie(tmp_path / "plate.mp4", 30, split=True)
     for stem in ("voice.wav", "bed.wav"):
         sf.write(tmp_path / stem, np.zeros((48000, 2)), 48000)
     (tmp_path / "cues.json").write_text(json.dumps([dict(start_frame=0, end_frame=19, text="原字")]))
     canvas_tracks.install(await desk.get(project), tmp_path)
     before = await desk.get(project)
-    movie(tmp_path / "background.mp4", 30)
+    movie(tmp_path / "background.mp4", 30, split=True)
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                     "color=black@0:s=90x160:r=30,format=argb", "-frames:v", "30",
                     "-c:v", "qtrle", str(tmp_path / "titles.mov")], check=True)
@@ -323,3 +326,69 @@ def test_caption_crossing_old_cut_merges_only_when_text_matches():
     assert cues(sheet, shot, {}) == [dict(id="C1", start_frame=4, end_frame=14, text="原字", crossing=True)]
     edited = cues(sheet, shot, {"S2": dict(captions={"C1": "新字"})})
     assert [c["text"] for c in edited] == ["原字", "新字"]
+
+
+@pytest.mark.asyncio
+async def test_transition_previews_history_and_removal(desk, env, tmp_path, monkeypatch):
+    path, _, first, _, editor = await _layers(desk, env, tmp_path, monkeypatch)
+    url = path + "/projects/" + first["project_id"]
+    first_cut = dict(shot_id="S1", origin_id="S1", frames=11)
+    second = dict(shot_id="S2", origin_id="S2", frames=19)
+    dissolve = dict(effect="fade", frames=6)
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
+                request_id="transition-01", link_hash=editor["link_hash"])
+
+    async def post(status, seq, suffix="/refine"):
+        r = await desk.client.post(url + suffix, json={**body, "sequence": seq}, headers=desk.headers)
+        assert r.status_code == status, r.content[:160]
+        return r
+
+    for invalid in [dict(dissolve, frames=0), dict(dissolve, frames=12), dict(dissolve, effect="invalid")]:
+        await post(422, [dict(first_cut, transition=invalid), second])
+    await post(422, [first_cut, dict(second, transition=dissolve)])
+    seq = [dict(first_cut, transition=dissolve), second]
+    await post(404, seq, "/audition/join-S2")
+    preview = await post(200, seq, "/audition/join-S1")
+    assert "no-store" in preview.headers["cache-control"]
+    assert len((await desk.get(path + "/versions"))["versions"]) == 1
+    child = (await post(201, seq)).json()
+    assert child == (await post(201, seq)).json()
+    assert child["duration_ms"] == 1000 and child["shots"][0]["transition"] == dissolve
+    assert child["shots"][1]["start_frame"] == 11
+    editor = (await desk.get(ROOT + child["project_id"]))["editor"]
+    assert editor["shots"][0]["transition"] == dissolve and "transition" not in editor["master_shots"][0]
+    url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=editor["link_hash"], parent_version=2, request_id="transition-02")
+    await post(422, seq)
+    restored = (await post(201, [first_cut, second])).json()
+    assert "transition" not in restored["shots"][0] and restored["timeline"] == child["timeline"]
+
+
+@pytest.mark.parametrize("effect", ["fade", "fadeblack", "wipeleft", "wiperight", "slideleft", "circleopen"])
+def test_adjacent_transitions_keep_both_clocks(effect):
+    from services.merchant import canvas_sequence
+
+    graph, shots, inputs = [], [], {}
+    for i, color in enumerate(("black", "white", "black")):
+        sid = f"S{i+1}"
+        shot = dict(shot_id=sid, start_frame=i*30, end_frame=(i+1)*30)
+        if i < 2:
+            shot["transition"] = dict(effect=effect, frames=(6, 9)[i])
+        shots.append(shot)
+        inputs[sid] = f"[{sid}]"
+        graph.append(f"color={color}:size=90x160:rate=30:d=1,format=yuv420p[{sid}]")
+    canvas_sequence.transitions(graph, shots, inputs, 30)
+    graph.append("".join(inputs.values()) + "concat=n=3:v=1:a=0[out]")
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-filter_complex_threads", "2",
+                                   "-filter_complex", ";".join(graph), "-map", "[out]",
+                                   "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])
+    y = np.frombuffer(raw, dtype=np.uint8).reshape(90, 240, 90)[:, :160].mean(axis=(1, 2))
+    assert y[0] < 20 and y[40] > 230 and y[-1] < 20
+    if effect == "fadeblack":
+        assert min(y[56:65]) < 25
+    else:
+        assert 20 < y[30] < 230 and 20 < y[60] < 230
+    if effect == "fade":
+        # Exact affected frames around the two cuts, with no lost or duplicated frames.
+        assert np.where((y > 20) & (y < 230))[0].tolist() == [*range(27, 33), *range(56, 65)]
+        assert np.all(np.diff(y[26:34]) > 0) and np.all(np.diff(y[55:66]) < 0)

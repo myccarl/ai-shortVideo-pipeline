@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from PIL import Image, ImageOps
 from pydantic import Field
 
-from services.merchant import canvas_files, canvas_source, canvas_tracks, catalog, footage
+from services.merchant import canvas_files, canvas_sequence, canvas_source, canvas_tracks, catalog, footage
 from services.merchant.contracts import Form
 
 FPS = 30
@@ -204,7 +204,8 @@ def _generate(p, shot, source, dest, w, h):
 def prepare(parent, sheet, shots, body, folder):
     """Return normalized silent takes. Carried takes always use the exact adopted bytes."""
     selected = [s for s in shots if s["shot_id"] in body.pictures]
-    moved = any(s["shot_id"] not in body.pictures and needs_source(s) for s in shots)
+    joined = canvas_sequence.transition_shots(shots)
+    moved = any(s["shot_id"] not in body.pictures and (needs_source(s) or s["shot_id"] in joined) for s in shots)
     if not selected and not moved:
         return {}
     identity = _identity(parent, sheet)
@@ -281,9 +282,11 @@ def layers(args, shots, sheet, takes, edits, folder, w, h):
     """Composite the original transparent titles at the original times, after camera movement."""
     inputs, graph = {}, []
     sections = sheet.get("master_shots", sheet["shots"])
+    joined = canvas_sequence.transition_shots(shots)
+    clean = {}
     for shot in shots:
         sid = shot["shot_id"]
-        if sid not in takes and not needs_source(shot):
+        if sid not in takes and not needs_source(shot) and sid not in joined:
             continue
         start, end = shot["start_frame"], shot["end_frame"]
         count = end - start
@@ -297,14 +300,24 @@ def layers(args, shots, sheet, takes, edits, folder, w, h):
             graph.append(f"{picture}trim=end_frame={actual},setpts=PTS-STARTPTS,"
                          f"tpad=stop_mode=clone:stop={count-actual}[{sid}base]")
             picture = f"[{sid}base]"
+        clean[sid] = picture
+    canvas_sequence.transitions(graph, shots, clean, FPS)
+    for shot in shots:
+        sid = shot["shot_id"]
+        if sid not in clean:
+            continue
+        picture = clean[sid]
+        start, end = shot["start_frame"], shot["end_frame"]
+        count = end - start
         if start >= sections[-1]["end_frame"]:
             inputs[sid] = picture
             continue
+        i = args.count("-i")
         seek = ["-threads", "1", "-ss", str(start/FPS), "-t", str(count/FPS)]
         args += [*seek, "-i", str(folder / "titles.mov")]
         changes = list(canvas_tracks.caption_changes(sections, sheet, edits, (start, end)))
         full = f"[{sid}full]"
-        titles = f"{picture}[{i+1}:v]overlay=eof_action=pass"
+        titles = f"{picture}[{i}:v]overlay=eof_action=pass"
         if not changes:
             graph.append(titles + full)
             inputs[sid] = full
@@ -313,7 +326,7 @@ def layers(args, shots, sheet, takes, edits, folder, w, h):
         windows = "+".join(window for window, _ in changes)
         graph.append(f"{titles}:enable='not({windows})'{full}")
         active = f"[{sid}marked]"
-        graph.append(f"{full}[{i+2}:v]overlay=eof_action=pass:enable='{windows}'{active}")
+        graph.append(f"{full}[{i+1}:v]overlay=eof_action=pass:enable='{windows}'{active}")
         labels, inputs[sid] = canvas_tracks.draw_captions(args, active, changes, folder, w, h)
         if labels:
             graph.append(labels.rstrip(";"))

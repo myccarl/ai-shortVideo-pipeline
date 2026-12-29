@@ -204,10 +204,22 @@ def _filter(shots, adjustments, width, height, source="[0:v]", replacements=None
 def _render(master, sheet, body, folder, parent, audition):
     adjustments, edits = body.adjustments, body.dialogue
     src, dst = folder / "master.mp4", folder / "refined.mp4"
-    canvas_files.copy_asset(master, "final", src)
     # After a recut the video and the speech sections no longer share cut points.
-    window = next((s for s in sheet["shots"] if s["shot_id"] == audition), None)
-    direct = window is not None and "master_shots" not in sheet
+    window = None
+    join = audition.startswith("join-")
+    if audition and audition != "all":
+        sid = audition.removeprefix("join-")
+        for i, shot in enumerate(sheet["shots"]):
+            if shot["shot_id"] == sid:
+                if not join:
+                    window = shot
+                elif i + 1 < len(sheet["shots"]):
+                    window = dict(start_frame=shot["start_frame"], end_frame=sheet["shots"][i+1]["end_frame"])
+                break
+        if not window:
+            raise intake._not_found()
+    direct = window is not None and not join and "master_shots" not in sheet
+    canvas_files.copy_asset(master, "final", src)
     shots = [window] if direct else sheet["shots"]
     sections = sheet.get("master_shots", shots)
     count = shots[-1]["end_frame"] - shots[0]["start_frame"]
@@ -317,9 +329,7 @@ def _render(master, sheet, body, folder, parent, audition):
 
 async def save(principal, oid, pid, body: Refine, *, audition=""):
     # Keep old picture-only request receipts replayable. Do not serialize voice bytes into the digest payload.
-    request = body.model_dump(exclude={"recordings", "media"})
-    if body.sequence is None:
-        request.pop("sequence")
+    request = body.model_dump(exclude={"recordings", "media"}, exclude_none=True)
     if not body.pictures and not body.media:
         request.pop("pictures")
     elif body.media:
@@ -353,8 +363,6 @@ async def save(principal, oid, pid, body: Refine, *, audition=""):
     adjustments = body.adjustments
     canvas_tracks.validate(editor, body)
     canvas_pictures.validate(editor, body)
-    if audition and audition != "all" and audition not in {s["shot_id"] for s in editor["shots"]}:
-        raise intake._not_found()
     unchanged = not reordered and all(request.get(key, {}) == editor.get(key, {})
                                      for key in ("adjustments", "dialogue", "pictures"))
     original = not (adjustments or body.dialogue or body.pictures or editor.get("master_shots"))

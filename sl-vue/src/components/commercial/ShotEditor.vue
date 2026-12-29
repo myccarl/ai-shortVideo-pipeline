@@ -7,7 +7,7 @@ import type { Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commerci
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
-import { canvasRoute, clock, problem, sameUser } from "./labels";
+import { canvasRoute, clock, problem, sameUser, transitionNames } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 
 const props = defineProps<{ source: Version; editor: Editor; revalidate: () => Promise<boolean | undefined> }>();
@@ -21,14 +21,18 @@ const sliders: [keyof Adjustment, string, number, number][] = [
 const edits = ref({ ...props.editor.adjustments });
 const saved = ref(props.source.project_id !== props.editor.master_id);
 const masters = props.editor.master_shots ?? props.editor.shots;
-const original = props.editor.shots.map(s => ({
-  shot_id: s.shot_id, origin_id: s.origin_id ?? s.shot_id, frames: s.end_frame-s.start_frame,
+const original: Slot[] = props.editor.shots.map(s => ({
+  shot_id: s.shot_id, origin_id: s.origin_id ?? s.shot_id, transition: s.transition, frames: s.end_frame-s.start_frame,
 }));
 const sequence = ref<Slot[]>(original);
 const history = ref<{ slots: Slot[]; index: number }[]>([]);
 let nextId = 1 + Math.max(...masters.concat(props.editor.shots).map(s => Number(s.shot_id.slice(1))));
-const arranged = computed(() => sequence.value.length !== original.length || sequence.value.some((s,i) =>
-  s.shot_id !== original[i].shot_id || s.frames !== original[i].frames));
+function slotChanged(slot: Slot, i: number) {
+  const old = original[i];
+  return slot.shot_id !== old?.shot_id || slot.frames !== old.frames ||
+    slot.transition?.effect !== old.transition?.effect || slot.transition?.frames !== old.transition?.frames;
+}
+const arranged = computed(() => sequence.value.length !== original.length || sequence.value.some(slotChanged));
 const cuts = computed<Cut[]>(() => {
   if (saved.value || !arranged.value) return props.editor.shots;
   let end = 0;
@@ -36,7 +40,7 @@ const cuts = computed<Cut[]>(() => {
     const src = masters.find(c => c.shot_id === s.origin_id)!;
     const start = end;
     end += s.frames;
-    return { ...src, shot_id: s.shot_id, origin_id: s.origin_id, start_frame: start, end_frame: end,
+    return { ...src, shot_id: s.shot_id, transition: s.transition, origin_id: s.origin_id, start_frame: start, end_frame: end,
       source_frame: end === src.end_frame ? Math.max(start, src.start_frame) : src.start_frame };
   });
 });
@@ -56,7 +60,12 @@ function sourceTime(frame: number) {
 }
 function applySequence(slots: Slot[], position: number, undo = false) {
   if (!undo) history.value.push({ slots: sequence.value, index: index.value });
-  sequence.value = slots;
+  // The outgoing transition travels with its shot. A shorter neighbour limits its duration.
+  sequence.value = slots.map((s, i) => {
+    if (!s.transition) return s;
+    const frames = Math.min(s.transition.frames, s.frames, slots[i+1]?.frames ?? 0);
+    return { ...s, transition: frames ? { ...s.transition, frames } : undefined };
+  });
   compare.value = false;
   error.value = "";
   select(cuts.value[position].start_frame);
@@ -151,8 +160,8 @@ function sameDialogue(a?: Dialogue, b?: Dialogue) {
     Object.keys(a.captions).length === Object.keys(b.captions).length &&
     Object.keys(a.captions).every(k => a.captions[k] === b.captions[k]);
 }
-const changed = computed(() => cuts.value.filter((c,i) => c.shot_id !== original[i]?.shot_id ||
-  c.end_frame-c.start_frame !== original[i]?.frames || !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
+const changed = computed(() => cuts.value.filter((c,i) => (!saved.value && slotChanged(sequence.value[i], i)) ||
+  !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
   !samePicture(pictures.value[c.shot_id], props.editor.pictures?.[c.shot_id]) ||
   masters.some(m => m.start_frame < c.end_frame && m.end_frame > c.start_frame &&
     !sameDialogue(dialogue.value[m.shot_id], props.editor.dialogue?.[m.shot_id]))));
@@ -173,15 +182,15 @@ function releaseAudition() {
   proposal.value = undefined;
 }
 const listeningShot = ref("");
-async function listen(candidate?: Proposal, all = false) {
+async function listen(candidate?: Proposal, target = cut.value.shot_id) {
   if (busy.value || saved.value || !props.editor.editable) return;
   video.value?.pause();
   listening.value = busy.value = true;
-  listeningShot.value = all ? "all" : cut.value.shot_id;
+  listeningShot.value = target;
   error.value = "";
   try {
     const id = listeningShot.value;
-    const request = { ...changes.value, pictures: { ...pictures.value }, media: { ...media.value } };
+    const request = { ...changes.value, pictures: { ...changes.value.pictures }, media: { ...changes.value.media } };
     if (candidate) {
       request.pictures[id] = candidate.picture;
       if (candidate.upload) request.media[id] = candidate.upload;
@@ -343,10 +352,12 @@ async function save() {
   <section class="editor bg-white border border-neutral-200" data-testid="shot-editor">
     <dialog ref="modal" class="m-auto p-3 bg-white text-neutral-800 w-[min(92vw,420px)] backdrop:bg-black/70" @close="releaseAudition">
       <div class="flex justify-between items-center mb-2">
-        <b>{{ listeningShot === "all" ? tx("合成预览全片") : proposal ? tx("候选画面") : tx("本镜试听") }} · {{ listeningShot }}</b>
+        <b v-if="listeningShot.startsWith('join-')">{{ tx("预览转场") }} · {{ listeningShot.slice(5) }} → {{ cuts.find((_,i) => cuts[i-1]?.shot_id === listeningShot.slice(5))?.shot_id }}</b>
+        <b v-else-if="listeningShot === 'all'">{{ tx("合成预览全片") }}</b>
+        <b v-else>{{ proposal ? tx("候选画面") : tx("本镜试听") }} · {{ listeningShot }}</b>
         <button class="btn" @click="modal?.close()">{{ tx("关闭") }}</button>
       </div>
-      <video ref="auditionVideo" :loop="!!proposal" v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
+      <video ref="auditionVideo" :loop="!!proposal || listeningShot.startsWith('join-')" v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
       <div v-if="proposal" class="mt-3 flex justify-between items-center gap-2">
         <button class="btn" @click="modal?.close()">{{ tx("返回调整") }}</button>
         <button class="btn primary" data-testid="adopt-take" @click="adopt(proposal, listeningShot)">{{ tx("采用本镜") }}</button>
@@ -379,7 +390,7 @@ async function save() {
         <SequencePanel v-if="canArrange"
           :sequence="sequence" :masters="masters" :index="index" :fps="fps" :undoable="!!history.length"
           :disabled="busy || !ready" @focusin="video?.pause()" @change="applySequence" @insert="insertShot" @move="moveShot"
-          @undo="undoSequence" @preview="listen(undefined, true)" />
+          @undo="undoSequence" @preview="listen(undefined, $event)" />
       </div>
       <div class="p-5 min-w-0 space-y-4">
         <div class="flex gap-2 justify-between items-center flex-wrap">
@@ -393,6 +404,10 @@ async function save() {
         </div>
         <div class="space-y-1">
           <p class="font-mono text-xs text-gold-700">{{ at(cut.start_frame) }} – {{ at(cut.end_frame) }} · {{ cut.end_frame - cut.start_frame }} {{ tx("帧") }}</p>
+          <p v-if="cut.transition" class="text-xs text-gold-700 font-medium" data-testid="transition-summary">
+            {{ cut.shot_id }} → {{ cuts[index+1]?.shot_id }} · {{ transitionNames[cut.transition.effect] }} ·
+            {{ Number((cut.transition.frames / fps).toFixed(3)) }}s · {{ cut.transition.frames }} {{ tx("帧") }}
+          </p>
           <p class="font-medium">{{ cut.scene_summary.replace(/（[0-9.]+ 秒）$/, "") }}</p>
           <p class="text-neutral-600">{{ tx("脚本旁白") }} · {{ sections.map(s => s.script_narration).filter(Boolean).join(" / ") || "—" }}</p>
           <p class="text-xs text-neutral-500">{{ cut.source_id || cut.model }} · {{ tx("原画布") }}
@@ -463,6 +478,8 @@ async function save() {
           <img draggable="false" class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="(!saved && posters[c.shot_id]) || thumbs[saved ? i : masters.findIndex(s => s.shot_id === originId(c))]" alt="" />
           <span class="text-xs font-mono">{{ c.shot_id }}</span>
           <small v-if="editor.pictures_hash" class="block text-[10px] font-mono">{{ ((c.end_frame-c.start_frame)/fps).toFixed(2) }}s</small>
+          <small v-if="c.transition" class="absolute bottom-10 inset-x-0 bg-black/80 text-amber-200 py-0.5 text-[10px]"
+            :data-testid="'transition-'+c.shot_id">{{ transitionNames[c.transition.effect] }} {{ c.transition.frames }}f</small>
           <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />
         </button>
       </div>
