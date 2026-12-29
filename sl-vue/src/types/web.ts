@@ -229,7 +229,7 @@ export interface TakeBatch {
   settled_cny?: number;
   released_cny?: number;
   billing_status?: string;
-  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean }[];
+  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean; task_id?: string }[];
 }
 
 export interface TakeConfirmation {
@@ -514,6 +514,8 @@ export interface WebProjectDetail extends WebProjectSummary {
     budget_cny?: number;
     over_budget?: boolean;
     price_verified?: boolean;
+    /** 前面用掉的比预估多：点「继续」拍下一段之前，项目预占要追加多少 */
+    continue_extra_cny?: number;
   };
   video?: VideoProviderOption & {
     ref_images: number;

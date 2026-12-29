@@ -651,6 +651,8 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
         product_ref_only: bool = False,
         take_run=None,
         single_video: bool = False,
+        existing_task: str | None = None,
+        on_fallback=None,
     ) -> VideoResult:
         """Round 2: fake first frame(s) locally, then go through the real provider registry.
 
@@ -710,6 +712,7 @@ def install_fake_pipeline(*, force: bool = False) -> bool:
             camera_control=camera_control,
             provider=provider,
             **({"allow_fallback": False} if take_run or single_video else {}),
+            **{k: v for k, v in (("existing_task", existing_task), ("on_fallback", on_fallback)) if v},
         )
         result.first_frame_source = ff_source
         result.first_frame_candidates = candidates

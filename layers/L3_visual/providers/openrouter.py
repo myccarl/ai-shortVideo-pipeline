@@ -22,11 +22,13 @@ from layers.L3_visual.providers.base import (
     ImageResult,
     ProviderPendingError,
     ProviderSpecError,
+    ProviderTaskFailedError,
     VideoProvider,
     VideoResult,
+    failure_text,
 )
 from layers.L3_visual.providers.image_backends import ImageBackend
-from layers.L3_visual.providers.task_receipt import file_sha256, payload_sha256, read_task
+from layers.L3_visual.providers.task_receipt import archive_failed, file_sha256, payload_sha256, read_task
 from layers.L3_visual.providers.safe_download import Kind, check_url, safe_download
 
 log = logging.getLogger(__name__)
@@ -283,12 +285,8 @@ async def _poll_video(
         if status in {"completed", "succeeded", "success"}:
             return data
         if status in _TERMINAL_FAILURE_STATUSES:
-            err = data.get("error")
-            if isinstance(err, dict):
-                msg = err.get("message") or err.get("code") or status
-            else:
-                msg = err or data.get("message") or status
-            raise RuntimeError(f"OpenRouter video generation {status}: {msg}")
+            msg = failure_text(data.get("error"), data.get("message") or status)
+            raise ProviderTaskFailedError(f"OpenRouter video generation {status} (task_id={task_id}): {msg}", task_id)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"OpenRouter video generation timed out for task {task_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -557,10 +555,13 @@ async def image_to_video(
             await _download(
                 client, download_url, output_path, max_bytes=_MAX_VIDEO_DOWNLOAD_BYTES, expect_mp4=True
             )
+        except ProviderTaskFailedError as exc:
+            archive_failed(receipt_path, receipt, exc)
+            raise
         except Exception as exc:
             receipt["last_error"] = str(exc)
             _write_receipt(receipt_path, receipt)
-            raise ProviderPendingError(f"OpenRouter task_id={task_id} pending after error: {exc}") from exc
+            raise ProviderPendingError(f"OpenRouter task_id={task_id} pending after error: {exc}", task_id) from exc
 
         cost_usd = _extract_cost_usd(result)
         usd_cny_rate = float(getattr(cfg, "usd_cny_rate", 7.2) or 7.2)

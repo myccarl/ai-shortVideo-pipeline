@@ -12,6 +12,7 @@ All per-conversation state goes through `ConversationStateStore`.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import os
@@ -23,6 +24,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 import config.settings as settings_mod
@@ -49,6 +51,8 @@ from services.generation import (
     take_budget,
 )
 from layers.L3_visual.providers import registry as video_registry
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError
+from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
 import layers.L4_audio.cost_estimator as cost_mod
@@ -1566,6 +1570,95 @@ class GenerationOrchestrator:
 
     # ── Stage 3: Per-clip generation & review ────────────────────────────────
 
+    @staticmethod
+    def _request(conversation_id: str, index: int, review: dict, clip: dict) -> str:
+        """What the shot asks for now. A video that is still running belongs to the shot as it was then."""
+        return frame_review.digest([
+            frame_review.fingerprint(conversation_id, index, review, clip),
+            *(clip.get(k) for k in ("kling_prompt", "duration_sec", "quality", "frame_pick"))])
+
+    @classmethod
+    def open_video(cls, conversation_id: str, index: int, review: dict) -> dict | None:
+        """The video a provider took for this very shot and has not returned: collect it, buy no other."""
+        clip = review["enriched_clips"][index]
+        jobs = clip.get("open_videos") or []
+        request = cls._request(conversation_id, index, review, clip) if jobs else ""
+        return next((job for job in jobs if job["request"] == request), None)
+
+    @staticmethod
+    def _book(review: dict, clip: dict, cost: float) -> None:
+        review["spent_cny"] = round(float(review.get("spent_cny") or 0) + cost, 4)
+        hold = review.get("project_hold")
+        if hold and not clip.get("versions"):  # like take_budget.close_project: the hold owns first takes only
+            hold["failed_cny"] = round(hold.get("failed_cny", 0) + cost, 4)
+
+    @classmethod
+    def _settle_open(cls, review: dict, clip: dict, running: dict) -> None:
+        """It is over. What it really cost is booked in place of the price it was held at."""
+        cls._book(review, clip, -running["cost_cny"])
+        clip["open_videos"].remove(running)
+
+    def _book_bought(self, conversation_id: str, review: dict, index: int, exc: Exception) -> None:
+        """What was bought for the shot before ``exc``. It may be charged all the same, so it counts as spent.
+
+        A job that is still running keeps its provider, its id and its price until the next attempt collects it.
+        """
+        clip, job = review["enriched_clips"][index], getattr(exc, "job", None)
+        if job:
+            price = video_registry.attempts_cost([job])
+            self._book(review, clip, price)
+            clip.setdefault("open_videos", []).append({
+                # No id: the provider finds the job in its own saved state.
+                "provider": job.provider, "task_id": exc.task_id, "cost_cny": price,
+                "request": self._request(conversation_id, index, review, clip),
+                "first_frame": exc.first_frame, "chained_from": clip.get("chained_from")})
+        self._book(review, clip, video_registry.attempts_cost(getattr(exc, "video_attempts", []))
+                   + getattr(exc, "generated_frame_count", 0) * settings_mod.get_settings().image_cost_cny)
+
+    async def _note_fallback(
+        self, conversation_id: str, review: dict, index: int, cut_off: ProviderPendingError,
+    ) -> None:
+        """Another model is about to be paid for the shot. Should the process stop before it answers, the next
+        run finds both jobs on the books and collects the second. If it goes on, this run's own books replace that.
+        """
+        if not (await self.state_store.get(conversation_id)).payload.get("pending_visual_clip_review"):
+            return  # the first shot, which no run can pick up again
+        review = copy.deepcopy(review)
+        if cut_off.job.provider not in RESUMABLE_PROVIDERS:  # nobody could ask for it again
+            cut_off.video_attempts, cut_off.job = [*cut_off.video_attempts, cut_off.job], None
+        self._book_bought(conversation_id, review, index, cut_off)
+        await self._save_books(conversation_id, review, index)
+
+    async def _book_failed_jobs(
+        self, conversation_id: str, review: dict, index: int, exc: Exception, running: dict | None = None,
+    ) -> None:
+        """The shot failed after videos were bought. ``running``: the one it was collecting, on the books already."""
+        clip = review["enriched_clips"][index]
+        attempts, job = getattr(exc, "video_attempts", []), getattr(exc, "job", None)
+        if running:
+            if job or (running["task_id"] and not attempts):
+                return  # still running, or nobody could ask
+            self._settle_open(review, clip, running)  # it failed, and one that failed for free has no attempts (Fliq)
+        self._book_bought(conversation_id, review, index, exc)
+        if attempts:
+            await cost_ledger.record_video(conversation_id, exc, attempts[-1].provider, int(clip["duration_sec"]))
+        await self._save_books(conversation_id, review, index)
+
+    async def _save_books(self, conversation_id: str, review: dict, index: int) -> None:
+        clip = review["enriched_clips"][index]
+        payload = (await self.state_store.get(conversation_id)).payload
+        key = next((k for k in ("pending_visual_clip_review", "completed_review") if payload.get(k)), "")
+        if key:
+            # Only the money: everything else in the stored review is still from before this attempt.
+            stored = payload[key]
+            stored.update({k: review[k] for k in ("spent_cny", "project_hold") if k in review})
+            stored["enriched_clips"][index]["open_videos"] = clip.get("open_videos", [])
+        else:
+            # The first shot: put the storyboard back, so that starting again is checked against what is left.
+            key, stored = "prepared_storyboard", review
+            clip["status"] = ClipStatus.PENDING.value
+        await self.state_store.save(conversation_id, **{key: stored})
+
     async def generate_next_clip(
         self,
         conversation_id: str,
@@ -1645,17 +1738,31 @@ class GenerationOrchestrator:
             if refs:
                 extra_clip_kwargs["ref_image_paths"] = refs
             single_video = bool(clip.get("single_video") and not batch_refresh and not take_run)
+            running = None if take_run else self.open_video(conversation_id, idx, review)
+            spent_so_far = float(review.get("spent_cny") or 0.0)
+            if running:
+                spent_so_far -= running["cost_cny"]  # on the books since it was submitted
+                single_video = True
+                extra_clip_kwargs.update(provider=running["provider"], existing_task=running["task_id"] or None)
+                chosen_first_frame, clip["chained_from"] = running["first_frame"], running["chained_from"]
+            elif not take_run and len(video_registry.fallback_chain(video_provider)) > 1:
+                extra_clip_kwargs["on_fallback"] = partial(self._note_fallback, conversation_id, review, idx)
             if single_video:
                 extra_clip_kwargs["single_video"] = True
-            spent_so_far = float(review.get("spent_cny") or 0.0)
             clip_estimate = gen_cost.estimate_clip_cost(
                 video_provider,
                 clip["duration_sec"],
                 narration_chars=len(str(clip.get("narration_segment") or "")),
                 fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
             ).total
+            first_take = not (take_run or clip.get("versions"))
+            short = take_budget.hold_short(review, clip_estimate) if first_take and not running else 0.0
+            if short:
+                raise gen_cost.BudgetExceeded(
+                    take_budget.HOLD_SHORT.format(idx + 1, short), estimate=clip_estimate,
+                    budget=review["project_hold"]["limit"], spent=take_budget.first_takes(review))
             try:
-                if not take_run:
+                if not (take_run or running):
                     gen_cost.check_budget(clip_estimate, spent=spent_so_far)
             except gen_cost.BudgetExceeded as exc:
                 clip["status"] = ClipStatus.PENDING.value
@@ -1670,33 +1777,42 @@ class GenerationOrchestrator:
                 )
                 return
             budget = settings_mod.get_settings().project_budget_cny
-            if budget > 0:
-                extra_clip_kwargs["retry_budget_cny"] = max(0, budget - spent_so_far - clip_estimate)
+            caps = [budget - spent_so_far] if budget > 0 else []
+            if first_take and review.get("project_hold"):
+                caps.append(take_budget.hold_left(review))
+            if caps:
+                extra_clip_kwargs["retry_budget_cny"] = max(0, min(caps) - clip_estimate)
             started_at = time.monotonic()
             image_prompt = subjects.prompt(shot_params_mod.image_prompt(clip), products)
             kling_prompt = subjects.prompt(shot_params_mod.video_prompt(clip), products)
             if products and not review.get("character_ref_path"):
                 extra_clip_kwargs["product_ref_only"] = True
-            from functools import partial
             generate = partial(take_run.generate, i2v_mod.generate_clip) if take_run else i2v_mod.generate_clip
-            video_result = await generate(
-                image_prompt=image_prompt,
-                kling_prompt=kling_prompt,
-                output_path=out_path,
-                style=style,
-                duration_sec=clip["duration_sec"],
-                quality=clip["quality"],
-                character_ref_path=subjects.frame_ref(
-                    products, review, settings_mod.get_settings().product_ref_in_first_frame
-                ),
-                first_frame_path=chosen_first_frame,
-                camera_control=shot_params_mod.camera_control(clip),
-                storyboard_id=review.get("storyboard_id")
-                or (review.get("plan") or {}).get("plan_id")
-                or review.get("generation_session_id"),
-                clip_no=clip.get("clip_no"),
-                **extra_clip_kwargs,
-            )
+            try:
+                video_result = await generate(
+                    image_prompt=image_prompt,
+                    kling_prompt=kling_prompt,
+                    output_path=out_path,
+                    style=style,
+                    duration_sec=clip["duration_sec"],
+                    quality=clip["quality"],
+                    character_ref_path=subjects.frame_ref(
+                        products, review, settings_mod.get_settings().product_ref_in_first_frame
+                    ),
+                    first_frame_path=chosen_first_frame,
+                    camera_control=shot_params_mod.camera_control(clip),
+                    storyboard_id=review.get("storyboard_id")
+                    or (review.get("plan") or {}).get("plan_id")
+                    or review.get("generation_session_id"),
+                    clip_no=clip.get("clip_no"),
+                    **extra_clip_kwargs,
+                )
+            except Exception as exc:
+                if not take_run and (running or getattr(exc, "video_attempts", None) or getattr(exc, "job", None)):
+                    await self._book_failed_jobs(conversation_id, review, idx, exc, running)
+                raise
+            if running:
+                self._settle_open(review, clip, running)
             # A retry may replace a chained or hand-picked frame with a generated one.
             # The provider calls every supplied image "chain", including hand-picked frames.
             if getattr(video_result, "first_frame_source", "") == "fresh" and ff_source != "fresh":
@@ -2506,12 +2622,16 @@ class GenerationOrchestrator:
             refs = subjects.video_refs(
                 products, review.get("ref_image_paths") or [],
                 video_registry.get_capabilities(provider).max_ref_images if products else 0)
-            result = await video_registry.generate_video(
-                image_path=opening, end_image_path=None if quote["to_end"] else closing,
-                prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
-                output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
-                aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
-                ref_image_paths=refs, provider=provider, allow_fallback=False)
+            try:
+                result = await video_registry.generate_video(
+                    image_path=opening, end_image_path=None if quote["to_end"] else closing,
+                    prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
+                    output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
+                    aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
+                    ref_image_paths=refs, provider=provider, allow_fallback=False)
+            except ProviderTaskFailedError as exc:
+                await self._book_failed_jobs(conversation_id, review, index, exc)
+                raise
             paid = {"cost_cny": round(float(result.cost_cny or 0), 4), "measured": not result.cost_is_estimate,
                     "model": result.model}
             # Saved before the edit, so a failed edit does not pay for the same seconds again.
@@ -3440,6 +3560,10 @@ class GenerationOrchestrator:
                 for attempt in range(max(1, int(max_clip_retries)) + 1):
                     try:
                         await scoped.generate_next_clip(state_conv_id, review, start_index=idx)
+                        if review["enriched_clips"][idx]["status"] == ClipStatus.PENDING.value:
+                            # Stopped by the project budget: nothing was shot, and trying again changes nothing.
+                            last_exc = last_exc or RuntimeError("剩余项目预算不够生成这一段，自动任务已停止")
+                            break
                         last_exc = None
                         break
                     except Exception as exc:
@@ -3451,6 +3575,8 @@ class GenerationOrchestrator:
                             attempt + 1,
                             exc,
                         )
+                        if isinstance(exc, ProviderTaskFailedError) and not exc.transient:
+                            break
                 if last_exc is not None:
                     raise last_exc
 

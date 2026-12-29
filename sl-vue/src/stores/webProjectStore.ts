@@ -362,6 +362,8 @@ export const useWebProjectStore = defineStore("webProject", () => {
       if (payload.action === "continue" && version && project.shots[index]?.selection_tracking) {
         payload = { ...payload, expected_version: version, presentation_id: await presentation(index, "video", version, true) };
       }
+      const extra = project.cost?.continue_extra_cny;
+      if (payload.action === "continue" && extra) payload = { ...payload, max_cost_cny: extra }; // 按钮上写明的数
       const res = await reviewProjectClip(project.id, index, payload);
       if (currentProject.value?.id !== project.id) return false;
       currentProject.value.status = res.status as WebProjectStatus;

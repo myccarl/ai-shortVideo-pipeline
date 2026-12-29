@@ -122,9 +122,9 @@ describe("confirmed take budgets", () => {
     const w = mount(TakeReceipt, { props: { batch: {
       batch_id: "b", request_id: "order-23", status: "partial", quote, versions: [{ slot: 1, n: 3 }], failed: [2], settled_cny: 3.25,
       released_cny: 3.25, billing_status: "unverified", receipts: [{ id: "one", slot: 1, retry: 0, kind: "video",
-        state: "pending", amount_cny: 3, actual_cny: null }],
+        state: "unknown", amount_cny: 3, actual_cny: null, task_id: "job-1" }],
     } } });
-    for (const text of ["部分成功", "批次 b", "原报价", "第 1 版 → v3", "待核实", "释放 ¥3.25", "order-23", "未成功的序号 2"]) {
+    for (const text of ["部分成功", "批次 b", "原报价", "第 1 版 → v3", "待核实", "释放 ¥3.25", "order-23", "未成功的序号 2", "任务号 job-1"]) {
       expect(w.text()).toContain(text);
     }
   });

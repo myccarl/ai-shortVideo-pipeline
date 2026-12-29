@@ -245,7 +245,7 @@ function stepSelect(delta: number): void {
             data-testid="use-this-version"
             @click="emit('continue', shot.index)"
           >
-            {{ tx("用这版，继续 →") }}
+            {{ project.cost.continue_extra_cny ? tx("前面用得比预估多，追加 ¥{0} 继续 →", [project.cost.continue_extra_cny.toFixed(2)]) : tx("用这版，继续 →") }}
           </button>
           <span v-else-if="shot.status === 'locked'" class="ml-auto shrink-0 text-xs text-emerald-600">{{ tx("已锁定") }}</span>
         </div>

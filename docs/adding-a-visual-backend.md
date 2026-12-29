@@ -64,7 +64,15 @@ Inline results (`b64_json`) need no download: decode with `base64.b64decode(...,
 * Unsupported parameters raise `ProviderSpecError` instead of being silently changed
   (`strict_spec=True`).
 * Save the task id before polling; on a poll or download failure raise
-  `ProviderPendingError`, so a rerun resumes the same task instead of paying again.
+  `ProviderPendingError(message, task_id)`. It counts at your estimate from then on, and the
+  next attempt at the shot collects that task, from whichever model took it, instead of paying again.
+  Add the backend to `RESUMABLE_PROVIDERS`, so that a restart in the middle of a fallback does the same.
+* When the provider itself reports the task as failed, call `archive_failed` and raise
+  `ProviderTaskFailedError(message, task_id)`. The task may still be charged: its receipt
+  stays beside the clip as `<receipt>.<task id>.failed`, it counts at your estimate, and
+  another video is bought only after a passing fault and within the budget that is left.
+  Build the message with `failure_text`, which keeps the error code: a refusal of the content
+  is never a passing fault, even when the provider adds "please try again later".
 * When the provider does not report the actual cost, leave `cost_is_estimate=True`;
   the registry then fills in your per-second estimate. Never report 0.
 

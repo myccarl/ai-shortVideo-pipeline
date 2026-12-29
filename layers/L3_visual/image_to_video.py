@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -102,6 +103,8 @@ async def image_to_video(
     provider: str | None = None,
     allow_fallback: bool = True,
     existing_task: str | None = None,
+    fallback_budget_cny: float = 0.0,
+    on_fallback=None,
 ) -> VideoResult:
     """Route image-to-video generation through the provider registry (Round 2).
 
@@ -121,6 +124,8 @@ async def image_to_video(
         optional_ref_image_paths=[character_ref_path] if character_ref_path else None,
         **({} if allow_fallback else {"allow_fallback": False}),
         **({"existing_task": existing_task} if existing_task is not None else {}),
+        **({"fallback_budget_cny": fallback_budget_cny} if fallback_budget_cny else {}),
+        **({"on_fallback": on_fallback} if on_fallback else {}),
     )
 
 
@@ -359,6 +364,7 @@ async def _best_of_video_candidates(
 
     _shutil.copy2(output_path, first_copy)
     entries: list[tuple[str, VideoResult]] = [(first_copy, first)]
+    failed: list[VideoAttempt] = []
     for k in range(2, n + 1):
         cand_out = f"{base}_candidate_v{k}{ext}"
         try:
@@ -370,6 +376,8 @@ async def _best_of_video_candidates(
             entries.append((cand_out, r))
         except Exception as exc:  # noqa: BLE001
             log.warning("[video-candidates] 候选 %d 生成失败：%s", k, exc)
+            still_running = getattr(exc, "job", None)  # nobody waits for it any more, but it may be charged
+            failed += [*getattr(exc, "video_attempts", []), *([still_running] if still_running else [])]
     records = []
     for path, r in entries:
         frame = await asyncio.to_thread(_middle_frame, path, f"{os.path.splitext(path)[0]}_mid.png")
@@ -386,9 +394,9 @@ async def _best_of_video_candidates(
     best_path, best = entries[best_i]
     _shutil.copy2(best_path, output_path)
     best.local_path = output_path
-    best.video_attempts = [VideoAttempt.from_result(r) for _, r in entries]
-    best.cost_is_estimate = any(r.cost_is_estimate for _, r in entries)
-    best.cost_cny = round(sum(float(r.cost_cny or 0) for _, r in entries), 4)
+    best.video_attempts = [a for _, r in entries for a in r.video_attempts or [VideoAttempt.from_result(r)]] + failed
+    best.cost_cny = round(sum(float(r.cost_cny or 0) for _, r in entries) + video_registry.attempts_cost(failed), 4)
+    best.cost_is_estimate = bool(failed) or any(r.cost_is_estimate for _, r in entries)
     best.video_candidates = records
     best.first_frame_candidates = first.first_frame_candidates
     log.info("[video-candidates] %d 选 1：第 %d 条 score=%s", len(entries), best_i + 1, records[best_i]["score"])
@@ -414,9 +422,14 @@ async def generate_clip(
     product_ref_only: bool = False,
     take_run=None,
     single_video: bool = False,
+    existing_task: str | None = None,
+    on_fallback=None,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
+
+    ``existing_task``: collect this video, which ``provider`` already took from ``first_frame_path``.
+    ``on_fallback``: see :func:`video_registry.generate_video`.
 
     Round 2: ``provider`` picks the video model (default settings.visual_video_provider),
     ``ref_image_paths`` are extra character references for models that accept them,
@@ -455,6 +468,16 @@ async def generate_clip(
 
     attempts: list[VideoAttempt] = []
     generated_frames = 0
+
+    def add_bought(exc: Exception) -> None:
+        """What was bought before the error still has to reach the books."""
+        exc.video_attempts = attempts + getattr(exc, "video_attempts", [])
+        exc.generated_frame_count = generated_frames
+
+    async def note_fallback(cut_off: Exception) -> None:
+        add_bought(cut_off)
+        await on_fallback(cut_off)
+
     for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
         kling_prompt_for_attempt = safe_kling_prompt
@@ -595,17 +618,32 @@ async def generate_clip(
             i2v_kwargs["provider"] = provider
         if ref_image_paths:
             i2v_kwargs["ref_image_paths"] = list(ref_image_paths)
-        result = await image_to_video(
-            image_path=image_path_for_video,
-            prompt=kling_prompt_for_attempt,
-            output_path=output_path,
-            duration_sec=duration_sec,
-            aspect_ratio=style.aspect_ratio,
-            quality=quality,
-            character_ref_path=character_ref_path,
-            camera_control=camera_control,
-            **i2v_kwargs,
-        )
+        if existing_task:
+            i2v_kwargs["existing_task"] = existing_task
+        # What another model may cost, should the provider take this job and then fail it.
+        spare_cny = retry_budget_cny
+        if spare_cny is None:  # no cap at all, or one that this caller did not pass on
+            spare_cny = 0.0 if getattr(cfg, "project_budget_cny", 0) else math.inf
+        try:
+            result = await image_to_video(
+                image_path=image_path_for_video,
+                prompt=kling_prompt_for_attempt,
+                output_path=output_path,
+                duration_sec=duration_sec,
+                aspect_ratio=style.aspect_ratio,
+                quality=quality,
+                character_ref_path=character_ref_path,
+                camera_control=camera_control,
+                fallback_budget_cny=spare_cny,
+                on_fallback=note_fallback if on_fallback else None,
+                **i2v_kwargs,
+            )
+        except Exception as exc:
+            add_bought(exc)
+            raise
+        if retry_budget_cny is not None:
+            # A model that took over after a failed job was paid on top of the quoted one.
+            retry_budget_cny -= video_registry.attempts_cost(result.video_attempts[1:])
         if candidate_records:
             result.first_frame_candidates = candidate_records
         n_video = max(1, int(getattr(cfg, "video_candidates", 1) or 1))
@@ -632,7 +670,7 @@ async def generate_clip(
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
         result.extra_attempts = extra_attempts
-        result.first_frame_source = "chain" if chained_first_frame else "fresh"
+        result.first_frame_source = "fresh" if image_path_for_video == generated_first_frame_path else "chain"
         last_result = result
         if take_run:
             return result  # The quoted three-frame review checks artifacts.

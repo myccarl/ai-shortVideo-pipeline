@@ -181,6 +181,8 @@ describe("ShotPanel", () => {
     expect(onOld.emitted("use-version")![0]).toEqual([1]);
     await onOld.get("[data-testid=cv-continue]").trigger("click");
     expect(onOld.emitted("continue")).toHaveLength(1);
+    await onOld.setProps({ continueExtra: 2.4 });
+    expect(onOld.get("[data-testid=cv-continue]").text()).toContain("追加 ¥2.40 继续");
   });
 });
 
