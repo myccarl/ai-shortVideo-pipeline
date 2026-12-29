@@ -2,9 +2,11 @@
 import { locale, tx, txServer } from "@/i18n";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { deleteEffect, fetchEffectCatalog, listEffectJobs, retryEffect, type EffectCatalog, type EffectJob } from "@/api/effectsApi";
+import { storyCatalog, type StoryCatalog, deleteEffect, fetchEffectCatalog, listEffectJobs, retryEffect, type EffectCatalog, type EffectJob } from "@/api/effectsApi";
 import { extractApiError } from "@/api/webApi";
 import EffectJobCard from "@/components/effects/EffectJobCard.vue";
+import SnapTrip from "@/components/effects/SnapTrip.vue";
+import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import EffectMaker from "@/components/effects/EffectMaker.vue";
 import { effectMedia } from "@/components/effects/media";
 import LoopClip from "@/components/home/LoopClip.vue";
@@ -14,6 +16,11 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const catalog = ref<EffectCatalog | null>(null);
+const stories = ref<StoryCatalog>();
+const trip = computed(() => route.query.use === "snap-trip");
+function visit(id = "") {
+  void router.push({name: "effects", query: {use: "snap-trip", ...(id ? {story: id} : {})}});
+}
 const jobs = ref<EffectJob[]>([]);
 const category = ref("");
 const error = ref("");
@@ -43,11 +50,12 @@ async function loadJobs(): Promise<void> {
   try {
     const before = new Set(jobs.value.filter((j) => j.status === "queued" || j.status === "running").map((j) => j.id));
     jobs.value = await listEffectJobs();
+    stories.value = await storyCatalog();
     if (jobs.value.some((j) => before.has(j.id) && j.status === "done")) void auth.load();
   } catch (e) {
     error.value = extractApiError(e);
   }
-  if (!gone && jobs.value.some((j) => j.status === "queued" || j.status === "running")) timer = setTimeout(() => void loadJobs(), 3000);
+  if (!gone && !trip.value && (stories.value?.jobs.some(j => j.running) || jobs.value.some((j) => j.status === "queued" || j.status === "running"))) timer = setTimeout(() => void loadJobs(), 3000);
 }
 async function made(job: EffectJob): Promise<void> {
   jobs.value = [job, ...jobs.value];
@@ -77,11 +85,13 @@ onMounted(async () => {
   await loadJobs();
 });
 onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
-watch(() => route.query.use, (id) => { if (!id) again.value = null; });
+watch(() => route.query.use, (id) => { if (!id) { again.value = null; void loadJobs(); } });
 </script>
 
 <template>
-  <div class="pb-20">
+  <SnapTrip v-if="trip && stories" :key="String(route.query.story || 'new')" :data="stories"
+    :id="String(route.query.story || '')" @close="close" @open="visit"/>
+  <div v-else class="pb-20">
     <header class="px-5 pb-7 pt-10 md:px-8 md:pb-9 md:pt-14">
       <h1 :class="['font-serif font-black text-white', locale === 'en' ? 'text-[clamp(46px,7vw,108px)] leading-[0.95] tracking-[-0.02em]' : 'text-[clamp(44px,7.6vw,116px)] leading-[1.05]']">{{ tx("一张图，就能动起来") }}</h1>
       <p class="mt-4 max-w-[52ch] text-lg leading-8 text-slate-300">{{ tx("选一个效果，放一张图，几分钟后拿到一段视频。") }}</p>
@@ -89,9 +99,14 @@ watch(() => route.query.use, (id) => { if (!id) again.value = null; });
 
     <p v-if="error" role="alert" class="mx-5 mb-6 border-l-2 border-rose-400 pl-3 text-sm text-rose-300 md:mx-8">{{ txServer(error) }}</p>
 
-    <section v-if="jobs.length" ref="mine" class="scroll-mt-6 px-5 pb-10 md:px-8" data-testid="effect-jobs">
+    <section v-if="jobs.length || stories?.jobs.length" ref="mine" class="scroll-mt-6 px-5 pb-10 md:px-8" data-testid="effect-jobs">
       <h2 class="mb-4 font-serif text-2xl font-black text-white">{{ tx("我的短片") }}</h2>
       <div class="row flex snap-x gap-4 overflow-x-auto pb-3">
+        <button v-for="j in stories?.jobs" :key="j.id" class="w-44 shrink-0 snap-start text-left" @click="visit(j.id)">
+          <img :src="buildAuthorizedAssetUrl(j.cover)" alt="" class="aspect-[9/14] w-full object-cover"/>
+          <b class="mt-3 block text-white">{{ tx('响指旅行') }} {{ j.example ? '· ' + tx('低一点点') : '' }}</b>
+          <span class="text-sm text-gold-300">{{ txServer(j.status) }} · {{ tx('继续编辑') }} →</span>
+        </button>
         <EffectJobCard
           v-for="j in jobs" :key="j.id" :job="j" :busy="busy === j.id"
           @again="show(j.template_id, j)" @retry="act(j, () => retryEffect(j.id, j.retry_cny))" @remove="act(j, () => deleteEffect(j.id))"
@@ -102,8 +117,14 @@ watch(() => route.query.use, (id) => { if (!id) again.value = null; });
     <template v-if="catalog">
       <div class="tabs sticky top-0 z-20 flex gap-7 overflow-x-auto bg-ink/90 px-5 backdrop-blur md:px-8" role="group" :aria-label="tx('效果分类')">
         <button v-for="c in [{ id: '', title: '全部' }, ...catalog.categories]" :key="c.id" type="button" :aria-pressed="category === c.id" class="tab" @click="category = c.id">{{ c.id ? txServer(c.title) : tx("全部") }}</button>
+        <button v-if="stories" type="button" class="tab" :aria-pressed="category==='story'" @click="category='story'">{{ tx("照片故事") }}</button>
       </div>
       <div class="wall px-1.5" data-testid="effect-wall">
+        <button v-if="stories && (!category || category==='story')" class="tile" data-testid="snap-trip" @click="visit()">
+          <img src="@/assets/snap-trip.svg" class="picture absolute inset-0 h-full w-full object-cover" alt=""/>
+          <span class="absolute left-3 top-3 bg-ink/70 px-2 py-1 text-xs text-gold-200">{{ tx("照片故事 · 30 秒") }}</span>
+          <span class="caption"><span class="name">{{ tx("响指旅行") }}</span><span class="hint">{{ tx("一张自拍，演完五场英式喜剧") }} →</span></span>
+        </button>
         <button v-for="t in shown" :key="t.id" type="button" :class="['tile', !category && LARGE.has(t.id) ? 'large' : '']" :data-testid="`effect-${t.id}`" @click="show(t.id)">
           <LoopClip v-bind="effectMedia(t.id)" class="picture" />
           <span class="caption">

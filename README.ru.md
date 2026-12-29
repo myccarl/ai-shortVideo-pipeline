@@ -8,6 +8,7 @@
 
 [![Посмотреть 24 эффекта](https://img.shields.io/badge/Каталог-24_эффекта-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Попробовать демоверсию](https://img.shields.io/badge/Демо-Рабочая_область-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Посмотреть на YouTube, как создавался ролик «Путешествие по щелчку»](https://img.shields.io/badge/Путешествие_по_щелчку-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![Сайт проекта](https://img.shields.io/badge/Сайт-Примеры_работ-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
 [![Лицензия: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Тесты](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
@@ -54,6 +55,17 @@
 <!-- SHOWCASE:END -->
 
 ## 🎛️ Рабочая область
+
+### Путешествие по щелчку · Как снять 30-секундную комедию по одному селфи
+
+Щёлкните пальцами, и вы уже за столиком у реки. В видео показываем, как сравнить внешность героя в пяти сценах, отредактировать реплики, сменить язык субтитров и синхронизировать речь с движением губ. Озвучка на британском английском, субтитры на английском и китайском.
+
+[<img src="site/media/snap-trip-walkthrough.jpg" width="720" alt="Посмотреть на YouTube, как создавался ролик «Путешествие по щелчку»">](https://youtu.be/3pTYo5gn92c)
+
+[00:17 Выбор селфи](https://youtu.be/3pTYo5gn92c?t=17) · [00:22 Пять сцен](https://youtu.be/3pTYo5gn92c?t=22) · [00:36 Реплики и субтитры](https://youtu.be/3pTYo5gn92c?t=36)<br>
+[01:03 Синхронизация речи](https://youtu.be/3pTYo5gn92c?t=63) · [01:18 Готовый фильм](https://youtu.be/3pTYo5gn92c?t=78)
+
+### Знакомство со студией
 
 [![Рабочая область с инструментами для создания видео и недавними проектами](site/media/workbench.en.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 

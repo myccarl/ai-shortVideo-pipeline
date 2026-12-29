@@ -8,6 +8,7 @@
 
 [![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![在线体验](https://img.shields.io/badge/在线体验-工作台-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕](https://img.shields.io/badge/响指旅行-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-267363?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
 [![官网](https://img.shields.io/badge/官网-作品与介绍-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
 
@@ -55,6 +56,15 @@
 <!-- SHOWCASE:END -->
 
 ## 🎛️ 创作工作台
+
+### 响指旅行 · 一张自拍，怎么拍成 30 秒喜剧？
+
+一个响指，从家里到江边吃火锅。跟着英文界面实录，对比五场人物造型、修改台词、切换字幕，再逐句核对口型。视频采用英式英语讲解，配中英双语字幕。
+
+[<img src="site/media/snap-trip-walkthrough.jpg" width="720" alt="在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕">](https://youtu.be/3pTYo5gn92c)
+
+[00:17 选择自拍](https://youtu.be/3pTYo5gn92c?t=17) · [00:22 对比五场造型](https://youtu.be/3pTYo5gn92c?t=22) · [00:36 编辑台词与字幕](https://youtu.be/3pTYo5gn92c?t=36)<br>
+[01:03 逐句校时](https://youtu.be/3pTYo5gn92c?t=63) · [01:18 看完整短片](https://youtu.be/3pTYo5gn92c?t=78)
 
 ### 上手实录 · 4 张照片，怎么拍成 30 秒餐馆短片？
 

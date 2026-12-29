@@ -85,3 +85,45 @@ export async function retryEffect(id: string, agreed_cny: number): Promise<Effec
 export async function deleteEffect(id: string): Promise<void> {
   await client.delete(`${BASE}/jobs/${encodeURIComponent(id)}`, opts());
 }
+
+export type StoryVoice = "en" | "ru" | "zh";
+export type StoryMode = "both" | StoryVoice | "ru_zh" | "zh_ru" | "en_ru" | "ru_en" | "zh_en" | "off";
+export interface StoryLanguages { voice: StoryVoice; mode: StoryMode }
+export interface StoryLine { en: string; ru: string; zh: string; start: number; end: number; advance: number }
+export interface StoryCard {
+  id: string; revision: number; status: string; running: boolean; cover: string; source: string;
+  spent: number; error: string; updated_at: string; example?: string; short?: string; stills?: string[];
+}
+export interface StoryCatalog {
+  jobs: StoryCard[]; scenes: [string, number, number, string][]; indices: number[]; defaults: StoryLine[];
+}
+export interface Story extends StoryCard, StoryLanguages {
+  review?: string; approved: boolean; lines: StoryLine[]; refs: string[]; trial: string[];
+  held: number; resume: boolean; uncertain: boolean; warnings: string[]; trial_warnings: string[];
+  parts: Record<string,string>;
+  versions: { kind: "trial" | "full"; video: string; srt: string; created: string; mode: StoryMode; voice: StoryVoice; warnings: string[] }[];
+  plans: Record<string,{total: number; available: boolean; rows: {unit: string; label: string; cny: number}[]}>;
+}
+const stories = BASE + "/stories";
+export async function storyCatalog(): Promise<StoryCatalog> {
+  return (await client.get(stories)).data;
+}
+export async function getStory(id: string): Promise<Story> {
+  return (await client.get(stories + "/" + encodeURIComponent(id))).data;
+}
+export async function newStory(image: EcomImagePayload, languages: StoryLanguages): Promise<Story> {
+  return (await client.post(stories, { image, ...languages }, opts(120000))).data;
+}
+export async function editStory(s: Story): Promise<Story> {
+  const { revision, approved, lines, mode, voice } = s;
+  return (await client.put(stories + "/" + s.id, { revision, approved, lines, mode, voice })).data;
+}
+export async function runStory(s: Story, action: string, consent: boolean): Promise<Story> {
+  const plan = s.plans[action];
+  return (await client.post(stories + "/" + s.id + "/actions", {
+    revision: s.revision, action, units: plan?.rows.map(r => r.unit) ?? [], agreed_cny: plan?.total ?? 0, consent,
+  })).data;
+}
+export async function deleteStory(s: Story): Promise<void> {
+  await client.delete(stories + "/" + s.id, { params: { revision: s.revision } });
+}

@@ -1,10 +1,12 @@
 """Web workbench: effect templates and the quick clips made with them (services/effects)."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from filelock import Timeout as StoryBusy
 from pydantic import BaseModel, Field
 
 from api.ecom_api import EcomImage, _decode
@@ -12,7 +14,7 @@ from api.web_api import _provider_dict, require_web_auth, require_web_auth_with_
 from layers.L3_visual.providers import registry
 from services.accounts.usage import QuotaExceeded
 from services.ecom.library import LibraryNotFound
-from services.effects import jobs, templates
+from services.effects import jobs, snap_trip, stories, templates
 from services.generation.fakes import is_fake_pipeline_enabled
 
 router = APIRouter(prefix="/api/v1/web/effects", tags=["effects"])
@@ -113,3 +115,91 @@ async def get_video(job_id: str, request: Request, download: bool = Query(False)
         raise HTTPException(status_code=404, detail="视频还没生成")
     name = f"{jobs.get(job_id)['title']}.mp4" if download else None
     return stream_file_response(path, request, media_type="video/mp4", download_name=name)
+
+
+# Multi-scene photo stories share web authentication and media delivery with quick effects.
+
+
+class StoryPhoto(BaseModel):
+    image: EcomImage
+    voice: snap_trip.Voice = "en"
+    mode: snap_trip.CaptionMode = "both"
+
+
+class StoryEdit(BaseModel):
+    revision: int
+    lines: list[snap_trip.Line] = Field(min_length=11, max_length=11)
+    mode: snap_trip.CaptionMode
+    voice: snap_trip.Voice | None = None
+    approved: bool
+
+
+class StoryAction(BaseModel):
+    revision: int
+    action: str
+    units: list[str]
+    agreed_cny: float = Field(ge=0, allow_inf_nan=False)
+    consent: bool
+
+
+@router.get("/stories", dependencies=[Depends(require_web_auth)])
+async def story_list():
+    return {"jobs": stories.listing(), "scenes": [row[:4] for row in snap_trip.SCENES],
+            "defaults": snap_trip.defaults(), "indices": [row[0] for row in snap_trip.LINES]}
+
+
+@router.post("/stories", dependencies=[Depends(require_web_auth)], status_code=201)
+async def new_story(body: StoryPhoto):
+    try:
+        state = await asyncio.to_thread(stories.create, _decode([body.image])[0], body.voice, body.mode)
+        return stories.public(state)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/stories/{key}", dependencies=[Depends(require_web_auth)])
+async def story_detail(key: str):
+    return stories.public(_found(stories.load, key))
+
+
+@router.put("/stories/{key}", dependencies=[Depends(require_web_auth)])
+async def save_story(key: str, body: StoryEdit):
+    _found(stories.load, key)
+    try:
+        return stories.edit(key, body.revision, [line.model_dump() for line in body.lines], body.mode, body.approved, body.voice)
+    except StoryBusy:
+        raise HTTPException(409, "正在制作，请稍后修改。") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/stories/{key}/actions", dependencies=[Depends(require_web_auth)])
+async def produce_story(key: str, body: StoryAction):
+    try:
+        return await stories.start(key, body.revision, body.action, body.units, body.agreed_cny, body.consent)
+    except StoryBusy:
+        raise HTTPException(409, "制作中，请勿重复提交。") from None
+    except QuotaExceeded as exc:
+        raise HTTPException(402, str(exc)) from exc
+    except LibraryNotFound:
+        raise HTTPException(404, "故事不存在") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.delete("/stories/{key}", dependencies=[Depends(require_web_auth)], status_code=204)
+async def remove_story(key: str, revision: int) -> None:
+    _found(stories.load, key)
+    try:
+        stories.delete(key, revision)
+    except (StoryBusy, ValueError):
+        raise HTTPException(409, "任务未结束或版本已变化，请刷新。") from None
+
+
+@router.get("/stories/{key}/files/{name}", dependencies=[Depends(require_web_auth_with_query)])
+async def story_file(key: str, name: str, request: Request, download: bool = False):
+    path = _found(stories.asset, key, name)
+    mime = {".jpg": "image/jpeg", ".mp4": "video/mp4", ".srt": "application/x-subrip"}[path.suffix]
+    res = stream_file_response(path, request, media_type=mime, download_name="响指旅行_"+name if download else None)
+    res.headers["Cache-Control"] = "private, no-store"
+    return res
