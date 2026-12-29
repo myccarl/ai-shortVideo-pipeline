@@ -417,11 +417,10 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
         if confirm and (done := await _replay(ctx, oid, confirm.request_id, digest)):
             return done
         await _check(ctx, oid, target)
-    ws = ctx.ws
     lock = canvas_source.source_lock(target.job_id) if isinstance(target, WebInput) else nullcontext()
     with lock:
         if isinstance(target, WebInput):
-            plan = await asyncio.to_thread(canvas_source.inspect_job, ws, target.job_id, target.variant)
+            plan = await asyncio.to_thread(canvas_source.inspect_job, target.workspace_id, target.job_id, target.variant)
         else:
             plan = await asyncio.to_thread(canvas_source.inspect_mp4, upload)
             if plan.hashes["final"] != upload_digest:
@@ -436,41 +435,48 @@ async def transfer(principal, oid: str, target: Target, confirm: Confirm | None 
                         "incremental_cny": "0.00", "order_id": oid, "brief_version": target.brief_version,
                         "existing_project_id": existing[0].project_id if existing else None}
 
-        # Probe and stage large movie files without blocking other orders or permission changes.
-        prepared = None if existing else await asyncio.to_thread(canvas_files.prepare, ws, oid, checked)
-        with prepared or nullcontext() as staging:
-            try:
-                async with factory() as db:
-                    ctx = await _context(db, principal, target, writing=True)
-                    if done := await _replay(ctx, oid, confirm.request_id, digest):
-                        return done
-                    live, row, parent, _, plan = await _binding(ctx, oid, target, plan, confirm)
-                    await footage.remember_clips(ctx, oid, live)
-                    event = "reopen" if row else "import"
-                    if not row:
-                        assets = await asyncio.to_thread(canvas_files.publish, ws, oid, plan, staging)
-                        row = await _stage(ctx, oid, target, plan, assets, live, parent + 1)
-                    db.add(CommercialEvent(**ctx.scope, request_id=confirm.request_id, order_id=oid,
-                                           source_id=row[0].id, event=event, digest=digest))
-                    await db.flush()
-                    await asyncio.to_thread(canvas_source.recheck, plan)
-                    if isinstance(target, FileInput):
-                        await _require_independent(ctx, oid, plan)
-                    current = await _check(ctx, oid, target)
-                    if not intake.canvas_enabled(ws) or live["content_hash"] != current["content_hash"]:
-                        raise HTTPException(409, "绑定前来源发生变化，已取消导入")
-                    await asyncio.to_thread(canvas_checks.validate, plan, current, ctx.now,
-                                            grant_id=getattr(target, "grant_id", ""))
-                    order = await ctx.read_orders(oid, recheck_sources=True)
-                    result = _version(ctx, row, order, confirm.request_id)
-                    await asyncio.to_thread(canvas_files.verify_bundle, ws, oid, result["fingerprint"], result["assets"])
-                    if not _allowed(order, row):
-                        raise HTTPException(409, "许可已失效，请核对原稿")
-                    await db.commit()
-                # An acknowledged commit is not proof of readable storage.
-                # Recheck in a new transaction, including current permission.
-                async with factory() as db:
-                    ctx = await _context(db, principal, target)
-                    return await _replay(ctx, oid, confirm.request_id, digest)
-            except IntegrityError:
-                raise HTTPException(409, "该工单已发生并发变更，请用原请求号核对") from None
+        return await commit_plan(principal, oid, target, confirm, digest, plan, existing, checked)
+
+
+async def commit_plan(principal, oid, target, confirm, digest, plan, existing, checked):
+    """Publish a verified import or local render through the same permission and replay gates."""
+    factory = connection.get_session_factory()
+    ws = target.workspace_id
+    # Probe and stage large movie files without blocking other orders or permission changes.
+    prepared = None if existing else await asyncio.to_thread(canvas_files.prepare, ws, oid, checked)
+    with prepared or nullcontext() as staging:
+        try:
+            async with factory() as db:
+                ctx = await _context(db, principal, target, writing=True)
+                if done := await _replay(ctx, oid, confirm.request_id, digest):
+                    return done
+                live, row, parent, _, plan = await _binding(ctx, oid, target, plan, confirm)
+                await footage.remember_clips(ctx, oid, live)
+                event = "reopen" if row else ("refine" if "cut_sheet" in plan.snapshot else "import")
+                if not row:
+                    assets = await asyncio.to_thread(canvas_files.publish, ws, oid, plan, staging)
+                    row = await _stage(ctx, oid, target, plan, assets, live, parent + 1)
+                db.add(CommercialEvent(**ctx.scope, request_id=confirm.request_id, order_id=oid,
+                                       source_id=row[0].id, event=event, digest=digest))
+                await db.flush()
+                await asyncio.to_thread(canvas_source.recheck, plan)
+                if isinstance(target, FileInput):
+                    await _require_independent(ctx, oid, plan)
+                current = await _check(ctx, oid, target)
+                if not intake.canvas_enabled(ws) or live["content_hash"] != current["content_hash"]:
+                    raise HTTPException(409, "绑定前来源发生变化，已取消导入")
+                await asyncio.to_thread(canvas_checks.validate, plan, current, ctx.now,
+                                        grant_id=getattr(target, "grant_id", ""))
+                order = await ctx.read_orders(oid, recheck_sources=True)
+                result = _version(ctx, row, order, confirm.request_id)
+                await asyncio.to_thread(canvas_files.verify_bundle, ws, oid, result["fingerprint"], result["assets"])
+                if not _allowed(order, row):
+                    raise HTTPException(409, "许可已失效，请核对原稿")
+                await db.commit()
+            # An acknowledged commit is not proof of readable storage.
+            # Recheck in a new transaction, including current permission.
+            async with factory() as db:
+                ctx = await _context(db, principal, target)
+                return await _replay(ctx, oid, confirm.request_id, digest)
+        except IntegrityError:
+            raise HTTPException(409, "该工单已发生并发变更，请用原请求号核对") from None

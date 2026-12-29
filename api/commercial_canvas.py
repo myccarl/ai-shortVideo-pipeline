@@ -13,7 +13,7 @@ from starlette.background import BackgroundTask
 
 from api.web_api import require_web_auth
 from services.accounts.context import Principal
-from services.merchant import canvas, canvas_files, intake
+from services.merchant import canvas, canvas_files, intake, refinement
 
 _HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -99,7 +99,12 @@ async def import_file(order_id: str, request: Request, request_id: str = Query(p
 
 @router.get("/projects/{project_id}")
 async def project(project_id: str, principal: Principal = _identity):
-    return await canvas.project(principal, project_id)
+    return await refinement.project(principal, project_id)
+
+
+@router.post("/orders/{order_id}/projects/{project_id}/refine", status_code=201)
+async def refine(order_id: str, project_id: str, body: refinement.Refine, principal: Principal = _identity):
+    return await refinement.save(principal, order_id, project_id, body)
 
 
 def _window(value: str | None, size: int):
