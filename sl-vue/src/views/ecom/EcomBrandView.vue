@@ -190,7 +190,7 @@ const inputCls =
 
           <div v-if="active" class="flex items-center gap-3 text-xs">
             <div class="w-20 h-12 rounded border border-neutral-200 bg-[repeating-conic-gradient(#eee_0_25%,#fff_0_50%)] bg-[length:12px_12px] flex items-center justify-center overflow-hidden">
-              <img v-if="active.has_logo" :src="buildAuthorizedAssetUrl(`${active.logo_url}?v=${active.updated_at}`)" alt="logo" class="max-w-full max-h-full" />
+              <img v-if="active.has_logo" :src="buildAuthorizedAssetUrl(`${active.logo_url}?v=${active.updated_at}`)" :alt="tx('品牌标识')" class="max-w-full max-h-full" />
               <span v-else class="text-neutral-400">{{ tx("无 logo") }}</span>
             </div>
             <label class="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 cursor-pointer">
@@ -258,7 +258,15 @@ const inputCls =
         <div v-if="active" class="bg-white border border-neutral-200 rounded-xl p-5 space-y-2">
           <h3 class="font-serif text-sm text-neutral-900">{{ tx("效果预览") }}</h3>
           <p class="text-xs text-neutral-500">{{ tx("左：logo 在画面里的位置；右：片尾。保存后刷新。") }}</p>
-          <img :src="previewSrc" :alt="tx('品牌包预览')" class="w-full rounded-lg border border-neutral-200" data-testid="brand-preview" />
+          <div class="relative">
+            <img :src="previewSrc" :alt="tx('品牌包预览')" class="w-full rounded-lg border border-neutral-200" data-testid="brand-preview" />
+            <span class="absolute inset-y-0 left-0 grid w-1/2 place-items-center p-3 text-center text-sm text-neutral-600">
+              {{ tx("成片画面") }}
+            </span>
+            <span v-if="!active.end_card" class="absolute inset-y-0 right-0 grid w-1/2 place-items-center p-3 text-center text-sm text-neutral-500">
+              {{ tx("不加片尾") }}
+            </span>
+          </div>
         </div>
       </section>
     </div>

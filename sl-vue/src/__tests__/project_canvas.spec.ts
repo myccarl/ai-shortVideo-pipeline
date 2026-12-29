@@ -1,7 +1,9 @@
+import { setupLocale } from "@/i18n";
 import { mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildCanvasGraph, FINAL_ID, loadPositions, savePositions, shotIndexOf } from "@/components/canvas2/canvasGraph";
 import TextNode from "@/components/canvas2/TextNode.vue";
+import StudioSidePanel from "@/components/studio/StudioSidePanel.vue";
 import ShotPanel from "@/components/canvas2/ShotPanel.vue";
 import CompareOverlay from "@/components/canvas2/CompareOverlay.vue";
 import FramePanel from "@/components/canvas2/FramePanel.vue";
@@ -478,4 +480,38 @@ describe("per-shot camera settings", () => {
     const [r] = toStudioShots(project([shot(0, { status: "waiting_review", editable: false })]));
     expect(mount(ShotPanel, { props: { ...base, shot: r } }).find("[data-testid=cv-shot-params]").exists()).toBe(false);
   });
+});
+
+it("localizes edge descriptions and omits unavailable reference counts on imported shots", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const versions = [{ ...v(1), inputs: { first_frame: "picked:#1", duration_sec: 80 / 30, model: "本地剪辑" } }];
+  const shots = toStudioShots(project([shot(7, { current_version: 1, versions, first_frame_url: "/preview" })]));
+  const { edges } = buildCanvasGraph({ shots, finalUrl: "", aspectRatio: "9:16" });
+  expect(edges.find(e => e.source === "text-7")?.ariaLabel).toContain("Кадр 8 · начальное изображение");
+  const w = mount(ShotPanel, { props: { durations: [5], charsPerSec: 8, submitting: false, shot: shots[0], versionN: 1 } });
+  const text = w.get("[data-testid=cv-inputs]").text();
+  expect(text).toContain("Локальный монтаж · 2.67 с");
+  expect(text).toContain("Выбран №1");
+  expect(text).not.toMatch(/undefined|Референсы/);
+});
+
+it("translates report values from the production renderer", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  const p = project([], { final_video: {
+    video_id: "V", asset_id: "", url: "", download_url: "", cover_asset_id: "", cover_url: "",
+    title: "", tags: [], quality_score: null, final_score: null, pending_score: false,
+    quality_report: {
+      warnings: [{ code: "SFX", message: "音效分析失败，已跳过音效" }], warning_count: 1,
+      metrics: { caption_source: "whisper_timestamps", transition_type: "fade (0.30s)", bgm_mood: "轻松/日常",
+        hard_cuts_on_chained_shots: 2, native_ambience: "保留 2 段模型原生环境声" },
+    },
+  } });
+  const w = mount(StudioSidePanel, { props: { project: p, shots: [], selected: "final", previewVersion: {}, submitting: false } });
+  await w.findAll("button")[2].trigger("click");
+  const report = w.get("[data-testid=studio-report]").text();
+  expect(report).toContain("Наплыв · 0.30 с");
+  expect(report).toContain("Непринуждённая");
+  expect(report).not.toMatch(/[一-龥]|whisper_timestamps|hard_cuts_on_chained_shots/);
 });

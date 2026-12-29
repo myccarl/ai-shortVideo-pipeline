@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { getApprovals, inspectApproval, inspectionMedia, saveApproval,
   type Stage, type ApprovalReport, type AuditRow, type Mode, type Settings, type Verdict } from "@/api/approval";
@@ -166,7 +166,7 @@ function inspect(id: number, result: Verdict) {
           <span>{{ txServer(r.details.reason || r.details.note || "") }}</span>
           <button class="ml-auto" v-if="r.kind === 'pass'" @click="open(r)">{{ r.inspection ? kinds[r.inspection.result] : tx("复核素材") }}</button>
         </div>
-        <p class="text-neutral-500 break-all">{{ tx("{0} · {1} · 策略 v{2} {3}", [new Date(r.created_at).toLocaleString(), r.actor, r.revision, r.details.batch]) }}</p>
+        <p class="text-neutral-500 break-all">{{ tx("{0} · {1} · 策略 v{2} {3}", [new Date(r.created_at).toLocaleString(locale), txServer(r.actor), r.revision, r.details.batch]) }}</p>
         <details><summary class="cursor-pointer text-neutral-600">{{ tx("查看审计依据") }}</summary><pre class="whitespace-pre-wrap break-all p-2 bg-neutral-50">{{ JSON.stringify(r.details, null, 2) }}</pre></details>
         <div v-if="selected?.id === r.id" class="space-y-2 rounded-xl p-3 bg-neutral-50">
           <div class="flex flex-wrap gap-3">

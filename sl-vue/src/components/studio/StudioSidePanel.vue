@@ -60,8 +60,10 @@ const items = computed<ChatItem[]>(() => {
   for (const ev of props.project.events) {
     const p = ev.payload as Record<string, unknown>;
     const ts = Date.parse(ev.created_at) || 0;
-    if (ev.type === "user") out.push({ key: `e${ev.id}`, kind: "user", text: txServer(String(p.text ?? "")), ts });
-    else if (ev.type === "message") out.push({ key: `e${ev.id}`, kind: "bot", text: txServer(String(p.text ?? "")), ts });
+    if (ev.type === "user") {
+      const text = String(p.text ?? "");
+      out.push({ key: `e${ev.id}`, kind: "user", text: p.action ? txServer(text) : text, ts });
+    } else if (ev.type === "message") out.push({ key: `e${ev.id}`, kind: "bot", text: txServer(String(p.text ?? "")), ts });
     else if (ev.type === "file" && String(p.kind ?? "") === "video")
       out.push({ key: `e${ev.id}`, kind: "media", text: txServer(String(p.caption || p.title || "")) || tx("视频"), url: String(p.url ?? ""), ts });
     else if (ev.type === "status") {
@@ -171,6 +173,7 @@ const METRIC_LABELS: Record<string, string> = {
   succeeded_clips: tx("成功片段数"),
   content_quality_score: tx("内容评分"),
   vl_critic_score: tx("视觉评审分"),
+  hard_cuts_on_chained_shots: tx("接续镜头硬切数"),
   transition_type: tx("转场效果"),
   bgm_mood: tx("配乐情绪"),
   caption_source: tx("字幕时间来源"),
@@ -178,12 +181,24 @@ const METRIC_LABELS: Record<string, string> = {
   native_ambience: tx("原生环境声"),
   estimated_cost_cny: tx("预估费用 (¥)"),
 };
-const VALUE_LABELS: Record<string, string> = { tts_timestamps: tx("配音逐字时间戳"), whisper: tx("语音识别对齐"), char_weighted: tx("按字数估算") };
+const VALUE_LABELS: Record<string, string> = {
+  tts_timestamps: tx("配音逐字时间戳"),
+  whisper: tx("语音识别对齐"), whisper_timestamps: tx("语音识别对齐"),
+  char_weighted: tx("按字数估算"), weighted_fallback: tx("按字数估算"),
+  fade: tx("叠化"), cut: tx("硬切"),
+};
+
+function metricValue(key: string, value: unknown) {
+  if (typeof value !== "string") return JSON.stringify(value);
+  const transition = key === "transition_type" && /^(\w+) \(([\d.]+)s\)$/.exec(value);
+  if (transition) return (VALUE_LABELS[transition[1]] ?? transition[1]) + " · " + tx("{0}s", [transition[2]]);
+  return VALUE_LABELS[value] ?? txServer(value);
+}
 const STRUCTURED = new Set(["clip_providers", "first_frame_candidates", "clip_consistency_scores", "video_candidates"]);
 const metrics = computed(() =>
   Object.entries(report.value?.metrics ?? {})
     .filter(([k]) => !STRUCTURED.has(k))
-    .map(([k, v]) => ({ k, label: METRIC_LABELS[k] ?? k, value: typeof v === "object" ? JSON.stringify(v) : VALUE_LABELS[String(v)] ?? String(v) })),
+    .map(([k, v]) => ({ k, label: METRIC_LABELS[k] ?? k, value: metricValue(k, v) })),
 );
 const clipRows = computed(() => {
   const providers = (report.value?.metrics?.clip_providers ?? {}) as Record<string, Record<string, unknown>>;
@@ -191,7 +206,7 @@ const clipRows = computed(() => {
     .sort((a, b) => Number(a.split("_")[1]) - Number(b.split("_")[1]))
     .map((k) => {
       const v = providers[k] ?? {};
-      return { clip: k.replace("clip_", "#"), provider: String(v.provider ?? ""), duration_sec: Number(v.duration_sec ?? 0), cost_cny: Number(v.cost_cny ?? 0) };
+      return { clip: k.replace("clip_", "#"), provider: txServer(String(v.provider ?? "")), duration_sec: Number(v.duration_sec ?? 0), cost_cny: Number(v.cost_cny ?? 0) };
     });
 });
 const score = ref<number>(props.project.final_video?.final_score ?? 8);

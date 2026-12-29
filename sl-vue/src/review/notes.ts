@@ -1,6 +1,9 @@
 import { locale, tx } from "@/i18n";
 
 export type Note = { text: string; category: string; start_ms: number | null; end_ms: number | null };
+// Only the platform name is localizable. Preserve custom channels and account handles.
+export const channelName = (name: string) =>
+  ["抖音", "快手", "视频号", "小红书", "哔哩哔哩", "B站"].includes(name) ? tx(name) : name;
 export const categories = ["画面", "商品", "价格", "口播", "声音", "字幕", "封面", "其他"];
 export function stamp(ms: number) {
   return String(Math.floor(ms / 60000)).padStart(2, "0") + ":" + ((ms % 60000) / 1000).toFixed(3).padStart(6, "0");

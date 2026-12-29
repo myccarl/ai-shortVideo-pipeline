@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
 import { tx, txServer } from "@/i18n";
+import { engagementSource, metricLabel, platformLabels } from "./experimentLabels";
 import { computed, ref, watch } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
@@ -12,6 +14,11 @@ const props = defineProps<{root:string; publications:Work[]}>();
 const emit = defineEmits<{changed:[]}>();
 const scopes = computed(() => [...new Set(props.publications.filter(p=>p.status==="bound")
   .map(p=>JSON.stringify([p.platform,p.account])))]);
+const platforms = platformLabels();
+function scopeLabel(value: string) {
+  const [platform, account] = JSON.parse(value);
+  return (platforms[platform] ?? platform) + " / " + account;
+}
 const scope = ref("");
 const works = computed(()=>props.publications.filter(p=>p.status==="bound" && JSON.stringify([p.platform,p.account])===scope.value));
 const source = ref<File>();
@@ -94,17 +101,17 @@ async function undo(id:string) {
     <summary>{{ tx("作品指标 · 导入与纠错") }}</summary>
     <p v-if="!scopes.length">{{ tx("请先绑定平台作品 ID。") }}</p>
     <fieldset v-else :disabled="busy">
-      <label>{{ tx("平台 / 账号") }}<select v-model="scope"><option v-for="s in scopes" :key="s" :value="s">{{ JSON.parse(s).join(' / ') }}</option></select></label>
+      <label>{{ tx("平台 / 账号") }}<select v-model="scope"><option v-for="s in scopes" :key="s" :value="s">{{ scopeLabel(s) }}</option></select></label>
       <label>{{ tx("统计截止时间") }}<input v-model.trim="observed" placeholder="2026-10-04T10:00:00+08:00" /></label>
-      <label>{{ tx("CSV / XLSX · 4 MB 以内") }}<input type="file" accept=".csv,.xlsx" @change="source=($event.target as HTMLInputElement).files?.[0]" /></label>
+      <label>{{ tx("CSV / XLSX · 4 MB 以内") }}<FilePicker accept=".csv,.xlsx" @change="source=($event.target as HTMLInputElement).files?.[0]" /></label>
       <button :disabled="!source || !observed" @click="run(inspect)">{{ tx("预览匹配") }}</button>
       <template v-if="preview">
-        <p>{{ tx("未提供列：{0}。仅写入有效行；可按整批撤销。", [preview.missing.join(tx("、")) || tx("无")]) }}</p>
+        <p>{{ tx("未提供列：{0}。仅写入有效行；可按整批撤销。", [preview.missing.map(metricLabel).join(tx("、")) || tx("无")]) }}</p>
         <div class="preview-table">
           <div v-for="r in preview.rows" :key="r.line" class="row">
             <b>{{ tx("第 {0} 行 · {1} · {2}", [r.line, r.label || tx("未绑定"), states[r.state]]) }}</b>
             <span>{{ r.platform_item_id }} {{ r.match==="manual" ? tx("人工映射") : r.match ? tx("作品 ID 命中") : "" }}</span>
-            <span v-if="r.metrics">{{ tx("播放 {0} · 完播 {1} · 互动 {2} {3}", [r.metrics.views, r.metrics.completion_rate ?? tx("缺失"), r.metrics.engagement_rate ?? tx("缺失"), r.metrics.engagement_source]) }}</span>
+            <span v-if="r.metrics">{{ tx("播放 {0} · 完播 {1} · 互动 {2} {3}", [r.metrics.views, r.metrics.completion_rate ?? tx("缺失"), r.metrics.engagement_rate ?? tx("缺失"), engagementSource(r.metrics.engagement_source)]) }}</span>
             <span>{{ txServer(r.reason ?? "") }}</span>
             <select v-if="!r.platform_item_id && r.metrics" v-model="mappings[r.line]" @change="changeMap">
               <option disabled :value="undefined">{{ tx("按交付码选择发布记录") }}</option>

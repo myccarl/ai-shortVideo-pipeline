@@ -46,7 +46,8 @@ const isNew = computed(() => activeKey.value === NEW);
 const active = computed(() => lib.value?.characters.find((c) => c.key === activeKey.value) ?? null);
 const mine = computed(() => (lib.value?.characters || []).filter((c) => !c.builtin));
 const examples = computed(() => (lib.value?.characters || []).filter((c) => c.builtin));
-const viewLabel = (v: string) => lib.value?.views.find((x) => x.value === v)?.label ?? v;
+const viewLabel = (v: string, label?: string) =>
+  txServer(label || lib.value?.views.find((x) => x.value === v)?.label || v);
 const editable = computed(() => isNew.value || (!!active.value && !active.value.builtin));
 const canGenerate = computed(() => !!active.value && !active.value.builtin && active.value.usable);
 
@@ -74,12 +75,21 @@ const consentFile = ref<File | null>(null);
 
 function fillForm(c: CharacterLibraryItem | null): void {
   const p = c?.profile ?? emptyProfile();
-  form.display_name = c?.display_name ?? "";
-  form.visual_tags = c?.visual_tags ?? "";
-  form.description = c?.description ?? "";
+  // Localize the read-only examples. Copied or custom characters retain their original prompts.
+  const display = c?.builtin ? tx : (value: string) => value;
+  form.display_name = display(c?.display_name ?? "");
+  form.visual_tags = display(c?.visual_tags ?? "");
+  form.description = display(c?.description ?? "");
   form.kind = c?.kind ?? "fictional";
   form.profile = JSON.parse(JSON.stringify({ ...emptyProfile(), ...p }));
-  form.propsText = (p.props?.items || []).join(tx("、"));
+  const items = p.props?.items || [];
+  form.propsText = c?.builtin ? tx(items.join("、")) : items.join(tx("、"));
+  if (c?.builtin) {
+    const groups: Record<string, string>[] = [form.profile.identity, form.profile.appearance, form.profile.wardrobe];
+    for (const group of groups) {
+      for (const key in group) group[key] = tx(group[key]);
+    }
+  }
   consentForm.signer = "";
   consentForm.scope = "";
   consentForm.confirmed = false;
@@ -156,7 +166,7 @@ async function duplicate(key: string): Promise<void> {
   try {
     const c = await copyCharacter(key);
     await load(c.key);
-    notice.value = tx("已复制为「{0}」，可以直接修改", [c.display_name]);
+    notice.value = tx("已复制为「{0}」，可以直接修改", [txServer(c.display_name)]);
   } catch (err) {
     error.value = extractApiError(err, tx("复制失败"));
   } finally {
@@ -327,7 +337,7 @@ const inputCls =
           <div v-else class="h-16 w-12 shrink-0 bg-neutral-200" />
           <div class="min-w-0">
           <div class="font-medium flex items-center gap-1.5">
-            {{ txServer(c.display_name) }}
+            {{ c.display_name }}
             <span v-if="c.kind === 'real_person'" class="text-[10px] px-1 rounded bg-neutral-100 text-neutral-600">{{ tx("真人") }}</span>
             <span v-if="!c.usable" class="text-[10px] px-1 rounded bg-amber-100 text-amber-700">{{ tx("待授权") }}</span>
           </div>
@@ -359,7 +369,7 @@ const inputCls =
         <!-- 角色信息 -->
         <div class="bg-white border border-neutral-200 rounded-xl p-4 space-y-3" data-testid="character-form">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? tx("新建角色") : txServer(active?.display_name ?? "") }}</h2>
+            <h2 class="font-serif text-base text-neutral-900">{{ isNew ? tx("新建角色") : active?.builtin ? form.display_name : active?.display_name }}</h2>
             <div v-if="active" class="flex gap-2 text-xs">
               <button
                 type="button"
@@ -497,11 +507,11 @@ const inputCls =
               :class="['rounded-lg border overflow-hidden bg-white', a.enabled ? 'border-neutral-200' : 'border-neutral-200 opacity-50']"
             >
               <div class="aspect-[3/4] bg-white flex items-center justify-center">
-                <img v-if="a.url" :src="buildAuthorizedAssetUrl(a.url)" :alt="txServer(a.view_label || a.view)" class="w-full h-full object-cover" />
+                <img v-if="a.url" :src="buildAuthorizedAssetUrl(a.url)" :alt="viewLabel(a.view, a.view_label)" class="w-full h-full object-cover" />
                 <span v-else class="text-[11px] text-neutral-400 px-2 text-center">characters.yaml</span>
               </div>
               <div class="px-2 py-1.5 flex items-center justify-between gap-1 text-[11px]">
-                <span class="text-neutral-700">{{ txServer(a.view_label || viewLabel(a.view)) }}<span class="text-neutral-400"> · {{ a.source === "generated" ? tx("生成") : a.source === "yaml" ? tx("预置") : tx("上传") }}</span></span>
+                <span class="text-neutral-700">{{ viewLabel(a.view, a.view_label) }}<span class="text-neutral-400"> · {{ a.source === "generated" ? tx("生成") : a.source === "yaml" ? tx("预置") : tx("上传") }}</span></span>
                 <button
                   v-if="!active.builtin && !String(a.id).startsWith('yaml:')"
                   type="button"
@@ -576,7 +586,7 @@ const inputCls =
           <div v-if="(candidates[active.key] || []).length" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
             <div v-for="c in candidates[active.key]" :key="c.candidate || c.view" class="rounded-lg border border-neutral-200 bg-white overflow-hidden">
               <div class="aspect-[3/4] bg-white flex items-center justify-center">
-                <img v-if="c.url" :src="buildAuthorizedAssetUrl(c.url)" :alt="c.view" class="w-full h-full object-cover" />
+                <img v-if="c.url" :src="buildAuthorizedAssetUrl(c.url)" :alt="viewLabel(c.view)" class="w-full h-full object-cover" />
                 <span v-else class="text-[11px] text-rose-700 px-2 text-center">{{ tx("生成失败：{0}", [txServer(c.error ?? "")]) }}</span>
               </div>
               <div class="px-2 py-1.5 flex items-center justify-between text-[11px]">

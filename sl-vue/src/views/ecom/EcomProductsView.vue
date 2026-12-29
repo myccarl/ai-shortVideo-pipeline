@@ -40,7 +40,7 @@ function open(p: EcomProduct | null): void {
   form.details = p?.details ?? "";
   form.price = p?.price ?? "";
   form.price_note = p?.price_note ?? "";
-  form.cta = p?.cta ?? "";
+  form.cta = p?.cta ?? tx("点击下方小黄车");
   form.category = p?.category ?? "";
   files.value = [];
   error.value = "";

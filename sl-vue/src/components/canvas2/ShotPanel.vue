@@ -181,7 +181,12 @@ const inputSummary = computed(() => {
   const inputs = props.shot.raw.versions?.find((v) => v.n === n)?.inputs;
   if (!inputs?.first_frame) return "";
   const frame = inputs.first_frame.replace(/^picked:#/, tx("挑选 #")).replace(/^chain:v/, tx("接上一镜 v")).replace(/^fresh$/, tx("新生成"));
-  return [inputs.model || inputs.provider, inputs.duration_sec + tx(" 秒"), tx("首帧：") + frame, tx("参考图 ") + inputs.ref_count + tx(" 张")].filter(Boolean).join(" · ");
+  return [
+    txServer(inputs.model || inputs.provider || ""),
+    inputs.duration_sec != null && tx("{0} 秒", [Number(inputs.duration_sec.toFixed(2))]),
+    tx("首帧：") + frame,
+    inputs.ref_count != null && tx("参考图 ") + inputs.ref_count + tx(" 张"),
+  ].filter(Boolean).join(" · ");
 });
 /** 在用的是样片，而且没有在看别的版本 */
 const onDraft = computed(() => canShoot.value && usesDraft(props.shot) &&

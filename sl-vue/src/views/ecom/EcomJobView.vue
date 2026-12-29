@@ -77,6 +77,9 @@ async function saveCard(next: OfferCard | null): Promise<void> {
 }
 
 const costItems = computed(() => job.value?.cost?.items ?? []);
+const costLabels: Record<string, string> = {
+  image: tx("生图"), video: tx("生成视频"), tts: tx("配音"), llm: tx("脚本"),
+};
 // Before the pipeline records any cost, show the budget the user asked for.
 const budget = computed(() => Number(job.value?.cost?.budget ?? job.value?.spec?.budget_cny ?? 0));
 const warnings = computed(() => [
@@ -276,7 +279,7 @@ onBeforeUnmount(() => {
               class="w-full h-full object-contain"
             />
             <div v-else class="text-sm text-neutral-400 px-6 text-center">
-              {{ active ? tx("正在{0}…", [job.progress.current || tx("生成")]) : tx("还没有成片") }}
+              {{ !active ? tx("还没有成片") : job.progress.current ? tx("正在{0}…", [txServer(job.progress.current)]) : tx("正在生成…") }}
             </div>
           </div>
           <a
@@ -401,7 +404,7 @@ onBeforeUnmount(() => {
             <table v-if="costItems.length" class="w-full text-sm">
               <tbody>
                 <tr v-for="(c, i) in costItems" :key="i" class="border-t border-neutral-100">
-                  <td class="py-1.5 text-neutral-600">{{ txServer(c.note || c.kind) }}</td>
+                  <td class="py-1.5 text-neutral-600">{{ c.note ? txServer(c.note) : costLabels[c.kind] || c.kind }}</td>
                   <td class="py-1.5 text-right text-neutral-800">¥{{ Number(c.amount).toFixed(2) }}</td>
                 </tr>
               </tbody>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { tx } from "@/i18n";
+import { channelName } from "./notes";
 import type { Packet } from "@/api/delivery";
 const props = defineProps<{ packet: Packet; covers: Record<string, string> }>();
 const m = computed(() => props.packet.manifest);
@@ -10,7 +11,7 @@ const post = computed(() => m.value.content);
 <template>
   <article class="packet">
     <strong>{{ tx("交付包") }} · V{{ m.version }} · {{ m.product }}</strong>
-    <p>{{ m.channel }} · {{ m.price ? "¥" + m.price : tx("无标价") }}</p>
+    <p>{{ channelName(m.channel) }} · {{ m.price ? "¥" + m.price : tx("无标价") }}</p>
     <p v-if="m.price">{{ m.unit }} · {{ m.conditions }}</p>
     <p v-if="m.start || m.end">{{ m.start }} – {{ m.end }} · {{ m.timezone }}</p>
     <div class="covers">

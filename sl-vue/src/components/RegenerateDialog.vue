@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
+import { extractApiError } from "@/api/webApi";
 import { tx, txServer } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import { regenerateClip, uploadFrame, type FrameUploadResponse } from "@/api/client";
@@ -34,6 +36,7 @@ const canSubmit = computed(() => Boolean(props.clip) && (!!newPrompt.value.trim(
 
 const stageLabel = computed(() => {
   const labels: Record<string, string> = {
+    queued: tx("排队中"),
     starting: tx("启动任务"),
     generating_video: tx("生成视频"),
     extracting_tail_frame: tx("抽取尾帧"),
@@ -66,7 +69,7 @@ async function onFileSelect(event: Event): Promise<void> {
   try {
     uploadedFrame.value = await uploadFrame(file, "upload", props.token);
   } catch (err) {
-    uploadError.value = extractError(err, tx("上传失败"));
+    uploadError.value = extractApiError(err, tx("上传失败"));
   }
 }
 
@@ -84,7 +87,7 @@ async function submit(): Promise<void> {
     startedAtMs.value = Date.now();
     subscribeToJobStream();
   } catch (err) {
-    errorMsg.value = extractError(err, tx("提交失败"));
+    errorMsg.value = extractApiError(err, tx("提交失败"));
     phase.value = "failed";
   }
 }
@@ -106,7 +109,7 @@ function subscribeToJobStream(): void {
         emit("completed", nextResult);
         cleanup();
       } else if (nextStatus === "failed") {
-        errorMsg.value = nextError;
+        errorMsg.value = txServer(nextError);
         phase.value = "failed";
         cleanup();
       } else if (nextStatus === "disconnected") {
@@ -160,14 +163,6 @@ function retry(): void {
   phase.value = "form";
   errorMsg.value = "";
 }
-
-function extractError(err: unknown, fallback: string): string {
-  if (typeof err === "object" && err && "response" in err) {
-    const response = (err as { response?: { data?: { message?: string; detail?: string } } }).response;
-    return txServer(response?.data?.message || response?.data?.detail || "") || fallback;
-  }
-  return err instanceof Error ? err.message : fallback;
-}
 </script>
 
 <template>
@@ -175,8 +170,8 @@ function extractError(err: unknown, fallback: string): string {
     <div class="w-full max-w-xl rounded-lg bg-white shadow-2xl">
       <div class="flex items-center justify-between border-b border-stone-200 px-5 py-4">
         <h2 class="font-serif text-base text-stone-900">{{ tx("重新生成 Clip #{0}", [props.clip.seq]) }}</h2>
-        <button class="text-2xl leading-none text-stone-400 hover:text-stone-700" type="button" @click="cancel">
-          x
+        <button class="text-2xl leading-none text-stone-400 hover:text-stone-700" type="button" :aria-label="tx('关闭')" @click="cancel">
+          ×
         </button>
       </div>
 
@@ -184,7 +179,7 @@ function extractError(err: unknown, fallback: string): string {
         <div>
           <label class="mb-1 block text-sm font-medium text-stone-700">{{ tx("当前 prompt") }}</label>
           <div class="max-h-24 overflow-y-auto rounded border border-stone-200 bg-stone-50 p-2 text-xs text-stone-600">
-            {{ props.clip.text.visual_prompt || props.clip.text.narration_segment || "(empty)" }}
+            {{ props.clip.text.visual_prompt || props.clip.text.narration_segment || tx("（空）") }}
           </div>
         </div>
 
@@ -199,9 +194,8 @@ function extractError(err: unknown, fallback: string): string {
 
         <div>
           <label class="mb-1 block text-sm font-medium text-stone-700">{{ tx("新首帧") }}</label>
-          <input
+          <FilePicker
             class="block w-full text-sm text-stone-600"
-            type="file"
             accept="image/jpeg,image/png,image/webp"
             @change="onFileSelect"
           />
@@ -236,7 +230,7 @@ function extractError(err: unknown, fallback: string): string {
           <div class="h-full rounded bg-brand-600 transition-all duration-300" :style="{ width: `${progress}%` }" />
         </div>
         <div class="flex justify-between text-xs text-stone-500">
-          <span>job_id: {{ jobId }}</span>
+          <span>{{ tx("任务编号") }} · {{ jobId }}</span>
           <span v-if="eta !== null">{{ tx("预计剩余 {0}s", [eta]) }}</span>
           <span v-if="connectionState === 'reconnecting'" class="text-amber-600">{{ tx("重连中") }}</span>
         </div>

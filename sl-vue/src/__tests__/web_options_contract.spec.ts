@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setupLocale } from "@/i18n";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import optionsFixture from "@/fixtures/web_options_fixture.json";
 import NewProjectView from "@/views/NewProjectView.vue";
 import type { WebOptionsResponse } from "@/types/web";
@@ -27,6 +28,18 @@ describe("NewProjectView /options contract", () => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
     vi.mocked(webApi.fetchWebOptions).mockResolvedValue(optionsFixture as WebOptionsResponse);
+  });
+
+  afterEach(() => setupLocale("zh"));
+
+  it("formats both fixed and ranged model durations in Russian", async () => {
+    await setupLocale("ru");
+    const w = mount(NewProjectView);
+    await flushPromises();
+    const caps = w.get('[data-testid="provider-caps"]');
+    expect(caps.text()).toContain("5 с / 10 с");
+    await w.get('[data-testid="provider-select"]').setValue("kling4_flash");
+    expect(caps.text()).toContain("3–20 с");
   });
 
   it("keeps native scenes closed even with an available, priced single-shot model", async () => {

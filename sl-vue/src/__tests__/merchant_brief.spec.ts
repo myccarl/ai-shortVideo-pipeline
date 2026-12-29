@@ -122,11 +122,18 @@ describe("B01–B04 · store brief workflow", () => {
   it("renders the Russian brief and timing notices while keeping the shop’s text", async () => {
     await setupLocale("ru");
     try {
+      items = [{ ...image, name: "杯子 · 图 1" }];
+      live.draft.shots[0].source = "image";
       const w = await open();
       expect(w.text()).toContain("Бриф заведения и сценарий");
       expect(w.get("[data-testid=brief-preview]").text()).toBe("Проверить и посмотреть");
       expect(txServer("第2镜末帧定格 1000 毫秒，环境音不拉长")).toMatch(/кадре 2 .*1000 мс/);
       expect(txServer("桂花拿铁")).toBe("桂花拿铁");
+      await button(w, "Описать три кадра");
+      expect(w.get("[name=shot-media]").text()).toContain("杯子 · Изображение 1");
+      post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "第1镜请填写画面与时长；第2镜请填写画面与时长" } } });
+      await inspect(w);
+      expect(w.get("[role=alert]").text()).toMatch(/кадра 1\s+Укажите изображение и длительность кадра 2/);
     } finally {
       await setupLocale("zh");
     }

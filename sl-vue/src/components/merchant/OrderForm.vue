@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import { tx } from "@/i18n";
+import { memberName } from "./desk";
 import type { Change, Fields, Merchant, Order } from "@/api/merchant";
 
 const props = defineProps<{ shop: Merchant; order?: Order }>();
@@ -76,7 +77,7 @@ function submit() {
       <label>{{ tx("经办人") }}
         <select v-model="fields.assignee_id" name="assignee_id">
           <option v-if="!shop.members.some(m => m.id === fields.assignee_id)" :value="fields.assignee_id" disabled>{{ tx("请重新指定") }}</option>
-          <option v-for="m in shop.members" :key="m.id" :value="m.id">{{ m.name }} · {{ m.id }}</option>
+          <option v-for="m in shop.members" :key="m.id" :value="m.id">{{ memberName(m.name) }} · {{ m.id }}</option>
         </select>
       </label>
       <label>{{ tx("确认人代号") }}<input v-model.trim="fields.approver_code" name="approver_code" maxlength="64" /></label>

@@ -1,3 +1,4 @@
+import { setupLocale } from "@/i18n";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SceneCompare from "@/components/canvas2/SceneCompare.vue";
@@ -421,4 +422,16 @@ describe("SceneCompare", () => {
     expect(w.text()).toContain("¥4.84");
     expect((w.find("[data-testid='cmp-choose-right']").element as HTMLButtonElement).disabled).toBe(true);
   });
+});
+
+it("localizes comparison timings and billing warnings in Russian", async ({ onTestFinished }) => {
+  onTestFinished(() => setupLocale("zh"));
+  await setupLocale("ru");
+  vi.mocked(client.get).mockResolvedValue(mockResponse());
+  const w = mount(SceneCompare, { props: { projectId: "P", branches, scenes, initialBranchId: "a" } });
+  await flushPromises();
+  expect(w.text()).toContain("8.00 с");
+  expect(w.text()).toContain("Данные поставщика о расходе нужно проверить");
+  expect(w.text()).not.toMatch(/供应商用量待核实|未实测|unknown|8.00s/);
+  w.unmount();
 });

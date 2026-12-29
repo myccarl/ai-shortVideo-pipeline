@@ -164,7 +164,7 @@ const cols = computed(() => Math.min(4, Math.max(1, shown.value.length)));
         </div>
         <div v-if="metadata(v.n)?.evaluation" class="text-xs text-white/90 leading-relaxed">
           <p>{{ frameLabel(v.n) }}</p>
-          <p>{{ metadata(v.n)?.evaluation?.reason }} · {{ metadata(v.n)?.evaluation?.total ?? tx("待确认") }}</p>
+          <p>{{ txServer(metadata(v.n)?.evaluation?.reason ?? "") }} · {{ metadata(v.n)?.evaluation?.total ?? tx("待确认") }}</p>
           <p v-if="metadata(v.n)?.evaluation?.start != null">{{ tx("首 {0} · 中 {1} · 尾 {2}", [metadata(v.n)?.evaluation?.start, metadata(v.n)?.evaluation?.middle, metadata(v.n)?.evaluation?.end]) }}
             <span v-if="metadata(v.n)?.evaluation?.continuity != null"> {{ tx("· 接拍 {0}", [metadata(v.n)?.evaluation?.continuity]) }}</span></p>
           <p v-if="metadata(v.n)?.evaluation?.model === 'fixture'">{{ tx("模拟评审") }}</p>

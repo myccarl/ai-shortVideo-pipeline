@@ -59,7 +59,7 @@ async function loadLibrary(): Promise<void> {
   if (cast.status === "fulfilled") {
     for (const c of cast.value.characters) {
       const face = c.usable ? c.assets.find((a) => a.enabled && a.url) : undefined;
-      if (face) list.push({ key: c.key, name: txServer(c.display_name), url: buildAuthorizedAssetUrl(face.url!), thumb: buildAuthorizedAssetUrl(`${face.url}?thumb=1`) });
+      if (face) list.push({ key: c.key, name: c.builtin ? txServer(c.display_name) : c.display_name, url: buildAuthorizedAssetUrl(face.url!), thumb: buildAuthorizedAssetUrl(`${face.url}?thumb=1`) });
     }
   }
   library.value = list;

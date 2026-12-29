@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import type { Source } from "@/api/commercial";
 import { tx, txServer } from "@/i18n";
-import { clock, missingNames, variantNames } from "./labels";
+import { clock, missingNames, priceNotice, variantNames } from "./labels";
 
 const props = defineProps<{ source: Source; interactive?: boolean }>();
 const emit = defineEmits<{ reviewed: [value: boolean] }>();
@@ -58,7 +58,7 @@ watch([() => props.source, checked], () => {
           · {{ row.status === 'verified' ? tx("有制作记录") : row.status === 'derived' ? tx("按记录推断，需复核") : tx("未核实") }}</p>
         <p class="font-medium whitespace-pre-line">{{ row.text }}</p>
         <p v-if="row.amounts.length">{{ tx("金额") }} · {{ row.amounts.join(" / ") }}</p>
-        <p v-if="row.warning" class="text-amber-700">{{ txServer(row.warning) }}</p>
+        <p v-if="row.warning" class="text-amber-700">{{ priceNotice(row.warning) }}</p>
         <p v-if="row.comparison === 'matched'">{{ tx("与工单一致") }}</p>
         <label v-else-if="interactive" class="flex items-center gap-2 text-amber-700">
           <input v-model="checked" type="checkbox" :value="'price'+i" data-testid="canvas-review" />

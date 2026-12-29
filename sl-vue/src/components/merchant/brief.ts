@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch } from "vue";
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 import {
   listBriefMedia, previewBrief, readBrief, readBriefReceipt, uploadBriefClip, writeBrief,
   type Action, type Brief, type BriefIdentity, type Draft, type Media, type Shot, type Upload, type WriteRequest,
@@ -7,6 +7,8 @@ import {
 import type { Merchant, Order } from "@/api/merchant";
 
 export const seconds = (ms: number) => tx("{0} 秒", [ms / 1000]);
+export const mediaName = (item: Media) => item.kind === "image" && locale !== "zh"
+  ? item.name.replace(/ · 图 (\d+)$/, (_, n) => " · " + tx("图{0}", [n])) : item.name;
 export const statusNames = {
   draft: tx("草稿"), confirmed: tx("脚本已确认"), stale: tx("需要重新核对"), cancelled: tx("已取消确认"),
 };
@@ -98,7 +100,7 @@ export function useBrief(shop: Merchant, order: Order) {
     } else if (status === 409) changed();
     else {
       const detail = response?.data?.detail;
-      error.value = typeof detail === "string" ? txServer(detail) :
+      error.value = typeof detail === "string" ? detail.split("；").map(txServer).join(locale === "zh" ? "；" : "\n") :
         tx("操作未完成，请检查填写内容和网络后重试。");
     }
   }

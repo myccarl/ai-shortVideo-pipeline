@@ -15,6 +15,7 @@ export const purposes: Record<Purpose, string> = {
 export const sourceNames = {
   manual: tx("手工登记"), product: tx("商品"), brand: tx("品牌包"), scene: tx("店景"), prop: tx("道具"),
 };
+export const memberName = (name: string) => name === "本地制作" ? txServer(name) : name;
 export const ctaNames = { none: tx("无引导"), visit: tx("到店"), cart: tx("购物车") };
 
 // One unresolved request per operator and workspace. Keep the exact request in

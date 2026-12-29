@@ -2,7 +2,7 @@
 import { ref, watch } from "vue";
 import { tx } from "@/i18n";
 import { readBriefMedia, type Media } from "@/api/brief";
-import { seconds } from "./brief";
+import { mediaName, seconds } from "./brief";
 
 const props = defineProps<{ orderId: string; item: Media }>();
 const url = ref("");
@@ -39,7 +39,7 @@ watch([() => props.item, playback], async ([item, play], _, dispose) => {
     <div v-else-if="!url" class="aspect-video grid place-items-center bg-ink hint">{{ tx("正在读取…") }}</div>
     <video v-else-if="item.kind === 'clip'" class="aspect-video w-full object-contain bg-ink" controls playsinline
       :src="url" @error="error = true" />
-    <img v-else class="aspect-video w-full object-contain bg-ink" :src="url" :alt="item.name" @error="error = true" />
+    <img v-else class="aspect-video w-full object-contain bg-ink" :src="url" :alt="mediaName(item)" @error="error = true" />
     <figcaption class="hint">{{ item.width }} × {{ item.height }} · {{ item.width > item.height ? tx("横版") : item.width === item.height ? tx("方形") : tx("竖版") }}
       <template v-if="item.kind === 'clip'"> · {{ seconds(item.duration_ms) }} · {{ item.has_audio ? tx("有音轨") : tx("无音轨") }}</template>
     </figcaption>

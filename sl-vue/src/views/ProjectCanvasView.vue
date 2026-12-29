@@ -713,11 +713,11 @@ async function startGeneration(): Promise<void> {
       </div>
       <CanvasMap v-if="showMap" class="absolute right-3 top-14 z-[5] hidden md:block" :flow-id="FLOW_ID" :selected-id="selectedNodeId" />
       <CanvasSearch v-if="searching" :input="{ shots, subjects, character, groups }" @go="goTo" @close="searching = false" />
-      <div v-if="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="film pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+      <div v-show="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="film pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
-        <span>{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · / 搜索 · F 全部显示") }}</span>
+        <span id="canvas-node-help">{{ tx("拖动节点调整位置 · ↑↓ 切镜头 · / 搜索 · F 全部显示") }}</span>
       </div>
 
       <!-- 底部：选中镜头的生成面板 -->

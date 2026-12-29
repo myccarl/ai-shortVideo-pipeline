@@ -50,6 +50,9 @@ describe("Russian localization", () => {
   it("covers every UI and server key in Russian", () => {
     expect(Object.keys(en).filter(key => !ru[key])).toEqual([]);
     expect(Object.keys(server).filter(key => !serverRu[key])).toEqual([]);
+    for (const [key, text] of Object.entries({ ...serverRu, ...ru })) {
+      expect(text, key).not.toMatch(/\p{Script=Han}/u);
+    }
   });
 
   it("translates merchant warnings without rewriting unrecognized client text", async () => {

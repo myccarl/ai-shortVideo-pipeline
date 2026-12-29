@@ -40,7 +40,7 @@ export function searchCanvas(input: SearchInput, query: string, filter: SearchFi
     return words.every((w) => text.includes(w));
   };
   // 只输数字，或“镜头 3”：直接按镜号找
-  const no = /^(?:镜头|shot|#)?\s*(\d+)$/.exec(fold(query).trim());
+  const no = /^(?:镜头|shot|кадр|#)?\s*(\d+)$/.exec(fold(query).trim());
 
   const shots = input.shots
     .filter((s) => !filter || FILTERS[filter](s))

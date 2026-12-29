@@ -40,6 +40,8 @@ KIND_LABELS = {
     "photo_story": "照片故事",
     "storyboard_preview": "分镜预览图",
     "frame_options": "首帧挑选图",
+    "refresh": "批量更新",
+    "recompose": "重新合成成片",
 }
 class _PerLoopLock:
     """Async lock keyed per running event loop so concurrent tests across loops share no stale waiters."""

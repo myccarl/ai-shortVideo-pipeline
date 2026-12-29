@@ -164,7 +164,7 @@ watch([workspace, filters, firstOnly], () => void load(), { immediate: true, dee
       </div>
       <section v-if="active" class="p-3 space-y-2 rounded-lg bg-blue-50 text-xs break-all" data-testid="selection-history">
         <button class="float-right text-blue-700" type="button" @click="close">{{ tx("关闭记录") }}</button>
-        <strong>{{ tx("镜头 {0} · {1} · {2} · {3}", [active.index+1, active.category, active.model, active.rule_version]) }}</strong>
+        <strong>{{ tx("镜头 {0} · {1} · {2} · {3}", [active.index+1, txServer(active.category), active.model, active.rule_version === "unscored" ? tx("未评分") : active.rule_version]) }}</strong>
         <p>{{ tx("批次 {0} · 输入 {1}", [active.batch_id, active.input_hash || '—']) }}</p>
         <p>{{ tx("展示顺序 {0} · 同批可选 {1} · 合格排序 {2}", [active.order.join(" → ") || '—', active.eligible.join(tx("、")) || '—', active.ranking.join(" → ") || '—']) }}</p>
         <p>{{ tx("偏好对 {0} · 实测 ¥{1} · 估算 ¥{2}", [active.pairs.map(pair => pair.join(" ＞ ")).join(tx("，")) || '—', active.measured_cny.toFixed(4), (active.cost_cny-active.measured_cny).toFixed(4)]) }}</p>

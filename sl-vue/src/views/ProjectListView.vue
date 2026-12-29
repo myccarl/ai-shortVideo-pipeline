@@ -11,6 +11,9 @@ import ShowcaseReel from "@/components/home/ShowcaseReel.vue";
 import ProjectStatusBadge from "@/components/workbench/ProjectStatusBadge.vue";
 import { useWebProjectStore } from "@/stores/webProjectStore";
 import { formatTime } from "@/utils/time";
+import kettle from "@/assets/wall/kettle.webp";
+import pour from "@/assets/wall/pour.webp";
+import cup from "@/assets/wall/cup.webp";
 import canvasZh from "@/assets/wall/canvas.webp";
 import canvasEn from "@/assets/wall/canvas.en.webp";
 import priceCard from "@/assets/wall/price-card.mp4";
@@ -35,7 +38,7 @@ function useIdea(theme: string): void {
   idea.value = theme;
   ideaInput.value?.focus();
 }
-const canvasShot = locale === "en" ? canvasEn : canvasZh;
+
 const starters = [tx("三十岁重新学游泳"), tx("深夜最后一班地铁"), tx("外婆的手擀面")];
 
 onMounted(() => {
@@ -161,7 +164,20 @@ const MODE_LABELS: Record<string, string> = {
           <h2 class="title">{{ tx("一张画布，管住每个镜头") }}</h2>
           <p class="mt-4 max-w-[36ch] leading-7 text-slate-300">{{ tx("主角、场景、道具和镜头连在一起，不满意就只重拍那一段。") }}</p>
         </div>
-        <img :src="canvasShot" alt="" loading="lazy" class="board" />
+        <div v-if="locale === 'ru'" aria-hidden="true" class="board bg-slate-900 text-xs text-white">
+          <div class="flex gap-4 bg-white px-4 py-3 text-ink">
+            {{ tx("一杯手冲是怎么做出来的") }}
+            <span class="text-emerald-700">{{ tx("已完成") }}</span>
+          </div>
+          <div class="flex gap-6 p-5">
+            <div v-for="(still, index) in [kettle, pour, cup]" :key="still" class="relative w-1/4">
+              <div class="pb-2">{{ tx("镜头 {0}", [index + 1]) }}</div>
+              <img :src="still" alt="" loading="lazy" class="aspect-[3/4] w-full border-2 border-white object-cover" />
+              <span v-if="index < 2" class="absolute left-full top-1/2 w-6 border-t border-amber-200" />
+            </div>
+          </div>
+        </div>
+        <img v-else :src="locale === 'en' ? canvasEn : canvasZh" alt="" loading="lazy" class="board" />
       </RouterLink>
       <RouterLink to="/ecom/new" class="tile group flex flex-col">
         <LoopClip :src="priceCard" :poster="priceCardPoster" class="!h-[400px] shrink-0 object-[50%_72%] lg:!h-auto lg:min-h-0 lg:flex-1 lg:basis-0" />

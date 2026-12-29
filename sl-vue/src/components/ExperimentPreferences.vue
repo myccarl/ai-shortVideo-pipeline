@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tx } from "@/i18n";
+import { tx, txServer } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import client from "@/api/client";
 import { extractApiError } from "@/api/webApi";
@@ -94,8 +94,8 @@ defineExpose({ apply });
     <p v-if="!styleName">{{ tx("请先选择写稿风格。") }}</p>
     <p v-if="message" role="status" class="text-amber-800">{{ message }}</p>
     <section v-if="suggestion" class="space-y-2 rounded-lg bg-teal-50 p-3 text-teal-950">
-      <p>{{ suggestion.preference }}</p>
-      <p class="text-xs">{{ tx("为何推荐：{0} · 证据 {1}", [suggestion.why, suggestion.evidence_id]) }}</p>
+      <p>{{ txServer(suggestion.preference) }}</p>
+      <p class="text-xs">{{ tx("为何推荐：{0} · 证据 {1}", [txServer(suggestion.why), suggestion.evidence_id]) }}</p>
       <p v-if="suggestion.simulated">{{ tx("模拟案例，仅供查看。") }}</p>
       <div v-else class="flex flex-wrap gap-4">
         <label><input v-model="prioritize" type="checkbox" /> {{ tx("相关选题排在示例首位") }}</label>

@@ -1,12 +1,17 @@
 import { reviewLabels } from "@/review/notes";
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 import type { EcomJobDetail } from "@/types/ecom";
 import type { Scope } from "@/api/merchant";
-import type { Span, WebVariant } from "@/api/commercial";
+import type { Source, Span, WebVariant } from "@/api/commercial";
 
 export const variantNames = {
   original: tx("原片"), card: tx("带价格卡"), branded: tx("带品牌"), upload: tx("授权成片"),
 };
+// Uploaded masters and their local edits have system titles. Web jobs have merchant titles.
+export const versionTitle = (source: Source) => source.variant === "upload" ? tx(source.title) : source.title;
+export const sceneLabel = (summary: string, withDuration = false) =>
+  summary.replace(/（([0-9.]+) 秒）$/, (_, seconds) => withDuration ? tx("（{0}）", [tx("{0} 秒", [seconds])]) : "");
+
 export function visibleVariant(job: EcomJobDetail): WebVariant {
   if (job.branded) return "branded";
   return job.offer_card?.applied ? "card" : "original";
@@ -14,11 +19,29 @@ export function visibleVariant(job: EcomJobDetail): WebVariant {
 
 export const sameUser = (data: Scope, scope: Scope) =>
   data.workspace_id === scope.workspace_id && data.actor_id === scope.actor_id;
+
+// Price checks quote client copy. Translate the source label and the issue, never the quoted text.
+export function priceNotice(line: string) {
+  if (locale === "zh") return line;
+  const match = /^(?:(S\d+) )?([^「]+)「(.+?)」((?:，|请逐项核实|与已确认简报|缺少可核验).*)$/s.exec(line);
+  if (!match) return txServer(line);
+  const [, shot, origin, copy, detail] = match;
+  const label = [shot, txServer(origin), tx("「{0}」", [copy])].filter(Boolean).join(" ");
+  if (!detail.startsWith("，")) return tx(`{0}${detail}`, [label]);
+  const issues = detail.slice(1).split(/，(?=(?:活动|适用)条件)/).map(txServer);
+  return [label, ...issues].join(" · ");
+}
+const conflict = "成片文字与确认方案冲突，";
+function canvasMessage(detail: string) {
+  if (locale === "zh" || !detail.startsWith(conflict)) return txServer(detail);
+  const lines = detail.slice(conflict.length).split(/。(?=(?:S\d+ |价格卡|正文|品牌片尾|口播))/);
+  return tx(conflict + "{0}", [lines.map(priceNotice).join("\n")]);
+}
 export const problem = (err: unknown) => {
   const resp = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
   return {
     status: resp?.status,
-    message: typeof resp?.data?.detail === "string" ? txServer(resp.data.detail) :
+    message: typeof resp?.data?.detail === "string" ? canvasMessage(resp.data.detail) :
       tx("操作未完成，请核对填写内容后重试。"),
   };
 };

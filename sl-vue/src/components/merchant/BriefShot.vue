@@ -2,7 +2,7 @@
 import { computed, watch } from "vue";
 import type { Draft, Media, Shot } from "@/api/brief";
 import { tx } from "@/i18n";
-import { seconds, shotTypes } from "./brief";
+import { mediaName, seconds, shotTypes } from "./brief";
 import BriefMedia from "./BriefMedia.vue";
 import BriefSeconds from "./BriefSeconds.vue";
 
@@ -55,7 +55,7 @@ watch(() => [props.shot.trim_start_ms, props.shot.trim_end_ms, props.shot.durati
         <select name="shot-media" :value="selected ? optionKey(selected) : ''" @change="update">
           <option value="">{{ tx("请选择") }}</option>
           <option v-for="(item, i) in choices" :key="optionKey(item)" :value="optionKey(item)">
-            {{ i + 1 }} · {{ item.name }} · {{ item.width }}×{{ item.height }}
+            {{ i + 1 }} · {{ mediaName(item) }} · {{ item.width }}×{{ item.height }}
           </option>
         </select>
       </label>

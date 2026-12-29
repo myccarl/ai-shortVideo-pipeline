@@ -254,6 +254,25 @@ describe("Merchant workspace", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
+  it("localizes the studio assignee and publishing channel but preserves order text", async () => {
+    await setupLocale("ru");
+    try {
+      shop.members[0].name = "本地制作";
+      order.fields.channel = "抖音";
+      order.fields.request_text = "请保留抖音原片";
+      const w = await detail();
+      expect(w.text()).toContain("Локальная студия");
+      expect(w.text()).not.toContain("本地制作");
+      expect(w.text()).toContain("Douyin");
+      expect(w.text()).toContain(order.fields.request_text);
+      await w.get("[data-testid=order-edit]").trigger("click");
+      expect(w.get("[name=assignee_id]").text()).toContain("Локальная студия");
+      expect(w.get<HTMLInputElement>("[name=channel]").element.value).toBe("抖音");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
+
   it("A02 translates the selection, removal prompt, history and switch warning", async () => {
     await setupLocale("en");
     try {

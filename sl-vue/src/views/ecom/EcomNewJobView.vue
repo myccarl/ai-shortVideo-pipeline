@@ -24,8 +24,8 @@ const form = reactive({
   title: "",
   details: "",
   price: "",
-  price_note: "到手价",
-  cta: "点击下方小黄车",
+  price_note: tx("到手价"),
+  cta: tx("点击下方小黄车"),
   category: "",
   provider: "",
   budget: 15,
@@ -47,8 +47,9 @@ const files = ref<{ file: File; url: string }[]>([]);
 
 const maxImages = computed(() => options.value?.max_images ?? 6);
 const providers = computed(() => options.value?.video_providers ?? []);
+const defaultProvider = computed(() => providers.value.find((p) => p.name === options.value?.default_video_provider));
 const selectedProvider = computed(() =>
-  providers.value.find((p) => p.name === (form.provider || options.value?.default_video_provider)),
+  form.provider ? providers.value.find((p) => p.name === form.provider) : defaultProvider.value,
 );
 const product = computed(() => products.value.find((p) => p.id === productId.value) ?? null);
 const canSubmit = computed(
@@ -279,7 +280,7 @@ async function submit(): Promise<void> {
         <label class="block space-y-1.5">
           <span class="text-sm font-medium text-neutral-800">{{ tx("视频模型") }}</span>
           <select v-model="form.provider" class="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm bg-white">
-            <option value="">{{ tx("默认（{0}）", [options?.default_video_provider]) }}</option>
+            <option value="">{{ tx("默认（{0}）", [txServer(defaultProvider?.label || options?.default_video_provider || "")]) }}</option>
             <option v-for="p in providers" :key="p.name" :value="p.name" :disabled="!p.available">
               {{ txServer(p.label) }}{{ p.available ? "" : tx("（未配置密钥）") }}
             </option>

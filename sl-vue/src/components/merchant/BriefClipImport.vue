@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
 import { computed, ref } from "vue";
 import type { Grant } from "@/api/merchant";
 import type { Media } from "@/api/brief";
@@ -31,7 +32,7 @@ function select(e: Event) {
           </select>
         </label>
         <label>{{ tx("实拍文件") }}
-          <input name="clip-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" @change="select" />
+          <FilePicker name="clip-file" accept="video/mp4,video/quicktime,.mp4,.mov" @change="select" />
         </label>
       </div>
       <p class="hint" :class="{ 'text-rose-700': invalid }">{{ tx("仅 MP4 / MOV，H.264，音轨可选 AAC。最多 100 MiB、10 分钟、4K。") }}</p>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilePicker from "@/components/FilePicker.vue";
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import type { Order } from "@/api/merchant";
 import { listVersions, type OrderVersions, type WebVariant } from "@/api/commercial";
@@ -8,7 +9,7 @@ import client from "@/api/client";
 import { options, scope, url } from "@/api/delivery";
 import { randomKey } from "@/review/notes";
 import { tx } from "@/i18n";
-import { canvasRoute, clock, orderRoute, problem, variantNames, visibleVariant } from "./labels";
+import { canvasRoute, clock, orderRoute, problem, variantNames, versionTitle, visibleVariant } from "./labels";
 import { useTransfer, validateVersions } from "./transfer";
 import SourceSummary from "./SourceSummary.vue";
 import BusinessDesk from "./BusinessDesk.vue";
@@ -207,7 +208,10 @@ async function check() {
       <ul v-if="versions.length" class="divide-y divide-neutral-200">
         <li v-for="v in versions" :key="v.project_id" class="flex items-center justify-between gap-2 flex-wrap py-2">
           <span>V{{ v.version }} · {{ tx("简报") }} V{{ v.brief_version }}
-            <template v-if="v.available"> · {{ v.title }} · {{ variantNames[v.variant] }} · {{ clock(v.duration_ms) }}</template>
+            <template v-if="v.available">
+              <template v-if="versionTitle(v) !== variantNames[v.variant]"> · {{ versionTitle(v) }}</template>
+              · {{ variantNames[v.variant] }} · {{ clock(v.duration_ms) }}
+            </template>
             <small v-if="v.parent_version">← V{{ v.parent_version }}</small>
           </span>
           <RouterLink v-if="v.available" :to="canvasRoute(v.project_id)" class="underline text-gold-700">{{ tx("打开画布") }} ↗</RouterLink>
@@ -291,8 +295,8 @@ async function check() {
                 <option v-for="g in manual" :key="g.id" :value="g.id">{{ [g.name, g.source_id, g.id].filter(Boolean).join(" · ") }}</option>
               </select>
             </label>
-            <label>{{ tx("完整成片") }} · MP4 ≤ 256 MiB
-              <input type="file" accept=".mp4,video/mp4" data-testid="canvas-file" @change="selectFile" />
+            <label>{{ tx("完整成片") }} · MP4 ≤ 256 {{ tx("MiB") }}
+              <FilePicker accept=".mp4,video/mp4" data-testid="canvas-file" @change="selectFile" />
             </label>
           </template>
         </template>
@@ -305,7 +309,7 @@ async function check() {
           <div v-if="!preview.existing_project_id && preview.parent_version" class="space-y-2 border-l-2 border-amber-500 pl-3" data-testid="canvas-diff">
             <p>{{ tx("父版本") }} V{{ preview.parent_version }}</p>
             <template v-if="parent?.available">
-              <p>{{ parent.title }} · {{ tx("简报") }} V{{ parent.brief_version }}</p>
+              <p>{{ versionTitle(parent) }} · {{ tx("简报") }} V{{ parent.brief_version }}</p>
               <SourceSummary :source="parent" />
             </template>
             <p v-else-if="parent" class="text-amber-700">{{ tx("来源不可用，请核对授权与文件。") }}</p>
