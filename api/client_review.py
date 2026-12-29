@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from api.commercial_canvas import _identity, _private, _stream, _window
 from services.accounts.context import Principal
-from services.merchant import canvas_files, reviews
+from services.merchant import canvas_files, delivery, reviews
 
 router = APIRouter(tags=["review"], dependencies=[Depends(_private)])
 STAFF = "/api/v1/web/commercial/orders/{order_id}/reviews"
@@ -21,7 +21,17 @@ def _invite_key(request):
 
 @router.post(STAFF, status_code=201)
 async def invite(order_id: str, body: reviews.Invite, request: Request, principal: Principal = _identity):
-    return await reviews.invite(principal, order_id, body, _invite_key(request))
+    return await reviews.invite(principal, order_id, body, _invite_key(request), request.headers.get("x-final-code",""))
+
+
+@router.post(STAFF + "/preview")
+async def preview(order_id: str, body: delivery.Preview, principal: Principal = _identity):
+    return await reviews.preview(principal, order_id, body)
+
+
+@router.post(STAFF + "/{rid}/delivery")
+async def delivery_action(order_id: str, rid: str, body: delivery.Action, request: Request, principal: Principal = _identity):
+    return await reviews.action(principal, order_id, rid, body, request.headers.get("x-final-code",""))
 
 
 @router.get(STAFF)
@@ -78,6 +88,21 @@ async def confirm_revision(rid: str, body: reviews.Confirmation, session: str = 
     return await reviews.access(rid, session=session, confirmation=body)
 
 
+@router.post(PUBLIC + "/approve")
+async def approve(rid: str, body: delivery.Approval, session: str = Depends(_session)):
+    return await reviews.access(rid, session=session, approval=body)
+
+
+@router.post(PUBLIC + "/download")
+async def download(rid: str, body: delivery.Download, session: str = Depends(_session)):
+    data = await reviews.access(rid, session=session, download=body)
+    size = data.seek(0, 2)
+    data.seek(0)
+    return _stream(data, {"mime_type": "application/octet-stream"},
+                   {"Content-Disposition": f'attachment; filename="{body.file}"', "Cache-Control": "private, no-store"},
+                   0, size)
+
+
 @router.get(PUBLIC + "/media/{asset}")
 async def media(rid: str, asset: str, request: Request, session: str = Depends(_session)):
     args = await reviews.access(rid, session=session, asset=asset)
@@ -86,7 +111,7 @@ async def media(rid: str, asset: str, request: Request, session: str = Depends(_
     data = await asyncio.to_thread(canvas_files.read_asset, *args, start, end)
     try:
         # Permission can be revoked while the file is being checked.
-        await reviews.access(rid, session=session)
+        await reviews.access(rid, session=session, check=True)
     except BaseException:
         data.close()
         raise

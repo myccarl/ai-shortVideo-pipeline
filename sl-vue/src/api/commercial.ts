@@ -53,6 +53,7 @@ export type Version = Identity & Source & {
 export type OrderVersions = Identity & {
   revision: number; brief_version: number; brief_status: string; versions: Version[];
   active_review_id?: string | null; approved_package_id?: string | null;
+  approver?: string; unresolved?: number; rounds_used?: number;
   reviews?: ReviewRound[]; reviewers?: Record<number, string[]>;
 };
 export type Check = Source & {
@@ -176,11 +177,11 @@ export async function refineVersion(source: Version, editor: Editor, adjustments
     body, { ...options(), timeout: 240_000 })).data;
 }
 
-export type Handling = { status: "pending" | "working" | "done" | "skipped"; actor_id: string; at: string };
+export type Handling = { status: "pending" | "working" | "done" | "skipped" | "clarify"; result?: string; new_ms?: number; merged_into?: number; actor_id: string; at: string };
 export type ReviewNote = import("@/review/notes").Note & { spans: Span[] };
 export type ReviewRound = {
   id: string; version: number; reviewer: string; created_at: string; expires_at: string;
-  revoked: boolean; message: string; previous_version?: number | null; confirmed_at?: string | null;
+  package?: import("./delivery").Packet; revoked: boolean; message: string; previous_version?: number | null; confirmed_at?: string | null;
   feedback: null | { submitted_at: string; source: { kind: "link" | "offline"; evidence?: string; actor_id?: string };
     comments: ReviewNote[]; handling?: Record<number, Handling> };
 };
@@ -199,7 +200,7 @@ export async function recordReview(id: string, round: string, evidence: string, 
     { evidence, request_id, comments: [{ text, category: "其他" }] }, options());
 }
 
-export async function setCommentStatus(id: string, round: string, index: number, status: Handling["status"]) {
+export async function setCommentStatus(id: string, round: string, index: number, status: Handling["status"], result?: string, new_ms?: number, merged_into?: number) {
   return (await client.post<Handling>(order(id) + "/reviews/" + enc(round) + "/comments/" + index + "/status",
-    { status }, options())).data;
+    { status, result, new_ms, merged_into }, options())).data;
 }

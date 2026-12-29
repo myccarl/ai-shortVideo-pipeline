@@ -42,7 +42,7 @@ def _write(view, action="confirm", key=None):
             "scope_checked": action == "confirm", "budget_checked": action == "confirm"}
 
 
-async def _story(shop, *, price="19.90"):
+async def _story(shop, *, price="19.90", seconds=15):
     token = set_current(shop.principal)
     images = [("front.png", _png()), ("side.png", _png((4, 108, 62)))]
     try:
@@ -51,7 +51,7 @@ async def _story(shop, *, price="19.90"):
         reset_current(token)
     item = next(s for s in (await shop.get(SHOP))["sources"] if s["id"] == pid)
     await shop.send(SHOP, 0, profile=PROFILE, patch=True)
-    order = await shop.send(ORDERS, 1, fields={**FIELDS, "price_cny": price, "product_id": pid},
+    order = await shop.send(ORDERS, 1, fields={**FIELDS, "price_cny": price, "product_id": pid, "seconds":seconds},
                             source_digest=item["digest"])
     path = ORDERS + "/" + order["id"]
     await shop.send(path + "/grants", 1, grant={**TERMS, "kind": "product", "source_id": pid,

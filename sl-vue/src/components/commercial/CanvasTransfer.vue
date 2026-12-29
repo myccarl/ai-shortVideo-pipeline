@@ -4,10 +4,14 @@ import type { Order } from "@/api/merchant";
 import { listVersions, type OrderVersions, type WebVariant } from "@/api/commercial";
 import { listEcomJobs, fetchEcomJob } from "@/api/ecomApi";
 import type { EcomJobDetail, EcomJobSummary } from "@/types/ecom";
+import client from "@/api/client";
+import { options, scope, url } from "@/api/delivery";
+import { randomKey } from "@/review/notes";
 import { tx } from "@/i18n";
 import { canvasRoute, clock, orderRoute, problem, variantNames, visibleVariant } from "./labels";
 import { useTransfer, validateVersions } from "./transfer";
 import SourceSummary from "./SourceSummary.vue";
+import BusinessDesk from "./BusinessDesk.vue";
 import ReviewDesk from "./ReviewDesk.vue";
 
 const props = defineProps<{ order: Order; job?: EcomJobDetail }>();
@@ -20,6 +24,24 @@ const confirmed = computed(() => state.value?.reviews?.find(r => r.confirmed_at)
 const sent = computed(() => state.value?.reviews?.find(r => r.id === state.value?.active_review_id));
 const latest = computed(() => versions.value[0]);
 const loading = ref(false);
+const clips = ref(false);
+let cutRequest = "";
+watch([latest, clips], () => { cutRequest = ""; });
+async function recut() {
+  if (loading.value || !latest.value || !state.value) return;
+  const s = state.value, v = latest.value;
+  cutRequest ||= randomKey();
+  error.value = "";
+  loading.value = true;
+  try {
+    await client.post(url(s)+"/recut", {
+      ...scope(s,cutRequest), brief_version:s.brief_version, parent_version:v.version, fingerprint:v.fingerprint,
+      variant:v.variant, job_id:v.job_id, replace_clips:clips.value,
+    }, options());
+    await load();
+  } catch(e) { error.value = problem(e).message; }
+  finally { loading.value = false; }
+}
 const mode = ref<"web" | "upload" | "">(job ? "web" : "");
 const jobs = shallowRef<EcomJobSummary[]>([]);
 const web = shallowRef<EcomJobDetail | undefined>(job);
@@ -166,13 +188,22 @@ async function check() {
         <div><dt>{{ tx("来源任务") }}</dt><dd>{{ latest?.available ? latest.job_id || tx("授权成片") : '—' }}</dd></div>
         <div><dt>{{ tx("当前工作稿") }}</dt><dd>{{ latest ? 'V' + latest.version : '—' }}</dd></div>
         <div><dt>{{ tx("送审稿") }}</dt><dd>{{ sent ? 'V' + sent.version : '—' }}</dd></div>
-        <div><dt>{{ tx("客户确认稿") }}</dt><dd>{{ state.approved_package_id || '—' }}</dd></div>
+        <div><dt>{{ tx("客户确认稿") }}</dt><dd>{{ state.approved_package_id?.slice(0,12) || '—' }}</dd></div>
       </dl>
       <p v-if="!job && confirmed" class="text-sm text-gold-700">
         {{ tx("已确认 V{0} 的修改", [confirmed.version]) }} · {{ tx("仅确认修改结果，不代表终审或交付。") }}
       </p>
-      <ReviewDesk v-if="!job && state.reviews && latest" :key="order.id" :state="state" :versions="versions"
+      <details v-if="!job && latest?.available && latest.job_id && latest.has_card && latest.assets.original && state.brief_status==='confirmed'">
+        <summary>{{ tx("按最新简报重做价格卡") }} · V{{ latest.version }} → V{{ latest.version + 1 }}</summary>
+        <p>{{ order.fields.product }} · ¥{{ order.fields.price_cny }} · {{ tx("本机重做文字尾卡，保留主片声音和原品牌图层。请核对画面、口播、字幕及封面中的旧价。") }}</p>
+        <label><input type="checkbox" v-model="clips" :disabled="loading" />
+          {{ tx("同时替换简报中的实拍镜头（覆盖整镜画面，移除该镜原贴字，实拍静音）") }}
+        </label>
+        <button class="primary" :disabled="loading" data-testid="recut" @click="recut">{{ tx("另存内部稿 · ¥0") }}</button>
+      </details>
+      <ReviewDesk :product="order.fields.product" v-if="!job && state.reviews && latest" :key="order.id" :state="state" :versions="versions" :rounds="order.fields.rounds"
         :loading="loading" @refresh="load" />
+      <BusinessDesk v-if="!job && state.reviews && state.approver !== undefined" :state="state" />
       <ul v-if="versions.length" class="divide-y divide-neutral-200">
         <li v-for="v in versions" :key="v.project_id" class="flex items-center justify-between gap-2 flex-wrap py-2">
           <span>V{{ v.version }} · {{ tx("简报") }} V{{ v.brief_version }}

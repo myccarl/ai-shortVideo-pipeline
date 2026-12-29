@@ -1,4 +1,5 @@
 """Client review of frozen versions. A revision confirmation never authorizes delivery."""
+import asyncio
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -13,7 +14,7 @@ from config.settings import get_settings
 from db import connection
 from db.models import DeliveryVersion, ReviewRound, ReviewSession
 from services.accounts.context import Principal
-from services.merchant import canvas, intake
+from services.merchant import canvas, delivery, intake
 from services.merchant.contracts import Command, Form, Target
 
 SESSION = timedelta(hours=2)
@@ -23,6 +24,7 @@ class Invite(Command):
     version: int = Field(ge=1, lt=2**31)
     reviewer: Target
     previous_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    final: delivery.Final | None = None
     hours: int = Field(default=72, ge=1)
     message: str = Field(default="", max_length=500)
 
@@ -46,7 +48,10 @@ class Batch(Form):
 
 
 class Resolution(Form):
-    status: Literal["pending", "working", "done", "skipped"]
+    status: Literal["pending", "working", "done", "skipped", "clarify"]
+    result: str = Field(default="", max_length=500)
+    new_ms: int | None = Field(default=None, ge=0)
+    merged_into: int | None = Field(default=None, ge=0)
 
 
 class Record(Batch):
@@ -112,7 +117,7 @@ def _internal(r):
     return dict(id=r.id, version=r.version, reviewer=r.reviewer, created_at=_utc(r.created_at),
                 expires_at=_utc(r.expires_at), revoked=bool(r.revoked_at),
                 previous_version=r.snapshot.get("previous", {}).get("version"),
-                confirmed_at=confirmed, feedback=None if confirmed else r.feedback,
+                confirmed_at=confirmed, feedback=None if confirmed else r.feedback, **delivery.summary(r, staff=True),
                 message=r.snapshot["message"])
 
 
@@ -124,7 +129,11 @@ async def panel(ctx, order, rows):
             options[row[1].version] = sorted(names)
     rounds = (await ctx.db.execute(_rounds(ctx.ws, order["id"]))).scalars().all()
     active = next((r for r in rounds if _active(r, ctx.now)), None)
+    approved = rounds[0] if rounds and delivery.current(rounds[0]) else None
     return dict(active_review_id=active.id if active else None,
+                approved_package_id=approved.snapshot["package"]["digest"] if approved else None,
+                approver=order["fields"]["approver_code"], unresolved=delivery.unfinished(rounds),
+                rounds_used=sum(bool(r.feedback and r.feedback["comments"]) for r in rounds),
                 reviews=[_internal(r) for r in rounds], reviewers=options)
 
 
@@ -141,19 +150,31 @@ async def resolve(principal, oid, rid, index, body):
         ctx = await canvas._context(db, principal)
         if not enabled(ctx.ws):
             raise intake._not_found()
+        active = (await db.execute(_rounds(ctx.ws, oid).limit(1).with_for_update())).scalar_one_or_none()
+        if active and _active(active, ctx.now) and "package" in active.snapshot and not active.feedback:
+            raise HTTPException(409, "请先撤销当前终审链接")
         query = _rounds(ctx.ws, oid).filter_by(id=rid).with_for_update()
         r = (await db.execute(query)).scalar_one_or_none()
         if not r or not r.feedback or not 0 <= index < len(r.feedback["comments"]):
             raise intake._not_found()
         # Batch order is immutable. Keep internal decisions out of the customer's retry comparison.
         decision = dict(status=body.status, actor_id=ctx.actor, at=ctx.now.isoformat())
+        if body.result:
+            decision["result"] = body.result
+        if body.new_ms is not None:
+            decision["new_ms"] = body.new_ms
+        if body.merged_into is not None:
+            target = r.feedback.get("handling", {}).get(str(body.merged_into), {})
+            if index == body.merged_into or target.get("status") != "done" or "merged_into" in target:
+                raise HTTPException(409, "请刷新并核对批注")
+            decision = {**target, "actor_id":ctx.actor, "at":ctx.now.isoformat(), "merged_into":body.merged_into}
         handling = {**r.feedback.get("handling", {}), str(index): decision}
         r.feedback = {**r.feedback, "handling": handling}
         await db.commit()
         return decision
 
 
-async def _comparison(ctx, order, body):
+async def _comparison(ctx, order, body, duration):
     query = _rounds(ctx.ws, order["id"]).filter_by(id=body.previous_id)
     old = (await ctx.db.execute(query)).scalar_one_or_none()
     if (not old or old.reviewer != body.reviewer or old.version >= body.version
@@ -168,11 +189,28 @@ async def _comparison(ctx, order, body):
     notes = [{**{k: n[k] for k in ("category", "text", "start_ms", "end_ms")},
               "status": handling.get(str(i), {}).get("status", "pending")}
              for i, n in enumerate(old.feedback["comments"])]
+    for i, note in enumerate(notes):
+        decision = handling.get(str(i), {})
+        if decision.get("result"):
+            note["result"] = decision["result"]
+        if decision.get("new_ms") is not None and decision["new_ms"] < duration:
+            note["new_ms"] = decision["new_ms"]
     return dict(version=old.version, duration_ms=old.snapshot["duration_ms"], comments=notes,
                 media_sha256=old.snapshot["media_sha256"], timeline_digest=old.snapshot["timeline_digest"]), limit
 
 
-async def invite(principal, oid, body, key):
+async def preview(principal, oid, body):
+    async with connection.get_session_factory()() as db:
+        ctx = await canvas._context(db, principal)
+        if not enabled(ctx.ws):
+            raise intake._not_found()
+        order = await ctx.read_orders(oid, recheck_sources=True)
+        row = await _binding(ctx, body.version, oid)
+        package, files = await delivery.prepare(ctx, order, row, body)
+        return {**package, "covers": delivery.images(files)}
+
+
+async def invite(principal, oid, body, key, code=""):
     async with connection.get_session_factory()() as db:
         ctx = await canvas._context(db, principal, body, writing=True)
         if not enabled(ctx.ws):
@@ -182,10 +220,11 @@ async def invite(principal, oid, body, key):
         names, limit = _permissions(order, row)
         if body.reviewer not in names or limit <= ctx.now:
             raise HTTPException(422, "请核对本版所有素材的指定审看人及许可期限")
+        approval_key = delivery.secret(code) if body.final else None
         prior = (await db.execute(select(ReviewRound).filter_by(
             workspace_id=ctx.ws, actor_id=ctx.actor, request_id=body.request_id))).scalar_one_or_none()
         if prior:
-            if (prior.order_id != oid or prior.invite_hash != _digest(key)
+            if (prior.order_id != oid or prior.invite_hash != _digest(key) or prior.snapshot.get("approval_key") != approval_key
                     or prior.snapshot["input"] != body.model_dump(exclude_none=True) or not _active(prior, ctx.now)):
                 raise HTTPException(409, "请刷新并核对原邀请")
             return _internal(prior)
@@ -193,10 +232,10 @@ async def invite(principal, oid, body, key):
         current = (await db.execute(_rounds(ctx.ws, oid).limit(1))).scalar_one_or_none()
         previous = None
         if body.previous_id:
-            previous, old_limit = await _comparison(ctx, order, body)
+            previous, old_limit = await _comparison(ctx, order, body, row[0].snapshot["source"]["duration_ms"])
             limit = min(limit, old_limit)
         if current and _active(current, ctx.now):
-            if current.id != body.previous_id:
+            if current.id != (body.final.replace_id if body.final else body.previous_id):
                 raise HTTPException(409, "已有有效邀请，请先撤销原链接再开启新一轮")
             # Close the reviewed link in the same transaction as issuing its replacement.
             current.revoked_at, current.revoked_by = ctx.now, ctx.actor
@@ -211,6 +250,15 @@ async def invite(principal, oid, body, key):
                         duration_ms=film["duration_ms"], message=body.message, has_cover=bool(film.get("cover")),
                         media_sha256=version.media_sha256, timeline_digest=version.timeline_digest,
                         input=body.model_dump(exclude_none=True))
+        if body.final:
+            if (body.previous_id or body.reviewer != order["fields"]["approver_code"]
+                    or approval_key == _digest(key)):
+                raise intake._not_found()
+            package, _ = await delivery.prepare(ctx, order, row, body.final)
+            if body.final.digest != package["digest"] or limit <= ctx.now:
+                raise delivery.conflict()
+            snapshot.update(package=package, order_revision=order["revision"],
+                            profile_revision=ctx.profile.revision, approval_key=approval_key)
         if previous:
             snapshot["previous"] = previous
         r = ReviewRound(id=secrets.token_hex(16), **ctx.scope, order_id=oid, version=version.version,
@@ -231,6 +279,8 @@ async def _binding(ctx, version, oid):
 
 def _batch(r, body, source, timeline, now):
     # Store time against this version, never the latest edit. A point at a cut belongs to the next shot.
+    if delivery.current(r):
+        raise delivery.conflict()
     notes = []
     duration = r.snapshot["duration_ms"]
     for note in body.comments:
@@ -277,12 +327,31 @@ def _review_until(order, row, reviewer, frozen, now):
     return limit
 
 
+async def action(principal, oid, rid, body, code):
+    async with connection.get_session_factory()() as db:
+        ctx = await canvas._context(db, principal, body, writing=True)
+        if not enabled(ctx.ws):
+            raise intake._not_found()
+        order = await ctx.order(oid)
+        intake._revision(order.revision, body.expected_revision)
+        query = _rounds(ctx.ws, oid).filter_by(id=rid).with_for_update()
+        r = (await db.execute(query)).scalar_one_or_none()
+        if not r:
+            raise intake._not_found()
+        await delivery.change(ctx, r, body, code)
+        await db.commit()
+        return _internal(r)
+
+
 async def _authorized(ctx, r):
+    ctx.now = datetime.now(timezone.utc)
     if not enabled(ctx.ws) or not _active(r, ctx.now):
         raise intake._not_found()
     order = await ctx.read_orders(r.order_id, recheck_sources=True)
     row = await _binding(ctx, r.version, r.order_id)
     _review_until(order, row, r.reviewer, r.snapshot, ctx.now)
+    if "package" in r.snapshot:
+        await delivery.verify(ctx, order, row, r)
     old = None
     if previous := r.snapshot.get("previous"):
         old = await _binding(ctx, previous["version"], r.order_id)
@@ -303,7 +372,7 @@ def _confirm(r, confirmation, now):
     return dict(request_id=confirmation.request_id, version=r.version, confirmed_at=r.feedback["confirmed_at"])
 
 
-async def access(rid, *, key=None, session="", batch=None, asset=None, confirmation=None):
+async def access(rid, *, key=None, session="", batch=None, asset=None, confirmation=None, approval=None, download=None, check=False):
     """Check the scoped invite independently of any workbench principal or cookies."""
     async with connection.get_session_factory()() as db:
         # Match staff lock order (workspace, then round) when a new link replaces a live one.
@@ -316,11 +385,28 @@ async def access(rid, *, key=None, session="", batch=None, asset=None, confirmat
             raise intake._not_found()
         ctx = intake.Intake(db, Principal(identity.workspace_id, user_id=identity.actor_id))
         await ctx.load(load_catalog=False)
-        locked = select(ReviewRound).filter_by(id=rid).with_for_update(read=batch is None and confirmation is None)
+        locked = select(ReviewRound).filter_by(id=rid).with_for_update(read=not (batch or confirmation or approval or download))
         r = (await db.execute(locked)).scalar_one_or_none()
         if not r:
             raise intake._not_found()
         row, old = await _authorized(ctx, r)
+        if check:
+            return
+        if approval:
+            receipt = await delivery.approve(ctx, r, row, approval)
+            await db.commit()
+            return receipt
+        if download:
+            data = await asyncio.to_thread(delivery.export, r, row, download)
+            try:
+                await _authorized(ctx, r)
+                event = dict(action="download", at=ctx.now.isoformat(), file=download.file)
+                r.snapshot = {**r.snapshot, "events": [*r.snapshot.get("events", []), event]}
+                await db.commit()
+                return data
+            except BaseException:
+                data.close()
+                raise
         if asset == "previous" and old:
             row, asset = old, "final"
         data = row[0].snapshot
@@ -335,14 +421,49 @@ async def access(rid, *, key=None, session="", batch=None, asset=None, confirmat
                        _batch(r, batch, dict(kind="link"), film["timeline"], ctx.now))
             await db.commit()
             return receipt
+        package = delivery.summary(r)
+        if package:
+            files = await asyncio.to_thread(delivery.verified_files, row, r.snapshot["package"])
+            package["covers"] = delivery.images(files)
+            await _authorized(ctx, r)
         if key is not None:
             session = secrets.token_urlsafe(32)
             db.add(ReviewSession(digest=_digest(session), round_id=rid, created_at=ctx.now))
             await db.commit()
         public = {k: r.snapshot[k] for k in ("shop", "product", "message", "duration_ms", "has_cover")}
-        public.update(version=r.version, expires_at=_utc(r.expires_at), submitted=bool(r.feedback))
+        public.update(version=r.version, expires_at=_utc(r.expires_at), submitted=bool(r.feedback or delivery.current(r)), **package)
         if old:
             previous = r.snapshot["previous"]
             public["previous"] = {k: previous[k] for k in ("version", "duration_ms", "comments")}
             public["confirmed_at"] = r.feedback.get("confirmed_at") if r.feedback else None
         return public, session
+
+
+async def statuses(ctx, data, oid):
+    query = select(ReviewRound).filter_by(workspace_id=ctx.ws).order_by(ReviewRound.created_at.desc())
+    if oid:
+        query = query.filter_by(order_id=oid)
+    latest = {}
+    for r in (await ctx.db.execute(query)).scalars():
+        latest.setdefault(r.order_id, r)
+    for order in [data] if oid else data["orders"]:
+        r = latest.get(order["id"])
+        if not r:
+            continue
+        status = order["status"]
+        if delivery.current(r) and r.snapshot.get("delivered_at"):
+            status = "delivered"
+        elif not order["missing"]:
+            if delivery.current(r):
+                status = "delivery"
+            elif r.feedback and r.feedback.get("confirmed_at"):
+                status = "final"
+            elif r.feedback:
+                status = "editing"
+            elif _active(r, ctx.now):
+                status = "feedback"
+        if not oid:
+            counts = data["counts"]
+            counts[order["status"]] -= 1
+            counts[status] = counts.get(status,0)+1
+        order["status"] = status

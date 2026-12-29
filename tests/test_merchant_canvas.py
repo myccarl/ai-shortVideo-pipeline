@@ -272,3 +272,104 @@ async def test_c01_c03_c06_card_and_source_binding_survive_reopens(desk, env, mo
     monkeypatch.setattr(get_settings(), "ecom_canvas_workspaces", "")
     await desk.get(path + "/versions", 404)
     await _post(desk, confirm, proof, 404)
+
+
+@pytest.mark.parametrize("replace_clip,variant", [(False, "card"), (True, "card"), (True, "branded")])
+async def test_c09_c11_reprice_without_model_or_overwriting_job(desk, env, tmp_path, replace_clip, variant):
+    from api import merchant_media
+    from tests.test_canvas_source import make_job, _digest_tree
+    from tests.test_merchant_footage import upload
+
+    env["app"].include_router(merchant_media.router)
+    seconds = 17 if variant == "branded" else 15
+    url, story, _ = await _story(desk, seconds=seconds)
+    path = url.removesuffix("/briefs")
+    story["draft"].update(mode="local_store", cta="欢迎到店")
+    await _post(desk, url, _write(await _preview(desk, url, story)))
+    await desk.send(path + "/grants", 2, grant={**TERMS, "source_id": JOB})
+    await _post(desk, url, _write(await _preview(desk, url, await desk.get(url))))
+    root = make_job(Path(get_settings().output_dir), JOB, desk.scope["workspace_id"])
+    before = _digest_tree(root)
+    target = {**desk.scope, "expected_revision": 3, "brief_version": 2, "job_id": JOB, "variant": variant}
+    check = await _post(desk, path + "/canvas/preview", target, 200)
+    original = await _post(desk, path + "/canvas/confirm", {**target, **_proof(check)})
+    facts = (await desk.get(url))["facts"]
+    await desk.send(path, 3, patch=True, fields={**facts, "price_cny": "16.90"})
+    rev = 4
+    if replace_clip:
+        grants = await desk.send(path + "/grants", 4, grant={**TERMS, "source_id": "milk"})
+        rev = 5
+        gid = next(g["id"] for g in grants["grants"] if g["source_id"] == "milk")
+        shot = film(tmp_path / "milk.mp4", color="yellow", seconds=5)
+        await upload(
+            desk,
+            path + "/brief-media",
+            dict(**desk.scope, expected_revision=5, request_id="milk-001", grant_id=gid),
+            shot,
+        )
+    updated = await desk.get(url)
+    updated["draft"]["conditions"] = "仅限周末"
+    if replace_clip:
+        clip = next(m for m in updated["media"] if m["kind"] == "clip")
+        updated["draft"]["shots"][1].update(
+            source="clip", grant_id=gid, media_id=clip["media_id"], trim_end_ms=4000, framing="crop"
+        )
+    await _post(desk, url, _write(await _preview(desk, url, updated)))
+    cmd = dict(
+        target,
+        expected_revision=rev,
+        brief_version=3,
+        request_id="recut-01",
+        parent_version=1,
+        fingerprint=original["fingerprint"],
+        replace_clips=replace_clip,
+    )
+    revised = await _post(desk, path + "/recut", cmd)
+    assert (await _post(desk, path + "/recut", cmd))["version"] == 2
+    assert revised["card"]["price"] == "16.90" and "周末" in revised["card"]["note"]
+    assert revised["duration_ms"] == seconds * 1000 and revised["incremental_cny"] == "0.00"
+    for name in ("S1.clip", "S2.clip", "S3.clip", "S1.audio", "S2.audio", "S3.audio", "original", "final"):
+        changed = revised["assets"][name]["sha256"] != original["assets"][name]["sha256"]
+        assert changed == (name == "final" or replace_clip and name in ("original", "S2.clip"))
+    assert before == _digest_tree(root)
+    assert all(v["available"] for v in (await desk.get(path + "/versions"))["versions"])
+    import io
+    from PIL import Image
+
+    item = revised["assets"]["final"]
+    with canvas_files.read_asset(
+        desk.scope["workspace_id"],
+        revised["order_id"],
+        revised["fingerprint"],
+        "final",
+        item,
+        0,
+        item["size"],
+    ) as stream:
+        output = tmp_path / "cut.mp4"
+        output.write_bytes(stream.read())
+
+    def sample(t):
+        data = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(t),
+                "-i",
+                str(output),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ]
+        )
+        return Image.open(io.BytesIO(data)).convert("RGB").getpixel((20, 100))
+
+    red, green, blue = sample(6.2)
+    assert (red > 190 and green > 190 and blue < 50) == replace_clip
+    assert sample(1.9)[2] > 80 and sample(8.4)[0] > 110

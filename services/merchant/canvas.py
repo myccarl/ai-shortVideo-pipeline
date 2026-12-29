@@ -196,7 +196,7 @@ async def versions(principal, oid):
         review = await reviews.panel(ctx, order, rows) if reviews.enabled(ctx.ws) else {"active_review_id": None}
         return {**ctx.scope, "order_id": oid, "revision": order["revision"], "brief_version": version,
                 "brief_status": status, "versions": views,
-                **review, "approved_package_id": None}
+                "approved_package_id": None, **review}
 
 
 async def project(principal, pid, *, check_bundle=True, require_intact=False):
@@ -457,7 +457,7 @@ async def commit_plan(principal, oid, target, confirm, digest, plan, existing, c
                     return done
                 live, row, parent, _, plan = await _binding(ctx, oid, target, plan, confirm)
                 await footage.remember_clips(ctx, oid, live)
-                event = "reopen" if row else ("refine" if "cut_sheet" in plan.snapshot else "import")
+                event = "reopen" if row else ("refine" if {"cut_sheet","rebuild"} & plan.snapshot.keys() else "import")
                 if not row:
                     assets = await asyncio.to_thread(canvas_files.publish, ws, oid, plan, staging)
                     row = await _stage(ctx, oid, target, plan, assets, live, parent + 1)

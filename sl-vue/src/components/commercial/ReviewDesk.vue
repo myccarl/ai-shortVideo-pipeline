@@ -4,9 +4,10 @@ import { computed, nextTick, ref, watch } from "vue";
 import { inviteReviewer, recordReview, revokeReview, type OrderVersions, type ReviewRound, type Version } from "@/api/commercial";
 import { randomKey, reviewDate, when } from "@/review/notes";
 import { canvasRoute, handlingNames, problem, spanLabel } from "./labels";
+import DeliveryDesk from "./DeliveryDesk.vue";
 import MediaAsset from "./MediaAsset.vue";
 
-const props = defineProps<{ state: OrderVersions; versions: Version[]; loading: boolean }>();
+const props = defineProps<{ product:string; rounds?: number | null; state: OrderVersions; versions: Version[]; loading: boolean }>();
 const emit = defineEmits<{ refresh: [] }>();
 const active = computed(() => props.state.reviews?.find(r => r.id === props.state.active_review_id));
 const selected = ref(active.value?.version || props.versions[0].version);
@@ -62,6 +63,13 @@ async function act(action: () => Promise<void>) {
   catch (e) { error.value = problem(e).message; }
   finally { busy.value = false; }
 }
+function acceptFinal(id:string, token:string) {
+  key.value=token;
+  created.value=id;
+  copied.value=false;
+  form.value?.scrollIntoView({block:"nearest"});
+  emit("refresh");
+}
 async function create() {
   const token = randomKey();
   const r = await inviteReviewer(props.state, selected.value, previous.value?.reviewer ?? reviewer.value,
@@ -87,7 +95,7 @@ async function record() {
 
 <template>
   <details class="review-desk" data-testid="review-desk" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-    <summary>{{ tx("手机审片") }} <span v-if="active">· V{{ active.version }} {{ active.confirmed_at ? tx("已确认修改") : active.feedback ? tx("已收意见") : tx("待反馈") }}</span></summary>
+    <summary>{{ tx("手机审片") }} <span v-if="active">· V{{ active.version }} {{ active.package?.approved_at ? tx("已通过终审") : active.confirmed_at ? tx("已确认修改") : active.feedback ? tx("已收意见") : tx("待反馈") }}</span></summary>
     <div class="flex items-center flex-wrap gap-3">
       <label>{{ tx("样片") }}
         <select v-model="selected" :disabled="busy">
@@ -111,7 +119,7 @@ async function record() {
         </template>
         <p class="text-xs">{{ tx("链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样并提交结果。") }}</p>
         <button @click="act(() => revokeReview(state.order_id, active!.id))">{{ tx("撤销链接") }}</button>
-        <details v-if="!active.feedback && !active.confirmed_at">
+        <details v-if="!active.feedback && !active.confirmed_at && !active.package">
           <summary>{{ tx("代录线下反馈") }}</summary>
           <p>{{ tx("代录会提交本轮意见，保留经办人和依据。") }}</p>
           <input v-model="evidence" :placeholder="tx('线下记录编号')" maxlength="64" />
@@ -146,6 +154,12 @@ async function record() {
       </template>
       <p v-else-if="!active">{{ tx("请核对本版成片及全部相关素材的指定审看人许可。") }}</p>
     </fieldset>
+    <p v-if="rounds != null && state.rounds_used" class="hint">
+      {{ tx("已收意见轮数") }} · {{ state.rounds_used }} / {{ rounds }}
+      <span v-if="state.rounds_used>rounds">{{ tx("已超约定轮次，请先沟通。不会自动计费。") }}</span>
+    </p>
+    <DeliveryDesk :product="product" v-if="state.approver" :key="selected" :state="state" :version="version"
+      :hours="hours" :loading="loading || busy" @created="acceptFinal" @refresh="emit('refresh')" />
     <p v-if="error" role="alert">{{ error }}</p>
     <article v-for="r in state.reviews?.filter(r => r.version === selected)" :key="r.id" class="border-t border-neutral-200">
       <p>V{{ r.version }} · {{ r.reviewer }} · {{ reviewDate(r.created_at) }}
@@ -164,6 +178,7 @@ async function record() {
           <span v-else>{{ when(n) }} ·</span>
           {{ tx(n.category) }} <span v-if="n.spans.length">· {{ [...new Set(n.spans.map(spanLabel))].join(" / ") }}</span>
           <p class="whitespace-pre-wrap">{{ n.text }}</p>
+          <p v-if="r.feedback.handling?.[i]?.result">{{ tx("本次变化") }} · {{ r.feedback.handling[i].result }}</p>
           <div class="flex flex-wrap gap-3 text-xs">
             <span>{{ handlingNames[r.feedback.handling?.[i]?.status ?? "pending"] }}</span>
             <RouterLink v-if="version.available" class="underline text-gold-700"

@@ -4,9 +4,11 @@ import LocaleSwitch from "@/components/layout/LocaleSwitch.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { categories, randomKey, reviewDate, reviewLabels, stamp, when, type Note } from "./notes";
 
+import FinalDecision from "./FinalDecision.vue";
+import type { Packet } from "@/api/delivery";
 const labels = reviewLabels();
-type Previous = { version: number; duration_ms: number; comments: (Note & { status: keyof typeof labels })[] };
-type Film = { previous?: Previous; confirmed_at?: string | null; shop: string; product: string; version: number; expires_at: string; duration_ms: number;
+type Previous = { version: number; duration_ms: number; comments: (Note & { result?: string; new_ms?: number; status: keyof typeof labels })[] };
+type Film = { package?: Packet; covers: Record<string,string>; previous?: Previous; confirmed_at?: string | null; shop: string; product: string; version: number; expires_at: string; duration_ms: number;
   has_cover: boolean; message: string; submitted: boolean };
 type Draft = { notes: Note[]; editing: number | null; item: Note; pending: string };
 const props = defineProps<{ id: string; inviteKey?: string }>();
@@ -76,6 +78,11 @@ async function load() {
   finally { busy.value = false; }
 }
 onMounted(() => { if (!enter.value) void load(); });
+function approved(packet: Packet) {
+  film.value!.package = packet;
+  film.value!.submitted = true;
+  clearSaved();
+}
 function sync() {
   if (player.value) time.value = Math.min(last.value, Math.round(player.value.currentTime * 1000));
 }
@@ -193,6 +200,9 @@ async function submit(confirm = false) {
         <p v-if="film.message" class="message">{{ film.message }}</p>
       </section>
       <section class="notes">
+        <FinalDecision v-if="film.package" :packet="film.package" :covers="film.covers" :base="base"
+          :ready="!film.submitted && !mediaFailed && !locked && !draft.notes.length && draft.editing === null"
+          @busy="busy = $event" @approved="approved" />
         <details v-if="film.previous" class="history">
           <summary>{{ tx("上轮意见") }} · V{{ film.previous.version }} · {{ film.previous.comments.length }}</summary>
           <article v-for="(n,i) in film.previous.comments" :key="i">
@@ -203,6 +213,10 @@ async function submit(confirm = false) {
               <small>{{ tx(n.category) }} · {{ labels[n.status] }}</small>
             </div>
             <p>{{ n.text }}</p>
+            <p v-if="n.result">{{ tx("本次变化") }} · {{ n.result }}</p>
+            <button v-if="n.new_ms != null" class="at" :disabled="locked || draft.editing !== null" @click="seek(n.new_ms)">
+              V{{ film.version }} · {{ stamp(n.new_ms) }} ▶
+            </button>
           </article>
         </details>
         <div v-if="film.confirmed_at" class="done" role="status">
@@ -211,12 +225,12 @@ async function submit(confirm = false) {
           <p>{{ reviewDate(film.confirmed_at) }}</p>
           <p>{{ tx("仅确认修改结果，不代表终审或交付。") }}</p>
         </div>
-        <div v-else-if="film.submitted" class="done" role="status">
+        <div v-else-if="film.submitted && !film.package?.approved_at" class="done" role="status">
           <b>✓ {{ tx("本轮已提交") }}</b><h2>{{ receipt || tx("制作人已收到反馈") }}</h2>
           <p>{{ tx("仍可在有效期内回看样片。如需补充，请联系制作人。") }}</p>
         </div>
         <p v-else-if="old">{{ tx("正在查看原版。请回到修改版提交意见或确认结果。") }}</p>
-        <template v-else>
+        <template v-else-if="!film.submitted">
           <div v-if="film.previous && !draft.notes.length && draft.editing === null" class="decision">
             <template v-if="confirming || draft.pending">
               <strong>{{ tx("确认 V{0} 的修改符合要求？", [film.version]) }}</strong>
@@ -262,7 +276,7 @@ async function submit(confirm = false) {
           </article>
           <p v-if="offline">{{ tx("浏览器未能暂存草稿，请保留页面。") }}</p>
           <p v-if="error" role="alert">{{ error }}</p>
-          <footer v-if="draft.editing === null && (!film.previous || draft.notes.length)">
+          <footer v-if="draft.editing === null && ((!film.previous && !film.package) || draft.notes.length)">
             <button class="primary" :disabled="busy || !draft.notes.length" @click="submit()">
               {{ busy ? tx("提交中…") : draft.pending ? tx("核对并重试原提交") : tx("提交本轮意见") }}
               {{ draft.notes.length ? ' · ' + draft.notes.length : '' }}

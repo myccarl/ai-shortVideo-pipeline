@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from config.settings import get_settings
 from services.accounts.context import Principal
-from services.merchant import canvas, reviews
+from services.merchant import canvas, delivery, reviews
 from tests.test_merchant import TERMS
 from tests.test_merchant_brief_pg import _arrange, _write
 from tests.test_merchant_canvas import film
@@ -28,7 +28,7 @@ def _migrate(conn, direction):
 
 async def test_concurrent_review_submissions(shop, monkeypatch, tmp_path):
     _, engine, client, scope = shop
-    monkeypatch.setitem(TERMS, "reviewers", ["owner"])
+    monkeypatch.setitem(TERMS, "reviewers", ["owner","SHOP-01"])
     url, preview = await _arrange(client, engine, scope)
     assert (await client.post(url, json=_write(preview))).status_code == 201
     ws, oid = scope["workspace_id"], preview["order_id"]
@@ -80,6 +80,33 @@ async def test_concurrent_review_submissions(shop, monkeypatch, tmp_path):
     latest, original = await reviews.manage(actor, oid, None)
     assert bool(latest["confirmed_at"]) != bool(latest["feedback"])
     assert original["revoked"] and original["feedback"] == updated["feedback"]
+    if latest["feedback"]:
+        for j in (0, 1):
+            await reviews.resolve(actor,oid,new,j,reviews.Resolution(status="done"))
+    preview = delivery.Preview(version=2,content=dict(title="桂花拿铁",caption="",topics=[],
+                               checklist="核对",disclosure="测试",frame_ms=0))
+    package = await reviews.preview(actor,oid,preview)
+    final = delivery.Final(**preview.model_dump(),digest=package["digest"],replace_id=new)
+    request = reviews.Invite(**scope,expected_revision=2,request_id="final-001",version=2,reviewer="SHOP-01",final=final)
+    rid = (await reviews.invite(actor,oid,request,"c"*64,"d"*32))["id"]
+    sessions = [await reviews.access(rid,key="c"*64) for _ in range(2)]
+    approval = delivery.Approval(request_id="decision-01",code="d"*32,digest=final.digest)
+    decisions = await asyncio.gather(*(reviews.access(rid,session=s,approval=approval) for _,s in sessions))
+    assert decisions[0] == decisions[1]
+    replacement = request.model_copy(update={"request_id":"final-002","final":final.model_copy(update={"replace_id":rid})})
+    new_id = (await reviews.invite(actor,oid,replacement,"e"*64,"f"*32))["id"]
+    assert (await canvas.versions(actor,oid))["approved_package_id"] is None
+    with pytest.raises(HTTPException) as exc:
+        await reviews.access(rid,session=sessions[0][1],approval=approval)
+    assert exc.value.status_code==404
+    _, session = await reviews.access(new_id,key="e"*64)
+    last = replacement.model_copy(update={"request_id":"final-003","final":final.model_copy(update={"replace_id":new_id})})
+    result, replaced = await asyncio.gather(
+        reviews.access(new_id,session=session,approval=approval.model_copy(update={"code":"f"*32})),
+        reviews.invite(actor,oid,last,"g"*64,"h"*32),return_exceptions=True)
+    assert isinstance(result,dict) or isinstance(result,HTTPException) and result.status_code==404
+    assert not replaced["package"]["approved_at"]
+    assert (await canvas.versions(actor,oid))["active_review_id"]==replaced["id"]
     async with engine.begin() as conn:
         with pytest.raises(RuntimeError, match="review records"):
             await conn.run_sync(_migrate, "downgrade")

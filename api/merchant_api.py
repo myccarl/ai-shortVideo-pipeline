@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Response
 
 from api.web_api import require_web_auth
 from services.accounts.context import Principal
-from services.merchant import briefs, intake
+from services.merchant import briefs, business, intake
 from services.merchant.brief_contracts import Preview, Save
 from services.merchant.contracts import AddGrant, DetachGrant, EditOrder, EditProfile, Withdraw
 
@@ -34,6 +34,21 @@ async def orders(principal: Principal = _identity):
 @router.post("/commercial/orders", status_code=201)
 async def create_order(body: EditOrder, principal: Principal = _identity):
     return await intake.execute(principal, body)
+
+
+@router.get("/commercial/orders/{order_id}/business")
+async def business_log(order_id: str, principal: Principal = _identity):
+    return await business.desk(principal, order_id)
+
+
+@router.post("/commercial/orders/{order_id}/business")
+async def record(order_id: str, body: business.Entry, principal: Principal = _identity):
+    return await business.desk(principal, order_id, body)
+
+
+@router.post("/commercial/orders/{order_id}/repeat", status_code=201)
+async def repeat(order_id: str, body: business.Repeat, principal: Principal = _identity):
+    return await intake.execute(principal, body, order_id)
 
 
 @router.get("/commercial/orders/{order_id}")

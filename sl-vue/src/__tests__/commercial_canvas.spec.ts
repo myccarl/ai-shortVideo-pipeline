@@ -1477,3 +1477,18 @@ it("7d.3 resubmits to the same reviewer and shows the version-specific receipt s
     expect(w.text()).toContain("仅确认修改结果，不代表终审或交付。");
   } finally { scroll.mockRestore(); }
 });
+
+it("only offers a final package for a permitted approver after all comments are resolved", async () => {
+  for (const [authorized, unresolved] of [[false, 0], [true, 1], [true, 0]] as const) {
+    get.mockResolvedValueOnce({data:{...state([version()]), approver:"店主", reviews:[], unresolved,
+      reviewers:{1: authorized ? ["店主"] : []}}});
+    const w = await open(false);
+    const ready = authorized && !unresolved;
+    expect(w.find('[data-testid="disclosure"]').exists()).toBe(ready);
+    if (ready) {
+      await w.get('[data-testid="disclosure"]').setValue("AI");
+      expect(w.get('[data-testid="preview-package"]').attributes("disabled")).toBeUndefined();
+    }
+    w.unmount();
+  }
+});

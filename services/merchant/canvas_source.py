@@ -814,6 +814,11 @@ def recheck(plan: SourcePlan) -> None:
     """Revalidate the exact inspected inputs before binding, with no decoder under the DB lock."""
     s = plan.snapshot
     try:
+        if "rebuild" in s:
+            # Local recuts use frozen assets and new outputs, never mutable Web job paths.
+            if any(_sha(path) != plan.hashes[key] for key,path in plan.files.items()):
+                raise ValueError
+            return
         if s["variant"] == "upload":
             if _sha(plan.files["final"], canvas_files.MAX_UPLOAD) != plan.hashes["final"]:
                 raise ValueError

@@ -15,10 +15,19 @@ const key = ref(items.value.find(item => item.key === linked)?.key ?? items.valu
 const position = computed(() => Math.max(0, items.value.findIndex(item => item.key === key.value)));
 const current = computed(() => items.value[position.value]);
 const target = ref(0);
-const changes = ref<Record<string, Handling["status"]>>({});
+const changes = ref<Record<string, Handling>>({});
 watch(() => props.source, () => { changes.value = {}; });
-const status = (item: typeof current.value) =>
-  changes.value[item.key] ?? item.round.feedback!.handling?.[item.index]?.status ?? "pending";
+const handling = (item: typeof current.value) => changes.value[item.key] ?? item.round.feedback!.handling?.[item.index];
+const status = (item: typeof current.value) => handling(item)?.status ?? "pending";
+const mergeTargets = computed(() => items.value.filter(item => item.round === current.value.round &&
+  item.key !== current.value.key && status(item)==="done" && handling(item)?.merged_into == null));
+const result = ref("");
+const seconds = ref<number | "">("");
+watch(current, item => {
+  const h = handling(item);
+  result.value = h?.result ?? "";
+  seconds.value = h?.new_ms == null ? "" : h.new_ms / 1000;
+}, { immediate:true });
 const busy = ref(false);
 const error = ref("");
 
@@ -36,16 +45,21 @@ onMounted(async () => {
   await nextTick();
   if (linked === key.value) focus();
 });
-async function mark(event: Event) {
-  const select = event.target as HTMLSelectElement;
+async function mark(event?: Event, mergedInto?: number) {
+  const select = event?.target as HTMLSelectElement | undefined;
   const item = current.value;
-  const value = select.value as Handling["status"];
-  select.value = status(item);
+  const value = (select?.value ?? status(item)) as Handling["status"];
+  if (select) select.value = status(item);
   busy.value = true;
   error.value = "";
   try {
-    const saved = await setCommentStatus(props.source.order_id, item.round.id, item.index, value);
-    changes.value[item.key] = saved.status;
+    const saved = await setCommentStatus(props.source.order_id, item.round.id, item.index, value,
+      result.value || undefined, typeof seconds.value === "number" ? Math.round(seconds.value*1000) : undefined, mergedInto);
+    if (current.value.key===item.key && mergedInto != null) {
+      result.value=saved.result ?? "";
+      seconds.value=saved.new_ms == null ? "" : saved.new_ms/1000;
+    }
+    changes.value[item.key] = saved;
   } catch (e) { error.value = problem(e).message; }
   finally { busy.value = false; }
 }
@@ -80,6 +94,20 @@ async function mark(event: Event) {
       <span class="ml-auto text-neutral-500">{{ tx("标记状态不会保存剪辑或确认交付。") }}</span>
       <button v-if="source.editor?.editable" class="edit" data-testid="edit-note" @click="focus(target,true)">{{ tx("按此条修改") }}</button>
     </div>
+    <details>
+      <summary>{{ tx("给客户的修改说明") }}</summary>
+      <p v-if="handling(current)?.merged_into != null">{{ tx("已与本轮第 {0} 条合并处理",[handling(current)!.merged_into!+1]) }}</p>
+      <select v-if="mergeTargets.length" :disabled="busy" value=""
+        @change="mark(undefined,Number(($event.target as HTMLSelectElement).value))">
+        <option value="" disabled>{{ tx("合并处理并沿用该条结果") }}</option>
+        <option v-for="item in mergeTargets" :key="item.key" :value="item.index">{{ item.index+1 }} · {{ item.note.text.slice(0,40) }}</option>
+      </select>
+      <div class="flex items-center flex-wrap gap-2">
+        <input class="flex-1 min-w-40" v-model="result" maxlength="500" :placeholder="tx('本次变化')" />
+        <label>{{ tx("新版位置（秒）") }} <input type="number" class="w-24" step="0.001" min="0" v-model="seconds" /></label>
+        <button :disabled="busy" @click="mark()">{{ tx("保存说明") }}</button>
+      </div>
+    </details>
     <p v-if="error" role="alert" class="text-amber-700">{{ error }}</p>
   </section>
 </template>

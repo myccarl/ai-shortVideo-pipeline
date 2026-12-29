@@ -7,6 +7,7 @@ import {
 
 export const statuses: Record<Status, string> = {
   materials: tx("待补料"), production: tx("待制作"), feedback: tx("待反馈"), delivery: tx("待交付"),
+  editing: tx("改稿中"), final: tx("待终审"), delivered: tx("已交付"),
 };
 export const purposes: Record<Purpose, string> = {
   production: tx("内部制作"), service: tx("指定外部服务"), review: tx("客户审看"), showcase: tx("公开案例"),

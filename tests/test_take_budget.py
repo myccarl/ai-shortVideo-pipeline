@@ -336,3 +336,23 @@ async def test_overrun_keeps_first_take_and_caps_user_hold(web_env, pipeline_spy
     assert len(batch["receipts"]) == 1 and batch["receipts"][0]["overrun"]
     assert batch["settled_cny"] == q["rates"]["video"] < batch["receipts"][0]["actual_cny"]
     assert (await c.get(url+"/graph-check")).json()["ok"]
+
+
+async def test_c15_merchant_increment_does_not_rebill_the_master(web_env):
+    async with web_env["session_factory"]() as db:
+        db.add(Workspace(id="default", name="default", monthly_budget_cny=Decimal("9.99")))
+        await db.commit()
+    await usage.reserve("ecom", "original", 8.20)
+    await usage.settle("ecom", "original", 8.20)
+    with pytest.raises(usage.QuotaExceeded):
+        await usage.reserve("take", "S2", 1.80)
+    assert (await usage.summary())["remaining_cny"] == 1.79
+    async with web_env["session_factory"]() as db:
+        ws = await db.get(Workspace, "default")
+        ws.monthly_budget_cny = Decimal("10.00")
+        await db.commit()
+    await usage.reserve("take", "S2", 1.80)
+    assert (await usage.summary())["remaining_cny"] == 0
+    await usage.settle("take", "S2", 1.25)
+    result = await usage.summary()
+    assert result["spent_cny"] == 9.45 and result["remaining_cny"] == 0.55

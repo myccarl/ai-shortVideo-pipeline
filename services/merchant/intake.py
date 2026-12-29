@@ -269,6 +269,7 @@ class Intake:
             fields = dict(row.fields)
             detached = set(fields.pop(_DETACHED, ()))
             fields.pop(CLIP_BINDINGS, None)
+            fields.pop("_operations", None)
             required = _required_sources(row)
             grants = [_grant_view(g, self.sources, self.now, detached, required) for g in by_order[row.id]]
             missing = _missing(row, grants, changed, self.members)
@@ -322,7 +323,7 @@ class Intake:
             if previous and previous != data["product_id"]:
                 _retire(row, (g for g in await self.grants(oid)
                               if g.terms["kind"] == "product" and g.terms["source_id"] == previous))
-            for private in (_DETACHED, CLIP_BINDINGS):
+            for private in (_DETACHED, CLIP_BINDINGS, "_operations"):
                 if private in row.fields:
                     data[private] = row.fields[private]
         row.fields = data
@@ -401,7 +402,10 @@ class Intake:
                 current["receipt"] = {"request_id": prior.request_id, "order_id": prior.entity_id,
                                       "revision": prior.revision}
             return current
-        if isinstance(cmd, EditProfile):
+        from services.merchant import business
+        if isinstance(cmd, business.Repeat):
+            entity, revision, event = await business.repeat(self, oid, cmd)
+        elif isinstance(cmd, EditProfile):
             entity, revision, event = self.save_profile(cmd)
         elif isinstance(cmd, EditOrder):
             entity, revision, event = await self.save_order(cmd, oid)
@@ -442,7 +446,11 @@ async def read(principal: Principal, *, orders=False, order_id=None):
         intake = Intake(db, principal)
         await intake.load()
         if orders:
-            return await intake.read_orders(order_id)
+            data = await intake.read_orders(order_id)
+            from services.merchant import reviews
+            if reviews.enabled(intake.ws):
+                await reviews.statuses(intake, data, order_id)
+            return data
         return intake.merchant()
 
 

@@ -17,5 +17,5 @@ export function randomKey() {
 }
 
 export const reviewLabels = () => ({
-  pending: tx("待处理"), working: tx("处理中"), done: tx("已处理"), skipped: tx("暂不修改"),
+  pending: tx("待处理"), clarify: tx("待澄清"), working: tx("处理中"), done: tx("已处理"), skipped: tx("暂不修改"),
 });

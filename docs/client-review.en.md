@@ -4,6 +4,8 @@
 
 The page uses your saved language or your browser language. Choose Chinese, English or Russian at the top. The page reloads and restores comments saved in the same tab. The video, store and product names, instructions and comments stay in their original language.
 
+[Final approval, delivery and repeat orders](merchant-delivery.en.md)
+
 ## For reviewers
 
 1. Open the invitation on your phone and tap **Open video**. You do not need an account. Keep the link private.
@@ -25,7 +27,7 @@ Open the order in **Merchant workspace → Production orders**. Under **Commerci
 
 1. In **Mobile review**, choose **Open in canvas** next to a comment. The canvas opens the version the client saw. Use the arrows or the list to change comments. Select a timestamp to replay a moment, or a shot ID to inspect each shot in a range. Full-video comments leave the shot selection alone.
 2. On the latest editable draft, choose **Edit for this comment** to open the relevant picture, subtitle, voice or audio controls. You can switch comments without losing draft edits. Choose **Save as** to save the new version. For MP4-only drafts, review the video, mark progress and upload the revised file from the order.
-3. Choose **Pending**, **In progress**, **Resolved** or **No change for now**. The order and canvas share the status, saved immediately with the editor and time. The original comments and receipt stay intact. Status changes do not save edits, approve delivery or notify the client.
+3. Choose **Pending**, **In progress**, **Needs clarification**, **Resolved** or **No change for now**. The order and canvas share the status, saved immediately with the editor and time. The original comments and receipt stay intact. Status changes do not save edits, approve delivery or notify the client.
 4. Revisions of the same master can carry comments forward when the timeline matches. The label shows the reviewed version. If you change the timeline or upload another video, revisit the comments on the original version. Revoking a link keeps submitted comments.
 
 Schema 039 and the existing `CLIENT_REVIEW_WORKSPACES` setting are sufficient.
