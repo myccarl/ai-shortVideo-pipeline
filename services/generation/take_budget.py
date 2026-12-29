@@ -15,6 +15,7 @@ from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
 from services.generation import cost, frame_review, roles, subjects
+from services.generation.project_scope import is_commercial
 
 ACTIVE = ("queued", "running")
 
@@ -223,6 +224,8 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
         await db.execute(select(Workspace).where(Workspace.id == ws).with_for_update())
         owner = (await db.execute(select(WebProject).filter_by(id=proj.id, workspace_id=ws)
                                   .with_for_update())).scalar_one()
+        if is_commercial(owner):
+            raise Changed("商业稿不能通过普通工作台购买镜头")
         expected_status = "generating" if plan.get("parent") else proj.status
         if owner.status != expected_status or (await db.execute(_scope(proj.id).where(
                 TakeBatch.status.in_(ACTIVE)))).scalars().first():

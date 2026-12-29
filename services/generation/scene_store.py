@@ -17,6 +17,7 @@ from layers.L3_visual.image_to_video import extract_last_frame
 from layers.L3_visual.scene_contract import fingerprint
 from services.accounts import context
 from services.generation import graph, graph_store, scene_graph as sg, subjects
+from services.generation.project_scope import is_commercial
 from services.generation.web_notifier import resolve_safe_asset_path
 
 
@@ -176,7 +177,7 @@ async def _project(db, pid: str, *, lock=False):
         raise LookupError("当前工作区未开放场景编排")
     stmt = select(WebProject).where(WebProject.id == pid, WebProject.workspace_id == context.current_workspace())
     project = (await db.execute(stmt.with_for_update() if lock else stmt)).scalar_one_or_none()
-    if not project:
+    if not project or is_commercial(project):
         raise LookupError("项目不存在")
     return project
 

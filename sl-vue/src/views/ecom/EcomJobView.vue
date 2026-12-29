@@ -13,6 +13,9 @@ import {
   saveJobAsProduct,
   setJobOfferCard,
 } from "@/api/ecomApi";
+import { getActivePinia } from "pinia";
+import { useAuthStore } from "@/stores/auth";
+import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
 import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
 import {
   SHOT_ROLE_LABELS,
@@ -27,6 +30,7 @@ import {
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
+const auth = getActivePinia() ? useAuthStore() : undefined;
 const job = ref<EcomJobDetail | null>(null);
 const error = ref("");
 const resuming = ref(false);
@@ -38,6 +42,7 @@ const savedProductId = ref("");
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 const active = computed(() => (job.value ? isEcomJobActive(job.value.status) : false));
+const canResume = computed(() => job.value?.job_id === props.id && job.value.resumable && !job.value.voice_pending);
 const rendering = computed(() => job.value?.status === "done" && job.value.offer_card?.status === "rendering");
 const cardOpen = ref(false);
 const card = ref(editableCard());
@@ -82,10 +87,14 @@ const warnings = computed(() => [
 ]);
 
 async function load(): Promise<void> {
+  const id = props.id;
   try {
-    job.value = await fetchEcomJob(props.id);
+    const detail = await fetchEcomJob(id);
+    if (id !== props.id) return;
+    job.value = detail;
     error.value = "";
   } catch (err) {
+    if (id !== props.id) return;
     error.value = extractApiError(err, tx("加载失败"));
   }
   schedule();
@@ -140,11 +149,31 @@ async function saveProduct(): Promise<void> {
 }
 
 async function resume(): Promise<void> {
+  if (!canResume.value || resuming.value) return;
+  const id = props.id;
+  const original = job.value;
   resuming.value = true;
   try {
-    job.value = await resumeEcomJob(props.id);
+    // Failed jobs are no longer polled. Another run may now need reconciliation.
+    const current = await fetchEcomJob(id);
+    if (id !== props.id || job.value !== original) return;
+    job.value = current;
+    error.value = "";
+    if (!canResume.value) {
+      schedule();
+      return;
+    }
+    const detail = await resumeEcomJob(id);
+    if (id !== props.id) return;
+    job.value = detail;
     schedule();
   } catch (err) {
+    if (id !== props.id) return;
+    if ((err as { response?: { status?: number } })?.response?.status === 409) {
+      if (job.value) job.value.resumable = false;
+      await load();
+      if (id !== props.id || job.value?.voice_pending) return;
+    }
     error.value = extractApiError(err, tx("续跑失败"));
   } finally {
     resuming.value = false;
@@ -162,7 +191,12 @@ watch(
     brandChoice.value = kitId;
   },
 );
-watch(() => props.id, load);
+watch(() => props.id, () => {
+  if (timer) clearTimeout(timer);
+  job.value = null;
+  error.value = "";
+  void load();
+});
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
 });
@@ -195,16 +229,26 @@ onBeforeUnmount(() => {
 
     <template v-if="job">
       <div
-        v-if="job.error"
+        v-if="job.voice_pending"
+        role="alert"
+        data-testid="ecom-voice-pending"
+        class="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900 space-y-1 break-words"
+      >
+        <p class="font-medium">{{ tx("配音结果待核对，已暂停生成。") }}</p>
+        <p>{{ tx("任务编号") }} · {{ job.job_id }}</p>
+        <p>{{ job.error ? txServer(job.error) : tx("请核对服务商记录、干声文件和费用，避免重复扣费。") }}</p>
+      </div>
+      <div
+        v-else-if="job.error"
         class="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 flex flex-wrap items-center justify-between gap-3"
       >
         <span>{{ txServer(job.error) }}</span>
       </div>
       <div
-        v-if="job.resumable"
+        v-if="canResume"
         class="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-sm text-orange-800 flex flex-wrap items-center justify-between gap-3"
       >
-        <span>{{ tx("已完成的步骤和已生成的镜头会保留，续跑不会重复扣费。") }}</span>
+        <span>{{ tx("已完成的步骤和已生成的镜头会保留。继续生成时，未完成的步骤可能产生费用。") }}</span>
         <button
           type="button"
           data-testid="ecom-resume"
@@ -216,6 +260,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <EcomCanvas v-if="auth?.commercialCanvas && auth.me?.user_id && job.job_id === id && job.source === 'web' && job.status === 'done' && !rendering && !busy"
+        :key="JSON.stringify([auth.me.workspace.id, auth.me.user_id, id, job.updated_at, job.branded?.applied_at, job.offer_card?.updated_at])"
+        :job="job" :scope="{ workspace_id: auth.me.workspace.id, actor_id: auth.me.user_id }" />
       <div class="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
         <div class="space-y-3">
           <div class="aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 flex items-center justify-center">
@@ -301,7 +348,7 @@ onBeforeUnmount(() => {
                   type="button"
                   data-testid="offer-save"
                   :disabled="busy !== '' || !!cardBlocked || !isCardReady(card)"
-                  class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:bg-neutral-300"
+                  class="flex-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm disabled:bg-neutral-200 disabled:text-neutral-500"
                   @click="saveCard(card)"
                 >
                   {{ tx("渲染并接到结尾") }}

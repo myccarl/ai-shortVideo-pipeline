@@ -85,25 +85,25 @@ function stepSelect(delta: number): void {
 </script>
 
 <template>
-  <main class="flex flex-col min-h-0 min-w-0 bg-pearl">
+  <main class="flex flex-col min-h-0 min-w-0 bg-ink">
     <!-- 顶栏 -->
-    <div class="h-14 shrink-0 flex items-center gap-3 px-5 border-b border-black/[0.06] bg-white/70">
-      <button type="button" class="w-8 h-8 rounded-full hover:bg-black/5 text-neutral-500" :title="tx('返回项目列表')" @click="emit('back')">←</button>
-      <div class="min-w-0">
+    <div class="min-h-14 shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2 border-b border-black/[0.06] bg-white/70">
+      <button type="button" class="w-8 h-8 rounded-full hover:bg-neutral-100 text-neutral-500" :title="tx('返回项目列表')" @click="emit('back')">←</button>
+      <div class="min-w-0 flex-1 basis-44">
         <div class="flex items-center gap-2">
           <h1 class="font-serif text-[15px] truncate" data-testid="studio-title">{{ project.title }}</h1>
           <ProjectStatusBadge class="shrink-0 whitespace-nowrap" :status="project.status" :queue="project.queue" />
         </div>
         <div class="text-[11px] text-neutral-500 truncate">{{ project.theme }}</div>
       </div>
-      <div class="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-xs">
+      <div class="ml-auto flex flex-wrap items-center gap-2 whitespace-nowrap text-xs">
         <span class="flex items-center gap-1 text-neutral-500">
           <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ connectionLabel }}
         </span>
         <button v-if="project.status === 'interrupted'" type="button" :disabled="submitting" class="px-3 py-1.5 rounded-sm bg-orange-500 text-white" @click="emit('resume')">{{ tx("从中断处续跑") }}</button>
         <button type="button" class="px-3 py-1.5 rounded-sm bg-neutral-900 text-white" data-testid="open-project-canvas" @click="emit('open-canvas')">{{ tx("画布") }}</button>
-        <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-sm hover:bg-black/5 text-neutral-600" @click="emit('open', 'grid')">{{ tx("分镜网格") }}</button>
-        <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-sm hover:bg-black/5 text-neutral-600" @click="emit('open', 'canvas')">{{ tx("审核画布") }}</button>
+        <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-600" @click="emit('open', 'grid')">{{ tx("分镜网格") }}</button>
+        <button v-if="project.storyboard_id" type="button" class="px-3 py-1.5 rounded-sm hover:bg-neutral-100 text-neutral-600" @click="emit('open', 'canvas')">{{ tx("审核画布") }}</button>
       </div>
     </div>
     <div v-if="busy" class="h-0.5 bg-neutral-200 shrink-0">
@@ -151,10 +151,10 @@ function stepSelect(delta: number): void {
             </div>
             <div v-if="overBudget" class="text-xs text-rose-600 mt-1">{{ tx("预估超出项目预算，无法开始生成。") }}</div>
           </div>
-          <div class="ml-auto flex items-center gap-2">
+          <div class="ml-auto flex flex-wrap items-center gap-2">
             <template v-if="confirmStart">
               <button type="button" :disabled="submitting" class="px-4 py-2 rounded-sm bg-neutral-900 text-white text-sm" @click="confirmStart = false; emit('start-generation')">{{ tx("确认生成 · 约 ¥{0}", [estimate.toFixed(2)]) }}</button>
-              <button type="button" class="px-3 py-2 rounded-sm text-sm text-neutral-600 hover:bg-black/5" @click="confirmStart = false">{{ tx("取消") }}</button>
+              <button type="button" class="px-3 py-2 rounded-sm text-sm text-neutral-600 hover:bg-neutral-100" @click="confirmStart = false">{{ tx("取消") }}</button>
             </template>
             <button v-else type="button" :disabled="submitting || overBudget" class="px-5 py-2 rounded-sm bg-neutral-900 text-white text-sm disabled:opacity-40" @click="confirmStart = true">{{ tx("开始生成") }}</button>
           </div>
@@ -183,7 +183,7 @@ function stepSelect(delta: number): void {
           </div>
           <div class="flex items-center justify-end gap-2">
             <span v-if="dirty" class="text-xs text-amber-600">{{ tx("有未保存的修改") }}</span>
-            <button type="button" :disabled="!dirty || submitting || narrationLen > limit" class="px-4 py-1.5 rounded-sm border border-neutral-200 text-sm disabled:opacity-40 hover:bg-black/5" @click="save">{{ tx("保存这个镜头") }}</button>
+            <button type="button" :disabled="!dirty || submitting || narrationLen > limit" class="px-4 py-1.5 rounded-sm border border-neutral-200 text-sm disabled:opacity-40 hover:bg-neutral-100" @click="save">{{ tx("保存这个镜头") }}</button>
           </div>
         </div>
         <div v-else class="text-sm text-neutral-500 text-center py-10">{{ tx("从左边选一个镜头来编辑") }}</div>
@@ -225,7 +225,7 @@ function stepSelect(delta: number): void {
         </div>
 
         <!-- 版本条 -->
-        <div v-if="shot && shot.versions.length" class="px-5 pb-3 flex items-center gap-2 overflow-x-auto" data-testid="version-strip">
+        <div v-if="shot && shot.versions.length" class="px-5 pb-3 flex flex-wrap items-center gap-2 overflow-x-auto" data-testid="version-strip">
           <span class="text-[11px] text-neutral-500 shrink-0">{{ tx("镜头 {0}", [shot.no]) }}</span>
           <button
             v-for="v in shot.versions"
@@ -264,16 +264,16 @@ function stepSelect(delta: number): void {
           @click="emit('select', s.index)"
         >
           <video v-if="s.thumbUrl" :src="s.thumbUrl" muted preload="metadata" class="absolute inset-0 w-full h-full object-cover opacity-80" />
-          <span class="absolute left-2 bottom-1 text-[10px] font-mono drop-shadow" :class="s.thumbUrl ? 'text-white' : 'text-neutral-500'">{{ s.no }} · {{ s.duration }}s</span>
+          <span class="absolute left-2 bottom-1 text-[10px] font-mono drop-shadow" :class="s.thumbUrl ? 'film text-white' : 'text-neutral-500'">{{ s.no }} · {{ tx("{0} 秒", [s.duration]) }}</span>
         </button>
       </div>
       <div class="flex justify-between text-[10px] text-neutral-400 mt-1">
-        <span>0s</span>
+        <span>{{ tx("{0} 秒", [0]) }}</span>
         <span class="space-x-3">
           <button type="button" class="hover:text-neutral-700" @click="stepSelect(-1)">{{ tx("← 上一个") }}</button>
           <button type="button" class="hover:text-neutral-700" @click="stepSelect(1)">{{ tx("下一个 →") }}</button>
         </span>
-        <span>{{ totalDuration }}s</span>
+        <span>{{ tx("{0} 秒", [totalDuration]) }}</span>
       </div>
     </div>
   </main>

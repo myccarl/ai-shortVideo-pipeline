@@ -296,19 +296,23 @@ def _reference_b64(path: str) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-async def compose_image(
-    prompt: str, output_path: str, ref_image_paths: list[str], aspect_ratio: str = "9:16",
-) -> ImageResult:
-    """One picture made from several (Kling Image 4.0; 2026-12-24 docs: up to 10, named with @id)."""
+def build_compose_payload(prompt: str, ref_image_paths: list[str], aspect_ratio: str) -> dict:
     if not 1 <= len(ref_image_paths) <= IMAGE40_MAX_REFS:
         raise ValueError(f"一次最多参考 {IMAGE40_MAX_REFS} 张图")
-    images = [await asyncio.to_thread(_reference_b64, p) for p in ref_image_paths]
-    payload = {
+    images = [_reference_b64(p) for p in ref_image_paths]
+    return {
         "contents": [{"type": "prompt", "text": prompt},
                      *({"type": "refer_image", "url": data, "id": f"img{i}"} for i, data in enumerate(images, 1))],
         "settings": {"result_type": "single", "n": 1, "resolution": "2k", "aspect_ratio": aspect_ratio},
         "options": {"watermark_info": {"enabled": False}},
     }
+
+
+async def compose_image(
+    prompt: str, output_path: str, ref_image_paths: list[str], aspect_ratio: str = "9:16",
+) -> ImageResult:
+    """One picture made from several (Kling Image 4.0; 2026-12-24 docs: up to 10, named with @id)."""
+    payload = await asyncio.to_thread(build_compose_payload, prompt, ref_image_paths, aspect_ratio)
     await _submit_and_wait(KLING_IMAGE40_PATH, payload, output_path, timeout_sec=300, output_type="image")
     cfg = get_settings()
     rate = float(cfg.usd_cny_rate or 7.2)

@@ -37,6 +37,7 @@ from services.generation import (
     scene_store as store,
     subjects,
 )
+from services.generation.project_scope import is_commercial
 from services.generation.web_notifier import resolve_safe_asset_path
 
 RULE_VERSION = "exp-v1"
@@ -288,7 +289,7 @@ async def _project(db, pid: str, *, lock: bool = False, require_edit: bool = Fal
         store.WebProject.workspace_id == context.current_workspace(),
     )
     project = (await db.execute(stmt.with_for_update() if lock else stmt)).scalar_one_or_none()
-    if not project:
+    if not project or is_commercial(project):
         raise LookupError("项目不存在")
     return project
 

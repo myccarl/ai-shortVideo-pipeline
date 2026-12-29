@@ -14,7 +14,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div :class="['transition-all', data.highlighted ? 'ring-4 ring-brand-500 ring-offset-2 rounded-lg' : '']" style="width: 280px">
+  <div :class="['transition-all', data.highlighted ? 'ring-4 ring-brand-500 ring-offset-2 ring-offset-ink rounded-lg' : '']" style="width: 280px">
     <Handle type="target" :position="Position.Left" class="!bg-stone-400" />
     <ClipCard
       :clip="data.clip"

@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { tx, txServer } from "@/i18n";
+import { locale, tx, txServer } from "@/i18n";
 import type { UsageCharge } from "@/types/account";
 
 defineProps<{ charges: UsageCharge[] }>();
+
+function chargeTitle({kind, title}: UsageCharge) {
+  if (kind !== "photo_story" || locale === "zh") return title;
+  return title.split(" · ").map(part => part.split("、").map(txServer).join(", ")).join(" · ");
+}
 
 const STATUS: Record<string, string> = { reserved: tx("进行中（按预估占用）"), settled: tx("已结算"), released: tx("已退回"), unverified: tx("待核实（暂按估价）") };
 </script>
@@ -20,7 +25,7 @@ const STATUS: Record<string, string> = { reserved: tx("进行中（按预估占�
     <tbody>
       <tr v-for="(c, i) in charges" :key="i" class="border-b border-neutral-50">
         <td class="py-1.5 text-neutral-500 whitespace-nowrap">{{ c.created_at.slice(0, 16).replace("T", " ") }}</td>
-        <td class="py-1.5">{{ txServer(c.kind_label) }}<span v-if="c.title" class="text-neutral-500"> · {{ c.title }}</span>
+        <td class="py-1.5">{{ txServer(c.kind_label) }}<span v-if="c.title" class="text-neutral-500"> · {{ chargeTitle(c) }}</span>
           <div v-if="['clip_regen', 'clip_reshoot'].includes(c.kind) && c.ref_id.length === 32"
             class="text-xs text-neutral-500 break-all">{{ tx("批次 {0}", [c.ref_id]) }}</div>
         </td>

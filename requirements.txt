@@ -24,6 +24,7 @@ openpyxl>=3.1
 # Phase 8: VLM 改编
 yt-dlp>=2026.1
 pillow>=10.0
+filelock>=3.13
 
 # Phase 8.5: 输入视频音频分析（BGM 节奏 + 歌词转写）
 librosa>=0.10

@@ -1,17 +1,20 @@
 /**
- * 中文 / English。中文原文就是键：tx("镜头 {0}", [n])。缺译文时显示中文，不会空白。
+ * 中文 / English / Русский。中文原文就是键：tx("镜头 {0}", [n])。缺译文时显示中文，不会空白。
  * 英文里 {0|shot|shots} 按第 0 个参数的数量选单复数。
+ * 俄语用 {0|кадр|кадра|кадров} 表示 one / few / many。
  * 切换语言会刷新页面，所以模块顶层的常量也可以直接用 tx()。
  */
-export type Locale = "zh" | "en";
+export type Locale = "zh" | "en" | "ru";
 const KEY = "ui_locale";
+const russianPlurals = new Intl.PluralRules("ru");
 
 function initial(): Locale {
   try {
     const saved = localStorage.getItem(KEY);
-    if (saved === "zh" || saved === "en") return saved;
+    if (saved === "zh" || saved === "en" || saved === "ru") return saved;
   } catch { /* 隐私模式下读不到就按浏览器语言 */ }
-  return typeof navigator !== "undefined" && !/^zh/i.test(navigator.language) ? "en" : "zh";
+  if (typeof navigator === "undefined" || /^zh/i.test(navigator.language)) return "zh";
+  return /^ru(?:-|$)/i.test(navigator.language) ? "ru" : "en";
 }
 
 export let locale: Locale = "zh";
@@ -23,7 +26,7 @@ const fixed = (zh: string) => zh.replace(/\{\d\}/g, "").length;
 /** 启动时、加载任何页面代码之前调用一次。 */
 export async function setupLocale(next: Locale = initial()): Promise<void> {
   locale = next;
-  if (typeof document !== "undefined") document.documentElement.lang = next === "en" ? "en" : "zh-CN";
+  if (typeof document !== "undefined") document.documentElement.lang = next === "zh" ? "zh-CN" : next;
   if (next === "zh") {
     messages = {};
     patterns = [];
@@ -31,6 +34,10 @@ export async function setupLocale(next: Locale = initial()): Promise<void> {
   }
   const [ui, server] = await Promise.all([import("./en"), import("./server.en")]);
   messages = { ...server.default, ...ui.default };
+  if (next === "ru") {
+    const [ru, serverRu] = await Promise.all([import("./ru"), import("./server.ru")]);
+    Object.assign(messages, serverRu.default, ru.default);
+  }
   patterns = Object.entries(messages).filter(([zh]) => /\{\d\}/.test(zh) && zh.replace(/\{\d\}|\s/g, "").length > 1)
     .sort(([a], [b]) => fixed(b) - fixed(a) || a.length - b.length) // 固定文字多的句式先试
     .map(([zh, to]) => {
@@ -53,9 +60,13 @@ export function switchLocale(next: Locale): void {
 }
 
 function fill(text: string, args: readonly unknown[]): string {
-  return text.replace(/\{(\d+)(?:\|([^|}]*)\|([^}]*))?\}/g, (_, n, one, many) => {
+  return text.replace(/\{(\d+)(?:\|([^|}]*)\|([^|}]*)(?:\|([^}]*))?)?\}/g, (_, n, one, other, many) => {
     const value = args[Number(n)];
-    if (many !== undefined) return Number(value) === 1 ? one : many;
+    if (many !== undefined) {
+      const form = russianPlurals.select(Number(value));
+      return form === "one" ? one : form === "many" ? many : other;
+    }
+    if (other !== undefined) return Number(value) === 1 ? one : other;
     return value === null || value === undefined ? "" : String(value);
   });
 }

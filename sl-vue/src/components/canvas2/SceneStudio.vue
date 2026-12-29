@@ -723,8 +723,8 @@ function keydown(e: KeyboardEvent) {
   max-height: none;
   border: 0;
   padding: 0;
-  background: white;
-  color: #0c1730;
+  background: theme("colors.white");
+  color: theme("colors.neutral.900");
   font-size: 14px;
 }
 .studio-shell {
@@ -743,7 +743,7 @@ function keydown(e: KeyboardEvent) {
 .bar,
 .pane-title {
   padding: 12px 16px;
-  border-bottom: 1px solid #e2e1e5;
+  border-bottom: 1px solid theme("colors.neutral.200");
 }
 .bar {
   font-size: 13px;
@@ -761,8 +761,8 @@ main {
 aside {
   width: min(340px, 40vw);
   overflow: auto;
-  border-left: 1px solid #e2e1e5;
-  background: white;
+  border-left: 1px solid theme("colors.neutral.200");
+  background: theme("colors.white");
 }
 aside.wide {
   width: min(570px, 54vw);
@@ -770,7 +770,7 @@ aside.wide {
 .pane-title {
   position: sticky;
   top: 0;
-  background: white;
+  background: theme("colors.white");
   z-index: 2;
   justify-content: space-between;
 }
@@ -782,18 +782,18 @@ section,
   overflow-wrap: anywhere;
 }
 .branch {
-  border: 1px solid #e2e1e5;
+  border: 1px solid theme("colors.neutral.200");
   border-radius: 2px;
   gap: 6px;
   padding: 12px;
 }
 .active {
-  background: #f2f5f9;
-  border-color: #9cafcc;
+  background: theme("colors.blue.50");
+  border-color: theme("colors.blue.300");
 }
 button,
 a {
-  color: #16305f;
+  color: theme("colors.blue.700");
   padding: 5px 3px;
   text-align: left;
 }
@@ -811,17 +811,17 @@ button.outline:not(:focus-visible) {
   outline: none;
 }
 button.outline {
-  border: 1px solid #e2e1e5;
-  color: #2f394e;
+  border: 1px solid theme("colors.neutral.200");
+  color: theme("colors.neutral.700");
 }
 button.primary {
-  background: #16305f;
-  color: white;
+  background: theme("colors.blue.700");
+  color: theme("colors.white");
 }
 small,
 label {
   display: block;
-  color: #596274;
+  color: theme("colors.neutral.500");
   font-size: 12px;
 }
 input,
@@ -830,9 +830,9 @@ select {
   width: 100%;
   padding: 8px;
   margin-top: 5px;
-  border: 1px solid #c8c9d1;
+  border: 1px solid theme("colors.neutral.300");
   border-radius: 2px;
-  color: #0c1730;
+  color: theme("colors.neutral.900");
   font-size: 14px;
 }
 textarea {
@@ -843,12 +843,12 @@ textarea {
   padding: 12px 18px;
 }
 .alert {
-  background: #fcf5ed;
-  color: #633814;
+  background: theme("colors.amber.50");
+  color: theme("colors.amber.800");
 }
 .badge {
-  background: #dce9e3;
-  color: #1e4b3e;
+  background: theme("colors.emerald.100");
+  color: theme("colors.emerald.700");
   border-radius: 2px;
   padding: 3px 8px;
 }
@@ -857,7 +857,7 @@ summary {
 }
 details p {
   padding: 8px 0;
-  border-bottom: 1px solid #f0eff1;
+  border-bottom: 1px solid theme("colors.neutral.100");
 }
 @media (max-width: 799px) {
   .bar {
@@ -875,7 +875,7 @@ details p {
   aside.wide {
     width: 100%;
     max-height: 52dvh;
-    border-top: 1px solid #c8c9d1;
+    border-top: 1px solid theme("colors.neutral.300");
   }
 }
 </style>

@@ -1,6 +1,7 @@
 """单条成片成本账本 + 预算守卫。金额为估算值，单价在 settings 中配置。"""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import asdict
 
 from config.settings import get_settings
@@ -19,6 +20,18 @@ class CostLedger:
 
     def add(self, kind: str, amount: float, note: str = "") -> None:
         self.items.append(CostItem(kind=kind, amount=round(amount, 4), note=note))
+
+    def record_video(self, provider: str, task_id: str, amount: float, note: str) -> int:
+        """One charge per provider task, including across manifest reloads."""
+        key = hashlib.sha256(f"{provider}\0{task_id}".encode()).hexdigest() if task_id else ""
+        if key:
+            for index, item in enumerate(self.items):
+                if item.kind == "video" and item.task_key == key:
+                    if item.amount != round(amount, 4):
+                        raise ValueError("同一视频任务返回了不同费用，请核对原账单")
+                    return index
+        self.items.append(CostItem("video", round(amount, 4), note, key))
+        return len(self.items) - 1
 
     def can_afford(self, amount: float, reserve: float = 0.0) -> bool:
         """在为后续镜头预留 reserve 的前提下，是否还能花 amount。"""
@@ -49,4 +62,5 @@ class CostLedger:
         for i in self.items:
             by_kind[i.kind] = round(by_kind.get(i.kind, 0) + i.amount, 4)
         return {"total": self.total, "budget": self.budget, "by_kind": by_kind,
-                "items": [asdict(i) for i in self.items]}
+                "items": [asdict(i) if i.task_key else {"kind": i.kind, "amount": i.amount, "note": i.note}
+                          for i in self.items]}

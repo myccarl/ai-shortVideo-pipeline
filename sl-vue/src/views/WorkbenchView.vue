@@ -83,7 +83,7 @@ function openLegacy(name: "canvas" | "grid"): void {
 </script>
 
 <template>
-  <div class="h-[calc(100vh-4rem)] -m-5 md:-m-8 flex flex-col">
+  <div class="lg:h-[calc(100vh-4rem)] -m-5 md:-m-8 flex flex-col">
     <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-5 py-2 text-sm text-rose-700 flex items-center justify-between">
       <span>{{ txServer(store.error) }}</span>
       <button type="button" class="text-xs underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
@@ -103,7 +103,11 @@ function openLegacy(name: "canvas" | "grid"): void {
 
     <div v-if="store.loading && !project" class="flex-1 flex items-center justify-center text-neutral-500 text-sm">{{ tx("正在加载项目…") }}</div>
 
-    <div v-else-if="project" class="flex-1 min-h-0 grid grid-cols-[200px_minmax(0,1fr)_380px]" data-testid="studio">
+    <div
+      v-else-if="project"
+      class="flex-1 min-h-0 grid grid-cols-1 grid-rows-[max(32rem,75vh)_15rem_25rem] sm:grid-cols-[180px_minmax(0,1fr)] sm:grid-rows-[max(32rem,75vh)_25rem] lg:grid-cols-[200px_minmax(0,1fr)_380px] lg:grid-rows-1"
+      data-testid="studio"
+    >
       <StudioShotRail
         :title="project.title"
         :shots="shots"
@@ -114,6 +118,7 @@ function openLegacy(name: "canvas" | "grid"): void {
         @select="select"
       />
       <StudioCenter
+        class="max-sm:row-start-1"
         :project="project"
         :shots="shots"
         :selected="selected"
@@ -136,6 +141,7 @@ function openLegacy(name: "canvas" | "grid"): void {
         @open-canvas="router.push({ name: 'project-canvas', params: { id } })"
       />
       <StudioSidePanel
+        class="sm:max-lg:col-span-2"
         :project="project"
         :shots="shots"
         :selected="selected"

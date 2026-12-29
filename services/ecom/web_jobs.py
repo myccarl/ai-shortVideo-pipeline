@@ -15,17 +15,24 @@ Jobs made with ``scripts/make_ecom_video.py`` show up too (read-only, from their
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import math
+import os
 import re
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
+
 from config.settings import get_settings
+from pipeline.ecommerce_video.guidance import CART, action_text
 from services.accounts import usage
 from services.accounts.context import current_workspace, owned
 
@@ -69,7 +76,7 @@ class EcomJobSpec:
     details: str
     price: str = ""
     price_note: str = ""
-    cta: str = "点击下方小黄车"
+    cta: str = CART
     category: str = ""
     provider: str | None = None
     budget_cny: float = 15.0
@@ -86,13 +93,68 @@ def jobs_root() -> Path:
 
 
 def job_dir(job_id: str) -> Path:
-    if not JOB_ID_RE.match(job_id or ""):
+    if not JOB_ID_RE.fullmatch(job_id or "") or (jobs_root() / job_id).is_symlink():
         raise EcomJobError("非法作业 ID")
     root = jobs_root().resolve()
     path = (root / job_id).resolve()
     if path.parent != root:
         raise EcomJobError("非法作业 ID")
     return path
+
+
+@contextmanager
+def job_lock(job_id: str, *, write: bool = False):
+    """Nonblocking, per-open interprocess lock on the stable job directory.
+
+    web_job.json itself is atomically replaced, so locking that inode would
+    allow a second writer between phases. Readers never create lock files.
+    """
+    try:
+        base = job_dir(job_id)
+    except EcomJobError:
+        raise HTTPException(404, "作业不存在") from None
+    if jobs_root().is_symlink() or not base.is_dir():
+        raise HTTPException(404, "作业不存在")
+    busy = "带货作业正在更新或导入，请稍后重试"
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_folder = kernel.CreateFileW
+        open_folder.restype = wintypes.HANDLE
+        open_folder.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS. Sharing is scoped to
+        # the directory handle; children can still be opened for rendering.
+        handle = open_folder(str(base), 0x80000000, 0 if write else 1, None, 3, 0x02000000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise HTTPException(409, busy)
+        try:
+            yield base
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+    else:
+        import fcntl
+
+        with ExitStack() as stack:
+            try:
+                fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                stack.callback(os.close, fd)
+                mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            except OSError:
+                raise HTTPException(409, busy) from None
+            yield base
+
+
+def _schedule(job_id: str, lock: ExitStack, *, card: bool = False) -> None:
+    """Transfer the writer lock to the worker, including its time in the queue."""
+    tasks, worker, prefix = (_CARD_TASKS, _run_card, "ecom-card") if card else (_TASKS, _run, "ecom")
+    task = asyncio.create_task(worker(job_id), name=f"{prefix}:{job_id}")
+    release = lock.pop_all().close
+    task.add_done_callback(lambda _: release())  # also when cancelled before its first instruction
+    tasks[job_id] = task
 
 
 def _read_json(path: Path) -> dict:
@@ -115,6 +177,22 @@ def _now() -> str:
 def _update_state(job_id: str, **fields: Any) -> dict:
     path = job_dir(job_id) / "web_job.json"
     state = _read_json(path)
+    # Keep retired versions in the same atomic write that replaces their
+    # pointers. Legacy renders may only have the file, without a digest.
+    for key in ("offer_card", "branded"):
+        old = state.get(key)
+        if key not in fields or not old or not old.get("video"):
+            continue
+        if old["video"] == (fields[key] or {}).get("video"):
+            continue
+        from pipeline.ecommerce_video.receipt import digest
+
+        known = set(state.get("retired_video_hashes", []))
+        known.update(old[k] for k in ("video_sha256", "base_sha256") if old.get(k))
+        previous = resolve_job_file(job_id, old["video"])
+        if previous:
+            known.add(digest(previous))
+        state["retired_video_hashes"] = sorted(known)
     state.update(fields, updated_at=_now())
     _write_json(path, state)
     return state
@@ -189,8 +267,10 @@ def validate_request(
             raise EcomJobError(f"视频模型 {provider} 未配置密钥，不可用")
     cfg = get_settings()
     budget = float(budget_cny if budget_cny is not None else cfg.product_budget_cny)
-    if budget <= 0:
+    if not math.isfinite(budget) or budget <= 0:
         raise EcomJobError("预算必须大于 0")
+    if round(budget, 4) != budget:
+        raise EcomJobError("预算最多保留四位小数")
     if budget > HARD_BUDGET_CAP_CNY:
         raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
     return EcomJobSpec(
@@ -198,10 +278,10 @@ def validate_request(
         details=details,
         price=_clean(price, 20),
         price_note=_clean(price_note, 20),
-        cta=_clean(cta, 20) or "点击下方小黄车",
+        cta=action_text("commerce", _clean(cta, 20)),
         category=category,
         provider=provider or None,
-        budget_cny=round(budget, 2),
+        budget_cny=budget,
         image_names=[_clean(Path(n).name, 120) for n, _ in images],
     )
 
@@ -213,12 +293,29 @@ def new_job_id() -> str:
     return "web-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
 
+def _product_evidence(product_id, images):
+    """Bind the visual version to the bytes uploaded, including custom image overrides."""
+    from services.ecom import library
+    from services.generation import subjects
+
+    hashes = [hashlib.sha256(data).hexdigest() for _, data in images]
+    version = ""
+    if product_id:
+        try:
+            version = subjects._version(library.get_product(product_id), hashes)
+        except library.LibraryNotFound:
+            pass  # Historical/unlinked product. Do not infer a version from a display name.
+    return {"product_digest": version, "product_image_hashes": hashes}
+
+
 def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: str | None = None,
                offer_card: dict | None = None) -> str:
     job_id = job_id or new_job_id()
     base = job_dir(job_id)
+    # Never claim an existing CLI directory (including its manifest).
+    base.mkdir(parents=True, exist_ok=False)
     upload = base / "upload"
-    upload.mkdir(parents=True, exist_ok=False)
+    upload.mkdir()
     paths = []
     for i, (name, data) in enumerate(images):
         target = upload / f"img{i}{Path(name).suffix.lower()}"
@@ -233,6 +330,7 @@ def create_job(spec: EcomJobSpec, images: list[tuple[str, bytes]], *, job_id: st
             "status": "queued",
             "spec": asdict(spec),
             "image_paths": paths,
+            **_product_evidence(spec.product_id, images),
             "offer_card": {"spec": offer_card, "status": "waiting"} if offer_card else None,
             "error": "",
             "resumable": False,
@@ -273,7 +371,7 @@ def is_running(job_id: str) -> bool:
 async def _run(job_id: str) -> None:
     from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
     from pipeline.ecommerce_video.models import ProductInput
-    from pipeline.ecommerce_video.runner import run_ecom_video
+    from pipeline.ecommerce_video.runner import run_ecom_video, web_writer_job
     from services.generation.gate import get_generation_queue
 
     state = _read_json(job_dir(job_id) / "web_job.json")
@@ -292,12 +390,16 @@ async def _run(job_id: str) -> None:
         async with get_generation_queue().slot(queue_key(job_id), state.get("workspace_id"), spec.title):
             _update_state(job_id, status="running", error="", resumable=False)
             _ensure_fakes()
-            report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
+            token = web_writer_job.set(job_id)
+            try:
+                report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
+            finally:
+                web_writer_job.reset(token)
         problems = _check_video(report.get("video"))
         if state.get("offer_card"):
-            problems += await add_offer_card(job_id)
+            problems += await _add_offer_card(job_id)
         if spec.brand_kit_id:
-            problems += await apply_brand(job_id, spec.brand_kit_id)
+            problems += await _apply_brand(job_id, spec.brand_kit_id)
         _update_state(job_id, status="done", video_problems=problems, finished_at=_now())
     except ProviderPendingError as exc:
         _update_state(job_id, status="pending", error=f"视频任务已提交，结果还没取回：{exc}", resumable=True)
@@ -310,8 +412,27 @@ async def _run(job_id: str) -> None:
         log.error("[电商网页] job=%s 失败：%s", job_id, exc, exc_info=True)
         _update_state(job_id, status="failed", error=str(exc)[:500], resumable=True)
     finally:
-        # the month's usage counts what the job really spent (its budget was held until now)
-        await usage.settle("ecom", job_id, spent_cny(job_id))
+        # Unconfirmed submissions may still be billable. Preserve the hold
+        # until the provider is reconciled or the pending task is recovered.
+        manifest = _read_json(job_dir(job_id) / "manifest.json")
+        shots = (manifest.get("script") or {}).get("shots") or []
+        pending = any(s.get("voice_pending") or any(
+            t.get("state") in ("submitting", "pending") for t in s.get("video_tasks", [])
+        ) for s in shots)
+        if not pending:
+            await usage.settle("ecom", job_id, spent_cny(job_id))
+
+
+async def reconcile_done(job_id: str) -> None:
+    """Retry a lost settlement under the job lock, without dispatching work."""
+    folder = job_dir(job_id)
+    report = _read_json(folder / "report.json").get("cost")
+    manifest = _read_json(folder / "manifest.json").get("cost")
+    if not isinstance(report, dict) or report != manifest:
+        return
+    total = report.get("total")
+    if isinstance(total, (float, int)) and math.isfinite(total) and total >= 0:
+        await usage.settle("ecom", job_id, total, reserved_only=True)
 
 
 def spent_cny(job_id: str) -> float:
@@ -349,9 +470,10 @@ def _update_card(job_id: str, **fields: Any) -> dict:
     return card
 
 
-async def add_offer_card(job_id: str) -> list[str]:
+async def _add_offer_card(job_id: str) -> list[str]:
     """Render the price card and join it to the video. Free (local); never fails the job:
     on an error the video stays as it was and the reason is kept on the card."""
+    from pipeline.ecommerce_video.receipt import digest
     from services.ecom import offer_card
 
     base = job_dir(job_id)
@@ -367,7 +489,11 @@ async def add_offer_card(job_id: str) -> list[str]:
             raise offer_card.OfferCardError("没有成片或商品图，做不了价格卡")
         name = profile.get("name") or state["spec"]["title"]
         clip = await offer_card.render_card(card["spec"], name, image, base / "offer_card")
+        main_sha, card_sha = await asyncio.gather(asyncio.to_thread(digest, main), asyncio.to_thread(digest, clip))
         seconds = await asyncio.to_thread(offer_card.join, main, clip, out)
+        if main_sha != await asyncio.to_thread(digest, main) or card_sha != await asyncio.to_thread(digest, clip):
+            raise offer_card.OfferCardError("合成期间原片或价格卡已变化，请核对后重试")
+        out_sha = await asyncio.to_thread(digest, out)
         problems = _check_video(str(out))
     except asyncio.CancelledError:
         _update_card(job_id, status="failed", error="渲染被中止，请重试")
@@ -379,7 +505,11 @@ async def add_offer_card(job_id: str) -> list[str]:
         _update_card(job_id, status="failed", error=str(exc) if known else "渲染失败，请重试")
         return []
     old = resolve_job_file(job_id, card.get("video"))
-    _update_card(job_id, status="done", error="", video=str(out), duration_sec=seconds)
+    if state.get("branded"):
+        _update_state(job_id, brand_pending=True)
+    _update_card(job_id, status="done", error="", video=str(out), duration_sec=seconds,
+                 video_sha256=out_sha, base_sha256=main_sha, card_sha256=card_sha, render_spec=card["spec"],
+                 render_name=card["spec"].get("name") or name[:offer_card.NAME_MAX])
     _remove_quietly(old)
     return problems
 
@@ -402,22 +532,25 @@ async def _rebrand(job_id: str) -> None:
     branded = _read_json(job_dir(job_id) / "web_job.json").get("branded")
     if not isinstance(branded, dict):
         return
-    problems = await apply_brand(job_id, branded.get("kit_id"))
+    problems = await _apply_brand(job_id, branded.get("kit_id"))
     if any("失败" in p for p in problems):  # the old branded copy shows the old card
-        _update_state(job_id, branded=None)
+        _update_state(job_id, branded=None, brand_pending=False)
     _update_state(job_id, video_problems=problems)
 
 
 async def set_offer_card(job_id: str, spec: dict | None) -> None:
     """Change the card of a finished video (rendered in the background), or take it off."""
-    if spec is None:
-        card = _read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {}
-        _update_state(job_id, offer_card=None)
+    with ExitStack() as lock:
+        lock.enter_context(job_lock(job_id, write=True))
+        if spec is not None:
+            _update_card(job_id, spec=spec, status="rendering", error="")
+            _schedule(job_id, lock, card=True)
+            return
+        state = _read_json(job_dir(job_id) / "web_job.json")
+        card = state.get("offer_card") or {}
+        _update_state(job_id, offer_card=None, brand_pending=bool(state.get("branded")))
         _remove_quietly(resolve_job_file(job_id, card.get("video")))
         await _rebrand(job_id)
-        return
-    _update_card(job_id, spec=spec, status="rendering", error="")
-    _CARD_TASKS[job_id] = asyncio.create_task(_run_card(job_id), name=f"ecom-card:{job_id}")
 
 
 async def _run_card(job_id: str) -> None:
@@ -426,7 +559,7 @@ async def _run_card(job_id: str) -> None:
     state = _read_json(job_dir(job_id) / "web_job.json")
     try:
         async with get_generation_queue().slot(f"ecom-card:{job_id}", state.get("workspace_id"), state["spec"]["title"]):
-            await add_offer_card(job_id)
+            await _add_offer_card(job_id)
             if (_read_json(job_dir(job_id) / "web_job.json").get("offer_card") or {}).get("status") == "done":
                 await _rebrand(job_id)
     except asyncio.CancelledError:
@@ -435,10 +568,16 @@ async def _run_card(job_id: str) -> None:
 
 
 async def apply_brand(job_id: str, kit_id: str | None) -> list[str]:
+    with job_lock(job_id, write=True):
+        return await _apply_brand(job_id, kit_id)
+
+
+async def _apply_brand(job_id: str, kit_id: str | None) -> list[str]:
     """Brand the finished video (free: local ffmpeg). Returns problems; never fails the job.
 
     ``kit_id=None`` removes the branding again (the original video is always kept).
     """
+    from pipeline.ecommerce_video.receipt import digest
     from services.ecom import branding, library
 
     base = job_dir(job_id)
@@ -447,20 +586,52 @@ async def apply_brand(job_id: str, kit_id: str | None) -> list[str]:
     if video is None:
         return ["没有成片，无法套用品牌包"]
     if kit_id is None:
-        _update_state(job_id, branded=None)
+        _update_state(job_id, branded=None, brand_pending=False)
         return []
     try:
         kit = library.kit_for_render(kit_id)
-        out_video = base / "final_branded.mp4"
+        # A cancelled to_thread call may still be finishing. Render into a
+        # private generation and atomically publish only its completed paths.
+        folder = base / f"branded_{uuid.uuid4().hex}"
+        folder.mkdir()
+        # Render both outputs from one immutable input, even if the shop
+        # replaces its logo while FFmpeg is running.
+        from services.merchant import catalog
+        logo_sha = ""
+        if kit.get("logo_path"):
+            raw = Path(kit["logo_path"]).read_bytes()
+            frozen = folder / "logo_input.png"
+            frozen.write_bytes(raw)
+            kit = {**kit, "logo_path": str(frozen)}
+            logo_sha = hashlib.sha256(raw).hexdigest()
+        elif kit.get("logo"):
+            raise ValueError("品牌标识文件缺失")
+        config = {k: kit.get(k) for k in catalog.BRAND_FIELDS}
+        render_digest = catalog.digest({**config, "media": [logo_sha] if logo_sha else []})
+        out_video = folder / "final_branded.mp4"
+        base_sha = await asyncio.to_thread(digest, video)
         await asyncio.to_thread(branding.brand_video, str(video), kit, out_video)
+        if base_sha != await asyncio.to_thread(digest, video):
+            raise ValueError("套用品牌期间底片已变化，请核对后重试")
+        media = {"video_sha256": await asyncio.to_thread(digest, out_video), "base_sha256": base_sha}
+        for key, filename in (("logo_layer", "logo_layer.png"), ("end_card", "end_card.png")):
+            layer = folder / "brand" / filename
+            if layer.is_file():
+                media[key + "_sha256"] = await asyncio.to_thread(digest, layer)
         out_cover = ""
         cover = resolve_job_file(job_id, report.get("cover"))
         if cover is not None:
-            out_cover = await asyncio.to_thread(branding.brand_cover, str(cover), kit, base / "cover_branded.jpg")
+            out_cover = await asyncio.to_thread(branding.brand_cover, str(cover), kit, folder / "cover_branded.jpg")
+            media["cover_sha256"] = await asyncio.to_thread(digest, out_cover)
     except Exception as exc:  # noqa: BLE001 - the unbranded video is still delivered
         log.warning("[电商网页] job=%s 套用品牌包失败：%s", job_id, exc)
         return [f"品牌包套用失败，已交付不带品牌的原片：{str(exc)[:200]}"]
-    _update_state(job_id, branded={
+    card = _read_json(base / "web_job.json").get("offer_card") or {}
+    _update_state(job_id, brand_pending=False, branded={
+        **media,
+        "config": config, "has_logo": bool(logo_sha),
+        "render_digest": render_digest, "logo_sha256": logo_sha,
+        "base_variant": "card" if resolve_job_file(job_id, card.get("video")) == video else "original",
         "kit_id": kit_id, "kit_name": kit.get("name", ""),
         "video": str(out_video), "cover": out_cover, "applied_at": _now(),
     })
@@ -475,19 +646,27 @@ def job_profile(job_id: str) -> dict:
 def start_job(job_id: str) -> None:
     if is_running(job_id):
         return
-    _TASKS[job_id] = asyncio.create_task(_run(job_id), name=f"ecom:{job_id}")
+    with ExitStack() as lock:
+        lock.enter_context(job_lock(job_id, write=True))
+        _schedule(job_id, lock)
 
 
-def resume_job(job_id: str) -> dict:
+def resume_job(job_id: str, *, lock: ExitStack | None = None) -> dict:
+    if lock is None:
+        with ExitStack() as owned_lock:
+            owned_lock.enter_context(job_lock(job_id, write=True))
+            return resume_job(job_id, lock=owned_lock)
     detail = get_job(job_id)
     if detail is None:
         raise EcomJobError("作业不存在")
     if detail["source"] != "web":
         raise EcomJobError("命令行创建的作业请用命令行续跑")
+    if detail["voice_pending"]:
+        raise EcomJobError(detail["error"])
     if detail["status"] not in RESUMABLE:
         raise EcomJobError(f"当前状态（{detail['status_label']}）不能续跑")
     _update_state(job_id, status="queued", error="", resumable=False)
-    start_job(job_id)
+    _schedule(job_id, lock)
     return get_job(job_id)  # type: ignore[return-value]
 
 
@@ -542,6 +721,18 @@ def _urls(job_id: str, report: dict, image_count: int, branded: dict | None,
     }
 
 
+def _pending_voice_notice(manifest: dict) -> str:
+    """Only an interrupted/failed job needs intervention, not a running session."""
+    sessions = []
+    for i, shot in enumerate((manifest.get("script") or {}).get("shots") or []):
+        if pending := shot.get("voice_pending"):
+            session = pending.get("session_id", "未知") if isinstance(pending, dict) else "未知"
+            sessions.append(f"镜头 {i + 1} 的配音会话 {session}")
+    if not sessions:
+        return ""
+    return "、".join(sessions) + " 结果未确认，已暂停重发，请核对供应商记录、干声和费用"
+
+
 def get_job(job_id: str) -> dict | None:
     try:
         base = job_dir(job_id)
@@ -561,6 +752,7 @@ def get_job(job_id: str) -> dict | None:
     status = state.get("status") or ("done" if report else "interrupted")
     if status in ACTIVE and not is_running(job_id):
         status = "interrupted"
+    notice = _pending_voice_notice(manifest) if status in RESUMABLE else ""
     inp = manifest.get("input") or {}
     spec = state.get("spec") or {
         "title": inp.get("title", ""),
@@ -586,8 +778,9 @@ def get_job(job_id: str) -> dict | None:
         "status": status,
         "status_label": STATUS_LABELS.get(status, status),
         "queue": _queue_status(job_id),
-        "resumable": source == "web" and status in RESUMABLE,
-        "error": state.get("error", ""),
+        "resumable": source == "web" and status in RESUMABLE and not notice,
+        "voice_pending": bool(notice),
+        "error": notice or state.get("error", ""),
         "title": spec.get("title", ""),
         "spec": spec,
         "created_at": created,

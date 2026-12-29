@@ -16,6 +16,13 @@ const routes: RouteRecordRaw[] = [
     meta: { workbench: true },
   },
   {
+    path: "/merchant",
+    name: "merchant",
+    component: () => import("@/views/MerchantView.vue"),
+    props: route => ({ openOrder: typeof route.query.order === "string" ? route.query.order : "" }),
+    meta: { workbench: true },
+  },
+  {
     path: "/admin",
     name: "admin",
     component: () => import("@/views/AdminView.vue"),
@@ -31,6 +38,14 @@ const routes: RouteRecordRaw[] = [
     path: "/projects/new",
     name: "project-new",
     component: () => import("@/views/NewProjectView.vue"),
+    meta: { workbench: true },
+  },
+  {
+    // The backend reserves this namespace for immutable, order-bound projects.
+    path: "/projects/:id(MC[A-F0-9]{14})/canvas",
+    name: "commercial-canvas",
+    component: () => import("@/views/CommercialCanvasView.vue"),
+    props: true,
     meta: { workbench: true },
   },
   {
@@ -51,6 +66,12 @@ const routes: RouteRecordRaw[] = [
     path: "/characters",
     name: "characters",
     component: () => import("@/views/CharactersView.vue"),
+    meta: { workbench: true },
+  },
+  {
+    path: "/effects",
+    name: "effects",
+    component: () => import("@/views/EffectsView.vue"),
     meta: { workbench: true },
   },
   {
@@ -126,6 +147,12 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore();
   if (!auth.checked || (!auth.me && !to.meta.public)) await auth.load();
   if (!to.meta.public && !auth.me) return { name: "login", query: { redirect: to.fullPath } };
+  if (to.name === "merchant" && !auth.merchantAccess) return { path: "/" };
+  // Named navigation can bypass the more specific path matcher.
+  if ((to.name === "project-canvas" || to.name === "workbench") && /^MC[A-F0-9]{14}$/.test(String(to.params.id))) {
+    return { name: "commercial-canvas", params: { id: to.params.id }, replace: true };
+  }
+  if (to.name === "commercial-canvas" && !auth.commercialCanvas) return { path: "/" };
   if (to.meta.admin && !auth.me?.is_admin) return { path: "/" };
   if (to.name === "login" && auth.me) return { path: "/" };
   return true;

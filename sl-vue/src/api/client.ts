@@ -1,5 +1,5 @@
-import axios, { type AxiosError, type AxiosInstance } from "axios";
-import { authHeaders } from "./token";
+import axios, { type AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from "axios";
+import { authHeaders, getLoginGeneration } from "./token";
 import { installDemo } from "@/demo/adapter";
 import { DEMO_MODE } from "@/demo/mode";
 
@@ -13,18 +13,25 @@ const client: AxiosInstance = axios.create({
 
 if (DEMO_MODE) installDemo(client);
 
+const requestLogins = new WeakMap<InternalAxiosRequestConfig, number>();
+
 // every backend route needs the sign-in token; calls that set their own header keep it
 client.interceptors.request.use((config) => {
   const auth = authHeaders().Authorization;
   if (auth && !config.headers.get("Authorization")) config.headers.set("Authorization", auth);
+  requestLogins.set(config, getLoginGeneration());
   return config;
 });
 
 client.interceptors.response.use(
   (resp) => resp,
   (err: AxiosError) => {
-    // signed out / session expired: App.vue sends the browser to the sign-in page
-    if (err.response?.status === 401 && !String(err.config?.url || "").includes("/auth/")) {
+    // A late 401 still belongs to its caller. Only expire the current login
+    // if both the local login and the credential shared across tabs match.
+    const config = err.config;
+    if (err.response?.status === 401 && config && !config.url?.includes("/auth/") &&
+        requestLogins.get(config) === getLoginGeneration() &&
+        config.headers.get("Authorization") === authHeaders().Authorization) {
       if (typeof window !== "undefined") window.dispatchEvent(new Event("auth:required"));
     }
     if (err.response) {

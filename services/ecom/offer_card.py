@@ -24,6 +24,7 @@ from pathlib import Path
 
 from integrations.llm_client import call_deepseek
 from pipeline.ecommerce_video.compliance import COMPLIANCE_RULES_PROMPT, find_violations, sanitize
+from pipeline.ecommerce_video.guidance import Mode, action_text
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _line(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "").replace("|", "/")).strip()
 
 
-def validate(raw: dict) -> dict:
+def validate(raw: dict, *, mode: Mode = "commerce") -> dict:
     """Check what the user typed. Wording is never changed silently: problems are reported."""
     points = []
     for p in raw.get("points") or []:
@@ -89,7 +90,11 @@ def validate(raw: dict) -> dict:
     words = [w for t in (name, note, cta, *(f"{p['key']} {p['text']}" for p in points)) for w in find_violations(t)]
     if words:
         raise OfferCardError(f"价格卡里有广告法不允许的说法：{'、'.join(dict.fromkeys(words))}")
-    return asdict(OfferCard(points=points, price=price, name=name, note=note, cta=cta or "点击下方小黄车"))
+    try:
+        cta = action_text(mode, cta)
+    except ValueError as exc:
+        raise OfferCardError(str(exc)) from exc
+    return asdict(OfferCard(points=points, price=price, name=name, note=note, cta=cta))
 
 
 _DRAFT_SYSTEM = "你是带货视频的文案编辑。只输出 JSON。\n" + COMPLIANCE_RULES_PROMPT
@@ -142,6 +147,8 @@ async def draft_points(title: str, details: str) -> dict:
 
 
 def _chrome() -> str | None:
+    if chosen := os.environ.get("HYPERFRAMES_BROWSER_PATH"):  # set in the Docker image
+        return chosen if Path(chosen).is_file() else None
     for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
         if found := shutil.which(name):
             return found
@@ -254,10 +261,13 @@ def join(main: Path, card: Path, out: Path) -> float:
     at = a["sec"] - FADE_SEC
     if at <= 0:
         raise OfferCardError("成片太短，接不上价格卡")
+    # fps goes last: ffmpeg 7.1 (Debian) forgets the frame rate after setpts, and xfade needs it
     norm = (f"scale={a['w']}:{a['h']}:flags=lanczos:force_original_aspect_ratio=increase,crop={a['w']}:{a['h']},"
-            f"fps={a['fps']},setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS")
+            f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS,fps={a['fps']}")
     sound = "aresample=44100,aformat=channel_layouts=stereo,apad,atrim=0:{:.3f},asetpts=PTS-STARTPTS"
-    inputs = ["-i", str(main), "-i", str(card)]
+    # Few threads on purpose: ffmpeg otherwise opens one set per host core, and 1080p on a 16-core host
+    # then needs more than the 2 GB the Docker container has (measured: 0.7 GB like this).
+    inputs = ["-threads", "1", "-i", str(main), "-threads", "1", "-i", str(card)]
     graph = [f"[0:v]{norm}[a]", f"[1:v]{norm}[b]",
              f"[a][b]xfade=transition=fade:duration={FADE_SEC}:offset={at:.3f}[v]"]
     for i, clip in enumerate((a, b)):
@@ -268,8 +278,9 @@ def join(main: Path, card: Path, out: Path) -> float:
         graph.append(f"{source}{sound.format(clip['sec'])}[s{i}]")
     graph.append(f"[s0][s1]acrossfade=d={FADE_SEC}:c1=tri:c2=tri[s]")
     proc = subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[s]",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-c:a", "aac", "-b:a", "160k",
+        ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex_threads", "1", "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[s]",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+         "-threads", "2", "-c:a", "aac", "-b:a", "160k",
          "-movflags", "+faststart", str(out)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:

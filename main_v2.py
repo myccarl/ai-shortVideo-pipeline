@@ -19,7 +19,11 @@ from api.storyboard_api import router as storyboard_router
 from api.clip_api import router as clip_router
 from api.web_api import router as web_router
 from api.account_api import router as account_router
+from api.commercial_canvas import router as commercial_canvas_router
+from api.merchant_api import router as merchant_router
+from api.merchant_media import router as merchant_media_router
 from api.ecom_api import router as ecom_router
+from api.effects_api import router as effects_router
 from api.frames_api import router as frames_router
 from api.materials_api import router as materials_router
 from services.generation.fakes import install_fake_pipeline, is_fake_pipeline_enabled
@@ -126,9 +130,13 @@ app.include_router(storyboard_router)
 app.include_router(clip_router)
 app.include_router(web_router)
 app.include_router(ecom_router)
+app.include_router(effects_router)
 app.include_router(materials_router)
 app.include_router(frames_router)
 app.include_router(account_router)
+app.include_router(merchant_router)
+app.include_router(merchant_media_router)
+app.include_router(commercial_canvas_router)
 
 
 @app.get("/health")

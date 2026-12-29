@@ -175,3 +175,20 @@ def test_a_render_lost_to_a_restart_can_be_retried(env):  # noqa: F811
     web_jobs._update_state(job_id, status="done", offer_card={"spec": CARD, "status": "rendering"})
     card = web_jobs.get_job(job_id)["offer_card"]
     assert card["status"] == "failed" and "中断" in card["error"]
+
+
+def test_the_docker_images_browser_setting_is_used(tmp_path, monkeypatch):
+    chosen = tmp_path / "chromium-headless-shell"
+    monkeypatch.setenv("HYPERFRAMES_BROWSER_PATH", str(chosen))
+    assert offer_card._chrome() is None  # a wrong path must not fall back to another browser
+    chosen.write_bytes(b"")
+    assert offer_card._chrome() == str(chosen)
+
+
+def test_docker_image_carries_what_the_card_needs():
+    root = offer_card.MOTION_DIR.parent
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert "chromium-headless-shell" in dockerfile
+    assert "COPY --from=motion /motion/node_modules ./motion/node_modules" in dockerfile
+    ignored = (root / ".dockerignore").read_text(encoding="utf-8").split()
+    assert "**/node_modules/" in ignored  # the host's own packages (another OS) must not overwrite them

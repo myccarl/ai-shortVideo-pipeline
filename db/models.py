@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     false,
     true,
     Index,
@@ -1266,4 +1267,143 @@ class ExperimentReport(Base):
     approval: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     scope: Mapped[Optional[dict]] = mapped_column(JSONB)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Stage 7a. Commercial intake never creates generation jobs or usage charges.
+class MerchantProfile(Base):
+    __tablename__ = "merchant_profiles"
+
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    profile: Mapped[dict] = mapped_column(JSONB)
+    brand_digest: Mapped[str] = mapped_column(String(64))
+
+
+class CommercialOrder(Base):
+    __tablename__ = "commercial_orders"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_commercial_order_scope"),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("merchant_profiles.workspace_id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    profile_revision: Mapped[int] = mapped_column(Integer)
+    profile: Mapped[dict] = mapped_column(JSONB)
+    brand_digest: Mapped[str] = mapped_column(String(64))
+    product_digest: Mapped[str] = mapped_column(String(64))
+    fields: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetGrant(Base):
+    __tablename__ = "asset_grants"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id"], ["commercial_orders.workspace_id", "commercial_orders.id"]),
+        Index("ix_grant_scope", "workspace_id", "order_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    order_id: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(100))
+    terms: Mapped[dict] = mapped_column(JSONB)
+    withdrawals: Mapped[list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MerchantRequest(Base):
+    """Append-only revision receipts. Store the changed entity, never the entire catalogue."""
+    __tablename__ = "merchant_requests"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "actor_id", "request_id", name="uq_merchant_replay"),
+        UniqueConstraint("workspace_id", "entity_id", "revision", name="uq_merchant_revision"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("merchant_profiles.workspace_id"))
+    actor_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    entity_id: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    event: Mapped[str] = mapped_column(String(100))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BriefVersion(Base):
+    """One append-only draft, acknowledgement or withdrawal per order version."""
+    __tablename__ = "brief_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id"], ["commercial_orders.workspace_id", "commercial_orders.id"]),
+        UniqueConstraint("workspace_id", "actor_id", "request_id", name="uq_brief_request"),
+    )
+
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(12))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CommercialSource(Base):
+    """Immutable media and provenance. A workspace never borrows a second shop's job."""
+    __tablename__ = "commercial_sources"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "brief_version"],
+                             ["brief_versions.workspace_id", "brief_versions.order_id", "brief_versions.version"]),
+        UniqueConstraint("workspace_id", "order_id", "fingerprint", name="uq_source_content"),
+        UniqueConstraint("workspace_id", "order_id", "id", name="uq_source_scope"),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    order_id: Mapped[str] = mapped_column(String(16))
+    brief_version: Mapped[int] = mapped_column(Integer)
+    project_id: Mapped[str] = mapped_column(ForeignKey("web_projects.id"), unique=True)
+    job_id: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeliveryVersion(Base):
+    """An internal draft, never a client approval."""
+    __tablename__ = "delivery_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "source_id"],
+                             ["commercial_sources.workspace_id", "commercial_sources.order_id", "commercial_sources.id"]),
+        ForeignKeyConstraint(["workspace_id", "order_id", "parent_version"],
+                             ["delivery_versions.workspace_id", "delivery_versions.order_id", "delivery_versions.version"]),
+    )
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_version: Mapped[Optional[int]] = mapped_column(Integer)
+    source_id: Mapped[str] = mapped_column(String(16), unique=True)
+    media_sha256: Mapped[str] = mapped_column(String(64))
+    timeline_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CommercialEvent(Base):
+    """One receipt per confirmed request, even when another user already imported the source."""
+    __tablename__ = "commercial_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "source_id"],
+                             ["commercial_sources.workspace_id", "commercial_sources.order_id", "commercial_sources.id"]),
+    )
+    workspace_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(16))
+    digest: Mapped[str] = mapped_column(String(64))
+    event: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

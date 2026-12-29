@@ -10,6 +10,8 @@ if (!project || !out) {
 }
 mkdirSync(dirname(out), { recursive: true });
 const args = ["node_modules/hyperframes/bin/hyperframes.mjs", "render", project, "-o", out, "--fps", "24", "--strict-variables"];
+// 容器里内存有限时用 MOTION_WORKERS=1，默认由渲染器按机器决定
+if (process.env.MOTION_WORKERS) args.push("--workers", process.env.MOTION_WORKERS);
 if (values) args.push("--variables-file", values);
 const done = spawnSync(process.execPath, args, {
   stdio: ["ignore", "inherit", "inherit"],

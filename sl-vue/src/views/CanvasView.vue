@@ -158,6 +158,6 @@ async function handleRegenerateCompleted(result: unknown): Promise<void> {
 <style scoped>
 :deep(.vue-flow__edge-text) {
   font-size: 10px;
-  fill: #942c46;
+  fill: theme("colors.rose.600");
 }
 </style>

@@ -2,11 +2,16 @@
 @import "@vue-flow/core/dist/theme-default.css";
 @import "@fontsource-variable/bodoni-moda/wght.css";
 @import "@fontsource-variable/noto-serif-sc/wght.css";
+@import "./theme.css";
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+html {
+  color-scheme: dark;
+  background: theme("colors.ink");
+}
 html,
 body,
 #app {
@@ -20,17 +25,28 @@ body,
     outline-offset: 3px;
   }
   ::selection {
-    background: theme("colors.gold.200");
+    background: theme("colors.gold.300");
+    color: theme("colors.ink");
+  }
+  :where(dialog) {
+    background-color: theme("colors.white");
+    color: theme("colors.neutral.900");
+  }
+  /* 没写底色的输入框：不用浏览器自带的灰 */
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, select) {
+    background-color: theme("colors.ink");
   }
   input[type="checkbox"],
   input[type="radio"],
   input[type="range"] {
-    accent-color: theme("colors.neutral.900");
+    accent-color: #d6bd88;
   }
 }
 
 @layer components {
-  .satin-pearl { background: theme("colors.pearl") url("@/assets/satin-pearl.webp") center / cover no-repeat; }
+  /* 夜场页面：近黑底色，顶上一束蓝光 */
+  .stage { background: radial-gradient(110% 560px at 50% -120px, #14244a, transparent 72%) theme("colors.ink"); }
+  .stage h1.font-serif, .stage h2.font-serif { font-weight: 900; }
   /* 会流动的午夜蓝绸缎：只移动位图层，不重算模糊 */
   .satin-flow { position: relative; isolation: isolate; overflow: hidden; background: theme("colors.neutral.900"); }
   .satin-flow::before {

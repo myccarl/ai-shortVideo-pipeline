@@ -1,8 +1,47 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ClipCard from "@/components/clip/ClipCard.vue";
+import ReviewOpsPanel from "@/components/clip/ReviewOpsPanel.vue";
 import { MOCK_STORYBOARD } from "@/fixtures/storyboard_mock";
+import { setupLocale } from "@/i18n";
+
+describe("ReviewOpsPanel", () => {
+  afterEach(() => setupLocale("zh"));
+
+  it("counts Russian edits and keeps the original hint identifiers", async () => {
+    await setupLocale("ru");
+    const wrapper = mount(ReviewOpsPanel, { props: { clip: MOCK_STORYBOARD.clip_nodes[0] } });
+    const click = async (label: string) => {
+      const button = wrapper.findAll("button").find((item) => item.text() === label);
+      if (!button) throw new Error(`Missing button: ${label}`);
+      await button.trigger("click");
+    };
+
+    await click("2. Создать заново");
+    expect(wrapper.findAll("button").map((button) => button.text())).toContain("Создать заново");
+    await click("Приблизить");
+    expect(wrapper.text()).toContain("Создать заново (1 правка)");
+    await click("Ярче");
+    expect(wrapper.text()).toContain("Создать заново (2 правки)");
+    const extraEdits = ["Заменить героя", "Без текста", "Больше движения"];
+    for (const edit of extraEdits) await click(edit);
+    expect(wrapper.text()).toContain("Создать заново (5 правок)");
+    for (const edit of extraEdits) await click(edit);
+    await wrapper.get("input").setValue("  Снять в офисе  ");
+    await click("Создать заново (2 правки и пожелания)");
+    expect(wrapper.emitted("regenerate")).toEqual([
+      [{ hints: ["closer_shot", "brighter"], customNote: "Снять в офисе" }],
+    ]);
+
+    await click("2. Создать заново");
+    await click("Отдалить");
+    await click("Создать заново (1 правка)");
+    expect(wrapper.emitted("regenerate")?.[1]).toEqual([
+      { hints: ["wider_shot"], customNote: "" },
+    ]);
+  });
+});
 
 describe("ClipCard", () => {
   beforeEach(() => {
@@ -35,6 +74,6 @@ describe("ClipCard", () => {
       cost: { ...MOCK_STORYBOARD.clip_nodes[0].cost, clip_cny: 2.5 },
     };
     const wrapper = mount(ClipCard, { props: { clip } });
-    expect(wrapper.html()).toContain("text-amber-600");
+    expect(wrapper.html()).toContain("text-amber-400");
   });
 });

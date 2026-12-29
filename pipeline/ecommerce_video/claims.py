@@ -12,10 +12,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek
 from pipeline.ecommerce_video.compliance import sanitize
+from pipeline.ecommerce_video.guidance import action_text
 from pipeline.ecommerce_video.models import ProductInput, ProductScript
 
 log = logging.getLogger(__name__)
@@ -120,7 +122,8 @@ def apply_review(script: ProductScript, data: dict) -> list[str]:
 MAX_ROUNDS = 2
 
 
-async def _review_once(script: ProductScript, product: ProductInput) -> dict:
+async def _review_once(script: ProductScript, product: ProductInput,
+                       charge: Callable[[], None] | None) -> dict:
     """调一次大模型核对当前分镜；改写偏短时带反馈重写一次。失败返回 {}。"""
     shots = [
         {"index": s.index, "type": s.type, "narration": s.narration, "onscreen_text": s.onscreen_text,
@@ -133,7 +136,7 @@ async def _review_once(script: ProductScript, product: ProductInput) -> dict:
             title=product.title,
             details=product.details.strip() or "（无）",
             price=f"{product.price_note}{product.price}" if product.price else "未提供",
-            cta=product.cta_text or "点击下方小黄车",
+            cta=action_text("commerce", product.cta_text),
             shots=json.dumps(shots, ensure_ascii=False, indent=1),
             feedback=f"\n【上一次的问题，请修正】\n{feedback}" if feedback else "",
         )
@@ -141,6 +144,8 @@ async def _review_once(script: ProductScript, product: ProductInput) -> dict:
     data: dict = {}
     feedback = ""
     for _ in range(2):
+        if charge:
+            charge()
         try:
             raw = await call_deepseek(_SYSTEM, build(feedback), temperature=0.2)
             data = parse_json_object(raw) or {}
@@ -159,14 +164,15 @@ def _has_unsupported(data: dict) -> bool:
     return any((item.get("unsupported") or []) for item in (data or {}).get("shots") or [])
 
 
-async def review_claims(script: ProductScript, product: ProductInput) -> list[str]:
+async def review_claims(script: ProductScript, product: ProductInput, *,
+                        charge: Callable[[], None] | None = None) -> list[str]:
     """逐镜头校验卖点，原地改写分镜，返回被删改的无依据说法。失败时只做规则兜底。
 
     第 1 轮删改并补足；若有改动，第 2 轮复核改写后的句子，补足时带进的新说法同样删改。
     """
     removed: list[str] = []
     for round_no in range(1, MAX_ROUNDS + 1):
-        data = await _review_once(script, product)
+        data = await _review_once(script, product, charge)
         if round_no > 1 and not _has_unsupported(data):
             break
         removed += [f"{'复核' if round_no > 1 else ''}{r}" for r in apply_review(script, data)]
