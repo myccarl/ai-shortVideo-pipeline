@@ -50,7 +50,7 @@ class Recording(Form):
 def _identity(view, sheet):
     return dict(workspace=view["workspace_id"], order=view["order_id"], master=sheet["master_id"],
                 sha256=sheet["master_sha256"], original=sheet["original"],
-                cuts=[[s["shot_id"], s["start_frame"], s["end_frame"], s["take_sha256"]] for s in sheet["shots"]])
+                cuts=[[s["shot_id"], s["start_frame"], s["end_frame"], s["take_sha256"]] for s in sheet.get("master_shots", sheet["shots"])])
 
 
 def _folder(identity, create=False):
@@ -127,11 +127,12 @@ def attach(view, sheet):
         digest = catalog.digest(meta)
         if sheet.get("tracks_hash", digest) != digest:
             return
-        cues = _intervals(meta["cues"], sheet["shots"][-1]["end_frame"])
+        sections = sheet.get("master_shots", sheet["shots"])
+        cues = _intervals(meta["cues"], sections[-1]["end_frame"])
     except (KeyError, OSError, ValueError, TypeError, HTTPException):
         return
     slots = {}
-    for s in sheet["shots"]:
+    for s in sections:
         start, end = s["start_frame"], s["end_frame"]
         rows = [dict(id=f"C{i}", start_frame=max(start, c["start_frame"]), end_frame=min(end, c["end_frame"]),
                      text=c["text"], crossing=c["start_frame"] < start or c["end_frame"] > end)
@@ -261,15 +262,15 @@ def _label(file, text, w, h):
     image.save(file)
 
 
-def caption_changes(shots, sheet, edits):
-    first = shots[0]["start_frame"]
+def caption_changes(shots, sheet, edits, interval=None):
+    first, last = interval or (shots[0]["start_frame"], shots[-1]["end_frame"])
     for shot in shots:
         sid = shot["shot_id"]
         if sid not in edits:
             continue
         captions = edits[sid].captions
         for cue in sheet["cues"][sid]:
-            if cue["id"] in captions:
+            if cue["id"] in captions and cue["start_frame"] < last and cue["end_frame"] > first:
                 a, b = cue["start_frame"] - first, cue["end_frame"] - first
                 yield f"between(t,{(a-.5)/30},{(b-.5)/30})", captions[cue["id"]]
 

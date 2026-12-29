@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from "vue";
 import { useRouter } from "vue-router";
+import SequencePanel from "./SequencePanel.vue";
 import PicturePanel from "./PicturePanel.vue";
-import type { Picture, PictureUpload, Proposal } from "@/api/commercial";
+import type { Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -18,12 +19,71 @@ const sliders: [keyof Adjustment, string, number, number][] = [
   ["brightness", tx("亮度"), -20, 20], ["contrast", tx("对比度"), 60, 140], ["saturation", tx("饱和度"), 0, 160],
 ];
 const edits = ref({ ...props.editor.adjustments });
-const cuts = props.editor.shots;
+const saved = ref(props.source.project_id !== props.editor.master_id);
+const masters = props.editor.master_shots ?? props.editor.shots;
+const original = props.editor.shots.map(s => ({
+  shot_id: s.shot_id, origin_id: s.origin_id ?? s.shot_id, frames: s.end_frame-s.start_frame,
+}));
+const sequence = ref<Slot[]>(original);
+const history = ref<{ slots: Slot[]; index: number }[]>([]);
+let nextId = 1 + Math.max(...masters.concat(props.editor.shots).map(s => Number(s.shot_id.slice(1))));
+const arranged = computed(() => sequence.value.length !== original.length || sequence.value.some((s,i) =>
+  s.shot_id !== original[i].shot_id || s.frames !== original[i].frames));
+const cuts = computed<Cut[]>(() => {
+  if (saved.value || !arranged.value) return props.editor.shots;
+  let end = 0;
+  return sequence.value.map(s => {
+    const src = masters.find(c => c.shot_id === s.origin_id)!;
+    const start = end;
+    end += s.frames;
+    return { ...src, shot_id: s.shot_id, origin_id: s.origin_id, start_frame: start, end_frame: end,
+      source_frame: end === src.end_frame ? Math.max(start, src.start_frame) : src.start_frame };
+  });
+});
 const fps = props.editor.fps;
-const length = cuts[cuts.length - 1].end_frame;
+const length = computed(() => cuts.value[cuts.value.length - 1].end_frame);
 const frame = ref(0);
-const index = computed(() => Math.max(0, cuts.findIndex(c => frame.value < c.end_frame)));
-const cut = computed(() => cuts[index.value]);
+const index = computed(() => Math.max(0, cuts.value.findIndex(c => frame.value < c.end_frame)));
+const cut = computed(() => cuts.value[index.value]);
+const originId = (s: Cut) => s.origin_id || s.shot_id;
+const sections = computed(() => masters.filter(s => s.start_frame < cut.value.end_frame && s.end_frame > cut.value.start_frame));
+const recut = computed(() => !!props.editor.master_shots || (!saved.value && arranged.value));
+const sourceCut = computed(() => masters.find(s => s.shot_id === originId(cut.value))!);
+const sourceOffset = computed(() => saved.value ? 0 : (cut.value.source_frame ?? cut.value.start_frame) - cut.value.start_frame);
+function sourceTime(frame: number) {
+  if (saved.value) return frame;
+  return Math.min(sourceCut.value.end_frame-1, frame + sourceOffset.value);
+}
+function applySequence(slots: Slot[], position: number, undo = false) {
+  if (!undo) history.value.push({ slots: sequence.value, index: index.value });
+  sequence.value = slots;
+  compare.value = false;
+  error.value = "";
+  select(cuts.value[position].start_frame);
+}
+function undoSequence() {
+  const prev = history.value.pop();
+  if (prev) applySequence(prev.slots, prev.index, true);
+}
+const canArrange = computed(() => props.editor.pictures_hash && props.editor.editable && !saved.value);
+const dragging = ref(-1);
+function moveShot(from: number, to: number) {
+  if (from < 0 || from === to || !canArrange.value || busy.value || !ready.value) return;
+  const slots = sequence.value.slice();
+  const [shot] = slots.splice(from, 1);
+  slots.splice(to, 0, shot);
+  applySequence(slots, to);
+}
+function insertShot(origin_id: string) {
+  const src = masters.find(s => s.shot_id === origin_id)!;
+  const slots = sequence.value.slice();
+  slots.splice(index.value+1, 0, { origin_id, shot_id: "S"+nextId++, frames: src.end_frame-src.start_frame });
+  applySequence(slots, index.value+1);
+}
+function retained<T>(values: Record<string, T>) {
+  const ids = new Set(sequence.value.map(s => s.shot_id));
+  return Object.fromEntries(Object.entries(values).filter(([id]) => ids.has(id)));
+}
 const tune = computed(() => edits.value[cut.value.shot_id] ?? initial);
 const video = ref<HTMLVideoElement>();
 const playing = ref(false);
@@ -31,7 +91,6 @@ const loop = ref(true);
 const compare = ref(false);
 const busy = ref(false);
 const error = ref("");
-const saved = ref(props.source.project_id !== props.editor.master_id);
 const ready = ref(false);
 const thumbs = ref<string[]>([]);
 const at = (n: number) => clock(1000 * n / fps);
@@ -81,29 +140,32 @@ const auditionUrl = ref("");
 const listening = ref(false);
 const modal = ref<HTMLDialogElement>();
 const controller = new AbortController();
-const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value, pictures: pictures.value, media: media.value }));
-const hasEdits = computed(() => !!(Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
+const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value,
+  pictures: retained(pictures.value), media: retained(media.value),
+  sequence: arranged.value ? sequence.value : undefined }));
+const dirty = computed(() => arranged.value || !!changed.value.length);
+const hasEdits = computed(() => !!(recut.value || Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
 function sameDialogue(a?: Dialogue, b?: Dialogue) {
   if (!a || !b) return a === b;
   return a.mute === b.mute && a.gain_db === b.gain_db && a.take === b.take &&
     Object.keys(a.captions).length === Object.keys(b.captions).length &&
     Object.keys(a.captions).every(k => a.captions[k] === b.captions[k]);
 }
-const changed = computed(() => cuts.filter(c => !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
+const changed = computed(() => cuts.value.filter((c,i) => c.shot_id !== original[i]?.shot_id ||
+  c.end_frame-c.start_frame !== original[i]?.frames || !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
   !samePicture(pictures.value[c.shot_id], props.editor.pictures?.[c.shot_id]) ||
-  !sameDialogue(dialogue.value[c.shot_id], props.editor.dialogue?.[c.shot_id])));
-function editVoice(value?: Dialogue, reset = false) {
-  const id = cut.value.shot_id;
+  masters.some(m => m.start_frame < c.end_frame && m.end_frame > c.start_frame &&
+    !sameDialogue(dialogue.value[m.shot_id], props.editor.dialogue?.[m.shot_id]))));
+function editVoice(id: string, value?: Dialogue, reset = false) {
   if (reset || !value?.take) delete recordings.value[id];
   if (value && (value.gain_db || value.mute || value.take || Object.keys(value.captions).length)) dialogue.value[id] = value;
   else delete dialogue.value[id];
   error.value = "";
   compare.value = false;
 }
-function replaceVoice(file: Changes["recordings"][string], digest: string) {
-  const id = cut.value.shot_id;
+function replaceVoice(id: string, file: Changes["recordings"][string], digest: string) {
   recordings.value[id] = file;
-  editVoice({ ...(dialogue.value[id] ?? { captions: {}, gain_db: 0 }), take: digest, mute: false });
+  editVoice(id, { ...(dialogue.value[id] ?? { captions: {}, gain_db: 0 }), take: digest, mute: false });
 }
 function releaseAudition() {
   if (auditionUrl.value) URL.revokeObjectURL(auditionUrl.value);
@@ -111,11 +173,11 @@ function releaseAudition() {
   proposal.value = undefined;
 }
 const listeningShot = ref("");
-async function listen(candidate?: Proposal) {
+async function listen(candidate?: Proposal, all = false) {
   if (busy.value || saved.value || !props.editor.editable) return;
   video.value?.pause();
   listening.value = busy.value = true;
-  listeningShot.value = cut.value.shot_id;
+  listeningShot.value = all ? "all" : cut.value.shot_id;
   error.value = "";
   try {
     const id = listeningShot.value;
@@ -125,7 +187,7 @@ async function listen(candidate?: Proposal) {
       if (candidate.upload) request.media[id] = candidate.upload;
       else delete request.media[id];
     }
-    const blob = await audition(props.source, props.editor, edits.value, id, request, controller.signal);
+    const blob = await audition(props.source, props.editor, retained(edits.value), id, request, controller.signal);
     if (disposed) return;
     proposal.value = candidate;
     auditionUrl.value = URL.createObjectURL(blob);
@@ -160,9 +222,9 @@ function update(value: Adjustment) {
   error.value = "";
 }
 function seek(n: number) {
-  frame.value = Math.max(0, Math.min(length - 1, n));
+  frame.value = Math.max(0, Math.min(length.value - 1, n));
   // Seek inside the frame, including when its boundary is a repeating decimal.
-  if (video.value && ready.value) video.value.currentTime = (frame.value + 0.1) / fps;
+  if (video.value && ready.value) video.value.currentTime = (sourceTime(frame.value) + 0.1) / fps;
 }
 function select(n: number) {
   video.value?.pause();
@@ -171,15 +233,22 @@ function select(n: number) {
 function switchMode() {
   video.value?.pause();
   ready.value = compare.value = false;
+  const id = cut.value.shot_id;
   saved.value = !saved.value;
+  frame.value = cuts.value.find(s => s.shot_id === id)?.start_frame ?? 0;
 }
 let tick = 0;
 function sync() {
   const el = video.value;
   if (!el || el.paused) return;
-  const n = Math.floor(el.currentTime * fps + 1e-5);
-  if (loop.value && n >= cut.value.end_frame) seek(cut.value.start_frame);
-  else frame.value = Math.min(length - 1, n);
+  const sourceFrame = Math.floor(el.currentTime * fps + 1e-5);
+  const n = sourceFrame - sourceOffset.value;
+  const draft = recut.value && !saved.value;
+  if ((draft || loop.value) && (n >= cut.value.end_frame || (draft && sourceFrame >= sourceCut.value.end_frame))) {
+    if (loop.value) seek(cut.value.start_frame);
+    else if (index.value+1 < cuts.value.length) seek(cut.value.end_frame);
+    else el.pause();
+  } else frame.value = Math.max(0, Math.min(length.value - 1, n));
   tick = requestAnimationFrame(sync);
 }
 function start() {
@@ -191,12 +260,15 @@ function ended() {
   if (loop.value) {
     seek(cut.value.start_frame);
     void video.value?.play();
+  } else if (recut.value && !saved.value && index.value+1 < cuts.value.length) {
+    seek(cut.value.end_frame);
+    void video.value?.play();
   }
 }
 function play() {
   if (playing.value) video.value?.pause();
   else {
-    if (frame.value === length - 1) seek(loop.value ? cut.value.start_frame : 0);
+    if (frame.value === length.value - 1) seek(loop.value ? cut.value.start_frame : 0);
     void video.value?.play();
   }
 }
@@ -219,11 +291,12 @@ function loaded() {
   const canvas = document.createElement("canvas");
   if (!canvas.getContext("2d") || !video.value) return;
   let n = 0;
-  const next = () => { sample.currentTime = (cuts[n].start_frame + cuts[n].end_frame) / (2 * fps); };
+  const samples = saved.value ? props.editor.shots : masters;
+  const next = () => { sample.currentTime = (samples[n].start_frame + samples[n].end_frame) / (2 * fps); };
   sample.onloadedmetadata = next;
   sample.onseeked = () => {
     thumbs.value.push(thumbnail(canvas, sample));
-    if (++n < cuts.length) next();
+    if (++n < samples.length) next();
     else stopSampler();
   };
   sample.src = video.value.src;
@@ -236,14 +309,14 @@ onScopeDispose(() => {
   cancelAnimationFrame(tick);
 });
 async function save() {
-  if (busy.value || !changed.value.length || !props.editor.editable || saved.value || !ready.value) return;
+  if (busy.value || !dirty.value || !props.editor.editable || saved.value || !ready.value) return;
   video.value?.pause();
   busy.value = true;
   error.value = "";
   const id = crypto.randomUUID();
   const { source, editor } = props;
   try {
-    const result = await refineVersion(source, editor, edits.value, id, changes.value);
+    const result = await refineVersion(source, editor, retained(edits.value), id, changes.value);
     if (!sameUser(result, source) || result.order_id !== source.order_id || result.request_id !== id ||
         result.parent_version !== source.version || !result.available) throw Error();
     if (!disposed) await router.push(canvasRoute(result.project_id));
@@ -270,7 +343,7 @@ async function save() {
   <section class="editor bg-white border border-neutral-200" data-testid="shot-editor">
     <dialog ref="modal" class="m-auto p-3 bg-white text-neutral-800 w-[min(92vw,420px)] backdrop:bg-black/70" @close="releaseAudition">
       <div class="flex justify-between items-center mb-2">
-        <b>{{ proposal ? tx("候选画面") : tx("本镜试听") }} · {{ listeningShot }}</b>
+        <b>{{ listeningShot === "all" ? tx("合成预览全片") : proposal ? tx("候选画面") : tx("本镜试听") }} · {{ listeningShot }}</b>
         <button class="btn" @click="modal?.close()">{{ tx("关闭") }}</button>
       </div>
       <video ref="auditionVideo" :loop="!!proposal" v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
@@ -284,7 +357,7 @@ async function save() {
         <MediaAsset :project="saved ? source.project_id : editor.master_id"
           :asset="saved ? source.assets[source.final].id : editor.master_asset" kind="final"
           :label="saved ? tx('已保存成片') + ' · V' + source.version : tx('实时预览') + ' · ' + cut.shot_id"
-          :hide-download="!saved && (source.project_id !== editor.master_id || !!changed.length)"
+          :hide-download="!saved && (source.project_id !== editor.master_id || dirty)"
           :revalidate="revalidate" @denied="emit('denied', $event)" v-slot="{ href }">
           <div class="grid place-items-center" style="background:#060c15">
             <div class="aspect-[9/16] max-w-full overflow-hidden" style="height:min(46vh, 114vw)">
@@ -303,10 +376,14 @@ async function save() {
         </div>
         <input type="range" class="w-full" min="0" :max="length-1" step="1" :value="frame" data-testid="canvas-seek"
           :aria-label="tx('成片帧位置')" @input="select(Number(($event.target as HTMLInputElement).value))" />
+        <SequencePanel v-if="canArrange"
+          :sequence="sequence" :masters="masters" :index="index" :fps="fps" :undoable="!!history.length"
+          :disabled="busy || !ready" @focusin="video?.pause()" @change="applySequence" @insert="insertShot" @move="moveShot"
+          @undo="undoSequence" @preview="listen(undefined, true)" />
       </div>
       <div class="p-5 min-w-0 space-y-4">
         <div class="flex gap-2 justify-between items-center flex-wrap">
-          <h2 class="text-lg font-bold">{{ tx("逐镜精修") }} · {{ cut.shot_id }} / {{ cuts.length }}</h2>
+          <h2 class="text-lg font-bold">{{ tx("逐镜精修") }} · {{ index + 1 }} / {{ cuts.length }} · {{ cut.shot_id }}</h2>
           <button v-if="source.project_id !== editor.master_id" class="btn" :disabled="busy" @click="switchMode">
             {{ saved ? tx("预览精修") : tx("查看已保存版") }}
           </button>
@@ -316,8 +393,8 @@ async function save() {
         </div>
         <div class="space-y-1">
           <p class="font-mono text-xs text-gold-700">{{ at(cut.start_frame) }} – {{ at(cut.end_frame) }} · {{ cut.end_frame - cut.start_frame }} {{ tx("帧") }}</p>
-          <p class="font-medium">{{ cut.scene_summary }}</p>
-          <p class="text-neutral-600">{{ tx("脚本旁白") }} · {{ cut.script_narration || "—" }}</p>
+          <p class="font-medium">{{ cut.scene_summary.replace(/（[0-9.]+ 秒）$/, "") }}</p>
+          <p class="text-neutral-600">{{ tx("脚本旁白") }} · {{ sections.map(s => s.script_narration).filter(Boolean).join(" / ") || "—" }}</p>
           <p class="text-xs text-neutral-500">{{ cut.source_id || cut.model }} · {{ tx("原画布") }}
             <RouterLink class="underline" :to="'/projects/' + editor.original + '/canvas'">{{ editor.original }} ↗</RouterLink>
           </p>
@@ -328,14 +405,21 @@ async function save() {
           <button class="btn" :aria-pressed="tab === 'picture'" data-testid="picture-tab" @click="tab = 'picture'">{{ tx("画面调整") }}</button>
         </div>
         <PicturePanel v-if="tab === 'takes'" :key="cut.shot_id + ':' + panelKey + ':' + saved"
-          :photo="!!editor.photo_shots?.includes(cut.shot_id)" :saved="saved" :original="editor.pictures?.[cut.shot_id]"
+          :photo="!!(editor.photo_origins ?? editor.photo_shots)?.includes(originId(cut))" :saved="saved" :original="editor.pictures?.[cut.shot_id]"
           :current="saved ? editor.pictures?.[cut.shot_id] : pictures[cut.shot_id]" :upload="media[cut.shot_id]"
           :disabled="!editor.editable || busy || !ready" :pending="listening" @focusin="video?.pause()"
           @generate="listen" @adopt="adopt" @reset="resetPicture" />
-        <DialoguePanel v-else-if="tab === 'dialogue' && editor.cues" :key="cut.shot_id" :cues="editor.cues[cut.shot_id]" :fps="fps"
-          :current="saved ? editor.dialogue?.[cut.shot_id] : dialogue[cut.shot_id]" :original="editor.dialogue?.[cut.shot_id]"
-          :disabled="!editor.editable || saved || busy || !ready" :pending="listening"
-          @focusin="video?.pause()" @edit="editVoice" @reset="editVoice($event, true)" @recording="replaceVoice" @listen="listen" @seek="select" />
+        <template v-else-if="tab === 'dialogue' && editor.cues">
+          <p v-if="recut" class="text-xs">{{ tx("字幕与配音按原时间段编辑，跨镜修改会同时影响相邻画面。") }}</p>
+          <div v-for="section in sections" :key="section.shot_id" class="space-y-2">
+            <b v-if="recut" class="font-mono text-xs">{{ at(section.start_frame) }} – {{ at(section.end_frame) }}</b>
+            <DialoguePanel :cues="editor.cues[section.shot_id]" :fps="fps"
+              :current="saved ? editor.dialogue?.[section.shot_id] : dialogue[section.shot_id]" :original="editor.dialogue?.[section.shot_id]"
+              :disabled="!editor.editable || saved || busy || !ready" :pending="listening"
+              @focusin="video?.pause()" @edit="editVoice(section.shot_id, $event)" @reset="editVoice(section.shot_id, $event, true)"
+              @recording="(file, digest) => replaceVoice(section.shot_id, file, digest)" @listen="listen()" @seek="select" />
+          </div>
+        </template>
         <fieldset v-else class="grid gap-3 border-y border-neutral-200 py-4" :disabled="!editor.editable || saved || busy || !ready">
           <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[5em_1fr_3em] items-center gap-2 text-xs">
             {{ label }}
@@ -359,23 +443,26 @@ async function save() {
         <p v-else-if="saved">{{ tx("正在播放已保存版。点击「预览精修」继续调整。") }}</p>
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xs">{{ tx("本次修改") }} {{ changed.length }} {{ tx("镜") }} · ¥0.00</p>
-            <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !changed.length || !hasEdits || compare" @click="save">
+            <p class="text-xs">{{ arranged ? tx("已调整时间线") : tx("本次修改") + " " + changed.length + " " + tx("镜") }} · ¥0.00</p>
+            <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !dirty || !hasEdits || compare" @click="save">
               {{ busy && !listening ? tx("正在本机合成…") : tx("另存为") + ' V' + (source.version + 1) }}
             </button>
           </div>
-          <p v-if="changed.length && !hasEdits" class="text-xs">{{ tx("已全部还原，可从工单查看母版。") }}</p>
+          <p v-if="dirty && !hasEdits" class="text-xs">{{ tx("已全部还原，可从工单查看母版。") }}</p>
         </template>
         <p role="alert" v-if="error" class="text-amber-700">{{ error }}</p>
       </div>
     </div>
     <div class="space-y-3 p-4 border-t border-neutral-200">
-      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ cuts.length }} {{ tx("镜") }} · {{ fps }} fps · {{ tx("金点标记本次修改，离开前请另存。") }}</p>
+      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ cuts.length }} {{ tx("镜") }} · {{ at(length) }} · {{ fps }} fps · {{ canArrange ? tx("可拖动镜头排序。") : "" }}{{ tx("金点标记本次修改，离开前请另存。") }}</p>
       <div class="grid gap-1 grid-cols-7 lg:grid-cols-[repeat(14,minmax(0,1fr))]">
         <button v-for="(c,i) in cuts" :key="c.shot_id" class="tile relative" :title="c.scene_summary"
+          :draggable="!!canArrange && !busy && ready" @dragstart="dragging=i" @dragend="dragging=-1"
+          @dragover.prevent @drop.prevent="moveShot(dragging, i)"
           :data-testid="'canvas-shot-'+c.shot_id" :aria-current="c===cut" @click="select(c.start_frame)">
-          <img class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="(!saved && posters[c.shot_id]) || thumbs[i]" alt="" />
+          <img draggable="false" class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="(!saved && posters[c.shot_id]) || thumbs[saved ? i : masters.findIndex(s => s.shot_id === originId(c))]" alt="" />
           <span class="text-xs font-mono">{{ c.shot_id }}</span>
+          <small v-if="editor.pictures_hash" class="block text-[10px] font-mono">{{ ((c.end_frame-c.start_frame)/fps).toFixed(2) }}s</small>
           <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />
         </button>
       </div>

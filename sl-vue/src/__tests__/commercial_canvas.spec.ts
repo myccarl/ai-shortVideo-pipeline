@@ -1140,3 +1140,47 @@ it("7c.4 previews separately, adopts just one take and preserves dialogue", asyn
     ctx.mockRestore();
   }
 });
+
+it("7c.5 edits the picture sequence without shifting dialogue or reusing deleted keys", async () => {
+  const source = localVersion();
+  const dialogue = { S1: { captions: { C1: "Keep" }, gain_db: 1, mute: false, take: "" } };
+  const picture = { source: "photo", motion: "push", zoom: 116, amount: 6, x: 0, y: 0, start_ms: 0, digest: "" };
+  Object.assign(source.editor!, { pictures_hash: "d".repeat(64), photo_origins: ["S2"], pictures: { S1: picture }, dialogue });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const button = (name: string) => w.get<HTMLButtonElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await button("delete-shot").trigger("click");
+    expect(w.find(tid("shot-S1")).exists()).toBe(false);
+    expect(button("delete-shot").element.disabled).toBe(true);
+    await button("undo-sequence").trigger("click");
+    expect(button("save-edit").element.disabled).toBe(true);
+    await button("delete-shot").trigger("click");
+    await button("insert-shot").trigger("click");
+    expect(w.get(tid("shot-S3")).attributes("aria-current")).toBe("true");
+    await button("move-prev").trigger("click");
+    await w.get('[data-testid="shot-duration"]').setValue("1.3");
+    await button("shorten").trigger("click");
+    await button("extend").trigger("click");
+    expect(w.find('option[value="photo"]').exists()).toBe(true);
+    await button("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1]).toMatchObject({ sequence: [
+      { shot_id: "S3", origin_id: "S2", frames: 39 }, { shot_id: "S2", origin_id: "S2", frames: 30 },
+    ], dialogue });
+    expect(post.mock.calls[0][1].pictures).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
