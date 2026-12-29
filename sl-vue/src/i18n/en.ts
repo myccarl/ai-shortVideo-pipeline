@@ -1027,6 +1027,7 @@ const messages: Record<string, string> = {
   "高级": "Advanced",
   "换场景": "New scene",
   "审核操作": "Review",
+  "修改项": "hints",
   "1.继续": "1. Continue",
   "2.重新生成": "2. Regenerate",
   "3.取消": "3. Cancel",
