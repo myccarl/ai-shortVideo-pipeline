@@ -2499,6 +2499,8 @@ async def _execute_refresh(
                 charged += item["cost_cny"]
             completed += 1
     except Exception as exc:
+        if getattr(exc, "video_attempts", None):
+            charged += item["cost_cny"]  # the shot was submitted and may be charged, though no video came back
         reason = _PLAN_CHANGED if str(exc) == _PLAN_CHANGED else "请检查预算或稍后重试"
         if isinstance(exc, gen_cost.BudgetExceeded):
             reason = "已达到项目预算，请调整预算后再试"

@@ -17,7 +17,7 @@ import api.effects_api as effects_api
 from config.settings import get_settings
 from db.models import UsageCharge
 from layers.L3_visual.providers import registry
-from layers.L3_visual.providers.base import ProviderPendingError, VideoResult
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError, VideoResult
 from services.accounts import usage
 from services.effects import jobs, templates
 from services.generation import fakes
@@ -173,6 +173,14 @@ async def test_failure_is_free_and_a_retry_is_paid_again(client, model):
     assert (await _finish(job["id"]))["status"] == "done"
     assert sum(amount for _, amount in await _charges(job["id"])) == 2.5
     assert model.calls[0]["output_path"] != model.calls[1]["output_path"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_the_model_took_and_failed_keeps_its_price(client, model):
+    model.fail = ProviderTaskFailedError("job-1 failed: blocked by the content check", "job-1")
+    job = await _finish((await client.post(f"{BASE}/jobs", json=_body())).json()["id"])
+    assert job["status"] == "failed" and "job-1" in job["error"] and job["cost_cny"] == job["price_cny"]
+    assert await _charges(job["id"]) == [("settled", job["price_cny"])]
 
 
 @pytest.mark.asyncio

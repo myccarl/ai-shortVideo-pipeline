@@ -229,7 +229,7 @@ export interface TakeBatch {
   settled_cny?: number;
   released_cny?: number;
   billing_status?: string;
-  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean }[];
+  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean; task_id?: string }[];
 }
 
 export interface TakeConfirmation {

@@ -22,7 +22,7 @@ const labels: Record<string, string> = { image: tx("首帧"), video: tx("视频"
       <p>{{ tx("原报价 · 图片 ¥{0} · 视频 ¥{1} · 评审 ¥{2} · 重试 ¥{3} · 合成 ¥{4}", [batch.quote.image_cny.toFixed(2), batch.quote.video_cny.toFixed(2), batch.quote.review_cny.toFixed(2), batch.quote.retry_cny.toFixed(2), batch.quote.compose_cny.toFixed(2)]) }}</p>
       <p v-for="v in batch.versions" :key="v.slot">{{ tx("第 {0} 版 → v{1}", [v.slot, v.n]) }}</p>
       <p v-if="batch.failed?.length" class="text-rose-700">{{ tx("未成功的序号 {0}", [batch.failed.join(tx('、'))]) }}</p>
-      <p v-for="r in batch.receipts" :key="r.id">{{ tx("第 {0} 版 · {1} · {2} · {3} ¥{4}", [r.slot, r.retry ? tx("重试") : tx("首次"), labels[r.kind], r.state === 'failed' ? tx("失败") : r.state !== 'returned' ? tx("待核实") : r.simulated ? tx("模拟") : r.actual_cny == null ? tx("估算") : tx("实测"), r.amount_cny.toFixed(2)]) }}<span v-if="r.actual_cny != null && r.actual_cny !== r.amount_cny"> {{ tx("· 供应商返回 ¥{0}", [r.actual_cny]) }}</span>
+      <p v-for="r in batch.receipts" :key="r.id">{{ tx("第 {0} 版 · {1} · {2} · {3} ¥{4}", [r.slot, r.retry ? tx("重试") : tx("首次"), labels[r.kind], r.state === 'failed' ? tx("失败") : r.state !== 'returned' ? tx("待核实") : r.simulated ? tx("模拟") : r.actual_cny == null ? tx("估算") : tx("实测"), r.amount_cny.toFixed(2)]) }}<span v-if="r.actual_cny != null && r.actual_cny !== r.amount_cny"> {{ tx("· 供应商返回 ¥{0}", [r.actual_cny]) }}</span><span v-if="r.task_id"> {{ tx("· 任务号 {0}", [r.task_id]) }}</span>
       </p>
     </div>
   </details>

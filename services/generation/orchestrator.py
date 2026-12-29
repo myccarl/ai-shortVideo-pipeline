@@ -49,6 +49,7 @@ from services.generation import (
     take_budget,
 )
 from layers.L3_visual.providers import registry as video_registry
+from layers.L3_visual.providers.base import ProviderTaskFailedError
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
 import layers.L4_audio.cost_estimator as cost_mod
@@ -1566,6 +1567,28 @@ class GenerationOrchestrator:
 
     # ── Stage 3: Per-clip generation & review ────────────────────────────────
 
+    async def _book_failed_jobs(self, conversation_id: str, review: dict, clip: dict, exc: Exception) -> None:
+        """The shot failed after videos were bought. They may be charged all the same, so they count as spent."""
+        cost = round(video_registry.attempts_cost(exc.video_attempts) + getattr(exc, "generated_frame_count", 0)
+                     * settings_mod.get_settings().image_cost_cny, 4)
+        review["spent_cny"] = round(float(review.get("spent_cny") or 0) + cost, 4)
+        hold = review.get("project_hold")
+        if hold and not clip.get("versions"):  # like take_budget.close_project: the hold owns first takes only
+            hold["failed_cny"] = round(hold.get("failed_cny", 0) + cost, 4)
+        await cost_ledger.record_video(
+            conversation_id, exc, exc.video_attempts[-1].provider, int(clip["duration_sec"]))
+        payload = (await self.state_store.get(conversation_id)).payload
+        key = next((k for k in ("pending_visual_clip_review", "completed_review") if payload.get(k)), "")
+        if key:
+            # Only the money: everything else in the stored review is still from before this attempt.
+            stored = payload[key]
+            stored.update({k: review[k] for k in ("spent_cny", "project_hold") if k in review})
+        else:
+            # The first shot: put the storyboard back, so that starting again is checked against what is left.
+            key, stored = "prepared_storyboard", review
+            clip["status"] = ClipStatus.PENDING.value
+        await self.state_store.save(conversation_id, **{key: stored})
+
     async def generate_next_clip(
         self,
         conversation_id: str,
@@ -1679,24 +1702,29 @@ class GenerationOrchestrator:
                 extra_clip_kwargs["product_ref_only"] = True
             from functools import partial
             generate = partial(take_run.generate, i2v_mod.generate_clip) if take_run else i2v_mod.generate_clip
-            video_result = await generate(
-                image_prompt=image_prompt,
-                kling_prompt=kling_prompt,
-                output_path=out_path,
-                style=style,
-                duration_sec=clip["duration_sec"],
-                quality=clip["quality"],
-                character_ref_path=subjects.frame_ref(
-                    products, review, settings_mod.get_settings().product_ref_in_first_frame
-                ),
-                first_frame_path=chosen_first_frame,
-                camera_control=shot_params_mod.camera_control(clip),
-                storyboard_id=review.get("storyboard_id")
-                or (review.get("plan") or {}).get("plan_id")
-                or review.get("generation_session_id"),
-                clip_no=clip.get("clip_no"),
-                **extra_clip_kwargs,
-            )
+            try:
+                video_result = await generate(
+                    image_prompt=image_prompt,
+                    kling_prompt=kling_prompt,
+                    output_path=out_path,
+                    style=style,
+                    duration_sec=clip["duration_sec"],
+                    quality=clip["quality"],
+                    character_ref_path=subjects.frame_ref(
+                        products, review, settings_mod.get_settings().product_ref_in_first_frame
+                    ),
+                    first_frame_path=chosen_first_frame,
+                    camera_control=shot_params_mod.camera_control(clip),
+                    storyboard_id=review.get("storyboard_id")
+                    or (review.get("plan") or {}).get("plan_id")
+                    or review.get("generation_session_id"),
+                    clip_no=clip.get("clip_no"),
+                    **extra_clip_kwargs,
+                )
+            except Exception as exc:
+                if not take_run and getattr(exc, "video_attempts", None):
+                    await self._book_failed_jobs(conversation_id, review, clip, exc)
+                raise
             # A retry may replace a chained or hand-picked frame with a generated one.
             # The provider calls every supplied image "chain", including hand-picked frames.
             if getattr(video_result, "first_frame_source", "") == "fresh" and ff_source != "fresh":
@@ -2506,12 +2534,16 @@ class GenerationOrchestrator:
             refs = subjects.video_refs(
                 products, review.get("ref_image_paths") or [],
                 video_registry.get_capabilities(provider).max_ref_images if products else 0)
-            result = await video_registry.generate_video(
-                image_path=opening, end_image_path=None if quote["to_end"] else closing,
-                prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
-                output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
-                aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
-                ref_image_paths=refs, provider=provider, allow_fallback=False)
+            try:
+                result = await video_registry.generate_video(
+                    image_path=opening, end_image_path=None if quote["to_end"] else closing,
+                    prompt=f"{change}\n{subjects.prompt(shot_params_mod.video_prompt(clip), products)}",
+                    output_path=piece, duration_sec=length, quality=quote["tier"] or "standard",
+                    aspect_ratio=get_template(review.get("style_name", DEFAULT_STYLE)).aspect_ratio,
+                    ref_image_paths=refs, provider=provider, allow_fallback=False)
+            except ProviderTaskFailedError as exc:
+                await self._book_failed_jobs(conversation_id, review, clip, exc)
+                raise
             paid = {"cost_cny": round(float(result.cost_cny or 0), 4), "measured": not result.cost_is_estimate,
                     "model": result.model}
             # Saved before the edit, so a failed edit does not pay for the same seconds again.
@@ -3440,6 +3472,10 @@ class GenerationOrchestrator:
                 for attempt in range(max(1, int(max_clip_retries)) + 1):
                     try:
                         await scoped.generate_next_clip(state_conv_id, review, start_index=idx)
+                        if review["enriched_clips"][idx]["status"] == ClipStatus.PENDING.value:
+                            # Stopped by the project budget: nothing was shot, and trying again changes nothing.
+                            last_exc = last_exc or RuntimeError("剩余项目预算不够生成这一段，自动任务已停止")
+                            break
                         last_exc = None
                         break
                     except Exception as exc:
@@ -3451,6 +3487,8 @@ class GenerationOrchestrator:
                             attempt + 1,
                             exc,
                         )
+                        if isinstance(exc, ProviderTaskFailedError) and not exc.transient:
+                            break
                 if last_exc is not None:
                     raise last_exc
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from layers.L3_visual.providers.base import ProviderPendingError, VideoResult
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError, VideoResult
 from layers.L3_visual.providers.task_receipt import find_task
 from pipeline.ecommerce_video import runner, visual
 from pipeline.ecommerce_video.cost import CostLedger
@@ -139,6 +139,34 @@ async def test_retrieve_only_the_submitted_task(tmp_path, monkeypatch, provider,
             assert not shot.clip_receipt
         else:
             assert shot.clip_receipt["first_frame_sha256"] == old != digest(first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_failed_job_is_booked_once_and_nothing_else_is_bought(tmp_path, monkeypatch, resumed):
+    producer, shot, ledger = _setup(tmp_path, monkeypatch)
+    calls = []
+
+    async def video(**kw):
+        calls.append(kw.get("existing_task"))
+        if resumed and len(calls) == 1:
+            _record(kw["output_path"], "openrouter")
+            raise ProviderPendingError("poll interrupted")
+        raise ProviderTaskFailedError("initial failed", "initial")
+
+    monkeypatch.setattr(visual, "image_to_video", video)
+    monkeypatch.setattr(visual.F, "ken_burns", lambda src, out, *args: out.write_bytes(b"local pan"))
+    if resumed:
+        with pytest.raises(ProviderPendingError):
+            await producer.make_clip(shot, 2)
+        producer, shot, ledger = _setup(tmp_path, monkeypatch)
+
+    assert Path(await producer.make_clip(shot, 2)).read_bytes() == b"local pan"
+
+    task, = shot.video_tasks
+    assert (task["state"], task["task_id"]) == ("failed", "initial")
+    assert calls == ([None, "initial"] if resumed else [None])
+    assert [i.amount for i in ledger.items] == [task["amount"]] == [task["estimate"]]
 
 
 @pytest.mark.asyncio

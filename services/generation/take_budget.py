@@ -344,9 +344,11 @@ class Run:
         await checkpoint(self.batch, receipts=[*records, receipt])
         self.pending = kind
 
-    async def returned(self, result=None, *, state="returned"):
+    async def returned(self, result=None, *, state="returned", task_id=""):
         receipts = self.batch.receipts
         last = dict(receipts[-1], state=state, simulated=self.simulated)
+        if task_id:
+            last["task_id"] = task_id
         if result is not None:
             last.update(provider=result.provider, model=result.model)
             if not result.cost_is_estimate and result.cost_cny is not None and not self.simulated:
@@ -423,7 +425,7 @@ async def shoot(orch, cid, batch, review, key, note, hints):
     import logging
     from pathlib import Path
     import shutil
-    from layers.L3_visual.providers.base import ProviderPendingError
+    from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError
 
     run = Run(batch)
     index, plan = batch.clip_index, batch.quote
@@ -476,12 +478,14 @@ async def shoot(orch, cid, batch, review, key, note, hints):
                 raise RuntimeError("未保存候选版本")
         except Exception as exc:
             logging.getLogger(__name__).warning("Take %s failed (%s)", slot, type(exc).__name__)
-            uncertain = isinstance(exc, (ProviderPendingError, TimeoutError)) or isinstance(
-                exc.__cause__, (ProviderPendingError, TimeoutError))
+            # A job the provider took and then failed may be charged too: keep its price until it is checked.
+            uncertain = next((e for e in (exc, exc.__cause__) if isinstance(
+                e, (ProviderPendingError, ProviderTaskFailedError, TimeoutError))), None)
             if run.pending:
-                await run.returned(state="unknown" if uncertain else "failed")
+                await run.returned(state="unknown" if uncertain else "failed",
+                                   task_id=getattr(uncertain, "task_id", ""))
             failed.append(slot)
-            run.stop |= uncertain or isinstance(exc, Changed)
+            run.stop |= uncertain is not None or isinstance(exc, Changed)
         else:
             take = clip["versions"][-1]
             if subjects.latest_versions(products) != subjects.versions(products):
@@ -526,7 +530,8 @@ async def close_project(review, *, completed):
     if not hold:
         return
     base = sum((c["versions"][0].get("total_cny") or 0) for c in review["enriched_clips"] if c.get("versions"))
-    total = min(hold["limit"], price(base + (hold["postprod"] if completed else 0)))
+    total = min(hold["limit"], price(
+        base + (hold["postprod"] if completed else 0) + hold.get("failed_cny", 0)))
     if total:
         await usage.settle("project", hold["id"], total)
     else:

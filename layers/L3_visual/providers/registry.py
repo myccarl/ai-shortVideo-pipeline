@@ -23,7 +23,13 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, VideoResult
+from layers.L3_visual.providers.base import (
+    ProviderPendingError,
+    ProviderSpecError,
+    ProviderTaskFailedError,
+    VideoAttempt,
+    VideoResult,
+)
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +179,10 @@ def estimate_cost(name: str | None, duration_sec: float | int, quality: str = ""
     return round(_price(entry, clamp_duration(name, duration_sec), _tier(entry.caps, quality)), 4)
 
 
+def attempts_cost(attempts: list[VideoAttempt]) -> float:
+    return round(sum(estimate_cost(a.provider, a.duration_sec, a.tier) for a in attempts), 4)
+
+
 async def finish_draft(
     name: str, *, task_id: str, output_path: str, duration_sec: int, aspect_ratio: str = "9:16",
 ) -> VideoResult:
@@ -215,12 +225,16 @@ async def generate_video(
     allow_fallback: bool = True,
     end_image_path: str | None = None,
     existing_task: str | None = None,
+    fallback_budget_cny: float = 0.0,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
     warning) by providers that take none — they never make a strict provider reject the job.
 
     ``end_image_path``: the picture the video has to end on; only models with ``end_frame`` take it.
+
+    ``fallback_budget_cny``: what the next models may still cost after a provider took a job and
+    failed it. That job may be charged all the same, so by default nothing more is bought.
     """
     chain = fallback_chain(provider)
     if existing_task is not None:
@@ -233,6 +247,7 @@ async def generate_video(
         chain = chain[:1]
     warnings: list[tuple[str, str]] = []
     last_exc: Exception | None = None
+    failed: ProviderTaskFailedError | None = None  # carries every job that was taken and failed
     for idx, name in enumerate(chain):
         try:
             entry = _entry(name)
@@ -270,6 +285,10 @@ async def generate_video(
             move = describe_camera_move(camera_control)
             if move and move.lower() not in prompt.lower():
                 shot_prompt = f"{prompt} {move}"
+        if failed:
+            fallback_budget_cny -= _price(entry, int(dur), tier)
+            if fallback_budget_cny < 0:
+                raise failed
         try:
             result = await entry.fn(
                 image_path=image_path,
@@ -283,12 +302,19 @@ async def generate_video(
                 **({"end_image_path": end_image_path} if end_image_path else {}),
                 **({"existing_task": existing_task} if existing_task is not None else {}),
             )
-        except (ProviderSpecError, ProviderPendingError):
+        except (ProviderSpecError, ProviderPendingError) as exc:
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
+            exc.video_attempts = failed.video_attempts if failed else []
             raise
         except Exception as exc:  # noqa: BLE001 - every provider failure goes to the next one
             last_exc = exc
             log.warning("[registry] provider=%s 失败：%s", name, exc)
+            if isinstance(exc, ProviderTaskFailedError):
+                exc.video_attempts = [*(failed.video_attempts if failed else []),
+                                      VideoAttempt(name, caps.model, float(dur), None, tier)]
+                failed = exc
+                if not exc.transient:
+                    raise
             if idx + 1 < len(chain):
                 warnings.append((
                     "PROVIDER_FALLBACK",
@@ -307,7 +333,13 @@ async def generate_video(
         if caps.native_audio == "always":
             result.has_audio = True
         result.provider_warnings = list(result.provider_warnings or []) + warnings
+        if failed:
+            result.video_attempts = [*failed.video_attempts, VideoAttempt.from_result(result)]
+            result.cost_cny = round(result.cost_cny + attempts_cost(failed.video_attempts), 4)
+            result.cost_is_estimate = True
         return result
+    if failed:
+        raise failed
     raise RuntimeError(f"所有视频模型都失败了（{' → '.join(chain)}）：{last_exc}") from last_exc
 
 

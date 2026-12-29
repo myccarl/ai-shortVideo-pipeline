@@ -20,7 +20,7 @@ from typing import Any
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from layers.L3_visual.providers import registry
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, ProviderTaskFailedError
 from layers.L5_postprod.av_sync import probe_video_duration
 from services.accounts import usage
 from services.accounts.context import current_workspace, owned
@@ -296,6 +296,7 @@ async def _run(job_id: str, start: asyncio.Event | None = None) -> None:
         raise
     except Exception as exc:  # noqa: BLE001 - shown on the page
         log.error("[特效] job=%s 失败：%s", job_id, exc, exc_info=True)
-        spent += float(state["price_cny"]) if collecting else 0.0
+        # a job the model took and then failed may be charged too
+        spent += float(state["price_cny"]) if collecting or isinstance(exc, ProviderTaskFailedError) else 0.0
         _save(job_id, status="failed", error=str(exc)[:500], spent_cny=spent)
     await usage.settle(KIND, job_id, spent)

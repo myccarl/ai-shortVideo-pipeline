@@ -4,7 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, VideoResult
+from layers.L3_visual.providers.base import (
+    ProviderPendingError,
+    ProviderSpecError,
+    ProviderTaskFailedError,
+    VideoResult,
+)
 from layers.L3_visual.providers.task_receipt import find_task
 from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import Shot
@@ -115,15 +120,17 @@ async def acquire(shot: Shot, cand: Path, *, attempt: int, provider: str, inputs
         save()
         raise
     except Exception as exc:
-        if retry or find_task(cand):
+        failed = isinstance(exc, ProviderTaskFailedError)
+        if not failed and (retry or find_task(cand)):
             raise  # Never fall back or rebill a task that was already accepted.
         if isinstance(exc, ProviderSpecError):
             shot.video_tasks.pop()  # Rejected before submission.
             shot.attempts -= 1
             save()
             raise
-        ledger.add("video", estimate, f"shot{shot.index} 图生视频失败（可能已扣费）")
-        row.update(state="failed", charge_index=len(ledger.items) - 1, amount=ledger.items[-1].amount)
+        ledger.add("video", row["estimate"], f"shot{shot.index} 图生视频失败（可能已扣费）")
+        row.update(state="failed", charge_index=len(ledger.items) - 1, amount=ledger.items[-1].amount,
+                   **({"task_id": exc.task_id} if failed else {}))
         shot.fallback = "i2v_error"
         save()
         return None

@@ -1367,6 +1367,7 @@ const messages: Record<string, string> = {
   "首次": "First try",
   "实测": "Measured",
   "· 供应商返回 ¥{0}": "· provider returned ¥{0}",
+  "· 任务号 {0}": "· job {0}",
   "（无旁白）": " (No voiceover)",
   "第 {0} 版": "Version {0}",
   "候选": "Option",

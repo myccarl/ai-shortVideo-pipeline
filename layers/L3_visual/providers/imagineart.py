@@ -44,7 +44,7 @@ from layers.L3_visual.providers.base import (
     VideoResult,
 )
 from layers.L3_visual.providers.image_backends import ImageBackend
-from layers.L3_visual.providers.task_receipt import file_sha256, read_task
+from layers.L3_visual.providers.task_receipt import archive_failed, file_sha256, read_task
 from layers.L3_visual.providers.safe_download import check_url, safe_download
 
 log = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ async def _poll(
             detail = data.get("error") or data.get("message") or "no detail given"
             if isinstance(detail, dict):
                 detail = detail.get("message") or detail.get("code") or detail
-            raise ProviderTaskFailedError(f"ImagineArt generation failed (id {gen_id}): {str(detail)[:200]}")
+            raise ProviderTaskFailedError(f"ImagineArt generation failed (id {gen_id}): {str(detail)[:200]}", gen_id)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError(f"ImagineArt generation timed out for id {gen_id}")
         await asyncio.sleep(poll_interval_sec)
@@ -548,9 +548,7 @@ async def image_to_video(
             download_url = _output_url(data, "videos")
             await _download(client, download_url, output_path, kind="video")
         except ProviderTaskFailedError as exc:
-            # Nothing left to resume: a rerun has to submit a new task.
-            receipt.update(status="failed", last_error=str(exc))
-            _write_receipt(receipt_path, receipt)
+            archive_failed(receipt_path, receipt, exc)
             raise
         except Exception as exc:
             receipt["last_error"] = str(exc)

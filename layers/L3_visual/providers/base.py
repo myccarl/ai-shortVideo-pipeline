@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
@@ -79,9 +80,23 @@ class ProviderPendingError(RuntimeError):
     所以注册表不会对它做模型降级（否则会重复扣费）。"""
 
 
+_PASSING_FAULT = re.compile(
+    r"\bexpired\b|time[d-]?\s?out|overload|at capacity|temporar|service unavailable|rate limit|busy|超时|繁忙|稍后", re.I)
+
+
 class ProviderTaskFailedError(RuntimeError):
-    """服务端明确回报任务失败 / 取消 / 过期。任务已经结束，没有可以续接的：
-    重新运行会提交新任务，注册表可以按顺序回退到下一个模型。"""
+    """服务端接受了任务，后来明确回报失败 / 取消 / 过期：没有可以续接的，但不等于没有扣费
+    （内容审核拦下的成片也可能计费）。所以带着任务号，按预估价记账，再买一次要先有剩余预算。"""
+
+    def __init__(self, message: str, task_id: str = "") -> None:
+        super().__init__(message)
+        self.task_id = task_id
+        self.video_attempts: list[VideoAttempt] = []  # 到这一步为止买过的视频，由注册表和 generate_clip 填
+
+    @property
+    def transient(self) -> bool:
+        """只有明说是临时故障的才值得再买一次；内容审核、参数问题和说不清的原因，原样重发结果一样。"""
+        return bool(_PASSING_FAULT.search(str(self)))
 
 
 class ImageProvider(ABC):

@@ -9,7 +9,7 @@ from api import web_api
 from config.settings import get_settings
 from layers.L3_visual import clip_splice
 from layers.L3_visual.providers import kling3, registry
-from layers.L3_visual.providers.base import ProviderSpecError, VideoResult
+from layers.L3_visual.providers.base import ProviderSpecError, ProviderTaskFailedError, VideoResult
 from services.generation import fakes, graph, segments
 from tests.test_drafts import draft_film, prepared
 from tests.test_fliq_provider import _cfg, _img, call, fake, run  # noqa: F401
@@ -254,6 +254,32 @@ async def test_nothing_is_charged_when_the_model_fails(web_env, monkeypatch):  #
     d = (await c.get(url)).json()
     assert d["cost"]["spent_cny"] == before["cost"]["spent_cny"] and ended == ["clip_part"]
     assert len(d["shots"][0]["versions"]) == 1 and d["status"] == "reviewing"
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_a_part_the_model_took_and_failed_is_charged(web_env, monkeypatch):  # noqa: F811
+    c = web_env["client"]
+    url, _ = await prepared(c, "kling3")
+    await c.post(url + "/generate")
+    before = (await c.get(url)).json()
+
+    async def fail(**kw) -> VideoResult:
+        raise ProviderTaskFailedError("job-1 failed: blocked by the content check", "job-1")
+
+    monkeypatch.setattr(registry._REGISTRY["kling3"], "fn", fail)
+    ended = []
+
+    async def settle(kind, ref, amount):
+        ended.append((kind, amount))
+
+    monkeypatch.setattr(web_api.usage, "settle", settle)
+    plan = await ask(c, url)
+    await c.post(url + "/clips/0/reshoot-part", json=confirm(plan))
+    d = (await c.get(url)).json()
+    assert ended == [("clip_part", pytest.approx(plan["cost_cny"], abs=0.01))]
+    assert d["cost"]["spent_cny"] == pytest.approx(before["cost"]["spent_cny"] + plan["cost_cny"], abs=0.02)
+    assert len(d["shots"][0]["versions"]) == 1 and d["status"] == "reviewing" and "job-1" in d["error"]
 
 
 @needs_ffmpeg
