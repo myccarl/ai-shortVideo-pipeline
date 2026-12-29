@@ -15,3 +15,7 @@ export function reviewDate(value: string) {
 export function randomKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
 }
+
+export const reviewLabels = () => ({
+  pending: tx("待处理"), working: tx("处理中"), done: tx("已处理"), skipped: tx("暂不修改"),
+});

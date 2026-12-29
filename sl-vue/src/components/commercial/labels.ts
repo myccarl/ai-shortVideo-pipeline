@@ -1,3 +1,4 @@
+import { reviewLabels } from "@/review/notes";
 import { tx, txServer } from "@/i18n";
 import type { EcomJobDetail } from "@/types/ecom";
 import type { Scope } from "@/api/merchant";
@@ -52,6 +53,4 @@ export const transitionNames = {
   slideleft: tx("向左推移"), circleopen: tx("圆形展开"),
 };
 
-export const handlingNames = {
-  pending: tx("待处理"), working: tx("处理中"), done: tx("已处理"), skipped: tx("暂不修改"),
-};
+export const handlingNames = reviewLabels();

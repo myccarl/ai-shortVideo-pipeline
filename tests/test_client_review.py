@@ -183,3 +183,67 @@ async def test_only_matching_refinement_timeline_carries_feedback(desk, draft, e
         edit = dict(replacement, cut_sheet={"master_version": 1})
         assert len(await reviews.for_canvas(ctx, edit)) == 1
         assert not await reviews.for_canvas(ctx, dict(edit, timeline_digest="different"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["confirm", "feedback", "withdraw"])
+async def test_revision_review(desk, draft, tmp_path, decision):
+    path, first, gid = draft
+    client = desk.client
+    old, staff = await _start(desk, path)
+    confirm = dict(request_id="confirm-01", previous_version=1, version=2)
+    assert (await client.post(old + "/confirm", headers=HEADERS, json=confirm)).status_code == 404
+    assert (await client.get(old + "/media/previous")).status_code == 404
+    target = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, grant_id=gid)
+    second = film(tmp_path / "second.mp4", "blue")
+    await _upload(desk, path, target, second, _proof(await _upload(desk, path, target, second)))
+    invite = dict(**desk.scope, expected_revision=2, request_id="revision-01", version=2,
+                  reviewer="店主", previous_id=staff.split("/")[-1])
+    url = path + "/reviews"
+    auth = {**desk.headers, **KEY}
+    assert (await client.post(url, headers=auth, json=invite)).status_code == 404
+    assert (await client.post(old + "/feedback", headers=HEADERS, json=BATCH)).status_code == 200
+    await client.post(staff + "/comments/0/status", headers=desk.headers, json={"status": "done"})
+    for change in (dict(version=1), dict(previous_id="0"*32)):
+        assert (await client.post(url, headers=auth, json={**invite, **change})).status_code == 404
+    assert (await client.get(old)).status_code == 200
+    if decision == "feedback":
+        await client.post(staff + "/revoke", headers=desk.headers)
+    response = await client.post(url, headers=auth, json=invite)
+    assert response.status_code == 201, response.text
+    assert response.json()["previous_version"] == 1
+    assert (await client.post(url, headers=auth, json=invite)).json() == response.json()
+    assert (await client.get(old)).status_code == 404
+    new = "/api/v1/review/" + response.json()["id"]
+    assert (await client.get(new + "/media/previous")).status_code == 404
+    screen = (await client.post(new + "/open", headers={**HEADERS, **KEY})).json()
+    assert screen["previous"]["version"] == 1 and screen["version"] == 2
+    assert screen["previous"]["comments"][0] == dict(NOTES[0], end_ms=None, status="done")
+    assert "actor_id" not in str(screen) and "request_id" not in str(screen)
+    assert (await client.get(new + "/media/previous")).content == first
+    assert (await client.get(new + "/media/final")).content == second
+    assert (await client.get(new + "/media/previous", headers={"Range": "bytes=0-9"})).content == first[:10]
+    assert (await client.post(new + "/confirm", json=confirm)).status_code == 403
+    assert (await client.post(new + "/confirm", headers=HEADERS, json=dict(confirm, version=3))).status_code == 404
+    if decision == "withdraw":
+        await desk.send(path + "/grants/" + gid + "/revoke", 2, purposes=["review"], reason="撤回")
+        for asset in ("previous", "final"):
+            assert (await client.get(new + "/media/" + asset)).status_code == 404
+        assert (await client.post(new + "/confirm", headers=HEADERS, json=confirm)).status_code == 404
+        return
+    if decision == "feedback":
+        assert (await client.post(new + "/feedback", headers=HEADERS, json=BATCH)).status_code == 200
+        assert (await client.post(new + "/confirm", headers=HEADERS, json=confirm)).status_code == 409
+        assert not (await desk.get(url))[0]["confirmed_at"]
+        return
+    ack = await client.post(new + "/confirm", headers=HEADERS, json=confirm)
+    assert ack.status_code == 200 and ack.json()["version"] == 2
+    assert (await client.post(new + "/confirm", headers=HEADERS, json=confirm)).json() == ack.json()
+    assert (await client.post(new + "/feedback", headers=HEADERS, json=BATCH)).status_code == 409
+    assert (await client.get(new)).json()["confirmed_at"] == ack.json()["confirmed_at"]
+    state = await desk.get(path + "/versions")
+    latest, original = state["reviews"]
+    assert latest["confirmed_at"] == ack.json()["confirmed_at"] and not latest["feedback"]
+    assert original["feedback"]["comments"][0]["text"] == NOTES[0]["text"] and original["revoked"]
+    assert state["approved_package_id"] is None
+    assert not (await desk.get(ROOT + state["versions"][0]["project_id"]))["reviews"]

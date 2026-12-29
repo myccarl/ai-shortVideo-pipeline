@@ -1447,3 +1447,33 @@ it("7d.2 keeps handling separate from media, including failed changes on an MP4-
   expect(w.get('[data-testid="review-queue"] [role=alert]').text()).toBeTruthy();
   expect(w.text()).toContain("Keep this text");
 });
+
+it("7d.3 resubmits to the same reviewer and shows the version-specific receipt separately from final approval", async () => {
+  const original = withFeedback(version());
+  const old = { ...original.reviews![0], revoked: false };
+  const revised = { ...version(), project_id: "MCSECOND", version: 2, parent_version: 1 };
+  const initial = { ...state([revised, original]), reviews: [old], active_review_id: old.id,
+    reviewers: { 1: [old.reviewer], 2: ["另一人", old.reviewer] } };
+  const ack = { ...old, id: "round2", version: 2, previous_version: 1, feedback: null,
+    confirmed_at: "2026-10-01T03:00:00Z" };
+  get.mockImplementation(async (url: string) => {
+    if (url.endsWith("/versions")) return { data: post.mock.calls.length ?
+      { ...initial, active_review_id: ack.id, reviews: [ack, { ...old, revoked: true }] } : initial };
+    if (url.includes("/media/")) return { data: new Blob(["media"]) };
+    throw Error(url);
+  });
+  post.mockResolvedValueOnce({ data: ack });
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+  try {
+    const w = await open(false);
+    await w.get('[data-testid="resend"]').trigger("click");
+    const desk = w.get('[data-testid="review-desk"]');
+    expect(desk.text()).toContain("重新送审 V2");
+    expect(post).not.toHaveBeenCalled();
+    await desk.get("fieldset button.primary").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1]).toMatchObject({ previous_id: old.id, version: 2, reviewer: old.reviewer });
+    expect(desk.get('[data-testid="revision-receipt"]').text()).toContain("已确认 V2 的修改");
+    expect(w.text()).toContain("仅确认修改结果，不代表终审或交付。");
+  } finally { scroll.mockRestore(); }
+});

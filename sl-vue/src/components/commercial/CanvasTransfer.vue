@@ -16,6 +16,7 @@ const { requestId, attempt, error, checking, submitting, preview, accepted, abse
   confirm, verify, dismiss, retry, parked, recall } = useTransfer(order, load);
 const state = shallowRef<OrderVersions>();
 const versions = computed(() => [...state.value?.versions ?? []].sort((a,b) => b.version - a.version));
+const confirmed = computed(() => state.value?.reviews?.find(r => r.confirmed_at));
 const sent = computed(() => state.value?.reviews?.find(r => r.id === state.value?.active_review_id));
 const latest = computed(() => versions.value[0]);
 const loading = ref(false);
@@ -167,6 +168,9 @@ async function check() {
         <div><dt>{{ tx("送审稿") }}</dt><dd>{{ sent ? 'V' + sent.version : '—' }}</dd></div>
         <div><dt>{{ tx("客户确认稿") }}</dt><dd>{{ state.approved_package_id || '—' }}</dd></div>
       </dl>
+      <p v-if="!job && confirmed" class="text-sm text-gold-700">
+        {{ tx("已确认 V{0} 的修改", [confirmed.version]) }} · {{ tx("仅确认修改结果，不代表终审或交付。") }}
+      </p>
       <ReviewDesk v-if="!job && state.reviews && latest" :key="order.id" :state="state" :versions="versions"
         :loading="loading" @refresh="load" />
       <ul v-if="versions.length" class="divide-y divide-neutral-200">
