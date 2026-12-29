@@ -4,6 +4,7 @@ import { locale, switchLocale, tx, type Locale } from "@/i18n";
 const options: { value: Locale; label: string; lang: string }[] = [
   { value: "zh", label: "中文", lang: "zh-CN" },
   { value: "en", label: "English", lang: "en" },
+  { value: "ru", label: "Русский", lang: "ru" },
 ];
 </script>
 

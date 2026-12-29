@@ -54,7 +54,7 @@ function dotClass(status: string): string {
       >
         <video v-if="s.thumbUrl" :src="s.thumbUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
         <div v-else class="absolute inset-0 p-2 pt-7 text-[10px] leading-snug text-neutral-500 line-clamp-6">{{ s.scene || s.narration }}</div>
-        <span class="absolute left-1.5 top-1.5 px-1.5 py-0.5 rounded-sm film bg-black/60 text-white text-[10px]">#{{ s.no }} · {{ s.duration }}s</span>
+        <span class="absolute left-1.5 top-1.5 px-1.5 py-0.5 rounded-sm film bg-black/60 text-white text-[10px]">#{{ s.no }} · {{ tx("{0} 秒", [s.duration]) }}</span>
         <span v-if="s.versions.length > 1" class="absolute right-1.5 top-1.5 px-1.5 rounded film bg-black/60 text-white text-[10px]">⧉{{ s.versions.length }}</span>
         <span :class="['absolute left-1.5 bottom-1.5 w-2 h-2 rounded-full ring-2 ring-white', dotClass(s.status)]" />
       </button>

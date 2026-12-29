@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tx } from "@/i18n";
+import { locale, tx } from "@/i18n";
 import { computed, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useStoryboardStore } from "@/stores/storyboard";
@@ -10,6 +10,7 @@ const props = defineProps<{ clipId: string }>();
 const store = useStoryboardStore();
 const router = useRouter();
 const route = useRoute();
+const clipLabel = locale === "ru" ? tx("片段") : "clip";
 
 const storyboardId = computed(() => {
   const value = route.query.storyboard;
@@ -33,7 +34,7 @@ function handleRegen(payload: { hints: string[]; customNote: string }): void {
   console.log("[clip-detail] regenerate", props.clipId, payload);
   alert(
     tx("重生成 clip {0}\n", [props.clipId]) +
-      `hints: ${payload.hints.join(", ") || tx("（无）")}\n` +
+      `${locale === "zh" ? "hints" : tx("修改项")}: ${payload.hints.join(", ") || tx("（无）")}\n` +
       tx("备注：{0}\n", [payload.customNote || tx("（无）")]) +
       tx("（真调用留 F3 后续）"),
   );
@@ -49,7 +50,7 @@ function handleCancel(): void {
   <div class="max-w-6xl mx-auto">
     <div class="flex items-center justify-between mb-4">
       <button class="text-sm text-slate-400 hover:text-indigo-300" @click="router.back()">{{ tx("← 返回") }}</button>
-      <span class="text-sm text-slate-400 font-mono">clip {{ clipId }}</span>
+      <span class="text-sm text-slate-400 font-mono">{{ clipLabel }} {{ clipId }}</span>
     </div>
 
     <div v-if="!clip" class="text-slate-400">
@@ -64,14 +65,14 @@ function handleCancel(): void {
         <div class="border border-slate-800 rounded-xl p-4 bg-slate-900">
           <h3 class="font-serif text-sm text-slate-100 mb-2">{{ tx("依赖关系") }}</h3>
           <div class="text-xs text-slate-300 space-y-1">
-            <div>
+            <div :class="{ 'flex flex-wrap gap-x-2': locale === 'ru' }">
               <span class="text-slate-500">{{ tx("上游（首帧来自）：") }}</span>
-              <span v-if="clip.dependencies.depends_on.length">clip {{ clip.dependencies.depends_on.join("/") }}</span>
+              <span v-if="clip.dependencies.depends_on.length">{{ clipLabel }} {{ clip.dependencies.depends_on.join("/") }}</span>
               <span v-else>{{ tx("无（首段或链式断裂）") }}</span>
             </div>
-            <div>
+            <div :class="{ 'flex flex-wrap gap-x-2': locale === 'ru' }">
               <span class="text-slate-500">{{ tx("下游（重生影响）：") }}</span>
-              <span v-if="clip.dependencies.blocking_for.length">clip {{ clip.dependencies.blocking_for.join("/") }}</span>
+              <span v-if="clip.dependencies.blocking_for.length">{{ clipLabel }} {{ clip.dependencies.blocking_for.join("/") }}</span>
               <span v-else>{{ tx("无（末段）") }}</span>
             </div>
           </div>

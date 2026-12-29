@@ -1,6 +1,6 @@
 import { locale } from "@/i18n";
 
-const dateLocale = () => (locale === "zh" ? "zh-CN" : "en-GB");
+const dateLocale = () => ({ zh: "zh-CN", en: "en-GB", ru: "ru-RU" })[locale];
 const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 export function parseIsoDate(iso: string | null | undefined): Date | null {

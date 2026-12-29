@@ -48,7 +48,7 @@ async function signOut(): Promise<void> {
         v-if="auth.me"
         type="button"
         data-testid="user-menu"
-        class="flex items-center gap-2 whitespace-nowrap py-1 text-xs hover:text-white"
+        class="account flex items-center gap-2 whitespace-nowrap py-1 text-xs hover:text-white"
         @click="menuOpen = !menuOpen"
       >
         <span class="font-medium">{{ txServer(auth.me.display_name) }}</span>
@@ -72,6 +72,17 @@ async function signOut(): Promise<void> {
 </template>
 
 <style scoped>
+@media (min-width: 1024px) {
+  header:lang(ru) { column-gap: 1rem; min-height: 4rem; height: auto; }
+  .nav:lang(ru) { column-gap: 0.75rem; flex-wrap: wrap; }
+  .nav:lang(ru) .nav-link { padding-block: 0.375rem; }
+  .nav:lang(ru) .nav-link.router-link-exact-active::after { bottom: 0; }
+}
+@media (min-width: 1024px) and (max-width: 1407px) {
+  header:lang(ru) { padding-inline: 1rem; }
+  .nav:lang(ru) { column-gap: 0.625rem; }
+  .account:lang(ru) { flex-direction: column; align-items: flex-start; gap: 0; }
+}
 .nav { scrollbar-width: none; }
 .nav-link { position: relative; padding: 12px 0; color: theme("colors.slate.400"); transition: color 0.2s; }
 .nav-link:hover, .nav-link.router-link-exact-active { color: #fff; }

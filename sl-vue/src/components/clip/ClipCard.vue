@@ -56,12 +56,12 @@ function handleClick(): void {
     ]"
     @click="handleClick"
   >
-    <div class="relative bg-slate-950 aspect-[9/16]" :class="size === 'detail' ? 'max-h-96' : 'max-h-48'">
+    <div class="relative w-full bg-slate-950 aspect-[9/16]" :class="size === 'detail' ? 'max-h-96' : 'max-h-48'">
       <img
         v-if="firstFrameSrc && !imageFailed"
         :src="firstFrameSrc"
-        :alt="`clip ${props.clip.seq}`"
-        class="w-full h-full object-cover"
+        :alt="tx('镜头 {0}', [props.clip.seq])"
+        class="w-full h-full object-contain"
         @error="imageFailed = true"
       />
       <video
@@ -71,14 +71,14 @@ function handleClick(): void {
         muted
         playsinline
         preload="metadata"
-        class="w-full h-full object-cover bg-black"
+        class="w-full h-full object-contain bg-black"
       />
       <div v-else class="w-full h-full flex items-center justify-center text-slate-500 text-xs">{{ tx("暂无预览") }}</div>
-      <div class="absolute top-2 left-2">
+      <div class="absolute inset-x-2 top-2 flex flex-wrap items-start justify-between gap-1 pointer-events-none">
         <StatusBadge :status="props.clip.review.status" />
-      </div>
-      <div class="absolute top-2 right-2 text-xs film bg-black/70 text-slate-100 px-1.5 py-0.5 rounded">
-        {{ tx("镜头 {0}", [props.clip.seq]) }}
+        <div class="text-xs film bg-black/70 text-slate-100 px-1.5 py-0.5 rounded">
+          {{ tx("镜头 {0}", [props.clip.seq]) }}
+        </div>
       </div>
       <div
         v-if="props.clip.review.dirty_reason"
@@ -98,13 +98,13 @@ function handleClick(): void {
     <div class="grid grid-cols-3 gap-3 p-3 border-b border-slate-800">
       <MetricTile
         :label="tx('视频')"
-        :value="`${props.clip.timeline.actual_video_sec}s`"
+        :value="tx('{0} 秒', [props.clip.timeline.actual_video_sec])"
         :hint="tx('目标 {0}s', [props.clip.timeline.target_video_sec])"
       />
-      <MetricTile :label="tx('估 TTS')" :value="`${props.clip.timeline.est_tts_sec}s`" />
+      <MetricTile :label="tx('估 TTS')" :value="tx('{0} 秒', [props.clip.timeline.est_tts_sec])" />
       <MetricTile
         :label="tx('漂移')"
-        :value="`${props.clip.timeline.drift_sec >= 0 ? '+' : ''}${props.clip.timeline.drift_sec}s`"
+        :value="tx('{0} 秒', [`${props.clip.timeline.drift_sec >= 0 ? '+' : ''}${props.clip.timeline.drift_sec}`])"
         :tone="driftTone"
         :hint="driftTone === 'danger' ? tx('超阈值') : driftTone === 'warn' ? tx('可补齐') : tx('正常')"
       />

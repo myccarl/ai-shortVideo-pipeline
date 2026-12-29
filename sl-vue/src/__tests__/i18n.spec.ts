@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { setupLocale, tx, txServer } from "@/i18n";
 import en from "@/i18n/en";
+import ru from "@/i18n/ru";
 import server from "@/i18n/server.en";
+import serverRu from "@/i18n/server.ru";
 
 const SRC = join(process.cwd(), "src");
 function sources(dir: string): string[] {
@@ -16,6 +18,52 @@ function sources(dir: string): string[] {
 const slots = (text: string) => [...new Set(text.match(/\{\d+/g) ?? [])].sort().join();
 
 afterEach(() => setupLocale("zh"));
+
+describe("Russian storyboard", () => {
+  it("preserves placeholders in the UI and translated server messages", () => {
+    for (const [key, text] of Object.entries(ru)) {
+      expect(slots(text), key).toBe(slots(key));
+    }
+    for (const [key, text] of Object.entries(serverRu)) {
+      expect(slots(text), key).toBe(slots(server[key]));
+    }
+  });
+
+  it("uses Russian plural forms for shots, clips and versions", async () => {
+    await setupLocale("ru");
+    expect(document.documentElement.lang).toBe("ru");
+    expect(tx("{0} 个镜头 · {1}s · 约 ¥{2}", [1, 5, "3.25"])).toBe("1 кадр · 5 с · около ¥3.25");
+    expect(tx("{0} 个镜头 · {1}s", [2, 10])).toBe("2 кадра · 10 с");
+    expect(tx("{0} 个镜头 · {1}s", [11, 55])).toBe("11 кадров · 55 с");
+    expect(tx("{0} 段", [21])).toBe("21 клип");
+    expect(tx("镜头 {0} · {1} 个版本", [3, 22])).toBe("Кадр 3 · 22 версии");
+    expect(tx("镜头 {0} · {1} 个版本", [3, 14])).toBe("Кадр 3 · 14 версий");
+  });
+
+  it("translates storyboard feedback", async () => {
+    await setupLocale("ru");
+    expect(tx("AI 短视频工作台")).toBe("Видеостудия");
+    expect(txServer("准备分镜失败：镜头不存在")).toBe("Не удалось подготовить раскадровку. Кадр не найден");
+    expect(txServer("本段成本 ¥3.81 偏高（可灵 pro 模式或重生成多次）")).toContain("Высокая стоимость клипа (¥3.81)");
+  });
+
+  it("uses English for untranslated screens and preserves user content", async () => {
+    await setupLocale("ru");
+    for (const [key, text] of Object.entries(en)) {
+      if (!(key in ru) && !(key in serverRu) && !key.includes("{")) expect(tx(key), key).toBe(text);
+    }
+    expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
+  });
+
+  it("distinguishes estimates, approvals and budget errors", async () => {
+    await setupLocale("ru");
+    expect(tx("确认生成 · 约 ¥{0}", ["6.67"])).toBe("Подтвердить запуск · около ¥6.67");
+    expect(tx("用这版，继续 →")).toBe("Утвердить и продолжить →");
+    expect(txServer("准备分镜失败：镜头不存在")).toBe("Не удалось подготовить раскадровку. Кадр не найден");
+    expect(txServer("项目可用预算不足（需 ¥6.50，剩 ¥4.00）")).toBe("Бюджета проекта не хватает. Нужно ¥6.50, осталось ¥4.00.");
+    expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
+  });
+});
 
 describe("中文 / English", () => {
   it("has English for every text on the pages", () => {
