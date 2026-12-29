@@ -1,3 +1,4 @@
+import { clip, replaceInside } from "@/components/commercial/captionTiming";
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1315,4 +1316,56 @@ it("7c.8 changes caption style only in the selected cut and retains it on moves"
     load.mockRestore();
     ctx.mockRestore();
   }
+});
+
+it("7c.9 edits start, end and duration in seconds, saving only the changed frames", async () => {
+  const source = localVersion();
+  source.editor!.cues!.S1[0].end_frame = 24;
+  source.editor!.cues!.S1.push({ id: "C2", text: "Next", start_frame: 24, end_frame: 30, crossing: false });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const el = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await el("dialogue-tab").trigger("click");
+    const field = (key: string) => el("caption-" + key + "-C1");
+    await field("start").setValue("0.1");
+    expect(field("duration").element.value).toBe("0.7");
+    await field("end").setValue("0.9");
+    expect(field("end").element.value).toBe("0.8");
+    expect(el("timing-S1-C1").find('[role="alert"]').exists()).toBe(true);
+    await field("end").setValue("0.6");
+    expect(field("duration").element.value).toBe("0.5");
+    await field("time-undo").trigger("click");
+    expect(el("save-edit").element.disabled).toBe(true);
+    await field("start").setValue("0.101");
+    await field("duration").setValue("0.4");
+    expect(field("end").element.value).toBe("0.5");
+    await click(w, "shot-S2");
+    expect(field("start").element.value).toBe("1");
+    await el("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].caption_times).toEqual({ "S1.C1": [[3, 15]] });
+    expect(post.mock.calls[0][1].dialogue).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
+
+it("7c.9 keeps both sides of a recut independent and rejoins them on undo", () => {
+  const [left, right] = localVersion().editor!.shots;
+  const times = replaceInside([[22, 44]], right, [[33, 41]]);
+  expect(clip(times, left)).toEqual([[22, 30]]);
+  expect(clip(times, right)).toEqual([[33, 41]]);
+  expect(replaceInside(times, right, [[30, 44]])).toEqual([[22, 44]]);
 });
