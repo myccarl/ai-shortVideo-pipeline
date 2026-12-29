@@ -12,6 +12,7 @@ import json
 import tempfile
 import wave
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -19,7 +20,7 @@ from fastapi import HTTPException
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field
 
-from services.merchant import canvas_files, canvas_source, catalog, footage
+from services.merchant import canvas_files, canvas_sequence, canvas_source, catalog, footage
 from services.merchant.contracts import Form
 
 SAMPLES = 1600
@@ -32,6 +33,13 @@ class Cue(Form):
     start_frame: int = Field(ge=0)
     end_frame: int = Field(gt=0)
     text: str = Field(min_length=1, max_length=80)
+
+
+class CaptionStyle(Form):
+    preset: Literal["white", "warm", "box"] = "white"
+    size: int = Field(default=100, ge=50, le=200)
+    x: int = Field(default=50, ge=0, le=100)
+    y: int = Field(default=75, ge=0, le=100)
 
 
 class Dialogue(Form):
@@ -213,6 +221,10 @@ def validate(editor, body):
     if (sound.music_db or sound.mute_music) and not editor.get("music_hash"):
         raise HTTPException(422, "母版未登记独立配乐")
     lengths = {s["shot_id"]: s["end_frame"] - s["start_frame"] for s in editor["shots"]}
+    if editor.get("caption_styles") and "caption_styles" not in body.model_fields_set:
+        raise HTTPException(409, "请刷新画布后核对已保存的字幕样式")
+    if body.caption_styles and (not editor.get("cues") or not body.caption_styles.keys() <= lengths.keys()):
+        raise HTTPException(422, "请核对字幕分轨和镜头编号")
     for sid, fx in sound.effects.items():
         if not editor.get("cues") or fx.offset_frames >= lengths.get(sid, 0):
             raise HTTPException(422, "音效起点必须在当前镜头内")
@@ -352,17 +364,25 @@ def _label(file, text, w, h):
     image.save(file)
 
 
+def _window(a, b, origin):
+    return f"between(t,{(a-origin-.5)/30},{(b-origin-.5)/30})"
+
+
 def caption_changes(shots, sheet, edits, interval=None):
     first, last = interval or (shots[0]["start_frame"], shots[-1]["end_frame"])
-    for shot in shots:
-        sid = shot["shot_id"]
-        if sid not in edits:
+    for cut in sheet["shots"]:
+        start, end = max(first, cut["start_frame"]), min(last, cut["end_frame"])
+        if start >= end:
             continue
-        captions = edits[sid].captions
-        for cue in sheet["cues"][sid]:
-            if cue["id"] in captions and cue["start_frame"] < last and cue["end_frame"] > first:
-                a, b = cue["start_frame"] - first, cue["end_frame"] - first
-                yield f"between(t,{(a-.5)/30},{(b-.5)/30})", captions[cue["id"]]
+        if cut["shot_id"] in sheet.get("caption_styles", {}):
+            # Clear the baked dialogue only inside this cut. Restyle after framing.
+            yield _window(start, end, first), ""
+            continue
+        for sid, edit in edits.items():
+            for cue in sheet["cues"][sid]:
+                a, b = max(start, cue["start_frame"]), min(end, cue["end_frame"])
+                if a < b and cue["id"] in edit.captions:
+                    yield _window(a, b, first), edit.captions[cue["id"]]
 
 
 def overlays(shots, sheet, edits, folder, width, height, args, seek):
@@ -392,3 +412,49 @@ def draw_captions(args, last, changes, folder, width, height):
         last = layer
         stream += 1
     return chain, last
+
+
+def _styled_label(text, style, w, h):
+    """Return a tight RGBA label and its on-screen origin. Fit long lines and keep the edges visible."""
+    box = style.preset == "box"
+    size = max(4, round(w * .061 * style.size / 100))
+    font = _font(size)
+    pad = max(2, round(size * (.24 if box else .1)))
+    stroke = 0 if box else max(1, round(size * .065))
+    bounds = font.getbbox(text, stroke_width=stroke)
+    width, height = bounds[2]-bounds[0]+2*pad, bounds[3]-bounds[1]+2*pad
+    label = Image.new("RGBA", (width, height))
+    draw = ImageDraw.Draw(label)
+    if box:
+        draw.rounded_rectangle((0, 0, width-1, height-1), radius=pad, fill=(0, 0, 0, 168))
+    pos = (pad-bounds[0], pad-bounds[1])
+    fill = "#ffda68" if style.preset == "warm" else "#ffffff"
+    draw.text(pos, text, font=font, stroke_width=stroke, stroke_fill="#24130a", fill=fill)
+    if size >= 40:
+        draw.text(pos, text, font=font, stroke_width=1, fill=fill)
+    label.thumbnail((max(1, round(w*.94)), h), Image.Resampling.LANCZOS)
+    x = max(0, min(w-label.width, round(w*style.x/100-label.width/2)))
+    y = max(0, min(h-label.height, round(h*style.y/100-label.height/2)))
+    return label, x, y
+
+
+def styled_captions(args, shots, sheet, edits, styles, folder, w, h):
+    graph, last = "", "[out]"
+    origin = shots[0]["start_frame"]
+    for shot in shots:
+        style = styles.get(shot["shot_id"])
+        if not style:
+            continue
+        for cue in canvas_sequence.cues(sheet, shot, edits):
+            if not cue["text"]:
+                continue
+            stream = args.count("-i")
+            file = folder / f"text{stream}.png"
+            label, x, y = _styled_label(cue["text"], style, w, h)
+            label.save(file)
+            args.extend(["-i", str(file)])
+            window = _window(cue["start_frame"], cue["end_frame"], origin)
+            layer = f"[label{stream}]"
+            graph += f";{last}[{stream}:v]overlay={x}:{y}:enable='{window}'{layer}"
+            last = layer
+    return graph, last

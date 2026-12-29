@@ -39,6 +39,7 @@ class Refine(canvas.Target):
     link_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     sequence: list[canvas_sequence.Slot] | None = Field(default=None, min_length=1, max_length=MAX_SHOTS)
     adjustments: dict[str, Adjustment] = Field(max_length=MAX_SHOTS)
+    caption_styles: dict[str, canvas_tracks.CaptionStyle] = Field(default_factory=dict, max_length=MAX_SHOTS)
     dialogue: dict[str, canvas_tracks.Dialogue] = Field(default_factory=dict, max_length=MAX_SHOTS)
     pictures: dict[str, canvas_pictures.Picture] = Field(default_factory=dict, max_length=MAX_SHOTS)
     media: dict[str, canvas_pictures.Media] = Field(default_factory=dict, max_length=MAX_SHOTS)
@@ -165,7 +166,7 @@ async def project(principal, pid):
         tracks = await asyncio.to_thread(canvas_tracks.attach, view, sheet)
         if tracks:
             sheet = {**sheet, **tracks}
-        elif sheet.get("dialogue") or sheet.get("soundtrack") or sheet.get("music_hash"):
+        elif sheet.get("dialogue") or sheet.get("caption_styles") or sheet.get("soundtrack") or sheet.get("music_hash"):
             # Do not allow a later picture edit to silently discard the voice or titles.
             return view
         pictures = await asyncio.to_thread(canvas_pictures.attach, view, sheet)
@@ -229,8 +230,13 @@ def _render(master, sheet, body, folder, parent, audition):
     soundtrack = sound.model_dump() if sound != canvas_tracks.Soundtrack() else {}
     same_cuts = sheet["shots"] == parent["editor"]["shots"]
     # Sound-only changes should keep the exact encoded picture, including existing transitions.
-    same_dialogue = {k: v.model_dump() for k, v in edits.items()} == sheet.get("dialogue", {})
-    copy_picture = (not window and same_cuts and not body.media
+    dialogue = {k: v.model_dump() for k, v in edits.items()}
+    same_dialogue = dialogue == sheet.get("dialogue", {})
+    previous_styles = sheet.pop("caption_styles", {})
+    styles = {k: v.model_dump() for k, v in body.caption_styles.items()}
+    if styles:
+        sheet["caption_styles"] = styles
+    copy_picture = (not window and same_cuts and not body.media and styles == previous_styles
                     and {k: v.model_dump() for k, v in adjustments.items()} == sheet["adjustments"]
                     and {k: v.model_dump() for k, v in body.pictures.items()} == sheet.get("pictures", {})
                     and same_dialogue)
@@ -242,7 +248,7 @@ def _render(master, sheet, body, folder, parent, audition):
     if reuse_audio:
         audio = False
     regular = {sid: edit for sid, edit in selected.items() if sid not in takes or "master_shots" in sheet}
-    text = not copy_picture and any(d.captions for d in regular.values())
+    text = not copy_picture and (bool(styles) or any(d.captions for d in regular.values()))
     if audio or text:
         names = (["plate.mp4"] if text else []) + (["voice.wav", "bed.wav"] if audio else [])
         if audio and (sound.music_db or sound.mute_music):
@@ -276,8 +282,9 @@ def _render(master, sheet, body, folder, parent, audition):
     if copy_picture or (not audition and not text and not adjustments and not takes and "master_shots" not in sheet):
         args += ["-map", picture, "-c:v", "copy"]
     else:
+        captions, output = canvas_tracks.styled_captions(args, shots, sheet, dialogue, body.caption_styles, folder, w, h)
         args += ["-filter_complex_threads", "2", "-filter_complex",
-                 prefix + layers + _filter(shots, adjustments, w, h, source, replacements), "-map", "[out]",
+                 prefix + layers + _filter(shots, adjustments, w, h, source, replacements) + captions, "-map", output,
                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "4",
                  "-crf", "15", "-preset", "veryfast", "-r", str(FPS)]
     if window and not direct:
@@ -311,7 +318,7 @@ def _render(master, sheet, body, folder, parent, audition):
     if soundtrack:
         saved["soundtrack"] = soundtrack
     if "cues" in saved:
-        saved["dialogue"] = {k: v.model_dump() for k, v in edits.items()}
+        saved["dialogue"] = dialogue
         for key, digest in canvas_tracks.recordings(edits, sound).items():
             plan.files[key] = folder / (key + ".wav")
             plan.hashes[key] = digest
@@ -356,6 +363,8 @@ async def save(principal, oid, pid, body: Refine, *, audition=""):
         request.pop("pictures")
     elif body.media:
         request["media"] = {k: [m.authorized, catalog.digest(m.data)] for k, m in body.media.items()}
+    if not body.caption_styles:
+        request.pop("caption_styles")
     if not body.dialogue and not body.recordings:
         request.pop("dialogue")
     elif body.recordings:
@@ -386,8 +395,9 @@ async def save(principal, oid, pid, body: Refine, *, audition=""):
     canvas_tracks.validate(editor, body)
     canvas_pictures.validate(editor, body)
     unchanged = not reordered and all(request.get(key, {}) == editor.get(key, {})
-                                     for key in ("adjustments", "dialogue", "pictures", "soundtrack"))
-    original = not (request.get("soundtrack") or adjustments or body.dialogue or body.pictures or editor.get("master_shots"))
+                                     for key in ("adjustments", "dialogue", "pictures", "soundtrack", "caption_styles"))
+    original = not (request.get("soundtrack") or adjustments or body.dialogue or body.pictures
+                    or body.caption_styles or editor.get("master_shots"))
     if (not adjustments.keys() <= {s["shot_id"] for s in editor["shots"]}
             or any(a == Adjustment() or (a.zoom == 100 and (a.x or a.y)) for a in adjustments.values())
             or (not audition and (unchanged or original))):

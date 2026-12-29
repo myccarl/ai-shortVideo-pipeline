@@ -1274,3 +1274,45 @@ it("7c.7 changes music globally and keeps the effect on its shot through a recut
     ctx.mockRestore();
   }
 });
+
+it("7c.8 changes caption style only in the selected cut and retains it on moves", async () => {
+  const source = localVersion();
+  source.editor!.pictures_hash = "d".repeat(64);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    const el = (name: string) => w.get<HTMLInputElement>('[data-testid="' + name + '"]');
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    await el("dialogue-tab").trigger("click");
+    await el("caption-box").trigger("click");
+    await el("caption-undo").trigger("click");
+    expect(el("save-edit").element.disabled).toBe(true);
+    await el("caption-warm").trigger("click");
+    await el("caption-size").setValue("110");
+    await el("caption-x").setValue("45");
+    await el("caption-y").setValue("70");
+    await click(w, "shot-S2");
+    expect(el("caption-original").attributes("aria-pressed")).toBe("true");
+    expect(el("caption-size").element.value).toBe("100");
+    await el("move-prev").trigger("click");
+    await click(w, "shot-S1");
+    expect(el("caption-warm").attributes("aria-pressed")).toBe("true");
+    expect(el("caption-size").element.value).toBe("110");
+    await el("save-edit").trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][1].caption_styles).toEqual({ S1: { preset: "warm", size: 110, x: 45, y: 70 } });
+    expect(post.mock.calls[0][1].dialogue).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
