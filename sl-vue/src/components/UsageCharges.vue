@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { locale, tx, txServer } from "@/i18n";
 import type { UsageCharge } from "@/types/account";
+import type { ChargeResult, TakeStep } from "@/types/web";
+import { stepText } from "@/utils/takeStep";
 
-defineProps<{ charges: UsageCharge[] }>();
+/** confirmable：管理员可以确认待核实的费用 */
+defineProps<{ charges: UsageCharge[]; confirmable?: boolean; busy?: boolean }>();
+const emit = defineEmits<{ (e: "confirm", charge: UsageCharge, step: TakeStep, result: ChargeResult): void }>();
+const minute = (iso: string) => iso.slice(0, 16).replace("T", " ");
 
 function chargeTitle({kind, title}: UsageCharge) {
   if (kind === "effect" || kind === "clip_regen" || (kind === "ecom" && title === "起草价格卡卖点")) return txServer(title);
@@ -25,10 +30,18 @@ const STATUS: Record<string, string> = { reserved: tx("进行中（按预估占�
     </thead>
     <tbody>
       <tr v-for="(c, i) in charges" :key="i" class="border-b border-neutral-50">
-        <td class="py-1.5 text-neutral-500 whitespace-nowrap">{{ c.created_at.slice(0, 16).replace("T", " ") }}</td>
+        <td class="py-1.5 pr-3 text-neutral-500 whitespace-nowrap">{{ minute(c.created_at) }}</td>
         <td class="py-1.5">{{ txServer(c.kind_label) }}<span v-if="c.title" class="text-neutral-500"> · {{ chargeTitle(c) }}</span>
           <div v-if="['clip_regen', 'clip_reshoot'].includes(c.kind) && c.ref_id.length === 32"
             class="text-xs text-neutral-500 break-all">{{ tx("批次 {0}", [c.ref_id]) }}</div>
+          <div v-for="r in c.receipts" :key="r.id" class="text-xs text-neutral-500 break-all" data-testid="charge-step">
+            {{ stepText(r) }}
+            <div v-if="r.confirmed">{{ tx("确认于 {0}", [minute(r.confirmed.at)]) }} {{ r.confirmed.by }}</div>
+            <div v-else-if="confirmable" class="space-x-3">
+              <button type="button" class="text-blue-700" :disabled="busy" @click="emit('confirm', c, r, 'charged')">{{ tx("确认已扣费") }}</button>
+              <button type="button" class="text-blue-700" :disabled="busy" @click="emit('confirm', c, r, 'refunded')">{{ tx("确认已退款") }}</button>
+            </div>
+          </div>
         </td>
         <td class="py-1.5 text-neutral-500">{{ STATUS[c.status] ?? c.status }}</td>
         <td class="py-1.5 text-right tabular-nums">¥{{ c.amount_cny.toFixed(2) }}</td>

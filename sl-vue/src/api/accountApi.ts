@@ -1,6 +1,7 @@
 import client from "./client";
 import { authHeaders } from "./webApi";
 import type { Account, Me, NewAccount, Usage, UsageCharge, Workspace } from "@/types/account";
+import type { ChargeResult } from "@/types/web";
 
 const W = "/api/v1/web";
 
@@ -49,6 +50,13 @@ export async function updateWorkspace(
 
 export async function workspaceCharges(id: string): Promise<{ usage: Usage; charges: UsageCharge[] }> {
   return (await client.get(`${W}/admin/workspaces/${encodeURIComponent(id)}/charges`, { headers: authHeaders() })).data;
+}
+
+export async function confirmCharge(
+  workspace: string, batch: string, receipt: string, result: ChargeResult,
+): Promise<{ usage: Usage; charges: UsageCharge[] }> {
+  const url = `${W}/admin/workspaces/${encodeURIComponent(workspace)}/charges/${encodeURIComponent(batch)}/confirm`;
+  return (await client.post(url, { receipt_id: receipt, result }, { headers: authHeaders() })).data;
 }
 
 export async function listAccounts(): Promise<Account[]> {

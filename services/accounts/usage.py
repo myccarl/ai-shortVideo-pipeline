@@ -345,7 +345,10 @@ async def recent_charges(workspace_id: str, limit: int = 50) -> list[dict[str, A
     async def fn(sess):
         rows = (await sess.execute(
             select(UsageCharge).where(UsageCharge.workspace_id == workspace_id)
-            .order_by(UsageCharge.created_at.desc(), UsageCharge.id.desc()).limit(limit)
+            # Unverified ones first: they wait for somebody, however old they are. Then what changed last,
+            # so that an old one is still in view once it is answered.
+            .order_by((UsageCharge.status == "unverified").desc(), UsageCharge.updated_at.desc(), UsageCharge.id.desc())
+            .limit(limit)
         )).scalars().all()
         return [
             {

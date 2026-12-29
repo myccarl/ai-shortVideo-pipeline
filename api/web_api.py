@@ -1619,8 +1619,18 @@ async def review_project_clip(
         return await _buy_takes(proj, index, "regenerate", body, bg)
     if body.quote_id and not take_budget.enabled():
         raise HTTPException(409, "报价已失效")
-    _ensure_idle(project_id)
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    try:
+        return await _start_review(proj, index, body, bg, ticket)
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        raise
 
+
+async def _start_review(
+    proj: WebProject, index: int, body: ReviewClipRequest, bg: BackgroundTasks, ticket: Ticket,
+) -> dict[str, Any]:
+    project_id = proj.id
     state = await _get_state_store().get(proj.conversation_id)
     review = state.payload.get("pending_visual_clip_review")
     if not review:
@@ -1681,8 +1691,6 @@ async def review_project_clip(
     )
     orch = _build_orchestrator(project_id)
 
-    ticket = _queue_ticket(project_id, proj.title or proj.theme)
-
     async def _review_bg() -> None:
         async with get_generation_queue().run(ticket):
             try:
@@ -1698,7 +1706,9 @@ async def review_project_clip(
                     await take_budget.close_project(review, completed=False)
                     # Cancelling drops the review. Clip rows alone omit earlier billed attempts and frames.
                     if review.get("spent_cny") is not None:
-                        await _get_state_store().save(proj.conversation_id, cancelled_spent_cny=review["spent_cny"])
+                        await _get_state_store().save(
+                            proj.conversation_id, cancelled_spent_cny=review["spent_cny"],
+                            cancelled_takes=review.get("accounted_takes", {}))  # a refund may still come for one
                 elif next_status == "postprod":
                     await take_budget.close_project(review, completed=True)
             except Exception as exc:
@@ -1728,9 +1738,16 @@ async def resume_project(
     proj = await _load_project_or_404(project_id)
     if proj.status != "interrupted":
         raise HTTPException(status_code=400, detail=f"仅 interrupted 状态的项目支持续跑（当前：{proj.status}）")
+    ticket = _queue_ticket(project_id, proj.title or proj.theme)
+    try:
+        return await _start_resume(proj, bg, ticket)
+    except BaseException:
+        get_generation_queue().drop(ticket)
+        raise
 
-    _ensure_idle(project_id)
 
+async def _start_resume(proj: WebProject, bg: BackgroundTasks, ticket: Ticket) -> dict[str, Any]:
+    project_id = proj.id
     state = await _get_state_store().get(proj.conversation_id)
     payload = state.payload or {}
     review = payload.get("pending_visual_clip_review")
@@ -1750,8 +1767,6 @@ async def resume_project(
         )
         next_status = "postprod" if resume_index >= total_clips else "generating"
         await update_project_fields(project_id, status=next_status, error="")
-
-        ticket = _queue_ticket(project_id, proj.title or proj.theme)
 
         async def _resume_bg() -> None:
             async with get_generation_queue().run(ticket):
@@ -1776,8 +1791,6 @@ async def resume_project(
         return {"project_id": project_id, "status": next_status, "resume_index": resume_index}
 
     await update_project_fields(project_id, status="generating", error="")
-
-    ticket = _queue_ticket(project_id, proj.title or proj.theme)
 
     async def _resume_start_bg() -> None:
         async with get_generation_queue().run(ticket):

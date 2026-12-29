@@ -170,7 +170,7 @@ services/feedback/metrics_import  写入 video_metrics 快照，rules.is_viral �
 - **兼容**：`WEB_ACCESS_TOKEN`（未设置时为本机回环访问）视为管理员、落在默认工作区；飞书、命令行、ARQ worker 等非网页入口也落在默认工作区。迁移 018 之前的数据都在默认工作区。
 - **旧接口**：`/api/v1/storyboards/*`、`/api/v1/clips/*/regenerate`、`/api/v1/jobs/*` 同样要登录，并按工作区隔离（分镜归属它的网页项目所在工作区，没有网页项目的归默认工作区）。Java 网关调用 Python 时带 `WEB_ACCESS_TOKEN`。
 - **飞书回调**：设置 `FEISHU_VERIFICATION_TOKEN` 后，`/webhook/feishu` 校验事件里的 Verification Token，不对就 401。
-- **每月额度**（`services/accounts/usage.py`，表 `usage_charges`）：付费生成开始前按预估占用额度（视频项目、重生成镜头、角色多视角、带货视频），超过工作区每月上限就返回 402；带货视频跑完后按实际花费结算。月份按北京时间。
+- **每月额度**（`services/accounts/usage.py`，表 `usage_charges`）：付费生成开始前按预估占用额度（视频项目、重生成镜头、角色多视角、带货视频），超过工作区每月上限就返回 402；带货视频跑完后按实际花费结算。月份按北京时间。重拍时供应商接了任务、扣没扣费还不清楚的，按估价保留为「待核实」；管理员对过供应商账单后，在「客户管理」的费用明细里确认已扣费或已退款，退款会退回额度和项目预算，任务号、原金额和确认人一并保留。
 
 ### 4.2 AI 质量门控
 

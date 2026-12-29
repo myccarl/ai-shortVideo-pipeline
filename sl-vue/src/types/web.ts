@@ -229,8 +229,19 @@ export interface TakeBatch {
   settled_cny?: number;
   released_cny?: number;
   billing_status?: string;
-  receipts: { id: string; slot: number; retry: number; kind: string; state: string; amount_cny: number; actual_cny: number | null; simulated?: boolean; task_id?: string }[];
+  receipts: TakeStep[];
 }
+
+export interface TakeStep {
+  id: string; slot: number; retry: number; kind: string; state: string;
+  amount_cny: number; actual_cny: number | null; simulated?: boolean; task_id?: string;
+  /** 管理员核对供应商账单后的结论，amount_cny 是当时占用的金额 */
+  confirmed?: { result: ChargeResult; amount_cny: number; at: string; by?: string };
+  /** 去哪家供应商对账（供应商/模型），只给管理员 */
+  billed_by?: string;
+}
+
+export type ChargeResult = "charged" | "refunded";
 
 export interface TakeConfirmation {
   blind?: boolean;

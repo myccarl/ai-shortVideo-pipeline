@@ -1,3 +1,5 @@
+import type { TakeStep } from "./web";
+
 export interface Me {
   user_id: string | null;
   username: string;
@@ -26,6 +28,8 @@ export interface UsageCharge {
   amount_cny: number;
   status: "reserved" | "settled" | "released" | "unverified";
   created_at: string;
+  /** 待核实或已由管理员确认的步骤 */
+  receipts?: TakeStep[];
 }
 
 export interface Workspace {

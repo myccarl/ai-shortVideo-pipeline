@@ -14,10 +14,11 @@ from db.models import ConversationState, ExperimentBatch, SceneOrder, TakeBatch,
 from layers.L3_visual.providers import registry
 from services.accounts import usage
 from services.accounts.context import current, current_workspace
-from services.generation import cost, frame_review, roles, subjects
+from services.generation import cost, frame_review, graph_store, roles, subjects
 from services.generation.project_scope import is_commercial
 
 ACTIVE = ("queued", "running")
+CHARGE_KINDS = ("clip_regen", "clip_reshoot")
 
 
 class Changed(ValueError):
@@ -43,9 +44,24 @@ async def find(project, **filters):
         return (await db.execute(_scope(project).filter_by(**filters))).scalar_one_or_none()
 
 
+def shown(receipt):
+    """Which administrator confirmed a step is not for the workspace's own members."""
+    done = receipt.get("confirmed")
+    if not done:
+        return receipt
+    return {**receipt, "confirmed": {k: v for k, v in done.items() if k != "by"}}
+
+
 def public(batch):
     return dict(batch_id=batch.id, request_id=batch.request_id, index=batch.clip_index, status=batch.status,
-                quote=batch.quote, receipts=batch.receipts, **batch.outcome)
+                quote=batch.quote, receipts=list(map(shown, batch.receipts)), **batch.outcome)
+
+
+async def owned(workspace, batch_id):
+    """For an administrator, whose own workspace is another one."""
+    async with connection.get_session_factory()() as db:
+        return (await db.execute(select(TakeBatch).filter_by(
+            workspace_id=workspace, id=batch_id))).scalar_one_or_none()
 
 
 async def latest(project):
@@ -233,7 +249,6 @@ async def reserve(proj, plan, request_id, request_hash, maximum):
         budget_limit = Decimal(str(get_settings().project_budget_cny or 0))
         if budget_limit > 0:
             # Re-read COMPLETE project spend & reservations inside the locked transaction (never trust stale snapshot).
-            from services.generation import graph_store
             conv_row = await db.get(ConversationState, owner.conversation_id)
             live_review = graph_store.review_of(conv_row.payload if conv_row else {})
             live_spent = Decimal(str(live_review.get("spent_cny") or 0))
@@ -261,6 +276,33 @@ def amount(receipts):
     return price(sum(r["amount_cny"] for r in receipts))
 
 
+def billed_by(quote, kind):
+    """Whose bill has this step, as provider/model. The checks and reviews all go to GLM."""
+    if kind == "video":
+        return f"{quote['provider']}/{quote['model']}"
+    return quote["image_model"] if kind == "image" else "glm"
+
+
+def unverified(receipt):
+    """Nobody knows yet what the provider charged for this step, so it is held at its price."""
+    return not receipt.get("confirmed") and (receipt["state"] in ("pending", "unknown") or bool(receipt.get("overrun")))
+
+
+async def _settle(db, batch):
+    """The charge and the outcome of a locked batch follow from its receipts."""
+    charge = (await db.execute(select(UsageCharge).where(
+        UsageCharge.workspace_id == batch.workspace_id, UsageCharge.ref_id == batch.id,
+        UsageCharge.kind.in_(CHARGE_KINDS),
+    ).with_for_update())).scalar_one()
+    total = amount(batch.receipts)
+    charge.amount_cny = Decimal(str(total))
+    charge.status = "unverified" if any(map(unverified, batch.receipts)) else "settled" if total else "released"
+    charge.updated_at = datetime.now(timezone.utc)
+    batch.outcome = {**batch.outcome, "settled_cny": total,
+                     "released_cny": price(batch.quote["total_cny"] - total),
+                     "billing_status": charge.status}
+
+
 async def checkpoint(batch, **fields):
     async with connection.get_session_factory()() as db:
         change = await db.execute(update(TakeBatch).where(
@@ -282,22 +324,82 @@ async def finish(batch, status, *, only_queued=False):
         ).with_for_update())).scalar_one()
         if row.status not in ACTIVE or (only_queued and row.status != "queued"):
             return False
-        charge = (await db.execute(select(UsageCharge).where(
-            UsageCharge.workspace_id == row.workspace_id, UsageCharge.ref_id == row.id,
-            UsageCharge.kind.in_(["clip_regen", "clip_reshoot"]),
-        ).with_for_update())).scalar_one()
-        total = amount(row.receipts)
-        unsettled = any(r["state"] in ("pending", "unknown") or r.get("overrun") for r in row.receipts)
-        charge.amount_cny = Decimal(str(total))
-        charge.status = "unverified" if unsettled else "settled" if total else "released"
-        charge.updated_at = datetime.now(timezone.utc)
-        row.outcome = {**row.outcome, "settled_cny": total,
-                       "released_cny": price(row.quote["total_cny"] - total),
-                       "billing_status": charge.status}
+        await _settle(db, row)
         row.status = status
         await db.commit()
         batch.status, batch.outcome = row.status, row.outcome
         return True
+
+
+async def confirm(batch, receipt_id, result, by):
+    """An administrator read the provider's bill: this step was charged, or its money came back.
+
+    Decided once per step. The receipt keeps its task id and the price it was held at beside the decision.
+    The caller holds the project's place in the queue: a run saves the books it read when it began.
+    Returns what it wrote into the project's saved state, for the caller to give to the state store.
+    """
+    async with connection.get_session_factory()() as db:
+        row = (await db.execute(select(TakeBatch).filter_by(
+            id=batch.id, workspace_id=batch.workspace_id).with_for_update())).scalar_one()
+        receipt = next((r for r in row.receipts if r["id"] == receipt_id), None)
+        if receipt is None:
+            raise LookupError("费用记录不存在")
+        if receipt.get("confirmed", {}).get("result") == result:
+            return {}  # a second press, or the same request again
+        if row.status in ACTIVE or not unverified(receipt):
+            raise Changed("这笔费用不在待核实状态，请刷新")
+        decided = {**receipt, "confirmed": {"result": result, "by": by, "at": datetime.now(timezone.utc).isoformat(),
+                                            "amount_cny": receipt["amount_cny"]}}
+        if result == "refunded":
+            decided["amount_cny"] = 0
+        row.receipts = [decided if r is receipt else r for r in row.receipts]
+        await _settle(db, row)
+        credited = await _credit_project(db, row)
+        await db.commit()
+        return credited
+
+
+async def with_receipts(workspace, charges, *, admin=False):
+    """Show the unverified steps of each batch, and those an administrator confirmed, with its charge."""
+    ids = [c["ref_id"] for c in charges if c["kind"] in CHARGE_KINDS]
+    async with connection.get_session_factory()() as db:
+        rows = (await db.execute(select(TakeBatch).where(
+            TakeBatch.workspace_id == workspace, TakeBatch.id.in_(ids),
+            TakeBatch.status.not_in(ACTIVE)))).scalars() if ids else ()
+        batches = {row.id: row for row in rows}
+    for charge in charges:
+        batch = batches.get(charge["ref_id"])
+        charge["receipts"] = [
+            {**r, "billed_by": billed_by(batch.quote, r["kind"])} if admin else shown(r)
+            for r in (batch.receipts if batch else ()) if unverified(r) or r.get("confirmed")]
+    return charges
+
+
+def _credited(spent, takes, batch):
+    """A project counted the batch as spent. It never counts more than the batch's receipts now say."""
+    settled = batch.outcome["settled_cny"]
+    back = takes.get(batch.id, 0) - settled
+    return (round(spent - back, 4), {**takes, batch.id: settled}) if back > 0 else (spent, takes)
+
+
+async def _credit_project(db, batch):
+    owner = await db.get(WebProject, batch.project_id)
+    state = (await db.execute(select(ConversationState).filter_by(
+        conversation_id=owner.conversation_id).with_for_update())).scalar_one_or_none()
+    payload = state.payload if state else {}
+    changed = {}
+    for key in graph_store.REVIEW_KEYS:
+        review = payload.get(key) or {}
+        if review.get("accounted_takes"):
+            spent, takes = _credited(review["spent_cny"], review["accounted_takes"], batch)
+            changed[key] = {**review, "spent_cny": spent, "accounted_takes": takes}
+    if payload.get("cancelled_takes"):
+        changed["cancelled_spent_cny"], changed["cancelled_takes"] = _credited(
+            payload["cancelled_spent_cny"], payload["cancelled_takes"], batch)
+    if changed:
+        state.payload = {**payload, **changed}
+        changed["conversation_id"] = owner.conversation_id
+    return changed
 
 
 async def recover():
@@ -357,7 +459,7 @@ class Run:
                 # A larger invoice is a reconciliation exception, never consent to buy more.
                 if actual > last["amount_cny"]:
                     self.stop = True
-                    last["overrun"] = True
+                    last.update(overrun=True, task_id=result.task_id)
                 last["amount_cny"] = min(actual, last["amount_cny"])
         if state == "failed":
             last["amount_cny"] = 0
