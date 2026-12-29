@@ -51,3 +51,7 @@ export const transitionNames = {
   fade: tx("叠化"), fadeblack: tx("淡黑"), wipeleft: tx("向左擦除"), wiperight: tx("向右擦除"),
   slideleft: tx("向左推移"), circleopen: tx("圆形展开"),
 };
+
+export const handlingNames = {
+  pending: tx("待处理"), working: tx("处理中"), done: tx("已处理"), skipped: tx("暂不修改"),
+};

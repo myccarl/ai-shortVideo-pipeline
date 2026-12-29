@@ -7,10 +7,10 @@ import pytest_asyncio
 
 from api import client_review
 from db.models import ReviewRound
-from services.merchant import reviews
+from services.merchant import canvas, reviews
 from tests.test_merchant import _shop
 from tests.test_merchant_canvas import (
-    TERMS, _counts, _manual, _proof, _upload, desk, env, film, get_settings, web_env,  # noqa: F401
+    ROOT, TERMS, _counts, _manual, _proof, _upload, desk, env, film, get_settings, web_env,  # noqa: F401
 )
 
 KEY = {"X-Review-Invite": "a" * 64}
@@ -135,3 +135,51 @@ def test_half_open_timecodes_mixed_and_last_frame():
     assert [s[0].get("shot_id") for s in hits[:5]] == ["S1", "S2", "S2", "S3", "S3"]
     assert [s[0]["kind"] for s in hits[4:7]] == ["mixed", "card", "card"]
     assert [s["kind"] for s in hits[-1]] == ["shot", "shot", "mixed", "card"]
+
+
+@pytest.mark.asyncio
+async def test_canvas_feedback_is_private_versioned_and_independent_of_receipt(desk, draft, monkeypatch):
+    path, movie, _ = draft
+    root, staff = await _start(desk, path)
+    client = desk.client
+    version = (await desk.get(path + "/versions"))["versions"][0]
+    project = ROOT + version["project_id"]
+    url = staff + "/comments/0/status"
+    done = {"status": "done"}
+    assert (await desk.get(project))["reviews"] == []
+    assert (await client.post(url, headers=desk.headers, json=done)).status_code == 404
+    receipt = await client.post(root + "/feedback", headers=HEADERS, json=BATCH)
+    assert receipt.status_code == 200
+    assert (await client.post(url, headers=HEADERS, json=done)).status_code in (401, 403, 404)
+    other = await _shop(client, "other")
+    assert (await client.post(url, headers=other.headers, json=done)).status_code == 404
+    assert (await client.post(url, headers=desk.headers, json={"status": "approved"})).status_code == 422
+    for index in (-1, 3):
+        assert (await client.post(staff + f"/comments/{index}/status", headers=desk.headers, json=done)).status_code == 404
+    for status in ("working", "skipped", "pending", "done"):
+        r = await client.post(url, headers=desk.headers, json={"status": status})
+        assert r.status_code == 200 and r.json()["actor_id"] == desk.scope["actor_id"]
+        feedback = (await desk.get(project))["reviews"][0]["feedback"]
+        assert feedback["handling"] == {"0": r.json()} and r.json()["status"] == status
+        assert feedback["comments"][0]["text"] == NOTES[0]["text"]
+    assert (await client.post(root + "/feedback", headers=HEADERS, json=BATCH)).json() == receipt.json()
+    assert "handling" not in (await client.get(root)).text
+    assert (await client.get(root + "/media/final")).content == movie
+    assert (await desk.get(path + "/versions"))["reviews"][0]["feedback"] == feedback
+    monkeypatch.setattr(get_settings(), "client_review_workspaces", "")
+    assert (await client.post(url, headers=desk.headers, json=done)).status_code == 404
+    assert "reviews" not in await desk.get(project)
+
+@pytest.mark.asyncio
+async def test_only_matching_refinement_timeline_carries_feedback(desk, draft, env):
+    path, _, _ = draft
+    root, _ = await _start(desk, path)
+    assert (await desk.client.post(root + "/feedback", headers=HEADERS, json=BATCH)).status_code == 200
+    version = (await desk.get(path + "/versions"))["versions"][0]
+    async with env["session_factory"]() as db:
+        ctx = await canvas._context(db, desk.principal)
+        replacement = dict(version, version=2, parent_version=1)
+        assert not await reviews.for_canvas(ctx, replacement)
+        edit = dict(replacement, cut_sheet={"master_version": 1})
+        assert len(await reviews.for_canvas(ctx, edit)) == 1
+        assert not await reviews.for_canvas(ctx, dict(edit, timeline_digest="different"))

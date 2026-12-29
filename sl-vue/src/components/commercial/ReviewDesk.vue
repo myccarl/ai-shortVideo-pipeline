@@ -3,7 +3,7 @@ import { tx } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import { inviteReviewer, recordReview, revokeReview, type OrderVersions, type Version } from "@/api/commercial";
 import { randomKey, reviewDate, when } from "@/review/notes";
-import { problem, spanLabel } from "./labels";
+import { canvasRoute, handlingNames, problem, spanLabel } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 
 const props = defineProps<{ state: OrderVersions; versions: Version[]; loading: boolean }>();
@@ -124,6 +124,11 @@ async function record() {
           <span v-else>{{ when(n) }} ·</span>
           {{ tx(n.category) }} <span v-if="n.spans.length">· {{ [...new Set(n.spans.map(spanLabel))].join(" / ") }}</span>
           <p class="whitespace-pre-wrap">{{ n.text }}</p>
+          <div class="flex flex-wrap gap-3 text-xs">
+            <span>{{ handlingNames[r.feedback.handling?.[i]?.status ?? "pending"] }}</span>
+            <RouterLink v-if="version.available" class="underline text-gold-700"
+              :to="{ ...canvasRoute(version.project_id), query: { note: r.id + '.' + i } }">{{ tx("在画布中处理") }} ↗</RouterLink>
+          </div>
         </div>
       </template>
     </article>

@@ -38,6 +38,10 @@ class Batch(Form):
     comments: list[Note] = Field(min_length=1, max_length=100)
 
 
+class Resolution(Form):
+    status: Literal["pending", "working", "done", "skipped"]
+
+
 class Record(Batch):
     evidence: Target
 
@@ -110,6 +114,31 @@ async def panel(ctx, order, rows):
     active = next((r for r in rounds if _active(r, ctx.now)), None)
     return dict(active_review_id=active.id if active else None,
                 reviews=[_internal(r) for r in rounds], reviewers=options)
+
+
+async def for_canvas(ctx, view):
+    # An unrelated upload starts a new line even if both videos have an empty timeline.
+    first = view.get("cut_sheet", {}).get("master_version", view["version"])
+    query = _rounds(ctx.ws, view["order_id"]).where(ReviewRound.version.between(first, view["version"]))
+    return [_internal(r) for r in (await ctx.db.execute(query)).scalars()
+            if r.feedback and r.snapshot["timeline_digest"] == view["timeline_digest"]]
+
+
+async def resolve(principal, oid, rid, index, body):
+    async with connection.get_session_factory()() as db:
+        ctx = await canvas._context(db, principal)
+        if not enabled(ctx.ws):
+            raise intake._not_found()
+        query = _rounds(ctx.ws, oid).filter_by(id=rid).with_for_update()
+        r = (await db.execute(query)).scalar_one_or_none()
+        if not r or not r.feedback or not 0 <= index < len(r.feedback["comments"]):
+            raise intake._not_found()
+        # Batch order is immutable. Keep internal decisions out of the customer's retry comparison.
+        decision = dict(status=body.status, actor_id=ctx.actor, at=ctx.now.isoformat())
+        handling = {**r.feedback.get("handling", {}), str(index): decision}
+        r.feedback = {**r.feedback, "handling": handling}
+        await db.commit()
+        return decision
 
 
 async def invite(principal, oid, body, key):

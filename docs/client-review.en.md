@@ -1,4 +1,4 @@
-# Mobile video review · 7d.1
+# Mobile video review · 7d.1 / 7d.2
 
 [中文](client-review.md) · English · [Русский](client-review.ru.md)
 
@@ -20,6 +20,15 @@ Open the order in **Merchant workspace → Production orders**. Under **Commerci
 3. Create the link and copy it immediately. It appears only once. Share it manually with the designated person. Each order has one active link tied to a fixed video and timeline. Saving a new draft leaves that link unchanged. Revoke a lost link before creating another.
 4. Tap **Refresh feedback** and choose a version to see its history. Tap a timestamp to jump to the video. Where available, the list identifies shots, price cards and branded endings. A time alone does not imply a shot number.
 5. If necessary, enter the client’s exact words and a source record ID on their behalf. The system records the operator and source. The first submission completes the round. For corrections, revoke the link and start a new round. Earlier records remain available.
+
+## Handling comments on the canvas · 7d.2
+
+1. In **Mobile review**, choose **Open in canvas** next to a comment. The canvas opens the version the client saw. Use the arrows or the list to change comments. Select a timestamp to replay a moment, or a shot ID to inspect each shot in a range. Full-video comments leave the shot selection alone.
+2. On the latest editable draft, choose **Edit for this comment** to open the relevant picture, subtitle, voice or audio controls. You can switch comments without losing draft edits. Choose **Save as** to save the new version. For MP4-only drafts, review the video, mark progress and upload the revised file from the order.
+3. Choose **Pending**, **In progress**, **Resolved** or **No change for now**. The order and canvas share the status, saved immediately with the editor and time. The original comments and receipt stay intact. Status changes do not save edits, approve delivery or notify the client.
+4. Revisions of the same master can carry comments forward when the timeline matches. The label shows the reviewed version. If you change the timeline or upload another video, revisit the comments on the original version. Revoking a link keeps submitted comments.
+
+Schema 039 and the existing `CLIENT_REVIEW_WORKSPACES` setting are sufficient.
 
 ## Deployment and shutdown
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
-import { getVersion, type SourceShot, type Span, type Version } from "@/api/commercial";
+import { getVersion, type ReviewNote, type SourceShot, type Span, type Version } from "@/api/commercial";
 import type { Scope } from "@/api/merchant";
 import { tx } from "@/i18n";
 import { clock, locate, missingNames, orderRoute, problem, sameUser, spanLabel, variantNames } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
+import ReviewQueue from "./ReviewQueue.vue";
 import ShotEditor from "./ShotEditor.vue";
 import SourceSummary from "./SourceSummary.vue";
 
@@ -89,6 +90,12 @@ function seek(ms: number) {
   cursor.value = Math.max(0, Math.min(ms, source.value.duration_ms));
   player.value?.seek(cursor.value);
 }
+const editor = ref<InstanceType<typeof ShotEditor>>();
+function focusNote(note: ReviewNote, span: Span | undefined, edit: boolean) {
+  const ms = note.start_ms === null ? null : Math.max(note.start_ms, span?.start_ms ?? 0);
+  if (editor.value) editor.value.focusNote(ms, span?.shot_id, note.category, edit);
+  else if (ms !== null) seek(ms);
+}
 function pickShot(item: SourceShot) {
   if (item.start_ms != null) seek(item.start_ms);
 }
@@ -119,7 +126,8 @@ function asset(key: string | null) {
         </div>
         <RouterLink :to="orderRoute(source.order_id)" class="text-gold-700 underline" data-testid="canvas-back">← {{ tx("回到工单") }}</RouterLink>
       </header>
-      <ShotEditor v-if="source.editor" :key="source.editor.link_hash" :source="source" :editor="source.editor"
+      <ReviewQueue v-if="source.reviews?.length" :source="source" @focus-note="focusNote" />
+      <ShotEditor ref="editor" v-if="source.editor" :key="source.editor.link_hash" :source="source" :editor="source.editor"
         :revalidate="load" @denied="denied" />
       <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section class="panel">

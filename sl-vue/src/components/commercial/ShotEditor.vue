@@ -309,6 +309,30 @@ function switchMode() {
   saved.value = !saved.value;
   frame.value = cuts.value.find(s => s.shot_id === id)?.start_frame ?? 0;
 }
+function focusNote(ms: number | null, shotId: string | undefined, category: string, edit: boolean) {
+  if (busy.value) return;
+  // Keep the original offset within a shot even when the draft has been reordered.
+  const at = ms === null ? null : Math.floor(ms * fps / 1000);
+  const original = props.editor.shots.find(s => shotId ? s.shot_id === shotId :
+    at !== null && at >= s.start_frame && at < s.end_frame);
+  if (edit && saved.value) switchMode();
+  const match = cuts.value.find(s => s.shot_id === original?.shot_id);
+  if (original && !match) {
+    error.value = tx("草稿中已删除该镜头，可切回已保存版查看。");
+    return;
+  }
+  error.value = "";
+  if (at !== null) {
+    const offset = Math.max(0, at - (original?.start_frame ?? 0));
+    select(match ? Math.min(match.end_frame - 1, match.start_frame + offset) : at);
+  }
+  if (edit) {
+    compare.value = false;
+    tab.value = !props.editor.cues ? "picture" : category === "声音" ? "sound" :
+      ["字幕", "口播"].includes(category) ? "dialogue" : "picture";
+  }
+}
+defineExpose({ focusNote });
 let tick = 0;
 function sync() {
   const el = video.value;

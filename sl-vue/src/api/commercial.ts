@@ -45,6 +45,7 @@ export type Identity = Scope & { order_id: string };
 export type Asset = { id: string; sha256: string; mime_type: string; size: number };
 export type Version = Identity & Source & {
   editor?: Editor;
+  reviews?: ReviewRound[];
   project_id: string; source_id: string; version: number; brief_version: number;
   parent_version: number | null; assets: Record<string, Asset>; request_id: string;
   available: boolean; bundle_status?: "verified" | "damaged" | "restricted";
@@ -175,11 +176,13 @@ export async function refineVersion(source: Version, editor: Editor, adjustments
     body, { ...options(), timeout: 240_000 })).data;
 }
 
+export type Handling = { status: "pending" | "working" | "done" | "skipped"; actor_id: string; at: string };
+export type ReviewNote = import("@/review/notes").Note & { spans: Span[] };
 export type ReviewRound = {
   id: string; version: number; reviewer: string; created_at: string; expires_at: string;
   revoked: boolean; message: string;
   feedback: null | { submitted_at: string; source: { kind: "link" | "offline"; evidence?: string; actor_id?: string };
-    comments: (import("@/review/notes").Note & { spans: Span[] })[] };
+    comments: ReviewNote[]; handling?: Record<number, Handling> };
 };
 export async function inviteReviewer(state: OrderVersions, version: number, reviewer: string, hours: number,
   message: string, key: string, request_id: string) {
@@ -194,4 +197,9 @@ export async function revokeReview(id: string, round: string) {
 export async function recordReview(id: string, round: string, evidence: string, text: string, request_id: string) {
   await client.post(order(id) + "/reviews/" + enc(round) + "/record",
     { evidence, request_id, comments: [{ text, category: "其他" }] }, options());
+}
+
+export async function setCommentStatus(id: string, round: string, index: number, status: Handling["status"]) {
+  return (await client.post<Handling>(order(id) + "/reviews/" + enc(round) + "/comments/" + index + "/status",
+    { status }, options())).data;
 }
