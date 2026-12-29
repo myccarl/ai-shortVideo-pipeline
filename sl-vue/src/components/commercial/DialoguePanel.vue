@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { Changes, Cue, Dialogue } from "@/api/commercial";
+import { encodeMedia, type Changes, type Cue, type Dialogue } from "@/api/commercial";
 import { tx } from "@/i18n";
 import { clock } from "./labels";
 
@@ -33,11 +33,8 @@ async function choose(event: Event) {
     if (file.size > 8 * 1024 * 1024) throw Error();
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (String.fromCharCode(...bytes.slice(0, 4)) !== "RIFF" || String.fromCharCode(...bytes.slice(8, 12)) !== "WAVE") throw Error();
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    const digest = Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
-    let raw = "";
-    for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
-    if (consent.value && !props.disabled) emit("recording", { wav: btoa(raw), authorized: true }, digest);
+    const { data, digest } = await encodeMedia(bytes);
+    if (consent.value && !props.disabled) emit("recording", { wav: data, authorized: true }, digest);
     consent.value = false;
   } catch { error.value = tx("请选择不超过 8 MiB 的 WAV 录音。"); }
   finally { loading.value = false; }

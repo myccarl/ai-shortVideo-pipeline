@@ -181,3 +181,80 @@ def test_gain_and_mute_leave_bed_and_other_shots_untouched(tmp_path):
         assert rate == 48000 and data.shape == samples.shape
         assert np.allclose(data[:17600], .1875)
         assert np.allclose(data[17700:-100], .0625 + .125*gain)
+
+
+@pytest.mark.asyncio
+async def test_picture_candidates_and_replacement_history(desk, env, tmp_path, monkeypatch):
+    from PIL import Image
+
+    from services.merchant import canvas_pictures
+
+    path, target, first, project, _ = await _linked(desk, env, tmp_path, monkeypatch, audio=True)
+    movie(tmp_path / "plate.mp4", 30)
+    for stem in ("voice.wav", "bed.wav"):
+        sf.write(tmp_path / stem, np.zeros((48000, 2)), 48000)
+    (tmp_path / "cues.json").write_text(json.dumps([dict(start_frame=0, end_frame=19, text="原字")]))
+    canvas_tracks.install(await desk.get(project), tmp_path)
+    before = await desk.get(project)
+    movie(tmp_path / "background.mp4", 30)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black@0:s=90x160:r=30,format=argb", "-frames:v", "30",
+                    "-c:v", "qtrle", str(tmp_path / "titles.mov")], check=True)
+    (tmp_path / "marks.mov").write_bytes((tmp_path / "titles.mov").read_bytes())
+    with pytest.raises(ValueError):
+        canvas_pictures.install(before, tmp_path, {"not-in-order": "a" * 64})
+    digest = canvas_pictures.install(before, tmp_path, {})
+    e = (await desk.get(project))["editor"]
+    assert e["pictures_hash"] == digest and e["photo_shots"] == []
+    base_url = path + "/projects/" + first["project_id"]
+    pic = dict(source="original", motion="push", zoom=104, amount=6, x=0, y=0, start_ms=0, digest="")
+    body = dict(**desk.scope, expected_revision=2, brief_version=1, parent_version=1, adjustments={},
+                request_id="picture-01", link_hash=e["link_hash"], pictures={"S2": pic},
+                dialogue={"S2": dict(captions={"C1": "新字"}, gain_db=1)})
+
+    async def post(status, suffix="/refine", **changes):
+        r = await desk.client.post(base_url + suffix, json={**body, **changes}, headers=desk.headers)
+        assert r.status_code == status, r.content[:180]
+        return r
+
+    await post(409, link_hash=before["editor"]["link_hash"])
+    await post(422, pictures={"S9": pic})
+    await post(422, pictures={"S1": dict(pic, source="photo")})
+    await post(422, pictures={"S1": dict(pic, amount=0)})
+    data = movie(tmp_path / "take.mp4", 30, audio=True)
+    video = dict(pic, source="video", motion="right", digest=hashlib.sha256(data).hexdigest())
+    media = {"S2": dict(data=base64.b64encode(data).decode(), authorized=True)}
+    await post(422, "/audition/S2", pictures={"S2": dict(video, start_ms=500)}, media=media)
+    await post(200, "/audition/S2", pictures={"S2": video}, media=media)
+    preview = await post(200, "/audition/S2")
+    assert "no-store" in preview.headers["cache-control"]
+    assert len((await desk.get(path + "/versions"))["versions"]) == 1
+    Image.new("RGB", (720, 90), "red").save(tmp_path / "still.jpg")
+    raw = (tmp_path / "still.jpg").read_bytes()
+    imported = dict(pic, source="image", motion="still", amount=0, digest="a" * 64)
+    body["pictures"]["S1"] = imported
+    await post(422)
+    upload = dict(data=base64.b64encode(raw).decode(), authorized=False)
+    body["media"] = {"S1": upload}
+    await post(422)
+    upload["authorized"] = True
+    await post(422)
+    imported["digest"] = hashlib.sha256(raw).hexdigest()
+    child = (await post(201)).json()
+    assert child == (await post(201)).json()
+    assert child["duration_ms"] == 1000 and child["version"] == 2
+    assert child["shots"][1]["onscreen_text"] == "新字"
+    assert child["shots"][0]["clip"] == "picture_S1" and upload["data"] not in str(child)
+    e = (await desk.get(ROOT + child["project_id"]))["editor"]
+    base_url = path + "/projects/" + child["project_id"]
+    body.update(link_hash=e["link_hash"], parent_version=2, request_id="picture-02", media={})
+    body.pop("pictures")
+    await post(409)
+    await post(422, pictures={"S1": dict(imported, zoom=109)})
+    monkeypatch.setattr(canvas_tracks, "mix", lambda *args: pytest.fail("picture-only changes must reuse audio"))
+    third = (await post(201, pictures={"S1": imported})).json()
+    assert third["assets"]["picture_S1"]["sha256"] == child["assets"]["picture_S1"]["sha256"]
+    assert "picture_S2" not in third["assets"]
+    await desk.send(path + "/grants/" + target["grant_id"] + "/revoke", 2, purposes=["production"], reason="撤销")
+    await desk.get(ROOT + child["project_id"] + "/media/" + child["assets"]["picture_S1"]["id"], 404)
+    await post(409, "/audition/S1")

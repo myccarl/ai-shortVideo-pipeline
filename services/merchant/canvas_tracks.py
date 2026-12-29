@@ -261,24 +261,34 @@ def _label(file, text, w, h):
     image.save(file)
 
 
-def overlays(shots, sheet, edits, folder, width, height, args, seek):
-    """Substitute real clean frames only for edited cue intervals; retain all other baked titles."""
+def caption_changes(shots, sheet, edits):
     first = shots[0]["start_frame"]
-    changes = []
     for shot in shots:
         sid = shot["shot_id"]
         if sid not in edits:
             continue
+        captions = edits[sid].captions
         for cue in sheet["cues"][sid]:
-            if cue["id"] in edits[sid].captions:
+            if cue["id"] in captions:
                 a, b = cue["start_frame"] - first, cue["end_frame"] - first
-                changes.append((f"between(t,{(a-.5)/30},{(b-.5)/30})", edits[sid].captions[cue["id"]]))
+                yield f"between(t,{(a-.5)/30},{(b-.5)/30})", captions[cue["id"]]
+
+
+def overlays(shots, sheet, edits, folder, width, height, args, seek):
+    """Substitute real clean frames only for edited cue intervals; retain all other baked titles."""
+    changes = list(caption_changes(shots, sheet, edits))
     if not changes:
         return "", "[0:v]"
     args.extend([*seek, "-protocol_whitelist", "file", *canvas_source._VIDEO_ARGS, "-i", str(folder / "plate.mp4")])
     windows = "+".join(c[0] for c in changes)
     chain = f"[0:v][1:v]overlay=enable='{windows}':shortest=1[clean];"
-    last, stream = "[clean]", 2
+    labels, output = draw_captions(args, "[clean]", changes, folder, width, height)
+    return chain + labels, output
+
+
+def draw_captions(args, last, changes, folder, width, height):
+    chain = ""
+    stream = args.count("-i")
     line_h = max(8, 2 * round(height * .04))
     for window, text in changes:
         if not text:

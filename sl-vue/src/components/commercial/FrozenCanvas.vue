@@ -21,7 +21,7 @@ const shot = computed(() => source.value?.mode === "shots" ?
 const sourceLabels = { clip: tx("原镜"), audio: tx("干声"), frame: tx("首帧"), part: tx("合成片段"), overlay: tx("叠字图层") };
 const frameLabels = { first_frame: tx("已采用首帧"), backup: tx("备用图，未用作首帧"),
   regenerated: tx("补生图，未用于原镜"), unknown: tx("图片用途未核实") };
-const methods = { references: tx("参考图生成"), image_to_video: tx("图生视频"),
+const methods = { local_motion: tx("本机运镜"), references: tx("参考图生成"), image_to_video: tx("图生视频"),
   ken_burns: tx("静图运镜"), unknown: tx("生成方式未核实") };
 const frameRole = computed(() => {
   const row = shot.value;

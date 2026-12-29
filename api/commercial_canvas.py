@@ -104,16 +104,16 @@ async def project(project_id: str, principal: Principal = _identity):
 
 
 async def _edit_input(request: Request, principal: Principal = _identity) -> refinement.Refine:
-    # Bound inline recordings before validation. Never echo audio in a validation error.
+    # Bound inline recordings and pictures before validation. Never echo audio in a validation error.
     raw = bytearray()
     async for chunk in request.stream():
-        if len(raw) + len(chunk) > 13 * 1024**2:
-            raise HTTPException(413, "本次录音过大，请分次保存")
+        if len(raw) + len(chunk) > 45 * 1024**2:
+            raise HTTPException(413, "本次媒体文件过大，请分次保存")
         raw.extend(chunk)
     try:
         return refinement.Refine.model_validate_json(raw)
     except ValidationError:
-        raise HTTPException(422, "请检查精修参数和录音格式") from None
+        raise HTTPException(422, "请检查精修参数和媒体格式") from None
 
 
 @router.post("/orders/{order_id}/projects/{project_id}/refine", status_code=201)
