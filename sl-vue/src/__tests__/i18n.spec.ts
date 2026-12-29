@@ -54,6 +54,15 @@ describe("Russian storyboard", () => {
     }
     expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
   });
+
+  it("distinguishes estimates, approvals and budget errors", async () => {
+    await setupLocale("ru");
+    expect(tx("确认生成 · 约 ¥{0}", ["6.67"])).toBe("Подтвердить запуск · около ¥6.67");
+    expect(tx("用这版，继续 →")).toBe("Утвердить и продолжить →");
+    expect(txServer("准备分镜失败：镜头不存在")).toBe("Не удалось подготовить раскадровку. Кадр не найден");
+    expect(txServer("项目可用预算不足（需 ¥6.50，剩 ¥4.00）")).toBe("Бюджета проекта не хватает. Нужно ¥6.50, осталось ¥4.00.");
+    expect(txServer("一家开在海边的小店")).toBe("一家开在海边的小店");
+  });
 });
 
 describe("中文 / English", () => {

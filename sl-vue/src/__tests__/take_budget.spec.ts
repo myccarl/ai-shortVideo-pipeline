@@ -1,5 +1,6 @@
 import { mount, flushPromises } from "@vue/test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setupLocale } from "@/i18n";
 import TakeBudgetPanel from "@/components/canvas2/TakeBudgetPanel.vue";
 import TakeReceipt from "@/components/canvas2/TakeReceipt.vue";
 import { quoteTakes } from "@/api/webApi";
@@ -18,6 +19,78 @@ const quote: TakeQuote = {
 };
 
 describe("confirmed take budgets", () => {
+  afterEach(() => setupLocale("zh"));
+
+  it("shows the Russian spending cap separately from the later assembly estimate", async () => {
+    await setupLocale("ru");
+    vi.mocked(quoteTakes).mockResolvedValueOnce(quote);
+    const wrapper = mount(TakeBudgetPanel, { props });
+    await flushPromises();
+    expect(wrapper.text()).toContain("С последнего кадра предыдущего клипа (v2)");
+    expect(wrapper.text()).toContain("Пересъёмка кадра 2 · 2 версии");
+    expect(wrapper.findAll("dl dd").map((item) => item.text())).toEqual(["¥12,00", "¥3,00", "¥7,00", "¥8,00"]);
+    expect(wrapper.get("dl").text()).toContain("Осталось в бюджете проекта");
+    expect(wrapper.text()).toContain("Сборка ролика оплачивается отдельно и обойдётся примерно в ¥0,25");
+    expect(wrapper.get("tfoot td").text()).toBe("¥6,50");
+    const confirm = wrapper.get("[data-testid=take-buy]");
+    expect(confirm.text()).toBe("Подтвердить пересъёмку · не более ¥6,50");
+    expect(wrapper.emitted("buy")).toBeUndefined();
+    await confirm.trigger("click");
+    expect(wrapper.emitted("buy")?.[0][0]).toMatchObject({ max_cost_cny: 6.5 });
+  });
+
+  it("updates the Russian breakdown for retries with unlimited budgets", async () => {
+    await setupLocale("ru");
+    const unlimited = { ...quote, project_remaining_cny: null, workspace_remaining_cny: null };
+    vi.mocked(quoteTakes).mockResolvedValueOnce(unlimited).mockResolvedValueOnce({
+      ...unlimited, retries_per_take: 1, max_video_calls: 4, retry_cny: 6.5, total_cny: 13,
+    });
+    const wrapper = mount(TakeBudgetPanel, { props });
+    await flushPromises();
+    expect(wrapper.findAll("dl dd").map((item) => item.text())).toEqual([
+      "¥12,00", "¥3,00", "без ограничений", "без ограничений",
+    ]);
+    await wrapper.get("input").setValue(true);
+    await flushPromises();
+    expect(wrapper.text()).toContain("Максимальное количество генераций — 4");
+    expect(wrapper.findAll("tbody td").map((item) => item.text())).toEqual([
+      "¥0,00", "¥6,00", "¥0,50", "¥6,50", "¥0,00",
+    ]);
+    expect(wrapper.get("tfoot td").text()).toBe("¥13,00");
+    expect(wrapper.get("[data-testid=take-buy]").text()).toContain("не более ¥13,00");
+    expect(wrapper.emitted("buy")).toBeUndefined();
+  });
+
+  it("includes the optional round in both Russian totals and keeps zero balances visible", async () => {
+    await setupLocale("ru");
+    vi.mocked(quoteTakes).mockResolvedValueOnce({ ...quote, project_remaining_cny: 20, workspace_remaining_cny: 20 })
+      .mockResolvedValueOnce({ ...quote, project_remaining_cny: 0, affordable: false });
+    const policy = { mode: "auto" as const, extra: 8, revision: 3 };
+    const wrapper = mount(TakeBudgetPanel, { props: { ...props, policy } });
+    await flushPromises();
+    await wrapper.findAll("input")[2].setValue(true);
+    expect(wrapper.text()).toContain("Максимальное количество генераций — 4");
+    expect(wrapper.get("tfoot td").text()).toBe("¥13,00");
+    expect(wrapper.get("[data-testid=take-buy]").text()).toContain("не более ¥13,00");
+    await wrapper.get("[data-testid=take-buy]").trigger("click");
+    expect(wrapper.emitted("buy")?.[0][0]).toMatchObject({ max_cost_cny: 6.5, extra_max_cny: 6.5 });
+    await wrapper.setProps({ candidates: 1 });
+    await flushPromises();
+    expect(wrapper.findAll("dl dd")[2].text()).toBe("¥0,00");
+    expect(wrapper.get("[data-testid=take-buy]").attributes("disabled")).toBeDefined();
+  });
+
+  it("keeps the English confirmation compact and formatted with decimal points", async () => {
+    await setupLocale("en");
+    vi.mocked(quoteTakes).mockResolvedValueOnce(quote);
+    const wrapper = mount(TakeBudgetPanel, { props });
+    await flushPromises();
+    expect(wrapper.find("table").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Continues previous shot v2 Last frame");
+    expect(wrapper.get("[data-testid=take-buy]").text()).toContain("¥6.50");
+    expect(wrapper.text()).toContain("¥0.25");
+  });
+
   it("shows all components and submits the displayed quote once explicitly confirmed", async () => {
     vi.mocked(quoteTakes).mockResolvedValueOnce(quote);
     const w = mount(TakeBudgetPanel, { props });
