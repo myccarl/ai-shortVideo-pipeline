@@ -112,6 +112,8 @@ export type Cut = {
   script_narration: string; source_id: string | null; model: string | null;
 };
 export type Cue = { id: string; text: string; start_frame: number; end_frame: number; crossing: boolean };
+export type FramePair = [number, number];
+export type CaptionTimes = Record<string, FramePair[]>;
 export type CaptionStyle = { preset: "white" | "warm" | "box"; size: number; x: number; y: number };
 export type Dialogue = { captions: Record<string, string>; gain_db: number; mute: boolean; take: string };
 export type Picture = {
@@ -131,6 +133,7 @@ export type Proposal = { picture: Picture; upload?: PictureUpload };
 export type ShotEffect = { take: string; gain_db: number; offset_frames: number };
 export type Soundtrack = { music_db: number; mute_music: boolean; effects: Record<string, ShotEffect> };
 export type Changes = {
+  caption_times?: CaptionTimes;
   caption_styles?: Record<string, CaptionStyle>;
   soundtrack?: Soundtrack;
   sequence?: Slot[];
@@ -142,6 +145,7 @@ export type Editor = {
   master_shots?: Cut[]; photo_origins?: string[];
   photo_shots?: string[]; pictures_hash?: string; pictures?: Record<string, Picture>;
   music_hash?: string; soundtrack?: Soundtrack;
+  caption_times?: CaptionTimes;
   caption_styles?: Changes["caption_styles"];
   cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;

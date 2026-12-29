@@ -5,7 +5,8 @@ import SequencePanel from "./SequencePanel.vue";
 import PicturePanel from "./PicturePanel.vue";
 import SoundPanel from "./SoundPanel.vue";
 import CaptionStylePanel from "./CaptionStylePanel.vue";
-import type { CaptionStyle, ShotEffect, Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
+import { clip, spans, sameTimes } from "./captionTiming";
+import type { CaptionTimes, Cue, FramePair, CaptionStyle, ShotEffect, Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -145,6 +146,18 @@ function samePicture(a?: Picture, b?: Picture) {
   if (!a || !b) return a === b;
   return (Object.keys(a) as (keyof Picture)[]).every(key => a[key] === b[key]);
 }
+const times = ref<CaptionTimes>({ ...props.editor.caption_times });
+function editTiming(section: Cut, cue: Cue, ranges: FramePair[]) {
+  const key = section.shot_id + "." + cue.id;
+  if (!ranges.length || sameTimes(ranges, spans(undefined, section, cue))) delete times.value[key];
+  else times.value[key] = ranges;
+  compare.value = false;
+  error.value = "";
+}
+function timingChanged(c: Cut, section: Cut) {
+  return props.editor.cues?.[section.shot_id].some(cue => !sameTimes(
+    clip(spans(times.value, section, cue), c), clip(spans(props.editor.caption_times, section, cue), c)));
+}
 const styles = ref({ ...props.editor.caption_styles });
 function styleAt(c: Cut) {
   return (saved.value ? props.editor.caption_styles : styles.value)?.[c.shot_id];
@@ -196,14 +209,14 @@ const auditionUrl = ref("");
 const listening = ref(false);
 const modal = ref<HTMLDialogElement>();
 const controller = new AbortController();
-const changes = computed(() => ({ dialogue: dialogue.value, caption_styles: retained(styles.value),
+const changes = computed(() => ({ dialogue: dialogue.value, caption_times: times.value, caption_styles: retained(styles.value),
   soundtrack: { music_db: music.value, mute_music: muted.value,
     effects: Object.fromEntries(cuts.value.filter(effectAt).map(c => [c.shot_id, effectAt(c)!])) },
   recordings: { ...recordings.value, ...Object.fromEntries(Object.entries(retained(effectFiles.value)).map(([id, file]) => ["fx_"+id, file])) },
   pictures: retained(pictures.value), media: retained(media.value),
   sequence: arranged.value ? sequence.value : undefined }));
 const dirty = computed(() => musicChanged.value || arranged.value || !!changed.value.length);
-const hasEdits = computed(() => !!(recut.value || Object.keys(styles.value).length || music.value || muted.value || Object.keys(effects.value).length || Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
+const hasEdits = computed(() => !!(recut.value || Object.keys(times.value).length || Object.keys(styles.value).length || music.value || muted.value || Object.keys(effects.value).length || Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
 function sameDialogue(a?: Dialogue, b?: Dialogue) {
   if (!a || !b) return a === b;
   return a.mute === b.mute && a.gain_db === b.gain_db && a.take === b.take &&
@@ -214,7 +227,7 @@ const changed = computed(() => cuts.value.filter((c,i) => (!saved.value && slotC
   styleChanged(c) || effectChanged(c) || !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
   !samePicture(pictures.value[c.shot_id], props.editor.pictures?.[c.shot_id]) ||
   masters.some(m => m.start_frame < c.end_frame && m.end_frame > c.start_frame &&
-    !sameDialogue(dialogue.value[m.shot_id], props.editor.dialogue?.[m.shot_id]))));
+    (timingChanged(c, m) || !sameDialogue(dialogue.value[m.shot_id], props.editor.dialogue?.[m.shot_id])))));
 function editVoice(id: string, value?: Dialogue, reset = false) {
   if (reset || !value?.take) delete recordings.value[id];
   if (value && (value.gain_db || value.mute || value.take || Object.keys(value.captions).length)) dialogue.value[id] = value;
@@ -487,10 +500,12 @@ async function save() {
           <CaptionStylePanel :current="styleAt(cut)" :original="editor.caption_styles?.[cut.shot_id]"
             :disabled="saved || !editor.editable || busy || !ready" :pending="listening"
             @focusin="video?.pause()" @edit="styleCaption" @preview="listen()" />
-          <p v-if="recut" class="text-xs">{{ tx("字幕与配音按原时间段编辑，跨镜修改会同时影响相邻画面。") }}</p>
+          <p class="text-xs">{{ tx("按全片秒数调时，只改本镜内的字幕。改时长固定起点，文字和旁白按原段编辑。") }}</p>
           <div v-for="section in sections" :key="section.shot_id" class="space-y-2">
             <b v-if="recut" class="font-mono text-xs">{{ at(section.start_frame) }} – {{ at(section.end_frame) }}</b>
-            <DialoguePanel :cues="editor.cues[section.shot_id]" :fps="fps"
+            <DialoguePanel :section="section" :cut="cut" :times="saved ? editor.caption_times : times"
+              :saved-times="editor.caption_times" @timing="(cue, ranges) => editTiming(section, cue, ranges)"
+              :cues="editor.cues[section.shot_id]" :fps="fps"
               :current="saved ? editor.dialogue?.[section.shot_id] : dialogue[section.shot_id]" :original="editor.dialogue?.[section.shot_id]"
               :disabled="!editor.editable || saved || busy || !ready" :pending="listening"
               @focusin="video?.pause()" @edit="editVoice(section.shot_id, $event)" @reset="editVoice(section.shot_id, $event, true)"

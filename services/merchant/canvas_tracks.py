@@ -209,6 +209,22 @@ def verify(view, sheet, folder, names):
         raise HTTPException(409, "分轨文件缺失或内容变化，请核对母版与备份") from None
 
 
+def _validate_times(editor, times):
+    remaining = set(times)
+    for section in editor.get("master_shots", editor["shots"]):
+        sid = section["shot_id"]
+        previous = section["start_frame"]
+        for cue in editor.get("cues", {}).get(sid, []):
+            key = sid + "." + cue["id"]
+            remaining.discard(key)
+            for start, end in times.get(key, [(cue["start_frame"], cue["end_frame"])]):
+                if not previous <= start < end <= section["end_frame"]:
+                    raise HTTPException(422, "字幕须按顺序显示在原时间段内，至少一帧且不能重叠")
+                previous = end
+    if remaining:
+        raise HTTPException(422, "请核对字幕分轨和字幕编号")
+
+
 def validate(editor, body):
     edits, uploads = body.dialogue, body.recordings
     original = editor.get("dialogue", {})
@@ -221,6 +237,10 @@ def validate(editor, body):
     if (sound.music_db or sound.mute_music) and not editor.get("music_hash"):
         raise HTTPException(422, "母版未登记独立配乐")
     lengths = {s["shot_id"]: s["end_frame"] - s["start_frame"] for s in editor["shots"]}
+    if editor.get("caption_times") and "caption_times" not in body.model_fields_set:
+        raise HTTPException(409, "请刷新画布后核对已保存的字幕时间")
+    if body.caption_times:
+        _validate_times(editor, body.caption_times)
     if editor.get("caption_styles") and "caption_styles" not in body.model_fields_set:
         raise HTTPException(409, "请刷新画布后核对已保存的字幕样式")
     if body.caption_styles and (not editor.get("cues") or not body.caption_styles.keys() <= lengths.keys()):
@@ -378,11 +398,29 @@ def caption_changes(shots, sheet, edits, interval=None):
             # Clear the baked dialogue only inside this cut. Restyle after framing.
             yield _window(start, end, first), ""
             continue
-        for sid, edit in edits.items():
-            for cue in sheet["cues"][sid]:
+        for section in shots:
+            sid = section["shot_id"]
+            captions = edits[sid].captions if sid in edits else {}
+            for cue in sheet.get("cues", {}).get(sid, []):
+                spans = sheet.get("caption_times", {}).get(sid + "." + cue["id"])
+                if spans is None and cue["id"] not in captions:
+                    continue
+                # For a trim keep the original glyphs, including any part across a new cut.
                 a, b = max(start, cue["start_frame"]), min(end, cue["end_frame"])
-                if a < b and cue["id"] in edit.captions:
-                    yield _window(a, b, first), edit.captions[cue["id"]]
+                visible = [(max(start, lo), min(end, hi)) for lo, hi in (spans or [(a, b)])
+                           if max(start, lo) < min(end, hi)]
+                if cue["id"] not in captions and all(a <= lo and hi <= b for lo, hi in visible):
+                    for lo, hi in visible:
+                        if a < lo:
+                            yield _window(a, lo, first), ""
+                        a = hi
+                    if a < b:
+                        yield _window(a, b, first), ""
+                    continue
+                if spans and a < b:
+                    yield _window(a, b, first), ""
+                for lo, hi in visible:
+                    yield _window(lo, hi, first), captions.get(cue["id"], cue["text"])
 
 
 def overlays(shots, sheet, edits, folder, width, height, args, seek):

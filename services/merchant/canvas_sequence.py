@@ -54,14 +54,26 @@ def arrange(editor, sequence):
                 photo_shots=[s["shot_id"] for s in shots if s["origin_id"] in editor["photo_origins"]])
 
 
+def timed_cues(sheet, sid):
+    """A recut can split one master cue into independently timed visible spans."""
+    times = sheet.get("caption_times", {})
+    for cue in sheet["cues"][sid]:
+        spans = times.get(sid + "." + cue["id"])
+        if spans is None:
+            yield cue
+        else:
+            for a, b in spans:
+                yield dict(cue, start_frame=a, end_frame=b)
+
+
 def cues(sheet, shot, edits):
-    """Clip the fixed dialogue track to a new picture interval for review."""
+    """Clip the dialogue track to a picture interval for rendering and review."""
     start, end = shot["start_frame"], shot["end_frame"]
     rows = []
     for section in sheet.get("master_shots", sheet["shots"]):
         sid = section["shot_id"]
         overrides = edits.get(sid, {}).get("captions", {})
-        for c in sheet["cues"][sid]:
+        for c in timed_cues(sheet, sid):
             a, b = max(start, c["start_frame"]), min(end, c["end_frame"])
             if a >= b:
                 continue
