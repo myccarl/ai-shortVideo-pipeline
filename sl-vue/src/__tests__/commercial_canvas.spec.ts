@@ -1033,8 +1033,8 @@ describe("7c.2 local refinement", () => {
   });
 });
 
-it("7c.3 edits one side of a crossing caption and only that shot's voice", async () => {
-  const source: Version = {
+function localVersion(): Version {
+  return {
     ...version(), mode: "whole", variant: "upload", shots: [], timeline: [], job_id: "",
     editor: {
       fps: 30, master_version: 1, master_id: id, master_asset: "F", original: "LOCAL",
@@ -1049,6 +1049,10 @@ it("7c.3 edits one side of a crossing caption and only that shot's voice", async
       },
     },
   };
+}
+
+it("7c.3 edits one side of a crossing caption and only that shot's voice", async () => {
+  const source = localVersion();
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
   const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
   const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -1076,6 +1080,53 @@ it("7c.3 edits one side of a crossing caption and only that shot's voice", async
       S1: { captions: { C1: "New" }, gain_db: 1, mute: false, take: "" },
     });
     expect(post.mock.calls[0][1].adjustments).toEqual({});
+    w.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+    ctx.mockRestore();
+  }
+});
+
+it("7c.4 previews separately, adopts just one take and preserves dialogue", async () => {
+  const source = localVersion();
+  const dialogue = { S2: { captions: { C1: "Keep" }, gain_db: 1, mute: false, take: "" } };
+  Object.assign(source.editor!, { pictures_hash: "d".repeat(64), photo_shots: ["S1"], dialogue });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  try {
+    get.mockResolvedValueOnce({ data: source });
+    post.mockResolvedValueOnce({ data: new Blob(["candidate"]) });
+    post.mockImplementationOnce(async (_url, body) => ({
+      data: { ...source, request_id: body.request_id, project_id: "MCSECOND", parent_version: 1, version: 2 },
+    }));
+    const w = mount(CommercialCanvasView, { props: { id }, global });
+    await flushPromises();
+    await w.get(tid("final")).trigger("loadedmetadata");
+    const dialog = w.get("dialog").element;
+    Object.defineProperties(dialog, { showModal: { value: vi.fn() }, close: { value: vi.fn() } });
+    const save = () => w.get<HTMLButtonElement>('[data-testid="save-edit"]');
+    await click(w, "shot-S2");
+    expect(w.find('option[value="photo"]').exists()).toBe(false);
+    await w.get('[data-testid="take-source"]').setValue("video");
+    expect(w.get<HTMLInputElement>('[data-testid="take-file"]').element.disabled).toBe(true);
+    await click(w, "shot-S1");
+    await w.get('[data-testid="take-zoom"]').setValue("116");
+    await w.get('[data-testid="generate-take"]').trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[0][0]).toContain("/audition/S1");
+    expect(save().element.disabled).toBe(true);
+    await w.get('[data-testid="adopt-take"]').trigger("click");
+    await click(w, "shot-S2");
+    expect(w.find('[data-testid="take-summary"]').exists()).toBe(false);
+    expect(save().element.disabled).toBe(false);
+    await save().trigger("click");
+    await flushPromises();
+    expect(post.mock.calls[1][1].pictures).toEqual({
+      S1: { source: "photo", motion: "push", zoom: 116, amount: 6, x: 0, y: 0, start_ms: 0, digest: "" },
+    });
+    expect(post.mock.calls[1][1].dialogue).toEqual(dialogue);
     w.unmount();
   } finally {
     pause.mockRestore();

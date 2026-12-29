@@ -14,7 +14,7 @@ export type SourceShot = {
   script_onscreen_text?: string | null; onscreen_status?: TextStatus;
   source_verified?: boolean;
   frame_role?: "first_frame" | "backup" | "regenerated" | "unknown";
-  clip_method?: "references" | "image_to_video" | "ken_burns" | "unknown";
+  clip_method?: "local_motion" | "references" | "image_to_video" | "ken_burns" | "unknown";
   reference_images?: string[];
   source_status?: Partial<Record<"clip" | "frame" | "audio" | "part" | "overlay", "verified" | "unverified" | "missing" | "mismatch">>;
   voice?: string | null; voice_type?: string | null; speed?: number | null; style?: string | null;
@@ -107,11 +107,20 @@ export type Cut = {
 };
 export type Cue = { id: string; text: string; start_frame: number; end_frame: number; crossing: boolean };
 export type Dialogue = { captions: Record<string, string>; gain_db: number; mute: boolean; take: string };
+export type Picture = {
+  source: "original" | "photo" | "image" | "video";
+  motion: "push" | "pull" | "left" | "right" | "still";
+  zoom: number; amount: number; x: number; y: number; start_ms: number; digest: string;
+};
+export type PictureUpload = { data: string; authorized: boolean };
+export type Proposal = { picture: Picture; upload?: PictureUpload };
 export type Changes = {
+  pictures?: Record<string, Picture>; media?: Record<string, PictureUpload>;
   dialogue: Record<string, Dialogue>;
   recordings: Record<string, { wav: string; authorized: boolean }>;
 };
 export type Editor = {
+  photo_shots?: string[]; pictures_hash?: string; pictures?: Record<string, Picture>;
   cues?: Record<string, Cue[]>; dialogue?: Changes["dialogue"];
   original: string; master_id: string; master_asset: string; master_version: number; fps: number;
   shots: Cut[]; adjustments: Record<string, Adjustment>; latest: number; editable: boolean;

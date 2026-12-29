@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from "vue";
 import { useRouter } from "vue-router";
+import PicturePanel from "./PicturePanel.vue";
+import type { Picture, PictureUpload, Proposal } from "@/api/commercial";
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -34,15 +36,52 @@ const ready = ref(false);
 const thumbs = ref<string[]>([]);
 const at = (n: number) => clock(1000 * n / fps);
 const equal = (a = initial, b = initial) => sliders.every(([k]) => a[k] === b[k]);
-const tracks = ref(!!props.editor.cues);
+const tab = ref(props.editor.pictures_hash ? "takes" : props.editor.cues ? "dialogue" : "picture");
+const pictures = ref<Record<string, Picture>>({ ...props.editor.pictures });
+const media = ref<Record<string, PictureUpload>>({});
+const proposal = ref<Proposal>();
+const posters = ref<Record<string, string>>({});
+const auditionVideo = ref<HTMLVideoElement>();
+const panelKey = ref(0);
+function resetPicture(value?: Picture) {
+  const id = cut.value.shot_id;
+  if (value) pictures.value[id] = value;
+  else delete pictures.value[id];
+  delete media.value[id];
+  delete posters.value[id];
+  panelKey.value++;
+  error.value = "";
+}
+function adopt() {
+  const item = proposal.value;
+  const id = listeningShot.value;
+  if (!item || !props.editor.editable || saved.value) return;
+  pictures.value[id] = item.picture;
+  if (item.upload) media.value[id] = item.upload;
+  else delete media.value[id];
+  const el = auditionVideo.value;
+  if (el && el.readyState >= 2) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 108; canvas.height = 148;
+    canvas.getContext("2d")?.drawImage(el, 0, (el.videoHeight - el.videoWidth*148/108)/2,
+      el.videoWidth, el.videoWidth*148/108, 0, 0, 108, 148);
+    posters.value[id] = canvas.toDataURL("image/jpeg", .82);
+  }
+  compare.value = false;
+  modal.value?.close();
+}
+function samePicture(a?: Picture, b?: Picture) {
+  if (!a || !b) return a === b;
+  return (Object.keys(a) as (keyof Picture)[]).every(key => a[key] === b[key]);
+}
 const dialogue = ref<Changes["dialogue"]>({ ...props.editor.dialogue });
 const recordings = ref<Changes["recordings"]>({});
 const auditionUrl = ref("");
 const listening = ref(false);
 const modal = ref<HTMLDialogElement>();
 const controller = new AbortController();
-const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value }));
-const hasEdits = computed(() => !!(Object.keys(edits.value).length || Object.keys(dialogue.value).length));
+const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value, pictures: pictures.value, media: media.value }));
+const hasEdits = computed(() => !!(Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
 function sameDialogue(a?: Dialogue, b?: Dialogue) {
   if (!a || !b) return a === b;
   return a.mute === b.mute && a.gain_db === b.gain_db && a.take === b.take &&
@@ -50,6 +89,7 @@ function sameDialogue(a?: Dialogue, b?: Dialogue) {
     Object.keys(a.captions).every(k => a.captions[k] === b.captions[k]);
 }
 const changed = computed(() => cuts.filter(c => !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
+  !samePicture(pictures.value[c.shot_id], props.editor.pictures?.[c.shot_id]) ||
   !sameDialogue(dialogue.value[c.shot_id], props.editor.dialogue?.[c.shot_id])));
 function editVoice(value?: Dialogue, reset = false) {
   const id = cut.value.shot_id;
@@ -67,17 +107,26 @@ function replaceVoice(file: Changes["recordings"][string], digest: string) {
 function releaseAudition() {
   if (auditionUrl.value) URL.revokeObjectURL(auditionUrl.value);
   auditionUrl.value = "";
+  proposal.value = undefined;
 }
 const listeningShot = ref("");
-async function listen() {
+async function listen(candidate?: Proposal) {
   if (busy.value || saved.value || !props.editor.editable) return;
   video.value?.pause();
   listening.value = busy.value = true;
   listeningShot.value = cut.value.shot_id;
   error.value = "";
   try {
-    const blob = await audition(props.source, props.editor, edits.value, listeningShot.value, changes.value, controller.signal);
+    const id = listeningShot.value;
+    const request = { ...changes.value, pictures: { ...pictures.value }, media: { ...media.value } };
+    if (candidate) {
+      request.pictures[id] = candidate.picture;
+      if (candidate.upload) request.media[id] = candidate.upload;
+      else delete request.media[id];
+    }
+    const blob = await audition(props.source, props.editor, edits.value, id, request, controller.signal);
     if (disposed) return;
+    proposal.value = candidate;
     auditionUrl.value = URL.createObjectURL(blob);
     modal.value?.showModal();
   } catch (e) {
@@ -225,10 +274,14 @@ async function save() {
   <section class="editor bg-white border border-neutral-200" data-testid="shot-editor">
     <dialog ref="modal" class="m-auto p-3 bg-white text-neutral-800 w-[min(92vw,420px)] backdrop:bg-black/70" @close="releaseAudition">
       <div class="flex justify-between items-center mb-2">
-        <b>{{ tx("本镜试听") }} · {{ listeningShot }}</b>
+        <b>{{ proposal ? tx("候选画面") : tx("本镜试听") }} · {{ listeningShot }}</b>
         <button class="btn" @click="modal?.close()">{{ tx("关闭") }}</button>
       </div>
-      <video v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
+      <video ref="auditionVideo" :loop="!!proposal" v-if="auditionUrl" data-testid="audition-player" class="w-full max-h-[72vh] bg-black" :src="auditionUrl" controls autoplay playsinline controlslist="nodownload" />
+      <div v-if="proposal" class="mt-3 flex justify-between items-center gap-2">
+        <button class="btn" @click="modal?.close()">{{ tx("返回调整") }}</button>
+        <button class="btn primary" data-testid="adopt-take" @click="adopt">{{ tx("采用本镜") }}</button>
+      </div>
     </dialog>
     <div class="grid md:grid-cols-[1fr_1.1fr]">
       <div class="min-w-0 p-4 space-y-3 bg-neutral-50">
@@ -273,11 +326,17 @@ async function save() {
             <RouterLink class="underline" :to="'/projects/' + editor.original + '/canvas'">{{ editor.original }} ↗</RouterLink>
           </p>
         </div>
-        <div v-if="editor.cues" class="flex gap-2">
-          <button class="btn" :aria-pressed="tracks" data-testid="dialogue-tab" @click="tracks = true">{{ tx("字幕与配音") }}</button>
-          <button class="btn" :aria-pressed="!tracks" data-testid="picture-tab" @click="tracks = false">{{ tx("画面调整") }}</button>
+        <div v-if="editor.cues" class="flex gap-2 flex-wrap">
+          <button v-if="editor.pictures_hash" class="btn" :aria-pressed="tab === 'takes'" data-testid="takes-tab" @click="tab = 'takes'">{{ tx("重新生成与替换") }}</button>
+          <button class="btn" :aria-pressed="tab === 'dialogue'" data-testid="dialogue-tab" @click="tab = 'dialogue'">{{ tx("字幕与配音") }}</button>
+          <button class="btn" :aria-pressed="tab === 'picture'" data-testid="picture-tab" @click="tab = 'picture'">{{ tx("画面调整") }}</button>
         </div>
-        <DialoguePanel v-if="tracks && editor.cues" :key="cut.shot_id" :cues="editor.cues[cut.shot_id]" :fps="fps"
+        <PicturePanel v-if="tab === 'takes'" :key="cut.shot_id + ':' + panelKey + ':' + saved"
+          :photo="!!editor.photo_shots?.includes(cut.shot_id)" :saved="saved" :original="editor.pictures?.[cut.shot_id]"
+          :current="saved ? editor.pictures?.[cut.shot_id] : pictures[cut.shot_id]" :upload="media[cut.shot_id]"
+          :disabled="!editor.editable || busy || !ready" :pending="listening" @focusin="video?.pause()"
+          @generate="listen" @reset="resetPicture" />
+        <DialoguePanel v-else-if="tab === 'dialogue' && editor.cues" :key="cut.shot_id" :cues="editor.cues[cut.shot_id]" :fps="fps"
           :current="saved ? editor.dialogue?.[cut.shot_id] : dialogue[cut.shot_id]" :original="editor.dialogue?.[cut.shot_id]"
           :disabled="!editor.editable || saved || busy || !ready" :pending="listening"
           @focusin="video?.pause()" @edit="editVoice" @reset="editVoice($event, true)" @recording="replaceVoice" @listen="listen" @seek="select" />
@@ -294,7 +353,11 @@ async function save() {
             <button class="underline" @click="update({ ...(editor.adjustments[cut.shot_id] || initial) })">{{ tx("撤销本镜修改") }}</button>
           </div>
         </fieldset>
-        <p v-if="editor.cues && !saved" class="text-xs text-neutral-500">{{ tx("左侧播放母版并预览画面调整。字幕和声音请点「合成试听本镜」，改字不会自动配音。") }}</p>
+        <p v-if="tab === 'takes' && !saved" class="text-xs text-neutral-500">
+          {{ tx("左侧显示母版。已采用的候选画面会在另存时写入成片。") }}
+          <button v-if="pictures[cut.shot_id]" class="underline" :disabled="busy" @click="listen()">{{ tx("回看已采用画面") }}</button>
+        </p>
+        <p v-else-if="editor.cues && !saved" class="text-xs text-neutral-500">{{ tx("左侧播放母版并预览画面调整。字幕和声音请点「合成试听本镜」，改字不会自动配音。") }}</p>
         <p v-else-if="!editor.cues" class="text-xs text-neutral-500">{{ tx("按母版预览，颜色以导出为准。字幕和标识随画面缩放，请留意边缘。保留原声和镜头时长。") }}</p>
         <p v-if="!editor.editable" class="text-amber-700">{{ tx("本稿仅供对照，请从工单打开最新稿并核对简报。") }}</p>
         <p v-else-if="saved">{{ tx("正在播放已保存版。点击「预览精修」继续调整。") }}</p>
@@ -315,7 +378,7 @@ async function save() {
       <div class="grid gap-1 grid-cols-7 lg:grid-cols-[repeat(14,minmax(0,1fr))]">
         <button v-for="(c,i) in cuts" :key="c.shot_id" class="tile relative" :title="c.scene_summary"
           :data-testid="'canvas-shot-'+c.shot_id" :aria-current="c===cut" @click="select(c.start_frame)">
-          <img class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="thumbs[i]" alt="" />
+          <img class="aspect-[108/148] w-full bg-neutral-100 object-cover" :src="(!saved && posters[c.shot_id]) || thumbs[i]" alt="" />
           <span class="text-xs font-mono">{{ c.shot_id }}</span>
           <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />
         </button>
