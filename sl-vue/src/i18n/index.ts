@@ -32,12 +32,10 @@ export async function setupLocale(next: Locale = initial()): Promise<void> {
     patterns = [];
     return;
   }
-  const [ui, server] = await Promise.all([import("./en"), import("./server.en")]);
+  const [ui, server] = next === "ru"
+    ? await Promise.all([import("./ru"), import("./server.ru")])
+    : await Promise.all([import("./en"), import("./server.en")]);
   messages = { ...server.default, ...ui.default };
-  if (next === "ru") {
-    const [ru, serverRu] = await Promise.all([import("./ru"), import("./server.ru")]);
-    Object.assign(messages, serverRu.default, ru.default);
-  }
   patterns = Object.entries(messages).filter(([zh]) => /\{\d\}/.test(zh) && zh.replace(/\{\d\}|\s/g, "").length > 1)
     .sort(([a], [b]) => fixed(b) - fixed(a) || a.length - b.length) // 固定文字多的句式先试
     .map(([zh, to]) => {

@@ -119,6 +119,19 @@ async function checks(w: Panel) {
 }
 
 describe("B01–B04 · store brief workflow", () => {
+  it("renders the Russian brief and timing notices while keeping the shop’s text", async () => {
+    await setupLocale("ru");
+    try {
+      const w = await open();
+      expect(w.text()).toContain("Бриф заведения и сценарий");
+      expect(w.get("[data-testid=brief-preview]").text()).toBe("Проверить и посмотреть");
+      expect(txServer("第2镜末帧定格 1000 毫秒，环境音不拉长")).toMatch(/кадре 2 .*1000 мс/);
+      expect(txServer("桂花拿铁")).toBe("桂花拿铁");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
+
   it("keeps shot indices, freeze times and the need for evidence in English", async () => {
     await setupLocale("en");
     try {

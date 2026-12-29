@@ -12,6 +12,7 @@ import CanvasTransfer from "@/components/commercial/CanvasTransfer.vue";
 import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
 import { locate } from "@/components/commercial/labels";
 import router from "@/router";
+import { setupLocale } from "@/i18n";
 
 const { get, post, push } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), push: vi.fn() }));
 vi.mock("@/api/client", () => ({ default: { get, post } }));
@@ -111,6 +112,20 @@ afterEach(() => {
 });
 
 describe("7c.1 source transfer", () => {
+  it("shows Russian transfer and preflight actions on a merchant order", async () => {
+    await setupLocale("ru");
+    try {
+      const w = await open(false);
+      expect(w.get(tid("web")).text()).toBe("Доработать на холсте");
+      expect(w.get(tid("upload")).text()).toBe("Импортировать MP4 с разрешением");
+      await click(w, "web");
+      await w.get(tid("job-list")).setValue(jobId);
+      await flushPromises();
+      expect(w.get(tid("inspect")).text()).toBe("Проверить без изменений");
+    } finally {
+      await setupLocale("zh");
+    }
+  });
   it("requires an explicit order, signed-off brief, variant preview and attestation before confirming", async () => {
     const w = mount(EcomCanvas, { props: { scope, job }, global });
     await w.get("[data-testid=job-canvas]").trigger("click");
