@@ -2736,5 +2736,28 @@ const messages: Record<string, string> = {
   "已处理": "Resolved",
   "暂不修改": "No change for now",
   "草稿中已删除该镜头，可切回已保存版查看。": "This shot was removed from the draft. Switch to the saved version to see it.",
+
+  // 7d.3
+  "本轮已有提交，请刷新查看结果。": "A response has already been received. Refresh to see the result.",
+  "原版 V{0}": "Original V{0}",
+  "修改版 V{0}": "Revised V{0}",
+  "回到修改版": "Back to revision",
+  "上轮意见": "Previous comments",
+  "已确认修改": "Changes confirmed",
+  "已确认 V{0} 的修改": "Changes confirmed for V{0}",
+  "仅确认修改结果，不代表终审或交付。": "This confirms the changes only. Final approval and delivery are separate.",
+  "正在查看原版。请回到修改版提交意见或确认结果。": "You’re viewing the original. Return to the revision to comment or confirm the changes.",
+  "确认 V{0} 的修改符合要求？": "Do the changes in V{0} meet your request?",
+  "确认后本轮不能再提意见。仅确认修改结果，不代表终审或交付。": "Confirming closes comments for this round. Final approval and delivery are separate.",
+  "确认修改结果": "Confirm changes",
+  "确认 V{0} 的修改": "Confirm changes to V{0}",
+  "链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样并提交结果。": "This link appears only once. Share it only with the designated reviewer. Anyone with the link can watch and respond.",
+  "对比基准": "Compare with",
+  "仅送审所选版本": "Selected version only",
+  "将向 {0} 展示 V{1} 和 V{2}，以及上轮意见与处理状态。": "{0} will see V{1} and V{2}, the earlier comments and their status.",
+  "创建成功后原链接失效。": "Creating the new link will revoke the old one.",
+  "重新送审 V{0}": "Resubmit V{0} for review",
+  "对比送审": "Version comparison",
+  "用新版重新送审": "Review a revised version",
 };
 export default messages;

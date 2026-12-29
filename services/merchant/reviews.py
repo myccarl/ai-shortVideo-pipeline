@@ -1,4 +1,4 @@
-"""Client comments on a frozen film. No approval, billing or production side effects."""
+"""Client review of frozen versions. A revision confirmation never authorizes delivery."""
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -22,8 +22,15 @@ SESSION = timedelta(hours=2)
 class Invite(Command):
     version: int = Field(ge=1, lt=2**31)
     reviewer: Target
+    previous_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     hours: int = Field(default=72, ge=1)
     message: str = Field(default="", max_length=500)
+
+
+class Confirmation(Form):
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{8,64}$")
+    version: int
+    previous_version: int
 
 
 class Note(Form):
@@ -88,9 +95,11 @@ async def affected(ctx, oid, grant_id):
         return []
     current = (await ctx.db.execute(_rounds(ctx.ws, oid).limit(1))).scalar_one_or_none()
     if current and _active(current, ctx.now):
-        row = await _binding(ctx, current.version, oid)
-        if grant_id in canvas._frozen_dependencies(row)[0]:
-            return [current.id]
+        previous = current.snapshot.get("previous")
+        for number in [current.version] + ([previous["version"]] if previous else []):
+            row = await _binding(ctx, number, oid)
+            if grant_id in canvas._frozen_dependencies(row)[0]:
+                return [current.id]
     return []
 
 
@@ -99,8 +108,11 @@ def _active(r, now):
 
 
 def _internal(r):
+    confirmed = r.feedback.get("confirmed_at") if r.feedback else None
     return dict(id=r.id, version=r.version, reviewer=r.reviewer, created_at=_utc(r.created_at),
-                expires_at=_utc(r.expires_at), revoked=bool(r.revoked_at), feedback=r.feedback,
+                expires_at=_utc(r.expires_at), revoked=bool(r.revoked_at),
+                previous_version=r.snapshot.get("previous", {}).get("version"),
+                confirmed_at=confirmed, feedback=None if confirmed else r.feedback,
                 message=r.snapshot["message"])
 
 
@@ -121,7 +133,7 @@ async def for_canvas(ctx, view):
     first = view.get("cut_sheet", {}).get("master_version", view["version"])
     query = _rounds(ctx.ws, view["order_id"]).where(ReviewRound.version.between(first, view["version"]))
     return [_internal(r) for r in (await ctx.db.execute(query)).scalars()
-            if r.feedback and r.snapshot["timeline_digest"] == view["timeline_digest"]]
+            if r.feedback and r.feedback["comments"] and r.snapshot["timeline_digest"] == view["timeline_digest"]]
 
 
 async def resolve(principal, oid, rid, index, body):
@@ -141,6 +153,25 @@ async def resolve(principal, oid, rid, index, body):
         return decision
 
 
+async def _comparison(ctx, order, body):
+    query = _rounds(ctx.ws, order["id"]).filter_by(id=body.previous_id)
+    old = (await ctx.db.execute(query)).scalar_one_or_none()
+    if (not old or old.reviewer != body.reviewer or old.version >= body.version
+            or not old.feedback or not old.feedback["comments"]):
+        raise intake._not_found()
+    row = await _binding(ctx, old.version, old.order_id)
+    limit = _review_until(order, row, old.reviewer, old.snapshot, ctx.now)
+    if not await canvas._intact(ctx, row[0]):
+        raise HTTPException(409, "请核对成片及备份")
+    # Freeze only the previous reviewer's comments and public progress labels.
+    handling = old.feedback.get("handling", {})
+    notes = [{**{k: n[k] for k in ("category", "text", "start_ms", "end_ms")},
+              "status": handling.get(str(i), {}).get("status", "pending")}
+             for i, n in enumerate(old.feedback["comments"])]
+    return dict(version=old.version, duration_ms=old.snapshot["duration_ms"], comments=notes,
+                media_sha256=old.snapshot["media_sha256"], timeline_digest=old.snapshot["timeline_digest"]), limit
+
+
 async def invite(principal, oid, body, key):
     async with connection.get_session_factory()() as db:
         ctx = await canvas._context(db, principal, body, writing=True)
@@ -155,13 +186,20 @@ async def invite(principal, oid, body, key):
             workspace_id=ctx.ws, actor_id=ctx.actor, request_id=body.request_id))).scalar_one_or_none()
         if prior:
             if (prior.order_id != oid or prior.invite_hash != _digest(key)
-                    or prior.snapshot["input"] != body.model_dump() or not _active(prior, ctx.now)):
+                    or prior.snapshot["input"] != body.model_dump(exclude_none=True) or not _active(prior, ctx.now)):
                 raise HTTPException(409, "请刷新并核对原邀请")
             return _internal(prior)
         intake._revision(order["revision"], body.expected_revision)
         current = (await db.execute(_rounds(ctx.ws, oid).limit(1))).scalar_one_or_none()
+        previous = None
+        if body.previous_id:
+            previous, old_limit = await _comparison(ctx, order, body)
+            limit = min(limit, old_limit)
         if current and _active(current, ctx.now):
-            raise HTTPException(409, "已有有效邀请，请先撤销原链接再开启新一轮")
+            if current.id != body.previous_id:
+                raise HTTPException(409, "已有有效邀请，请先撤销原链接再开启新一轮")
+            # Close the reviewed link in the same transaction as issuing its replacement.
+            current.revoked_at, current.revoked_by = ctx.now, ctx.actor
         src, version, _ = row
         if not await canvas._intact(ctx, src):
             raise HTTPException(409, "请核对成片及备份")
@@ -172,7 +210,9 @@ async def invite(principal, oid, body, key):
         snapshot = dict(shop=order["profile"]["name"], product=order["fields"]["product"],
                         duration_ms=film["duration_ms"], message=body.message, has_cover=bool(film.get("cover")),
                         media_sha256=version.media_sha256, timeline_digest=version.timeline_digest,
-                        input=body.model_dump())
+                        input=body.model_dump(exclude_none=True))
+        if previous:
+            snapshot["previous"] = previous
         r = ReviewRound(id=secrets.token_hex(16), **ctx.scope, order_id=oid, version=version.version,
                         reviewer=body.reviewer, request_id=body.request_id, invite_hash=_digest(key),
                         snapshot=snapshot, created_at=ctx.now, expires_at=expiry)
@@ -200,7 +240,7 @@ def _batch(r, body, source, timeline, now):
         hits = [] if a is None else [s for s in timeline if s["start_ms"] < (b or a+1) and s["end_ms"] > a]
         notes.append({**note.model_dump(), "spans": hits})
     if r.feedback:
-        if (r.feedback["request_id"] != body.request_id or r.feedback["comments"] != notes
+        if (r.feedback.get("confirmed_at") or r.feedback["request_id"] != body.request_id or r.feedback["comments"] != notes
                 or r.feedback["source"] != source):
             raise HTTPException(409, "本轮已有意见，请核对回执")
     else:
@@ -220,7 +260,7 @@ async def manage(principal, oid, rid, record=None):
         if not r:
             raise intake._not_found()
         if record:
-            row = await _authorized(ctx, r)
+            row, _ = await _authorized(ctx, r)
             _batch(r, record, dict(kind="offline", actor_id=ctx.actor, evidence=record.evidence),
                    row[0].snapshot["source"]["timeline"], ctx.now)
         elif not r.revoked_at:
@@ -229,30 +269,60 @@ async def manage(principal, oid, rid, record=None):
         return _internal(r)
 
 
+def _review_until(order, row, reviewer, frozen, now):
+    names, limit = _permissions(order, row)
+    if (reviewer not in names or now >= limit or row[1].media_sha256 != frozen["media_sha256"]
+            or row[1].timeline_digest != frozen["timeline_digest"]):
+        raise intake._not_found()
+    return limit
+
+
 async def _authorized(ctx, r):
+    if not enabled(ctx.ws) or not _active(r, ctx.now):
+        raise intake._not_found()
     order = await ctx.read_orders(r.order_id, recheck_sources=True)
     row = await _binding(ctx, r.version, r.order_id)
-    names, limit = _permissions(order, row)
-    if (not enabled(ctx.ws) or not _active(r, ctx.now) or r.reviewer not in names or ctx.now >= limit
-            or row[1].media_sha256 != r.snapshot["media_sha256"]
-            or row[1].timeline_digest != r.snapshot["timeline_digest"]):
+    _review_until(order, row, r.reviewer, r.snapshot, ctx.now)
+    old = None
+    if previous := r.snapshot.get("previous"):
+        old = await _binding(ctx, previous["version"], r.order_id)
+        _review_until(order, old, r.reviewer, previous, ctx.now)
+    return row, old
+
+
+def _confirm(r, confirmation, now):
+    previous = r.snapshot.get("previous")
+    if not previous or r.version != confirmation.version or previous["version"] != confirmation.previous_version:
         raise intake._not_found()
-    return row
+    if r.feedback:
+        if not r.feedback.get("confirmed_at") or r.feedback["request_id"] != confirmation.request_id:
+            raise HTTPException(409, "本轮已有意见，请核对回执")
+    else:
+        r.feedback = dict(request_id=confirmation.request_id, confirmed_at=now.isoformat(), comments=[],
+                          submitted_at=now.isoformat(), source=dict(kind="link"))
+    return dict(request_id=confirmation.request_id, version=r.version, confirmed_at=r.feedback["confirmed_at"])
 
 
-async def access(rid, *, key=None, session="", batch=None, asset=None):
+async def access(rid, *, key=None, session="", batch=None, asset=None, confirmation=None):
     """Check the scoped invite independently of any workbench principal or cookies."""
     async with connection.get_session_factory()() as db:
-        query = select(ReviewRound).filter_by(id=rid)
+        # Match staff lock order (workspace, then round) when a new link replaces a live one.
+        query = select(ReviewRound.workspace_id, ReviewRound.actor_id, ReviewRound.invite_hash).filter_by(id=rid)
         if key is None:
             query = query.join(ReviewSession).where(ReviewSession.digest == _digest(session),
                 ReviewSession.created_at > datetime.now(timezone.utc) - SESSION)
-        r = (await db.execute(query.with_for_update(of=ReviewRound, read=batch is None))).scalar_one_or_none()
-        if not r or not enabled(r.workspace_id) or (key is not None and not secrets.compare_digest(r.invite_hash, _digest(key))):
+        identity = (await db.execute(query)).one_or_none()
+        if not identity or (key is not None and not secrets.compare_digest(identity.invite_hash, _digest(key))):
             raise intake._not_found()
-        ctx = intake.Intake(db, Principal(r.workspace_id, user_id=r.actor_id))
+        ctx = intake.Intake(db, Principal(identity.workspace_id, user_id=identity.actor_id))
         await ctx.load(load_catalog=False)
-        row = await _authorized(ctx, r)
+        locked = select(ReviewRound).filter_by(id=rid).with_for_update(read=batch is None and confirmation is None)
+        r = (await db.execute(locked)).scalar_one_or_none()
+        if not r:
+            raise intake._not_found()
+        row, old = await _authorized(ctx, r)
+        if asset == "previous" and old:
+            row, asset = old, "final"
         data = row[0].snapshot
         film = data["source"]
         if asset:
@@ -260,8 +330,9 @@ async def access(rid, *, key=None, session="", batch=None, asset=None):
             if not name or asset not in ("final", "cover"):
                 raise intake._not_found()
             return ctx.ws, r.order_id, row[0].fingerprint, name, data["assets"][name]
-        if batch:
-            receipt = _batch(r, batch, dict(kind="link"), film["timeline"], ctx.now)
+        if confirmation or batch:
+            receipt = (_confirm(r, confirmation, ctx.now) if confirmation else
+                       _batch(r, batch, dict(kind="link"), film["timeline"], ctx.now))
             await db.commit()
             return receipt
         if key is not None:
@@ -270,4 +341,8 @@ async def access(rid, *, key=None, session="", batch=None, asset=None):
             await db.commit()
         public = {k: r.snapshot[k] for k in ("shop", "product", "message", "duration_ms", "has_cover")}
         public.update(version=r.version, expires_at=_utc(r.expires_at), submitted=bool(r.feedback))
+        if old:
+            previous = r.snapshot["previous"]
+            public["previous"] = {k: previous[k] for k in ("version", "duration_ms", "comments")}
+            public["confirmed_at"] = r.feedback.get("confirmed_at") if r.feedback else None
         return public, session

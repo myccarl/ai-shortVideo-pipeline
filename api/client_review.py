@@ -73,6 +73,11 @@ async def feedback(rid: str, body: reviews.Batch, session: str = Depends(_sessio
     return await reviews.access(rid, session=session, batch=body)
 
 
+@router.post(PUBLIC + "/confirm")
+async def confirm_revision(rid: str, body: reviews.Confirmation, session: str = Depends(_session)):
+    return await reviews.access(rid, session=session, confirmation=body)
+
+
 @router.get(PUBLIC + "/media/{asset}")
 async def media(rid: str, asset: str, request: Request, session: str = Depends(_session)):
     args = await reviews.access(rid, session=session, asset=asset)

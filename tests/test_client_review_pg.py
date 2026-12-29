@@ -63,6 +63,23 @@ async def test_concurrent_review_submissions(shop, monkeypatch, tmp_path):
     updated, = await reviews.manage(actor, oid, None)
     assert set(updated["feedback"]["handling"]) == {"0", "1"}
     assert await reviews.access(rid, session=sessions[i][1], batch=batches[i]) == results[i]
+    revised = tmp_path / "updated.mp4"
+    sha2 = hashlib.sha256(film(revised, color="blue", seconds=15)).hexdigest()
+    v2 = target.model_copy(update={"parent_version": 1})
+    check2 = await canvas.transfer(actor, oid, v2, upload=revised, upload_digest=sha2)
+    proof2 = canvas.Confirm(request_id="upload-002", preview_hash=check2["preview_hash"])
+    await canvas.transfer(actor, oid, v2, proof2, revised, sha2)
+    again = body.model_copy(update=dict(version=2, previous_id=rid, request_id="invite-002"))
+    new = (await reviews.invite(actor, oid, again, "b"*64))["id"]
+    _, phone = await reviews.access(new, key="b"*64)
+    _, tablet = await reviews.access(new, key="b"*64)
+    confirm = reviews.Confirmation(request_id="confirm-01", version=2, previous_version=1)
+    race = await asyncio.gather(reviews.access(new, session=phone, confirmation=confirm),
+                                reviews.access(new, session=tablet, batch=batches[0]), return_exceptions=True)
+    assert sorted(r.status_code if isinstance(r, HTTPException) else 200 for r in race) == [200, 409]
+    latest, original = await reviews.manage(actor, oid, None)
+    assert bool(latest["confirmed_at"]) != bool(latest["feedback"])
+    assert original["revoked"] and original["feedback"] == updated["feedback"]
     async with engine.begin() as conn:
         with pytest.raises(RuntimeError, match="review records"):
             await conn.run_sync(_migrate, "downgrade")

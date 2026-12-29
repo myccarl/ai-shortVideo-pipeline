@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { tx } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
-import { inviteReviewer, recordReview, revokeReview, type OrderVersions, type Version } from "@/api/commercial";
+import { inviteReviewer, recordReview, revokeReview, type OrderVersions, type ReviewRound, type Version } from "@/api/commercial";
 import { randomKey, reviewDate, when } from "@/review/notes";
 import { canvasRoute, handlingNames, problem, spanLabel } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
@@ -12,6 +12,25 @@ const active = computed(() => props.state.reviews?.find(r => r.id === props.stat
 const selected = ref(active.value?.version || props.versions[0].version);
 const version = computed(() => props.versions.find(v => v.version === selected.value)!);
 const reviewers = computed(() => props.state.reviewers?.[selected.value] || []);
+const previousId = ref("");
+const available = computed(() => new Set(props.versions.filter(v => v.available).map(v => v.version)));
+function canResend(r: ReviewRound, v: Version) {
+  return r.feedback && (!active.value || active.value.id === r.id) && r.version < v.version && v.available &&
+    props.state.reviewers?.[v.version]?.includes(r.reviewer) && props.state.reviewers?.[r.version]?.includes(r.reviewer) &&
+    available.value.has(r.version);
+}
+const comparisons = computed(() => props.state.reviews?.filter(r => canResend(r, version.value)) ?? []);
+const form = ref<HTMLFieldSetElement>();
+async function resend(r: ReviewRound) {
+  selected.value = props.versions.find(v => canResend(r, v))!.version;
+  previousId.value = r.id;
+  await nextTick();
+  form.value?.scrollIntoView({ block: "nearest" });
+}
+const previous = computed(() => comparisons.value.find(r => r.id === previousId.value));
+watch(comparisons, rows => {
+  if (!previous.value) previousId.value = active.value ? rows[0]?.id ?? "" : "";
+}, { immediate: true });
 const reviewer = ref("");
 const hours = ref(72);
 const message = ref("");
@@ -45,7 +64,8 @@ async function act(action: () => Promise<void>) {
 }
 async function create() {
   const token = randomKey();
-  const r = await inviteReviewer(props.state, selected.value, reviewer.value, hours.value, message.value, token, randomKey());
+  const r = await inviteReviewer(props.state, selected.value, previous.value?.reviewer ?? reviewer.value,
+    hours.value, message.value, token, randomKey(), previous.value?.id);
   key.value = token;
   created.value = r.id;
   copied.value = false;
@@ -67,7 +87,7 @@ async function record() {
 
 <template>
   <details class="review-desk" data-testid="review-desk" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-    <summary>{{ tx("手机审片") }} <span v-if="active">· V{{ active.version }} {{ active.feedback ? tx("已收意见") : tx("待反馈") }}</span></summary>
+    <summary>{{ tx("手机审片") }} <span v-if="active">· V{{ active.version }} {{ active.confirmed_at ? tx("已确认修改") : active.feedback ? tx("已收意见") : tx("待反馈") }}</span></summary>
     <div class="flex items-center flex-wrap gap-3">
       <label>{{ tx("样片") }}
         <select v-model="selected" :disabled="busy">
@@ -80,7 +100,7 @@ async function record() {
     <MediaAsset v-if="expanded && version.available && preview"
       :key="version.project_id" ref="player" :project="version.project_id" :asset="version.assets[version.final].id"
       kind="final" :label="tx('回看 V{0}', [selected])" hide-download :revalidate="async () => version.available" @denied="emit('refresh')" />
-    <fieldset :disabled="busy || loading">
+    <fieldset ref="form" :disabled="busy || loading">
       <template v-if="active">
         <p>V{{ active.version }} · {{ active.reviewer }} · {{ tx("有效至") }} {{ reviewDate(active.expires_at) }}</p>
         <p v-if="active.message">{{ active.message }}</p>
@@ -89,9 +109,9 @@ async function record() {
           <button class="primary" @click="copy">{{ copied ? tx("已复制") : tx("复制审片链接") }}</button>
           <a :href="link" target="_blank" rel="noreferrer" class="underline">{{ tx("打开审片页") }} ↗</a>
         </template>
-        <p class="text-xs">{{ tx("链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样和评论。开启新一轮前请撤销原链接。") }}</p>
+        <p class="text-xs">{{ tx("链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样并提交结果。") }}</p>
         <button @click="act(() => revokeReview(state.order_id, active!.id))">{{ tx("撤销链接") }}</button>
-        <details v-if="!active.feedback">
+        <details v-if="!active.feedback && !active.confirmed_at">
           <summary>{{ tx("代录线下反馈") }}</summary>
           <p>{{ tx("代录会提交本轮意见，保留经办人和依据。") }}</p>
           <input v-model="evidence" :placeholder="tx('线下记录编号')" maxlength="64" />
@@ -99,26 +119,46 @@ async function record() {
           <button :disabled="!offline.trim() || !evidence.trim()" @click="act(record)">{{ tx("确认代录本轮意见") }}</button>
         </details>
       </template>
-      <template v-else-if="version.available && reviewers.length">
+      <template v-if="version.available && reviewers.length && (!active || comparisons.length)">
+        <label v-if="comparisons.length" class="block">{{ tx("对比基准") }}
+          <select v-model="previousId" class="max-w-full" data-testid="compare-round">
+            <option v-if="!active" value="">{{ tx("仅送审所选版本") }}</option>
+            <option v-for="r in comparisons" :key="r.id" :value="r.id">
+              V{{ r.version }} · {{ r.reviewer }} · {{ reviewDate(r.feedback!.submitted_at) }}
+            </option>
+          </select>
+        </label>
+        <p v-if="previous" class="text-xs">
+          {{ tx("将向 {0} 展示 V{1} 和 V{2}，以及上轮意见与处理状态。", [previous.reviewer, previous.version, selected]) }}
+          <span v-if="active">{{ tx("创建成功后原链接失效。") }}</span>
+        </p>
         <div class="flex flex-wrap gap-4">
-          <label>{{ tx("指定审看人") }}
+          <label v-if="!previous">{{ tx("指定审看人") }}
             <select v-model="reviewer"><option v-for="name in reviewers" :key="name">{{ name }}</option></select>
           </label>
           <label>{{ tx("有效小时") }} <input type="number" v-model="hours" min="1" /></label>
         </div>
         <textarea v-model="message" :aria-label="tx('给客户的说明')" :placeholder="tx('给客户的说明（选填）')" maxlength="500"></textarea>
         <p class="text-xs">{{ tx("有效期不超过素材许可和活动期限。只创建链接，由你手动分享。") }}</p>
-        <button class="primary" :disabled="!reviewer || !hours" @click="act(create)">{{ tx("创建 V{0} 审片链接", [selected]) }}</button>
+        <button class="primary" :disabled="!(previous || reviewer) || !hours" @click="act(create)">
+          {{ previous ? tx("重新送审 V{0}", [selected]) : tx("创建 V{0} 审片链接", [selected]) }}
+        </button>
       </template>
-      <p v-else>{{ tx("请核对本版成片及全部相关素材的指定审看人许可。") }}</p>
+      <p v-else-if="!active">{{ tx("请核对本版成片及全部相关素材的指定审看人许可。") }}</p>
     </fieldset>
     <p v-if="error" role="alert">{{ error }}</p>
     <article v-for="r in state.reviews?.filter(r => r.version === selected)" :key="r.id" class="border-t border-neutral-200">
       <p>V{{ r.version }} · {{ r.reviewer }} · {{ reviewDate(r.created_at) }}
         {{ r.revoked ? tx("已撤销") : r.id === active?.id ? "" : tx("已过期") }}</p>
+      <p v-if="r.previous_version">{{ tx("对比送审") }} · V{{ r.previous_version }} → V{{ r.version }}</p>
+      <p v-if="r.confirmed_at" class="text-gold-700 font-medium" data-testid="revision-receipt">
+        {{ tx("已确认 V{0} 的修改", [r.version]) }} · {{ reviewDate(r.confirmed_at) }}
+      </p>
       <template v-if="r.feedback">
         <b>{{ r.feedback.source.kind === "offline" ? tx("代录 · {0} · {1}", [r.feedback.source.actor_id, r.feedback.source.evidence]) : tx("链接反馈") }}
           · {{ tx("{0} 条意见", [r.feedback.comments.length]) }} · {{ reviewDate(r.feedback.submitted_at) }}</b>
+        <button v-if="versions.some(v => canResend(r, v))" :disabled="busy || loading"
+          data-testid="resend" @click="resend(r)">{{ tx("用新版重新送审") }}</button>
         <div v-for="(n,i) in r.feedback.comments" :key="i" class="py-2">
           <button v-if="n.start_ms !== null && version.available" @click="jump(n.start_ms)">{{ when(n) }} ▶</button>
           <span v-else>{{ when(n) }} ·</span>

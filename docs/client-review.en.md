@@ -1,4 +1,4 @@
-# Mobile video review · 7d.1 / 7d.2
+# Mobile video review · 7d.1 / 7d.2 / 7d.3
 
 [中文](client-review.md) · English · [Русский](client-review.ru.md)
 
@@ -17,7 +17,7 @@ Open the order in **Merchant workspace → Production orders**. Under **Commerci
 
 1. Choose a reviewer authorized for every asset in this version. Internal production permission alone does not allow invitations.
 2. Add an optional message and set the lifetime (72 hours by default). Access ends at the earliest of the requested expiry, asset permission expiry and campaign deadline in the registered time zone.
-3. Create the link and copy it immediately. It appears only once. Share it manually with the designated person. Each order has one active link tied to a fixed video and timeline. Saving a new draft leaves that link unchanged. Revoke a lost link before creating another.
+3. Create the link and copy it immediately. It appears only once. Share it manually with the designated person. Each order has one active link tied to the selected versions and their timelines. Saving a new draft leaves that link unchanged. Revoke a lost link before creating another.
 4. Tap **Refresh feedback** and choose a version to see its history. Tap a timestamp to jump to the video. Where available, the list identifies shots, price cards and branded endings. A time alone does not imply a shot number.
 5. If necessary, enter the client’s exact words and a source record ID on their behalf. The system records the operator and source. The first submission completes the round. For corrections, revoke the link and start a new round. Earlier records remain available.
 
@@ -29,6 +29,14 @@ Open the order in **Merchant workspace → Production orders**. Under **Commerci
 4. Revisions of the same master can carry comments forward when the timeline matches. The label shows the reviewed version. If you change the timeline or upload another video, revisit the comments on the original version. Revoking a link keeps submitted comments.
 
 Schema 039 and the existing `CLIENT_REVIEW_WORKSPACES` setting are sufficient.
+
+## Reviewing a revision and confirming changes · 7d.3
+
+1. Save the revision, then select **Review a revised version** beside the earlier feedback. Alternatively, select the new version and use **Compare with**. Check both versions, the reviewer and the expiry before creating the link. The same reviewer needs access to every asset in both versions. The earliest permission expiry limits the review period. Creating the replacement link invalidates the previous round’s link if still active.
+2. Switch between versions at the same playback time. Select a timestamp under **Previous comments** to replay the original, then switch back to the revision. If the edit changed, the same timestamp may show different scenes. The comparison includes only the two selected versions, the earlier comments and their status when the new link was created.
+3. Send new feedback on the revision or if there are no draft comments, select **Confirm changes to V9** (for example), then **Confirm changes**. Each round records one response. Refresh the order to see feedback or the confirmation time for that version. Revoking the link keeps the receipt. Final approval and delivery remain separate.
+
+Database revision 039 and the existing review workspace settings still apply.
 
 ## Deployment and shutdown
 

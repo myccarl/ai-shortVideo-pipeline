@@ -180,15 +180,15 @@ export type Handling = { status: "pending" | "working" | "done" | "skipped"; act
 export type ReviewNote = import("@/review/notes").Note & { spans: Span[] };
 export type ReviewRound = {
   id: string; version: number; reviewer: string; created_at: string; expires_at: string;
-  revoked: boolean; message: string;
+  revoked: boolean; message: string; previous_version?: number | null; confirmed_at?: string | null;
   feedback: null | { submitted_at: string; source: { kind: "link" | "offline"; evidence?: string; actor_id?: string };
     comments: ReviewNote[]; handling?: Record<number, Handling> };
 };
 export async function inviteReviewer(state: OrderVersions, version: number, reviewer: string, hours: number,
-  message: string, key: string, request_id: string) {
+  message: string, key: string, request_id: string, previous_id?: string) {
   return (await client.post<ReviewRound>(order(state.order_id) + "/reviews", {
     actor_id: state.actor_id, workspace_id: state.workspace_id, expected_revision: state.revision,
-    request_id, version, reviewer, hours, message,
+    request_id, version, reviewer, hours, message, previous_id,
   }, { headers: { ...authHeaders(), "X-Review-Invite": key } })).data;
 }
 export async function revokeReview(id: string, round: string) {

@@ -2,14 +2,19 @@
 import { tx } from "@/i18n";
 import LocaleSwitch from "@/components/layout/LocaleSwitch.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { categories, randomKey, reviewDate, stamp, when, type Note } from "./notes";
+import { categories, randomKey, reviewDate, reviewLabels, stamp, when, type Note } from "./notes";
 
-type Film = { shop: string; product: string; version: number; expires_at: string; duration_ms: number;
+const labels = reviewLabels();
+type Previous = { version: number; duration_ms: number; comments: (Note & { status: keyof typeof labels })[] };
+type Film = { previous?: Previous; confirmed_at?: string | null; shop: string; product: string; version: number; expires_at: string; duration_ms: number;
   has_cover: boolean; message: string; submitted: boolean };
 type Draft = { notes: Note[]; editing: number | null; item: Note; pending: string };
 const props = defineProps<{ id: string; inviteKey?: string }>();
 const base = "/api/v1/review/" + encodeURIComponent(props.id);
 const film = ref<Film>();
+const old = ref(false);
+const confirming = ref(false);
+const showing = computed(() => old.value ? film.value?.previous : film.value);
 const player = ref<HTMLVideoElement>();
 const form = ref<HTMLFormElement>();
 const busy = ref(false);
@@ -22,12 +27,12 @@ const storage = "review:" + props.id;
 const empty = (): Note => ({ category: "画面", text: "", start_ms: null, end_ms: null });
 const draft = ref<Draft>({ notes: [], editing: null, item: empty(), pending: "" });
 const item = computed(() => draft.value.item);
-const last = computed(() => (film.value?.duration_ms || 1) - 1);
+const last = computed(() => (showing.value?.duration_ms || 1) - 1);
 const valid = computed(() => {
   const { start_ms: a, end_ms: b, text } = item.value;
   return text.trim() && (a === null || (a >= 0 && a <= last.value && (b === null || (b > a && b <= last.value+1))));
 });
-const locked = computed(() => busy.value || !!draft.value.pending);
+const locked = computed(() => busy.value || (!film.value?.submitted && !!draft.value.pending));
 const offline = ref(false);
 function persist() {
   if (!film.value || film.value.submitted) return;
@@ -74,15 +79,25 @@ onMounted(() => { if (!enter.value) void load(); });
 function sync() {
   if (player.value) time.value = Math.min(last.value, Math.round(player.value.currentTime * 1000));
 }
-function seek(ms: number | null) {
-  if (!player.value || ms === null) return;
+function seek(ms: number | null, previous = false) {
+  if (!player.value) return;
   player.value.pause();
-  player.value.currentTime = ms / 1000;
-  player.value.scrollIntoView({ block: "nearest" });
+  if (ms === null && player.value.readyState >= 1) sync();
+  const switching = old.value !== previous;
+  old.value = previous;
+  confirming.value = false;
+  time.value = Math.min(last.value, ms ?? time.value);
+  if (switching) mediaFailed.value = false;
+  else player.value.currentTime = time.value / 1000;
+  if (ms !== null) player.value.scrollIntoView({ block: "nearest" });
+}
+function loaded() {
+  if (player.value && time.value) player.value.currentTime = time.value / 1000;
 }
 async function edit(index: number, whole = false) {
   player.value?.pause();
   sync();
+  confirming.value = false;
   draft.value.editing = index;
   draft.value.item = index < 0 ? { ...empty(), start_ms: whole ? null : time.value } : { ...draft.value.notes[index] };
   error.value = "";
@@ -104,21 +119,24 @@ function setTime(key: "start_ms" | "end_ms", e: Event) {
   }
   item.value[key] = field.value ? Math.round(field.valueAsNumber * 1000) : null;
 }
-async function submit() {
+async function submit(confirm = false) {
   const d = draft.value;
-  if (busy.value || !film.value || !d.notes.length || d.editing !== null) return;
+  const video = film.value;
+  if (busy.value || old.value || !video || d.editing !== null) return;
+  if (confirm ? !video.previous || d.notes.length : !d.notes.length) return;
   busy.value = true;
   error.value = "";
   d.pending ||= randomKey();
   persist();
   try {
-    const res = await fetch(base + "/feedback", { method: "POST",
+    const body = confirm ? { version: video.version, previous_version: video.previous!.version } : { comments: d.notes };
+    const res = await fetch(base + (confirm ? "/confirm" : "/feedback"), { method: "POST",
       headers: { "Content-Type": "application/json", "X-Review": "1" },
-      body: JSON.stringify({ request_id: d.pending, comments: d.notes }) });
+      body: JSON.stringify({ request_id: d.pending, ...body }) });
     if ([401, 403, 404].includes(res.status)) return unavailable();
     if (res.status === 409) {
-      film.value.submitted = true;
-      receipt.value = tx("本轮已收到另一份意见，请联系制作人核对。");
+      video.submitted = true;
+      receipt.value = tx("本轮已有提交，请刷新查看结果。");
       clearSaved();
       return;
     }
@@ -130,8 +148,11 @@ async function submit() {
     if (!res.ok) throw Error();
     const result = await res.json();
     if (result.request_id !== d.pending) throw Error();
-    receipt.value = tx("已收到 {0} 条修改意见", [result.count]);
-    film.value.submitted = true;
+    if (confirm) {
+      if (result.version !== video.version || !result.confirmed_at) throw Error();
+      video.confirmed_at = result.confirmed_at;
+    } else receipt.value = tx("已收到 {0} 条修改意见", [result.count]);
+    video.submitted = true;
     clearSaved();
   } catch { error.value = tx("回执尚未收到，请原样重试。"); }
   finally { busy.value = false; }
@@ -148,25 +169,68 @@ async function submit() {
     <small>{{ tx("仅供受邀人审看，请勿转发。") }}</small>
   </section>
   <template v-else>
-    <header><div><small>{{ film.shop }}</small><h1>{{ film.product }}</h1></div><b>{{ tx("样片 V{0}", [film.version]) }}</b></header>
+    <header><div><small>{{ film.shop }}</small><h1>{{ film.product }}</h1></div><b>{{ tx("样片 V{0}", [showing?.version]) }}</b></header>
     <div class="layout">
       <section>
-        <video ref="player" :src="base+'/media/final'" :poster="film.has_cover ? base+'/media/cover' : undefined"
+        <div v-if="film.previous" class="compare">
+          <button :aria-pressed="old" :disabled="locked || draft.editing !== null" @click="seek(null,true)">
+            {{ tx("原版 V{0}", [film.previous.version]) }}
+          </button>
+          <button :aria-pressed="!old" :disabled="locked || draft.editing !== null" @click="seek(null)">
+            {{ tx("修改版 V{0}", [film.version]) }}
+          </button>
+        </div>
+        <video ref="player" :key="String(old)" :src="base+(old ? '/media/previous' : '/media/final')"
+          :poster="!old && film.has_cover ? base+'/media/cover' : undefined" @loadedmetadata="loaded"
           playsinline controls controlslist="nodownload" preload="auto" @timeupdate="sync" @seeked="sync"
           @error="mediaFailed = true" @loadeddata="mediaFailed = false"></video>
         <p v-if="mediaFailed" role="alert">{{ tx("暂时无法播放。") }}<button @click="player?.load()">{{ tx("重新加载") }}</button></p>
         <div class="row playbar">
-          <time>{{ stamp(time) }} <small>/ {{ stamp(film.duration_ms) }}</small></time>
-          <button v-if="!film.submitted && draft.editing === null && draft.notes.length < 100" :disabled="locked || mediaFailed" class="primary" @click="edit(-1)">＋ {{ tx("这里想改") }}</button>
+          <time>{{ stamp(time) }} <small>/ {{ stamp(showing!.duration_ms) }}</small></time>
+          <button v-if="old" @click="seek(null)">{{ tx("回到修改版") }}</button>
+          <button v-else-if="!film.submitted && draft.editing === null && draft.notes.length < 100" :disabled="locked || mediaFailed" class="primary" @click="edit(-1)">＋ {{ tx("这里想改") }}</button>
         </div>
         <p v-if="film.message" class="message">{{ film.message }}</p>
       </section>
       <section class="notes">
-        <div v-if="film.submitted" class="done" role="status">
+        <details v-if="film.previous" class="history">
+          <summary>{{ tx("上轮意见") }} · V{{ film.previous.version }} · {{ film.previous.comments.length }}</summary>
+          <article v-for="(n,i) in film.previous.comments" :key="i">
+            <div class="row">
+              <button v-if="n.start_ms !== null" class="at" :disabled="locked || draft.editing !== null"
+                @click="seek(n.start_ms,true)">{{ when(n) }} ▶</button>
+              <span v-else>{{ when(n) }}</span>
+              <small>{{ tx(n.category) }} · {{ labels[n.status] }}</small>
+            </div>
+            <p>{{ n.text }}</p>
+          </article>
+        </details>
+        <div v-if="film.confirmed_at" class="done" role="status">
+          <b>✓ {{ tx("已确认修改") }}</b>
+          <h2>{{ tx("已确认 V{0} 的修改", [film.version]) }}</h2>
+          <p>{{ reviewDate(film.confirmed_at) }}</p>
+          <p>{{ tx("仅确认修改结果，不代表终审或交付。") }}</p>
+        </div>
+        <div v-else-if="film.submitted" class="done" role="status">
           <b>✓ {{ tx("本轮已提交") }}</b><h2>{{ receipt || tx("制作人已收到反馈") }}</h2>
           <p>{{ tx("仍可在有效期内回看样片。如需补充，请联系制作人。") }}</p>
         </div>
+        <p v-else-if="old">{{ tx("正在查看原版。请回到修改版提交意见或确认结果。") }}</p>
         <template v-else>
+          <div v-if="film.previous && !draft.notes.length && draft.editing === null" class="decision">
+            <template v-if="confirming || draft.pending">
+              <strong>{{ tx("确认 V{0} 的修改符合要求？", [film.version]) }}</strong>
+              <p>{{ tx("确认后本轮不能再提意见。仅确认修改结果，不代表终审或交付。") }}</p>
+              <div class="row">
+                <button v-if="!draft.pending" @click="confirming = false">{{ tx("取消") }}</button>
+                <button class="primary" data-testid="confirm-result" :disabled="busy" @click="submit(true)">
+                  {{ busy ? tx("提交中…") : draft.pending ? tx("核对并重试原提交") : tx("确认修改结果") }}
+                </button>
+              </div>
+            </template>
+            <button v-else class="primary" data-testid="review-confirm" :disabled="mediaFailed"
+              @click="confirming = true; player?.pause()">{{ tx("确认 V{0} 的修改", [film.version]) }}</button>
+          </div>
           <div class="row"><h2>{{ tx("修改意见") }} · {{ draft.notes.length }}</h2>
             <button v-if="draft.editing === null && draft.notes.length < 100" :disabled="locked" @click="edit(-1, true)">＋ {{ tx("整片意见") }}</button>
           </div>
@@ -198,8 +262,8 @@ async function submit() {
           </article>
           <p v-if="offline">{{ tx("浏览器未能暂存草稿，请保留页面。") }}</p>
           <p v-if="error" role="alert">{{ error }}</p>
-          <footer v-if="draft.editing === null">
-            <button class="primary" :disabled="busy || !draft.notes.length" @click="submit">
+          <footer v-if="draft.editing === null && (!film.previous || draft.notes.length)">
+            <button class="primary" :disabled="busy || !draft.notes.length" @click="submit()">
               {{ busy ? tx("提交中…") : draft.pending ? tx("核对并重试原提交") : tx("提交本轮意见") }}
               {{ draft.notes.length ? ' · ' + draft.notes.length : '' }}
             </button>

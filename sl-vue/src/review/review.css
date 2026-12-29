@@ -47,3 +47,10 @@ footer button {width:100%}
   .layout > section:first-child {position:sticky; top:12px}
   .notes {padding-top:0; border:none}
 }
+
+.compare {display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:4px; margin-bottom:10px; background:#e4ece7; border-radius:12px}
+.compare button[aria-pressed=true] {background:white; box-shadow:0 1px 4px #173d3520}
+.history summary {cursor:pointer; color:var(--teal); font-weight:600; padding:8px 0}
+.history article {margin-top:8px}
+.decision {display:grid; gap:10px}
+.decision p {font-size:14px}

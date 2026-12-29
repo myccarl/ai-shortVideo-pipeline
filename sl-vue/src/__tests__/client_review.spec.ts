@@ -119,3 +119,66 @@ it.each([
   expect(localized.get(".done h2").text()).toBe(receipt);
   localized.unmount();
 });
+
+const revision = () => ({ ...sample, version: 9, previous: {
+  version: 8, duration_ms: 30000, comments: [
+    { text: "白字描边", category: "字幕", status: "done", start_ms: 17200, end_ms: null },
+  ],
+} });
+
+it.each([
+  ["en", "Original V8", "Revised V9", "Resolved", "Changes confirmed for V9"],
+  ["ru", "Было · V8", "Стало · V9", "Готово", "Правки в V9 подтверждены"],
+] as const)("compares at the previous note and retries a lost %s confirmation without submitting edits", async (lang, old, next, status, done) => {
+  await setupLocale(lang);
+  api.mockResolvedValueOnce(answer(revision()));
+  const w = view();
+  await flushPromises();
+  expect(w.findAll(".compare button").map(b => b.text())).toEqual([old, next]);
+  expect(w.get(".history").text()).toContain(status);
+  expect(w.get(".history").text()).toContain("白字描边");
+  await w.get(".history button").trigger("click");
+  expect(w.get("video").attributes("src")).toBe("/api/v1/review/" + id + "/media/previous");
+  await w.get("video").trigger("loadedmetadata");
+  expect(w.get("video").element.currentTime).toBe(17.2);
+  expect(w.find('[data-testid="review-confirm"]').exists()).toBe(false);
+  await w.findAll(".compare button")[1].trigger("click");
+  await w.get("video").trigger("loadedmetadata");
+  expect(w.get("video").element.currentTime).toBe(17.2);
+  await w.get('[data-testid="review-confirm"]').trigger("click");
+  expect(api).toHaveBeenCalledTimes(1);
+  api.mockRejectedValueOnce(new Error("timeout"));
+  await w.get('[data-testid="confirm-result"]').trigger("click");
+  await flushPromises();
+  const [path, options] = api.mock.calls.at(-1)!;
+  expect(path).toBe("/api/v1/review/" + id + "/confirm");
+  const body = JSON.parse(options.body);
+  expect(body).toEqual({ version: 9, previous_version: 8, request_id: expect.any(String) });
+  api.mockResolvedValueOnce(answer({ ...body, confirmed_at: "2026-12-29T00:02:00Z" }));
+  await w.get('[data-testid="confirm-result"]').trigger("click");
+  await flushPromises();
+  expect(api.mock.calls.at(-1)![1].body).toBe(options.body);
+  expect(w.get(".done h2").text()).toBe(done);
+  expect(w.find("footer").exists()).toBe(false);
+  expect(sessionStorage.getItem("review:" + id)).toBeNull();
+  w.unmount();
+});
+
+it("submits further changes on the revised film without also confirming it", async () => {
+  api.mockResolvedValueOnce(answer(revision()));
+  const w = view();
+  await flushPromises();
+  w.get("video").element.currentTime = 23.9;
+  await w.get(".playbar button").trigger("click");
+  await w.get("textarea").setValue("调整转场");
+  await w.get("form").trigger("submit");
+  expect(w.find(".decision").exists()).toBe(false);
+  api.mockImplementationOnce(async (_, options) => answer({ request_id: JSON.parse(options.body).request_id, count: 1 }));
+  await w.get("footer button").trigger("click");
+  await flushPromises();
+  const [path, options] = api.mock.calls.at(-1)!;
+  expect(path).toBe("/api/v1/review/" + id + "/feedback");
+  expect(JSON.parse(options.body).comments[0].start_ms).toBe(23900);
+  expect(w.get(".done h2").text()).toBe("已收到 1 条修改意见");
+  w.unmount();
+});
