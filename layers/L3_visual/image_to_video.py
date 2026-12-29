@@ -101,6 +101,7 @@ async def image_to_video(
     ref_image_paths: list[str] | None = None,
     provider: str | None = None,
     allow_fallback: bool = True,
+    existing_task: str | None = None,
 ) -> VideoResult:
     """Route image-to-video generation through the provider registry (Round 2).
 
@@ -119,6 +120,7 @@ async def image_to_video(
         provider=provider,
         optional_ref_image_paths=[character_ref_path] if character_ref_path else None,
         **({} if allow_fallback else {"allow_fallback": False}),
+        **({"existing_task": existing_task} if existing_task is not None else {}),
     )
 
 

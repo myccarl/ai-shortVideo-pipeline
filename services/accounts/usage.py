@@ -223,7 +223,66 @@ async def reserve(kind: str, ref_id: str, amount: float, *, title: str = "", wor
             raise QuotaExceeded("暂时无法核对本月额度，请稍后再试") from exc
 
 
-async def settle(kind: str, ref_id: str, actual_total: float) -> None:
+async def reserve_ecom_resume(ref_id: str, budget: float, spent: float, *, title: str) -> None:
+    """Top up a single locked Web job, including an interrupted settlement.
+
+    The manifest is cumulative. Previous periods pay only for work already
+    completed, never for a new retry. The caller holds the job directory lock.
+    """
+    principal = current()
+    ws = principal.workspace_id
+
+    async def fn(sess):
+        limit, actual = _money(budget), _money(spent)
+        if not limit.is_finite() or limit <= 0 or not actual.is_finite() or actual < 0:
+            raise QuotaExceeded("作业预算或费用无效，请先核对")
+        await sess.execute(select(Workspace.id).where(Workspace.id == ws).with_for_update())
+        rows = (await sess.execute(
+            select(UsageCharge).filter_by(workspace_id=ws, kind="ecom", ref_id=ref_id)
+            .order_by(UsageCharge.id).with_for_update()
+        )).scalars().all()
+        paid = sum((_money(r.amount_cny) for r in rows if r.status == "settled"), Decimal(0))
+        if actual < paid or any(r.status not in ("reserved", "settled", "released") for r in rows):
+            raise QuotaExceeded("作业费用与结算记录不一致，请先核对")
+        outstanding = actual - paid
+        held = Decimal(0)
+        now = datetime.now(timezone.utc)
+        start = month_start(now)
+        for row in rows:
+            if row.status != "reserved":
+                continue
+            amount = _money(row.amount_cny)
+            # SQLite omits tzinfo on read. DB timestamps are UTC.
+            created = row.created_at
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created >= start:
+                held += amount
+                continue
+            row.amount_cny = min(outstanding, amount)
+            outstanding -= row.amount_cny
+            row.status = "settled"
+            row.updated_at = now
+        if outstanding > held:
+            raise QuotaExceeded("作业断点缺少对应预占，请先核对费用")
+        await sess.flush()
+        # place_hold includes existing holds in the workspace total.
+        extra = max(Decimal(0), limit - actual + outstanding - held)
+        if held and not extra:
+            await require_projected_risk(sess, ws)
+        await place_hold(sess, ws, "ecom", ref_id, extra, title, principal)
+        await sess.commit()
+
+    async with reservation_lock:
+        try:
+            await _with_db(fn)
+        except QuotaExceeded:
+            raise
+        except Exception as exc:
+            raise QuotaExceeded("暂时无法核对续跑费用，请稍后再试") from exc
+
+
+async def settle(kind: str, ref_id: str, actual_total: float, *, reserved_only: bool = False) -> None:
     """Record the real cumulative cost of a run; open charges absorb the difference.
 
     Never raises (runs in background jobs after the money is already spent).
@@ -231,14 +290,16 @@ async def settle(kind: str, ref_id: str, actual_total: float) -> None:
     actual = max(Decimal(0), _money(actual_total))
 
     async def fn(sess):
-        rows = (await sess.execute(
-            select(UsageCharge).where(UsageCharge.kind == kind, UsageCharge.ref_id == ref_id)
-            .order_by(UsageCharge.id)
-        )).scalars().all()
+        query = select(UsageCharge).where(UsageCharge.kind == kind, UsageCharge.ref_id == ref_id)
+        if kind == "ecom":
+            query = query.where(UsageCharge.workspace_id == current().workspace_id)
+        rows = (await sess.execute(query.order_by(UsageCharge.id).with_for_update())).scalars().all()
         if not rows:
             return
         settled = sum((_money(r.amount_cny) for r in rows if r.status != "reserved"), Decimal(0))
         open_rows = [r for r in rows if r.status == "reserved"]
+        if reserved_only and (not open_rows or actual < settled):
+            return  # A replay must never rewrite a previously settled month.
         target = open_rows or rows[-1:]
         if not open_rows:
             settled -= _money(target[0].amount_cny)

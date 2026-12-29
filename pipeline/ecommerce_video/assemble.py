@@ -15,9 +15,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from layers.L4_audio.voiceover import WordTimestamp
 from layers.L5_postprod.captions import build_ass_content
-from pipeline.ecommerce_video.guidance import Mode, action_text
+from pipeline.ecommerce_video.guidance import Mode
 from pipeline.ecommerce_video.frames import FPS, H, W
 from pipeline.ecommerce_video.models import ProductInput, ProductScript, Shot
+from pipeline.ecommerce_video.receipt import digest, overlay_copy, price_label
 
 log = logging.getLogger(__name__)
 
@@ -78,22 +79,24 @@ def _title(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int) -> None:
 
 
 def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out: Path, is_first: bool,
-                   *, mode: Mode = "commerce") -> str:
+                   *, mode: Mode = "commerce", receipt: dict | None = None) -> str:
+    labels = overlay_copy(first=is_first, hook_title=script.hook_title if is_first else "", shot_type=shot.type,
+                          onscreen_text=shot.onscreen_text, price=product.price,
+                          price_note=product.price_note if product.price else "", cta_text=product.cta_text, mode=mode)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    if is_first and script.hook_title:
-        _title(d, script.hook_title, 300, 96)
-    elif shot.onscreen_text and shot.type != "cta":
-        _pill(d, shot.onscreen_text, 300, 64, (255, 45, 85, 235), (255, 255, 255))
-
-    if shot.type == "cta":
-        if product.price:
-            label = f"{product.price_note} {product.price}".strip()
-            _pill(d, label, 1215, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))  # 电商新管线：上移，给字幕留位置
-        if product.cta_text and (label := action_text(mode, product.cta_text, overlay=True)):
-            _pill(d, label, 1345, 60, (230, 20, 40, 240), (255, 255, 255))
+    if labels["title"]:
+        _title(d, labels["title"], 300, 96)
+    elif labels["sticker"]:
+        _pill(d, labels["sticker"], 300, 64, (255, 45, 85, 235), (255, 255, 255))
+    if labels["price"]:
+        _pill(d, price_label(labels), 1215, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))
+    if labels["cta"]:
+        _pill(d, labels["cta"], 1345, 60, (230, 20, 40, 240), (255, 255, 255))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)
+    if receipt is not None:
+        receipt.update(labels)
     return str(out)
 
 
@@ -225,17 +228,50 @@ def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path,
     timeline = plan_timeline(shots)
     total = round(sum(d for _, d in timeline), 3)
 
+    # Bind provenance at composition, not by hashing whatever files happen to
+    # remain when a customer later imports the final. Check inputs again at end.
+    records = []
+    sources = {}
+
+    def remember(path):
+        if path not in sources:
+            sources[path] = digest(path)
+        return sources[path]
+
     parts, overlays = [], []
     for i, (s, (_, dur)) in enumerate(zip(shots, timeline)):
-        ov = render_overlay(s, script, product, post / f"overlay{i:02d}.png", is_first=(i == 0))
+        media = {"clip": remember(s.clip_path), "frame": remember(s.frame_path),
+                 "audio": remember(s.audio_path)}
+        if s.voice_receipt and s.voice_receipt.get("audio_sha256") != media["audio"]:
+            raise ValueError(f"镜头 {s.index} 的干声与配音记录不符")
+        labels = {}
+        ov = render_overlay(s, script, product, post / f"overlay{i:02d}.png", is_first=(i == 0),
+                            receipt=labels)
+        media["overlay"] = remember(ov)
         overlays.append(ov)
         parts.append(fit_clip(s.clip_path, ov, dur, post / f"part{i:02d}.mp4"))
+        media["part"] = remember(parts[-1])
+        records.append({
+            "index": s.index, "media": media, "labels": labels, "voice": s.voice_receipt,
+            "subtitle_text": "".join(w["word"] for w in s.word_timestamps),
+            "clip_receipt": s.clip_receipt, "frame_regenerated": s.frame_regenerated,
+        })
 
     silent = concat_video(parts, post / "video_silent.mp4")
     voice = build_voice_track(shots, timeline, total, post / "voice.wav")
+    tracks = {"voice_track": remember(voice)}
+    if bgm and Path(bgm).is_file():
+        tracks["bgm"] = remember(bgm)
     mixed = mux_audio(silent, voice, bgm, total, post / "video_mixed.mp4")
     final = burn_subtitles(mixed, shot_word_timestamps(shots, timeline), work_dir / "final.mp4")
     cover = make_cover(shots[0].frame_path, overlays[0], work_dir / "cover.jpg")
+    if (post / "subtitles.ass").is_file() and any(s.word_timestamps for s in shots) and _ffmpeg_has_ass():
+        tracks["subtitles"] = remember(post / "subtitles.ass")
+    if any(digest(path) != sha for path, sha in sources.items()):
+        raise ValueError("合成期间有素材发生变化，请核对后再续跑")
+    receipt = {"version": 1, "original_sha256": digest(final), "cover_sha256": digest(cover),
+               "tracks": tracks, "shots": records}
     log.info("[电商] 成片: %s (%.1fs)", final, total)
     return {"video": final, "cover": cover, "duration_sec": total,
+            "render_evidence": receipt,
             "timeline": [{"shot": s.index, "start": st, "duration": d} for s, (st, d) in zip(shots, timeline)]}

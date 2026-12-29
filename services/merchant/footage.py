@@ -22,16 +22,18 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from PIL import Image
+from sqlalchemy import select
 
 from config.settings import get_settings
-from services.merchant import catalog
+from db.models import BriefVersion, CommercialSource, DeliveryVersion
+from services.merchant import catalog, intake
 
 MAX_BYTES = 100 * 1024 * 1024
 MAX_SECONDS = 600
 _INVALID = "请上传可完整解码的 MP4 或 MOV 实拍片，H.264 画面，可选 AAC 音轨，时长不超过 10 分钟"
 
 
-def _probe(path: Path) -> dict:
+def _probe(path: Path, *, allow_444: bool = False) -> dict:
     """Use video time, not container/audio length. Reject stills and incomplete streams."""
     common = ["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
               "-use_absolute_path", "0"]
@@ -57,7 +59,12 @@ def _probe(path: Path) -> dict:
     rotate = next((r["rotation"] for r in video.get("side_data_list", []) if "rotation" in r),
                   video.get("tags", {}).get("rotate", 0))
     rotation = int(rotate) % 360
-    if (video["codec_name"] != "h264" or video["pix_fmt"] not in {"yuv420p", "yuvj420p"}
+    # Older locally rendered price-card joins can be High 4:4:4. Retain
+    # their bytes for the canvas without loosening manual upload validation.
+    formats = {"yuv420p", "yuvj420p"}
+    if allow_444:
+        formats.update({"yuv444p", "yuvj444p"})
+    if (video["codec_name"] != "h264" or video["pix_fmt"] not in formats
             or video["disposition"].get("attached_pic") or rotation % 90
             or video.get("sample_aspect_ratio", "1:1") not in ("1:1", "N/A")
             or not 0 < min(w, h) <= 2160 or max(w, h) > 4096
@@ -76,6 +83,7 @@ def _probe(path: Path) -> dict:
     if rotation in (90, 270):
         w, h = h, w
     return dict(width=w, height=h, duration_ms=int(seconds * 1000), has_audio=bool(audio),
+                **({"pixel_format": video["pix_fmt"]} if allow_444 else {}),
                 rotation=rotation, mime="video/quicktime" if brand == "qt" else "video/mp4")
 
 
@@ -137,6 +145,70 @@ def has_binding(ws, oid, gid):
     return binding.exists() or binding.is_symlink()
 
 
+async def recorded_bindings(db, order):
+    """A removed receipt directory must not reset a previously bound grant.
+
+    Before the order carried its own binding index, immutable brief snapshots
+    were the only database record of a verified clip. Never infer a binding
+    from an arbitrary user-entered shot or the duration of a delivered MP4.
+    """
+    known = dict(order.fields.get(intake.CLIP_BINDINGS, {}))
+    query = select(BriefVersion.snapshot["media"]).filter_by(
+        workspace_id=order.workspace_id, order_id=order.id)
+    for media in (await db.execute(query)).scalars():
+        for item in media or ():
+            if item.get("kind") == "clip":
+                gid, sha = item["grant_id"], item["media_id"]
+                if known.setdefault(gid, sha) != sha:
+                    # Conflicting legacy receipts cannot be resolved by recency.
+                    known[gid] = ""
+    return known
+
+
+def film_grants(brief: dict, *, grant_id="", job_id="") -> set[str]:
+    """Resolve only permissions for the actual film. Never bind a voice or an extra shot."""
+    if grant_id:
+        return {grant_id}
+    draft = brief["draft"]
+    if draft["path"] == "existing":
+        return {draft["existing_grant_id"]}
+    return {g["id"] for g in brief["scope"] if job_id and g["kind"] == "manual"
+            and g["source_id"] == job_id and "production" in g["effective"]}
+
+
+async def remember_clips(ctx, oid, live):
+    """Index verified legacy receipts while the writer still sees the originals.
+
+    New uploads already write this index. An old clip can have arrived *after*
+    the last brief. Never infer its existence from a film or a matching length.
+    """
+    clips = {m["grant_id"]: m["media_id"] for m in live["media"] if m["kind"] == "clip"}
+    if clips:
+        record = await ctx.order(oid)
+        known = record.fields.get(intake.CLIP_BINDINGS, {})
+        if any(known.get(g, sha) != sha for g, sha in clips.items()):
+            raise HTTPException(409, "实拍绑定与原件不符，请核对原始登记")
+        if clips.keys() - known.keys():
+            record.fields = {**record.fields, intake.CLIP_BINDINGS: {**known, **clips}}
+
+
+async def check_new_binding(db, order, gid, digest):
+    """Check the same immutable grant selection used by the forward import."""
+    query = select(CommercialSource.snapshot["import"], CommercialSource.snapshot["film_grants"],
+                   BriefVersion.snapshot["draft"], BriefVersion.snapshot["scope"]).select_from(
+        CommercialSource).join(DeliveryVersion, DeliveryVersion.source_id == CommercialSource.id).join(
+        BriefVersion, (BriefVersion.workspace_id == CommercialSource.workspace_id)
+        & (BriefVersion.order_id == CommercialSource.order_id)
+        & (BriefVersion.version == CommercialSource.brief_version)).where(
+            CommercialSource.workspace_id == order["workspace_id"], CommercialSource.order_id == order["id"],
+            DeliveryVersion.media_sha256 != digest)
+    for target, frozen, draft, scope in (await db.execute(query)):
+        grants = frozen or film_grants({"draft": draft, "scope": scope}, grant_id=target.get("grant_id"),
+                                        job_id=target.get("job_id"))
+        if gid in grants:
+            raise HTTPException(409, "该凭证已用于其他成片，请另行登记实拍许可")
+
+
 def _request_name(actor: str, request_id: str) -> str:
     return catalog.digest([actor, request_id]) + ".json"
 
@@ -185,7 +257,8 @@ def _assets(ws, order, actor_id=None, target=None):
             found = _receipt(ws, order["id"], g, with_bytes=bool(target))
             if found:
                 row, data = found
-                yield _clip(row, actor_id), data, row["mime"]
+                if order.get("clip_bindings", {}).get(g["id"], row["media_id"]) == row["media_id"]:
+                    yield _clip(row, actor_id), data, row["mime"]
             continue
         seen = set()
         for idx, data in enumerate(catalog.pictures(ws, g), 1):

@@ -279,7 +279,8 @@ def join(main: Path, card: Path, out: Path) -> float:
     graph.append(f"[s0][s1]acrossfade=d={FADE_SEC}:c1=tri:c2=tri[s]")
     proc = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex_threads", "1", "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[s]",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "160k",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+         "-threads", "2", "-c:a", "aac", "-b:a", "160k",
          "-movflags", "+faststart", str(out)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:

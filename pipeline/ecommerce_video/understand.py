@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek, call_glm4v
@@ -72,14 +73,19 @@ async def analyze_images(product: ProductInput) -> list[A.ImageAnalysis]:
     return results
 
 
-async def understand_product(product: ProductInput) -> ProductProfile:
+async def understand_product(product: ProductInput, *,
+                             charge: Callable[[int], None] | None = None) -> ProductProfile:
     if not product.image_paths:
         raise ValueError("至少需要 1 张商品参考图")
 
+    if charge:
+        charge(len(product.image_paths))
     analyses = await analyze_images(product)
     notes = [a.notes for a in analyses]
     notes_text = "\n".join(f"{i}. {n or '（无法识别）'}" for i, n in enumerate(notes))
 
+    if charge:
+        charge(1)
     raw = await call_deepseek(
         _PROFILE_SYSTEM,
         _PROFILE_USER.format(title=product.title, details=product.details.strip(), image_notes=notes_text),

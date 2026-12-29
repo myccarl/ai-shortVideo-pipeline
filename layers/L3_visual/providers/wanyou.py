@@ -23,6 +23,7 @@ import os
 import re
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -38,6 +39,7 @@ from layers.L3_visual.providers.base import (
     VideoResult,
 )
 from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.task_receipt import file_sha256, payload_sha256, read_task
 from layers.L3_visual.providers.safe_download import Kind, check_url, safe_download
 
 log = logging.getLogger(__name__)
@@ -556,6 +558,7 @@ async def image_to_video(
     *,
     model: str = "",
     resume_task_id: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     cfg = get_settings()
     model_id = model or getattr(cfg, "wanyou_video_model", "") or DEFAULT_VIDEO_MODEL
@@ -602,7 +605,8 @@ async def image_to_video(
         image_paths=all_images,
     )
     receipt_path = _receipt_path(output_path)
-    existing_receipt = _load_resumable_receipt(receipt_path, fingerprint)
+    existing_receipt = (read_task(Path(receipt_path), "wanyou", existing_task) if existing_task is not None
+                        else _load_resumable_receipt(receipt_path, fingerprint))
 
     async with httpx.AsyncClient(timeout=poll_timeout) as client:
         if resume_task_id:
@@ -628,6 +632,9 @@ async def image_to_video(
             receipt = existing_receipt
             log.info("[WanYou] resuming existing video task_id=%s", task_id)
         else:
+            images = ([asset["data_base64"] for asset in payload["assets"]] if "assets" in payload
+                      else [payload["first_frame"], *payload.get("reference_images", [])] if "first_frame" in payload
+                      else [])
             resp = await client.post(create_url, headers=_json_headers(), json=payload)
             resp.raise_for_status()
             created = resp.json()
@@ -642,6 +649,7 @@ async def image_to_video(
                 "task_id": task_id,
                 "poll_url": poll_url,
                 "request_fingerprint": fingerprint,
+                "submitted_images": [payload_sha256(img) for img in images],
                 "status": "submitted",
             }
             _write_receipt(receipt_path, receipt)
@@ -671,9 +679,11 @@ async def image_to_video(
         usd_cny_rate = float(getattr(cfg, "usd_cny_rate", 7.2) or 7.2)
         cost_cny = round(cost_usd * usd_cny_rate, 4) if cost_usd is not None else 0.0
         duration_out = float(result.get("duration") or result.get("seconds") or validated_duration)
+        receipt["video_sha256"] = file_sha256(output_path)
         receipt["status"] = "completed"
         if cost_usd is not None:
             receipt["cost_usd"] = cost_usd
+            receipt["actual_cost_cny"] = cost_cny
         _write_receipt(receipt_path, receipt)
 
     actual_model = str(result.get("model") or model_id)

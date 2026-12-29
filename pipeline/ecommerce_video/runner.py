@@ -10,6 +10,7 @@ import logging
 import shutil
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,12 +20,17 @@ from pipeline.ecommerce_video.assemble import assemble
 from pipeline.ecommerce_video.claims import review_claims
 from pipeline.ecommerce_video.audio import synthesize_shots
 from pipeline.ecommerce_video.cost import CostLedger
+from pipeline.ecommerce_video.job_lock import writer_lock
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, ProductScript, shot_from_dict
 from pipeline.ecommerce_video.script import write_script
 from pipeline.ecommerce_video.understand import understand_product
 from pipeline.ecommerce_video.visual import VisualProducer
 
 log = logging.getLogger(__name__)
+
+# Only the Web worker owns the source write lock and budget reservation.
+# Direct CLI / Starwish resumes must not overwrite a workbench job by ID.
+web_writer_job: ContextVar[str | None] = ContextVar("ecom_web_writer_job", default=None)
 
 
 class Manifest:
@@ -78,7 +84,17 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
     cfg = get_settings()
     job_id = job_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     work_dir = Path(cfg.output_dir) / "ecommerce" / job_id
+    if (work_dir / "web_job.json").exists() and web_writer_job.get() != job_id:
+        raise ValueError("这是工作台带货作业，请从原工作台续跑")
     work_dir.mkdir(parents=True, exist_ok=True)
+    with writer_lock(work_dir):
+        if (work_dir / "web_job.json").exists() and web_writer_job.get() != job_id:
+            raise ValueError("这是工作台带货作业，请从原工作台续跑")
+        return await _run_locked(product, job_id, work_dir, bgm, budget, provider)
+
+
+async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: str | None,
+                      budget: float | None, provider: str | None) -> dict:
     m = Manifest(work_dir / "manifest.json")
 
     if "input" in m.data:
@@ -90,19 +106,30 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
 
     ledger = CostLedger(budget=budget, items=m.data.get("cost", {}).get("items"))
 
-    def checkpoint(step: str) -> None:
+    def checkpoint(step: str | None = None) -> None:
         m.data["cost"] = ledger.summary()
         m.data.setdefault("steps", [])
-        if step not in m.data["steps"]:
+        if step and step not in m.data["steps"]:
             m.data["steps"].append(step)
         m.save()
+
+    def require_llm_budget(calls: int = 1) -> None:
+        if not ledger.can_afford(CostLedger.llm_cost(calls)):
+            raise ValueError("预算不足，已暂停后续商品理解或文案请求")
+
+    def charge_llm(note: str, calls: int = 1) -> None:
+        # Persist each paid attempt before dispatch, even when parsing fails
+        # or the next step retries it within the same run.
+        require_llm_budget(calls)
+        ledger.add("llm", CostLedger.llm_cost(calls), note)
+        checkpoint()
 
     # 1. 商品理解
     if "profile" in m.data:
         profile = ProductProfile(**m.data["profile"])
     else:
-        profile = await understand_product(product)
-        ledger.add("llm", CostLedger.llm_cost(1 + len(product.image_paths)), "商品理解")
+        require_llm_budget(1 + len(product.image_paths))
+        profile = await understand_product(product, charge=lambda n: charge_llm("商品理解", n))
         m.data["profile"] = asdict(profile)
         checkpoint("understand")
 
@@ -118,30 +145,35 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
         script = ProductScript(hook_title=sd["hook_title"], shots=[shot_from_dict(s) for s in sd["shots"]],
                                compliance_flags=sd.get("compliance_flags", []))
     else:
-        script = await write_script(product, profile)
-        ledger.add("llm", CostLedger.llm_cost(), "带货脚本")
+        script = await write_script(product, profile, charge=lambda: charge_llm("带货脚本"))
         m.data["script"] = asdict(script)
         checkpoint("script")
 
-    def save_script(step: str) -> None:
+    def save_script(step: str | None = None) -> None:
         m.data["script"] = asdict(script)
         checkpoint(step)
 
     # 2.5 卖点校验（电商新管线）：无依据的卖点删改、结尾方位词统一
     if "claims" not in m.data.get("steps", []):
-        m.data["claims_removed"] = await review_claims(script, product)
-        ledger.add("llm", CostLedger.llm_cost(), "卖点校验")
+        m.data["claims_removed"] = await review_claims(script, product, charge=lambda: charge_llm("卖点校验"))
         save_script("claims")
 
     # 3. 逐镜头口播（先拿时长，再定画面长度）
-    await synthesize_shots(script.shots, work_dir, ledger)
+    await synthesize_shots(script.shots, work_dir, ledger, checkpoint=save_script)
     save_script("voiceover")
 
     # 4~5. 首帧 + 镜头视频
-    producer = VisualProducer(product, profile, work_dir, ledger, provider=provider)
+    producer = VisualProducer(product, profile, work_dir, ledger, provider=provider, checkpoint=save_script)
     for s in script.shots:
         if not (s.frame_path and Path(s.frame_path).is_file()):
-            s.frame_path = await producer.make_frame(s)
+            if not s.clip_path and producer.has_video_task(s):
+                # A pending video has already been purchased. Use a free local
+                # placeholder for composition, never buy its opening image again.
+                s.frame_regenerated = True
+                s.frame_path = producer.backup_frame(s)
+            else:
+                s.frame_regenerated = bool(s.clip_path and Path(s.clip_path).is_file())
+                s.frame_path = await producer.make_frame(s)
             save_script(f"frame{s.index}")
 
     shots = script.shots

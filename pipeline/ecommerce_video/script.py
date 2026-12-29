@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek
@@ -170,10 +171,13 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
     return script
 
 
-async def write_script(product: ProductInput, profile: ProductProfile) -> ProductScript:
+async def write_script(product: ProductInput, profile: ProductProfile, *,
+                       charge: Callable[[], None] | None = None) -> ProductScript:
     prompt = _build_prompt(product, profile)
     last_err: Exception | None = None
     for attempt in range(2):
+        if charge:
+            charge()
         raw = await call_deepseek(_SYSTEM, prompt, temperature=0.8)
         data = parse_json_object(raw)
         try:

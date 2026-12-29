@@ -214,6 +214,7 @@ async def generate_video(
     optional_ref_image_paths: list[str] | None = None,
     allow_fallback: bool = True,
     end_image_path: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
@@ -222,6 +223,12 @@ async def generate_video(
     ``end_image_path``: the picture the video has to end on; only models with ``end_frame`` take it.
     """
     chain = fallback_chain(provider)
+    if existing_task is not None:
+        from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS
+
+        if not existing_task or _canonical_name(provider) not in RESUMABLE_PROVIDERS:
+            raise ProviderPendingError("已提交的视频缺少可查询的任务号，请核对原任务和费用")
+        allow_fallback = False
     if not allow_fallback:
         chain = chain[:1]
     warnings: list[tuple[str, str]] = []
@@ -274,6 +281,7 @@ async def generate_video(
                 ref_image_paths=refs,
                 camera_control=cam,
                 **({"end_image_path": end_image_path} if end_image_path else {}),
+                **({"existing_task": existing_task} if existing_task is not None else {}),
             )
         except (ProviderSpecError, ProviderPendingError):
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费

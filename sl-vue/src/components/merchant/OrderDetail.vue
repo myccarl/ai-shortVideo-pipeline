@@ -3,9 +3,10 @@ import { computed } from "vue";
 import type { Change, Merchant, Order } from "@/api/merchant";
 import { tx, txServer } from "@/i18n";
 import { ctaNames, statuses } from "./desk";
+import CanvasTransfer from "@/components/commercial/CanvasTransfer.vue";
 import GrantRecord from "./GrantRecord.vue";
 
-const props = defineProps<{ order: Order; shop: Merchant }>();
+const props = defineProps<{ order: Order; shop: Merchant; canvasEnabled?: boolean }>();
 defineEmits<{ save: [change: Change]; edit: []; brief: []; grant: [] }>();
 const member = (id: string) => props.shop.members.find(m => m.id === id)?.name || id;
 const facts = computed(() => {
@@ -52,6 +53,7 @@ const facts = computed(() => {
         <dt class="text-xs mb-1 text-neutral-500">{{ k }}</dt><dd>{{ v || v === 0 ? v : '—' }}</dd>
       </div>
     </dl>
+    <CanvasTransfer v-if="canvasEnabled && !shop.readonly" :order="order" />
     <details>
       <summary>{{ tx("开单资料") }} · {{ order.profile.name }} · v{{ order.profile_revision }}</summary>
       <p>{{ order.profile.industry }} · {{ order.profile.audience }} · {{ order.profile.tone }} · {{ ctaNames[order.profile.cta] }}</p>

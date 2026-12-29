@@ -46,7 +46,7 @@ const message = (err: unknown) => {
 };
 
 export type Page = "list" | "profile" | "new" | "edit" | "detail" | "grant" | "brief";
-export function useMerchantDesk(scope: Scope) {
+export function useMerchantDesk(scope: Scope, openOrder?: string) {
   const key = JSON.stringify([scope.workspace_id, scope.actor_id]);
   const pending = computed(() => outbox.get(key));
   const recovery = ref(pending.value ? "" : readMarker(key));
@@ -194,7 +194,7 @@ export function useMerchantDesk(scope: Scope) {
   }, { flush: "sync" });
 
   if (recovery.value) void verify();
-  else void refresh();
+  else void refresh(openOrder || undefined);
   return { recovery, verifiedAbsent, verify, acknowledge, shop, dashboard, selected, page, loading, pending, busy, error, notice, refresh, save,
     retry: () => pending.value && send(pending.value.request) };
 }

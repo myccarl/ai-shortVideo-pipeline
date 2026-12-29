@@ -1,5 +1,8 @@
 /** The sign-in token (an account session, or the shared WEB_ACCESS_TOKEN), kept in localStorage. */
 const TOKEN_STORAGE_KEY = "web_workbench_token";
+// A new login can belong to the same user, even with an identical token.
+let loginGeneration = 0;
+export const getLoginGeneration = () => loginGeneration;
 
 export function getWebToken(): string {
   try {
@@ -12,6 +15,7 @@ export function getWebToken(): string {
 }
 
 export function setWebToken(token: string): void {
+  loginGeneration++;
   try {
     if (typeof localStorage === "undefined") return;
     const trimmed = token.trim();

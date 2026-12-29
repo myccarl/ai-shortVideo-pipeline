@@ -27,6 +27,7 @@ import mimetypes
 import os
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -42,6 +43,7 @@ from layers.L3_visual.providers.base import (
     VideoResult,
 )
 from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.task_receipt import file_sha256, read_task
 from layers.L3_visual.providers.safe_download import check_url, safe_download
 
 log = logging.getLogger(__name__)
@@ -193,7 +195,8 @@ def _output_url(data: dict[str, Any], key: str) -> str:
     raise RuntimeError(f"ImagineArt generation completed without a {key} URL")
 
 
-async def _upload_image(client: httpx.AsyncClient, path: str, *, poll_interval_sec: float) -> str:
+async def _upload_image(client: httpx.AsyncClient, path: str, *, poll_interval_sec: float,
+                        expected_sha: str = "") -> str:
     """Upload a local image as an asset and return its public URL.
 
     URL inputs accept no local files, so the first frame / character
@@ -206,6 +209,8 @@ async def _upload_image(client: httpx.AsyncClient, path: str, *, poll_interval_s
         raise ProviderSpecError(f"ImagineArt upload needs a PNG/JPEG/WebP image, got {path}")
     with open(path, "rb") as f:
         raw = f.read()
+    if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+        raise ProviderSpecError("ImagineArt 首帧在提交前发生变化，已取消本次请求")
     resp = await client.post(
         f"{_base_url()}/assets/files/uploads",
         headers=_headers(),
@@ -448,6 +453,7 @@ async def image_to_video(
     *,
     model: str = "",
     resume_task_id: str | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     cfg = get_settings()
     model_id = model or getattr(cfg, "imagine_video_model", "") or DEFAULT_VIDEO_MODEL
@@ -491,7 +497,8 @@ async def image_to_video(
         image_mtime_ns=stat.st_mtime_ns,
     )
     receipt_path = _receipt_path(output_path)
-    existing = _load_resumable_receipt(receipt_path, fingerprint)
+    existing = (read_task(Path(receipt_path), "imagineart", existing_task) if existing_task is not None
+                else _load_resumable_receipt(receipt_path, fingerprint))
 
     async with httpx.AsyncClient(timeout=max(poll_timeout, 60)) as client:
         if resume_task_id or existing is not None:
@@ -506,7 +513,8 @@ async def image_to_video(
             _write_receipt(receipt_path, receipt)
             log.info("[ImagineArt] resuming existing video task_id=%s", task_id)
         else:
-            frame_url = await _upload_image(client, image_path, poll_interval_sec=poll_interval)
+            frame_sha = file_sha256(image_path)
+            frame_url = await _upload_image(client, image_path, poll_interval_sec=poll_interval, expected_sha=frame_sha)
             declared = await _fetch_model_inputs(client, model_id)
             model_input = _build_video_input(
                 model_id,
@@ -527,6 +535,7 @@ async def image_to_video(
                 "model": model_id,
                 "task_id": task_id,
                 "request_fingerprint": fingerprint,
+                "submitted_images": [frame_sha],
                 "status": "submitted",
             }
             # Saved before polling: a rerun resumes this task instead of
@@ -542,6 +551,7 @@ async def image_to_video(
             _write_receipt(receipt_path, receipt)
             raise ProviderPendingError(f"ImagineArt task_id={task_id} pending after error: {exc}") from exc
 
+        receipt["video_sha256"] = file_sha256(output_path)
         receipt["status"] = "completed"
         _write_receipt(receipt_path, receipt)
 

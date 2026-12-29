@@ -10,6 +10,9 @@ from services.ecom import library, web_jobs
 from services.generation import materials, subjects
 
 
+BRAND_FIELDS = ("name", "color", "slogan", "logo_position", "logo_scale", "logo_opacity", "end_card", "end_card_sec")
+
+
 def digest(data) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
@@ -29,7 +32,7 @@ def _content(folder: Path, name: str, pictures=None) -> str:
         return hashlib.sha256(data).hexdigest()
 
 
-def _source(folder, metadata, workspace_id, pictures=None):
+def _source(folder, metadata, workspace_id, pictures=None, *, evidence=False):
     path = folder / metadata
     if folder.is_symlink() or path.is_symlink() or not path.is_file():
         return
@@ -42,7 +45,7 @@ def _source(folder, metadata, workspace_id, pictures=None):
     if metadata == "kit.json":
         kind = "brand"
         files = [data["logo"]] if data.get("logo") else []
-        keys = ("name", "color", "slogan", "logo_position", "logo_scale", "logo_opacity", "end_card", "end_card_sec")
+        keys = BRAND_FIELDS
     else:
         kind = "product" if metadata == "product.json" else {"place": "scene", "prop": "prop"}[data["kind"]]
         files = data["images"]
@@ -56,7 +59,8 @@ def _source(folder, metadata, workspace_id, pictures=None):
     name = data[keys[0]]
     if isinstance(name, str) and name and len(name) <= 100:
         version = digest(facts) if kind == "brand" else subjects._version(data, facts["media"])
-        return {"kind": kind, "id": folder.name, "name": name, "digest": version}
+        return {"kind": kind, "id": folder.name, "name": name, "digest": version,
+                **({"evidence": facts} if evidence else {})}
 
 
 _LIBRARIES = (
@@ -85,7 +89,7 @@ def pictures(workspace_id: str, grant: dict) -> list[bytes]:
     return []
 
 
-def sources(workspace_id: str, only: set[str] | None = None) -> dict:
+def sources(workspace_id: str, only: set[str] | None = None, *, evidence=False) -> dict:
     """Project immutable identifiers and hashes only. No images or local paths."""
     result = {}
     for subdir, metadata, pattern in _LIBRARIES:
@@ -100,7 +104,7 @@ def sources(workspace_id: str, only: set[str] | None = None) -> dict:
             if not pattern.fullmatch(folder.name):
                 continue
             try:
-                item = _source(folder, metadata, workspace_id)
+                item = _source(folder, metadata, workspace_id, evidence=evidence)
             except (KeyError, OSError, TypeError, ValueError):
                 continue  # Missing or changing assets never qualify as valid references.
             if item:

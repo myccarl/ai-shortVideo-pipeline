@@ -23,13 +23,19 @@ def enabled(workspace_id):
     return workspace_id in {i.strip() for i in get_settings().merchant_workspaces.split(",") if i.strip()}
 
 
+def canvas_enabled(workspace_id):
+    return enabled(workspace_id) and workspace_id in {
+        v.strip() for v in get_settings().ecom_canvas_workspaces.split(",") if v.strip()
+    }
+
+
 async def with_access(me):
     """Hide the entry on unchanged workspaces. Retain a way to withdraw after switch-off."""
     if not me.get("user_id"):
         return me
     ws = me["workspace"]["id"]
     if enabled(ws):
-        return {**me, "merchant_enabled": True}
+        return {**me, "merchant_enabled": True, "ecom_canvas_enabled": canvas_enabled(ws)}
     try:
         async with connection.get_session_factory()() as db:
             if await db.get(MerchantProfile, ws):
@@ -73,6 +79,8 @@ def _scopes(terms):
 # Server-only membership in the current order revision, separate from the
 # append-only permission evidence. Legacy 036 orders start with all items in use.
 _DETACHED = "_detached_grant_ids"
+# Server-only evidence, independent of the editable order and the media directory.
+CLIP_BINDINGS = "_clip_bindings"
 
 
 def _required_sources(order):
@@ -88,10 +96,7 @@ def _retire(order, items):
     order.fields = {**order.fields, _DETACHED: sorted(ids)}
 
 
-def _grant_view(row, sources, now, detached, required):
-    t = row.terms
-    revoked = sorted({p for w in row.withdrawals for p in w["purposes"]})
-    selected = row.id not in detached
+def _blocked(t, sources, now, selected):
     blocked = ""
     if not selected:
         blocked = "已移出本次制作"
@@ -101,6 +106,14 @@ def _grant_view(row, sources, now, detached, required):
         blocked = "已过保留期限"
     elif t["kind"] != "manual" and _changed(sources, t["source_id"], t["source_digest"]):
         blocked = "素材已变化或不可用，请重新核对授权"
+    return blocked
+
+
+def _grant_view(row, sources, now, detached, required):
+    t = row.terms
+    revoked = sorted({p for w in row.withdrawals for p in w["purposes"]})
+    selected = row.id not in detached
+    blocked = _blocked(t, sources, now, selected)
     allowed = [p for p in _scopes(t) if p not in revoked and not blocked]
     return {**t, "id": row.id, "name": row.name, "withdrawals": row.withdrawals, "revoked": revoked,
             "selected": selected, "removable": selected and (t["kind"], t["source_id"]) not in required,
@@ -255,6 +268,7 @@ class Intake:
                        _changed(self.sources, row.fields["product_id"], row.product_digest))
             fields = dict(row.fields)
             detached = set(fields.pop(_DETACHED, ()))
+            fields.pop(CLIP_BINDINGS, None)
             required = _required_sources(row)
             grants = [_grant_view(g, self.sources, self.now, detached, required) for g in by_order[row.id]]
             missing = _missing(row, grants, changed, self.members)
@@ -308,8 +322,9 @@ class Intake:
             if previous and previous != data["product_id"]:
                 _retire(row, (g for g in await self.grants(oid)
                               if g.terms["kind"] == "product" and g.terms["source_id"] == previous))
-            if _DETACHED in row.fields:
-                data[_DETACHED] = row.fields[_DETACHED]
+            for private in (_DETACHED, CLIP_BINDINGS):
+                if private in row.fields:
+                    data[private] = row.fields[private]
         row.fields = data
         row.revision += 1
         return row.id, row.revision, event

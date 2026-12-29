@@ -24,7 +24,7 @@ function voiceChanged() {
     <h3>{{ tx("已有成片来源") }}</h3>
     <p class="hint">{{ tx("只补录原稿编号、时长与授权。来源不全时保留未核实标记，不重写脚本或生成视频。") }}</p>
     <div class="fields split">
-      <label>{{ tx("原稿编号") }}<input name="existing-ref" v-model="draft.existing_ref" maxlength="64" @input="draft.existing_verified = false" /></label>
+      <label>{{ tx("原稿编号") }}<input name="existing-ref" v-model="draft.existing_ref" maxlength="80" @input="draft.existing_verified = false" /></label>
       <label>{{ tx("原稿许可") }}
         <select name="existing-grant" v-model="draft.existing_grant_id" @change="draft.existing_verified = false">
           <option value="">{{ tx("未核实") }}</option>

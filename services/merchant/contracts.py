@@ -21,6 +21,9 @@ class Form(BaseModel):
 
 
 Code = Annotated[str, Field(max_length=64, pattern=r"^[\p{Han}A-Za-z0-9_.-]*$")]
+# E-commerce job IDs may be longer than internal evidence codes. Keep the full
+# source identifier in both grants and briefs without widening other fields.
+SourceCode = Annotated[str, Field(max_length=80, pattern=r"^(?:web-[A-Za-z0-9_-]{1,76}|[\p{Han}A-Za-z0-9_.-]{0,64})$")]
 Title = Annotated[str, Field(max_length=80)]
 Text = Annotated[str, Field(max_length=500)]
 Money = Annotated[str, Field(pattern=r"^(?:[0-9]{1,8}(?:\.[0-9]{1,2})?)?$")]
@@ -91,7 +94,7 @@ class OrderFields(Form):
 
 class GrantTerms(Form):
     kind: Literal["product", "brand", "scene", "prop", "manual"]
-    source_id: Code
+    source_id: SourceCode
     source_digest: str = Field(default="", pattern="^([a-f0-9]{64})?$")
     owner: str = Field(default="", max_length=100)
     evidence_ref: Code = ""

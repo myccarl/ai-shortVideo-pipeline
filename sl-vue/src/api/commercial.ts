@@ -1,0 +1,98 @@
+import type { Scope } from "./merchant";
+import client from "./client";
+import { authHeaders } from "./token";
+
+export type WebVariant = "original" | "card" | "branded";
+type TextStatus = "verified" | "derived" | "unknown";
+export type PriceEvidence = {
+  shot_id: string; origin: string; text: string; amounts: string[];
+  status: TextStatus; warning?: string; comparison: "matched" | "review";
+};
+export type SourceShot = {
+  shot_id: string; index: number; type: string; role: string;
+  narration: string | null; script_narration?: string | null; onscreen_text: string | null;
+  script_onscreen_text?: string | null; onscreen_status?: TextStatus;
+  source_verified?: boolean;
+  frame_role?: "first_frame" | "backup" | "regenerated" | "unknown";
+  clip_method?: "references" | "image_to_video" | "ken_burns" | "unknown";
+  reference_images?: string[];
+  source_status?: Partial<Record<"clip" | "frame" | "audio" | "part" | "overlay", "verified" | "unverified" | "missing" | "mismatch">>;
+  voice?: string | null; voice_type?: string | null; speed?: number | null; style?: string | null;
+  voice_source?: "synthesized" | "reused" | "unknown";
+  frame: string | null; clip: string | null; audio: string | null;
+  start_ms: number | null; end_ms: number | null; duration_ms: number | null;
+  missing: string[]; word_timestamps?: { word: string; start_ms: number; end_ms: number }[];
+  clip_duration_ms?: number | null; audio_duration_ms?: number | null;
+  freeze_ms?: number | null; trim_ms?: number | null; estimated?: boolean;
+  scene_summary?: string; camera?: string; fallback?: string; overlay?: string | null; word_timing_verified?: boolean;
+};
+export type Span = {
+  kind: "shot" | "freeze" | "mixed" | "card" | "brand" | "unknown";
+  start_ms: number; end_ms: number; shot_id?: string; estimated?: boolean;
+};
+export type Source = {
+  job_id: string; title: string; variant: WebVariant | "upload"; mode: "shots" | "whole";
+  fingerprint: string; duration_ms: number; has_audio: boolean; has_card: boolean; has_brand: boolean;
+  voice?: string | null; speed?: number | null; brand?: { kit_name: string; kit_id: string } | null;
+  card?: { name: string; price: string; note: string; cta: string; points: { key: string; text: string }[] } | null;
+  catalog_title?: string | null; production_title?: string | null; order_title?: string; brief_title?: string;
+  price_evidence?: PriceEvidence[]; body_lines?: string[];
+  body_offer?: { price: string; note: string; cta: string; status: TextStatus } | null;
+  body_offers?: NonNullable<Source["body_offer"]>[];
+  cover?: string | null; final: string; warnings: string[]; shots: SourceShot[]; timeline: Span[];
+};
+export type Identity = Scope & { order_id: string };
+export type Asset = { id: string; sha256: string; mime_type: string; size: number };
+export type Version = Identity & Source & {
+  project_id: string; source_id: string; version: number; brief_version: number;
+  parent_version: number | null; assets: Record<string, Asset>; request_id: string;
+  available: boolean; bundle_status?: "verified" | "damaged" | "restricted";
+};
+export type OrderVersions = Identity & {
+  revision: number; brief_version: number; brief_status: string; versions: Version[];
+  active_review_id?: string | null; approved_package_id?: string | null;
+};
+export type Check = Source & {
+  preview_hash: string; existing_project_id: string | null; order_id: string;
+  brief_version: number; incremental_cny: string;
+  parent_version: number | null; existing_brief_version: number | null; reauthorization_of?: number | null;
+};
+type Fields = Scope & { expected_revision: number; brief_version: number };
+export type ImportInput =
+  | { fields: Fields & { job_id: string; variant: WebVariant }; file?: undefined }
+  | { fields: Fields & { grant_id: string; parent_version: number }; file: File };
+export type Confirmation = { request_id: string; preview_hash: string };
+type Receipt = Identity & { request_id: string; project_id: string | null; found: boolean };
+
+const root = "/api/v1/web/commercial";
+const enc = encodeURIComponent;
+const order = (id: string) => root + "/orders/" + enc(id);
+const project = (id: string) => root + "/projects/" + enc(id);
+const options = () => ({ headers: authHeaders() });
+
+export async function listVersions(id: string) {
+  return (await client.get<OrderVersions>(order(id) + "/versions", options())).data;
+}
+export async function getVersion(id: string) {
+  return (await client.get<Version>(project(id), options())).data;
+}
+export async function getCanvasReceipt(id: string, requestId: string) {
+  return (await client.get<Receipt>(order(id) + "/canvas/requests/" + enc(requestId), options())).data;
+}
+export async function getCanvasMedia(id: string, assetId: string, signal: AbortSignal) {
+  return (await client.get<Blob>(project(id) + "/media/" + enc(assetId), {
+    ...options(), signal, responseType: "blob", timeout: 180_000,
+  })).data;
+}
+async function submit<T>(id: string, input: ImportInput, confirm?: Confirmation) {
+  const path = order(id) + (input.file ? "/media" : "/canvas") + (confirm ? "/confirm" : "/preview");
+  const body = { ...input.fields, ...confirm };
+  return (await client.post<T>(path, input.file ?? body, {
+    timeout: 180_000, ...options(), ...(input.file ? {
+      params: body, headers: { ...authHeaders(), "Content-Type": "video/mp4" },
+    } : {}),
+  })).data;
+}
+export const inspectSource = (id: string, input: ImportInput) => submit<Check>(id, input);
+export const importSource = (id: string, input: ImportInput, confirm: Confirmation) =>
+  submit<Version>(id, input, confirm);

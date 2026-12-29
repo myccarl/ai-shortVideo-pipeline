@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import config.settings as settings_mod
 import db.connection as db_connection
 from db.models import WebAsset, WebProject, WebProjectEvent
+from services.generation.project_scope import is_commercial, is_commercial_id
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,14 @@ def get_event_broadcaster() -> InProcessEventBroadcaster:
     return _default_broadcaster
 
 
+def _reject_private_copy(path: Path) -> None:
+    # Deployments can put data_dir under output_dir. Never serve a delivery copy
+    # via an ordinary asset (including one resolving through a symlink).
+    private = settings_mod.get_settings().data_dir / "merchant-canvas"
+    if path.is_relative_to(private.resolve()):
+        raise ValueError("private merchant media")
+
+
 def resolve_output_relative_path(file_path: str | Path) -> str:
     """Validate that ``file_path`` resides under ``settings.output_dir`` and return POSIX relative path."""
     output_root = settings_mod.get_settings().output_dir.resolve()
@@ -84,6 +93,7 @@ def resolve_output_relative_path(file_path: str | Path) -> str:
         rel = target.relative_to(output_root)
     except ValueError as exc:
         raise ValueError(f"asset path outside output_dir is forbidden: {file_path}") from exc
+    _reject_private_copy(target)
     return rel.as_posix()
 
 
@@ -97,6 +107,7 @@ def resolve_safe_asset_path(rel_path: str) -> Path:
         candidate.relative_to(output_root)
     except ValueError as exc:
         raise ValueError("asset path traversal rejected") from exc
+    _reject_private_copy(candidate)
     return candidate
 
 
@@ -205,6 +216,8 @@ async def register_project_asset(
     db_timeout_sec: float = DEFAULT_WEB_DB_TIMEOUT_SEC,
 ) -> WebAsset | None:
     """Register or reuse an opaque WebAsset record for a file inside output_dir."""
+    if is_commercial_id(project_id):
+        return None
     try:
         rel_path = resolve_output_relative_path(file_path)
     except ValueError as exc:
@@ -261,6 +274,8 @@ async def append_project_event(
     """Persist one WebProjectEvent row and fan out to SSE subscribers."""
     factory = session_factory or db_connection.get_session_factory()
     hub = broadcaster or _default_broadcaster
+    if is_commercial_id(project_id):
+        return {}
 
     async def _op() -> dict[str, Any]:
         async with factory() as db_sess:
@@ -308,7 +323,7 @@ async def update_project_fields(
     async def _op() -> WebProject | None:
         async with factory() as db_sess:
             proj = await db_sess.get(WebProject, project_id)
-            if proj is None:
+            if proj is None or is_commercial(proj):
                 return None
             for key, val in fields.items():
                 if hasattr(proj, key):
@@ -339,6 +354,8 @@ async def mark_interrupted_projects(
                 )
             ).scalars().all()
             for proj in rows:
+                if is_commercial(proj):
+                    continue
                 proj.status = "interrupted"
                 interrupted_ids.append(proj.id)
             if interrupted_ids:
