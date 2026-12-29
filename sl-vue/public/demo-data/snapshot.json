@@ -1998,6 +1998,144 @@
  "GET /api/v1/web/effects/jobs": {
   "jobs": []
  },
+ "GET /api/v1/web/effects/stories": {
+  "jobs": [],
+  "scenes": [
+   [
+    "房间",
+    0,
+    4500,
+    "先想想晚饭，打响指。"
+   ],
+   [
+    "江边火锅",
+    4500,
+    11000,
+    "热气挡住江景，再打一个响指。"
+   ],
+   [
+    "山顶云海",
+    11000,
+    20000,
+    "看见老鹰，想再低一点点。"
+   ],
+   [
+    "海底",
+    20000,
+    24000,
+    "闭嘴鼓腮，憋气。两次水下响指，留白四秒。"
+   ],
+   [
+    "湿着回家",
+    24000,
+    30000,
+    "浑身湿透，抬眼决定点外卖。"
+   ]
+  ],
+  "defaults": [
+   {
+    "en": "I could go for hot pot.",
+    "zh": "我想吃火锅了。",
+    "ru": "Хочу хого.",
+    "start": 280,
+    "end": 1800,
+    "advance": 0
+   },
+   {
+    "en": "Somewhere by the river, maybe?",
+    "zh": "要不，去江边吃？",
+    "ru": "Может, у реки?",
+    "start": 2160,
+    "end": 3940,
+    "advance": 0
+   },
+   {
+    "en": "Oh, nice.",
+    "zh": "嗯，不错。",
+    "ru": "О, класс!",
+    "start": 4810,
+    "end": 6060,
+    "advance": 0
+   },
+   {
+    "en": "Can’t see the river for all this steam.",
+    "zh": "热气这么大，江都看不见了。",
+    "ru": "Из-за пара реку не видно.",
+    "start": 6580,
+    "end": 8880,
+    "advance": 0
+   },
+   {
+    "en": "Maybe a better view?",
+    "zh": "能换个视野好点的地方吗？",
+    "ru": "А вид получше?",
+    "start": 9540,
+    "end": 10810,
+    "advance": 0
+   },
+   {
+    "en": "Now that’s a view.",
+    "zh": "这视野可真好。",
+    "ru": "Вот это вид!",
+    "start": 11180,
+    "end": 12770,
+    "advance": 0
+   },
+   {
+    "en": "Hang on. Is that an eagle?",
+    "zh": "等等，那是只鹰吗？",
+    "ru": "Погоди, это орёл?",
+    "start": 13190,
+    "end": 15430,
+    "advance": 0
+   },
+   {
+    "en": "Why’s it circling?",
+    "zh": "它怎么一直在盘旋？",
+    "ru": "Чего он кружит?",
+    "start": 16000,
+    "end": 17350,
+    "advance": 0
+   },
+   {
+    "en": "Okay, a little lower.",
+    "zh": "好吧，再低一点点。",
+    "ru": "Ладно, чуть пониже.",
+    "start": 17790,
+    "end": 19270,
+    "advance": 0
+   },
+   {
+    "en": "I said a little.",
+    "zh": "我说的是「一点点」。",
+    "ru": "Я же сказал, чуть-чуть.",
+    "start": 25200,
+    "end": 26810,
+    "advance": 0
+   },
+   {
+    "en": "Right. Takeaway it is.",
+    "zh": "算了，还是点外卖吧。",
+    "ru": "Ладно, закажу доставку.",
+    "start": 27380,
+    "end": 29590,
+    "advance": 0
+   }
+  ],
+  "indices": [
+   0,
+   0,
+   1,
+   1,
+   1,
+   2,
+   2,
+   2,
+   2,
+   4,
+   4
+  ]
+ },
  "GET /api/v1/web/admin/users": {
   "users": [
    {

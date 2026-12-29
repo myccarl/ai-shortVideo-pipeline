@@ -9,6 +9,14 @@ const snapshot = JSON.parse(text) as Record<string, any>;
 afterEach(() => vi.unstubAllEnvs());
 
 describe("online demo data", () => {
+  it("includes the photo story catalog for the Effects page", () => {
+    const stories = snapshot["GET /api/v1/web/effects/stories"];
+    expect(stories.jobs).toEqual([]);
+    expect(stories.scenes.length).toBeGreaterThan(0);
+    expect(stories.defaults.length).toBeGreaterThan(0);
+    expect(stories.indices).toHaveLength(stories.defaults.length);
+  });
+
   it("has every picture and video it points to, and nothing left on the API", () => {
     const files = [...new Set(text.match(/demo-assets\/[\w.]+/g) ?? [])];
     expect(files.length).toBeGreaterThan(20);
