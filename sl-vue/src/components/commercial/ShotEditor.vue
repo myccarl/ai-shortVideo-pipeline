@@ -3,7 +3,8 @@ import { computed, onScopeDispose, ref } from "vue";
 import { useRouter } from "vue-router";
 import SequencePanel from "./SequencePanel.vue";
 import PicturePanel from "./PicturePanel.vue";
-import type { Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
+import SoundPanel from "./SoundPanel.vue";
+import type { ShotEffect, Cut, Slot, Picture, PictureUpload, Proposal } from "@/api/commercial";
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx } from "@/i18n";
@@ -145,15 +146,48 @@ function samePicture(a?: Picture, b?: Picture) {
 }
 const dialogue = ref<Changes["dialogue"]>({ ...props.editor.dialogue });
 const recordings = ref<Changes["recordings"]>({});
+const music = ref(props.editor.soundtrack?.music_db ?? 0);
+const muted = ref(props.editor.soundtrack?.mute_music ?? false);
+const musicChanged = computed(() => music.value !== (props.editor.soundtrack?.music_db ?? 0) ||
+  muted.value !== !!props.editor.soundtrack?.mute_music);
+const effects = ref({ ...props.editor.soundtrack?.effects });
+const effectFiles = ref<Changes["recordings"]>({});
+function effectAt(c: Cut) {
+  if (saved.value) return props.editor.soundtrack?.effects[c.shot_id];
+  const fx = effects.value[c.shot_id];
+  return fx && { ...fx, offset_frames: Math.min(fx.offset_frames, c.end_frame - c.start_frame - 1) };
+}
+function effectChanged(c: Cut) {
+  const a = effectAt(c), b = props.editor.soundtrack?.effects[c.shot_id];
+  return a?.take !== b?.take || a?.gain_db !== b?.gain_db || a?.offset_frames !== b?.offset_frames;
+}
+function setMusic(db: number, mute: boolean) {
+  music.value = db;
+  muted.value = mute;
+  compare.value = false;
+  error.value = "";
+}
+function setEffect(value?: ShotEffect, upload?: Changes["recordings"][string]) {
+  const id = cut.value.shot_id;
+  if (upload) effectFiles.value[id] = upload;
+  else if (!value || value.take === props.editor.soundtrack?.effects[id]?.take) delete effectFiles.value[id];
+  if (value) effects.value[id] = value;
+  else delete effects.value[id];
+  compare.value = false;
+  error.value = "";
+}
 const auditionUrl = ref("");
 const listening = ref(false);
 const modal = ref<HTMLDialogElement>();
 const controller = new AbortController();
-const changes = computed(() => ({ dialogue: dialogue.value, recordings: recordings.value,
+const changes = computed(() => ({ dialogue: dialogue.value,
+  soundtrack: { music_db: music.value, mute_music: muted.value,
+    effects: Object.fromEntries(cuts.value.filter(effectAt).map(c => [c.shot_id, effectAt(c)!])) },
+  recordings: { ...recordings.value, ...Object.fromEntries(Object.entries(retained(effectFiles.value)).map(([id, file]) => ["fx_"+id, file])) },
   pictures: retained(pictures.value), media: retained(media.value),
   sequence: arranged.value ? sequence.value : undefined }));
-const dirty = computed(() => arranged.value || !!changed.value.length);
-const hasEdits = computed(() => !!(recut.value || Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
+const dirty = computed(() => musicChanged.value || arranged.value || !!changed.value.length);
+const hasEdits = computed(() => !!(recut.value || music.value || muted.value || Object.keys(effects.value).length || Object.keys(pictures.value).length || Object.keys(edits.value).length || Object.keys(dialogue.value).length));
 function sameDialogue(a?: Dialogue, b?: Dialogue) {
   if (!a || !b) return a === b;
   return a.mute === b.mute && a.gain_db === b.gain_db && a.take === b.take &&
@@ -161,7 +195,7 @@ function sameDialogue(a?: Dialogue, b?: Dialogue) {
     Object.keys(a.captions).every(k => a.captions[k] === b.captions[k]);
 }
 const changed = computed(() => cuts.value.filter((c,i) => (!saved.value && slotChanged(sequence.value[i], i)) ||
-  !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
+  effectChanged(c) || !equal(edits.value[c.shot_id], props.editor.adjustments[c.shot_id]) ||
   !samePicture(pictures.value[c.shot_id], props.editor.pictures?.[c.shot_id]) ||
   masters.some(m => m.start_frame < c.end_frame && m.end_frame > c.start_frame &&
     !sameDialogue(dialogue.value[m.shot_id], props.editor.dialogue?.[m.shot_id]))));
@@ -417,6 +451,7 @@ async function save() {
         <div v-if="editor.cues" class="flex gap-2 flex-wrap">
           <button v-if="editor.pictures_hash" class="btn" :aria-pressed="tab === 'takes'" data-testid="takes-tab" @click="tab = 'takes'">{{ tx("重新生成与替换") }}</button>
           <button class="btn" :aria-pressed="tab === 'dialogue'" data-testid="dialogue-tab" @click="tab = 'dialogue'">{{ tx("字幕与配音") }}</button>
+          <button class="btn" :aria-pressed="tab === 'sound'" data-testid="sound-tab" @click="tab = 'sound'">{{ tx("配乐与音效") }}</button>
           <button class="btn" :aria-pressed="tab === 'picture'" data-testid="picture-tab" @click="tab = 'picture'">{{ tx("画面调整") }}</button>
         </div>
         <PicturePanel v-if="tab === 'takes'" :key="cut.shot_id + ':' + panelKey + ':' + saved"
@@ -424,6 +459,14 @@ async function save() {
           :current="saved ? editor.pictures?.[cut.shot_id] : pictures[cut.shot_id]" :upload="media[cut.shot_id]"
           :disabled="!editor.editable || busy || !ready" :pending="listening" @focusin="video?.pause()"
           @generate="listen" @adopt="adopt" @reset="resetPicture" />
+        <SoundPanel v-else-if="tab === 'sound'" :key="cut.shot_id + ':' + saved"
+          :music="!!editor.music_hash" :gain="saved ? editor.soundtrack?.music_db ?? 0 : music"
+          :muted="saved ? !!editor.soundtrack?.mute_music : muted" :effect="effectAt(cut)"
+          :original="editor.soundtrack?.effects[cut.shot_id]" :frames="cut.end_frame-cut.start_frame" :fps="fps"
+          :disabled="!editor.editable || saved || busy || !ready" :pending="listening" @focusin="video?.pause()"
+          @level="setMusic" @edit="setEffect" @reset="setEffect(editor.soundtrack?.effects[cut.shot_id])"
+          @recording="(file, take) => setEffect({ take, gain_db: 0, offset_frames: 0 }, file)"
+          @listen="all => listen(undefined, all ? 'all' : cut.shot_id)" />
         <template v-else-if="tab === 'dialogue' && editor.cues">
           <p v-if="recut" class="text-xs">{{ tx("字幕与配音按原时间段编辑，跨镜修改会同时影响相邻画面。") }}</p>
           <div v-for="section in sections" :key="section.shot_id" class="space-y-2">
@@ -458,7 +501,7 @@ async function save() {
         <p v-else-if="saved">{{ tx("正在播放已保存版。点击「预览精修」继续调整。") }}</p>
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xs">{{ arranged ? tx("已调整时间线") : tx("本次修改") + " " + changed.length + " " + tx("镜") }} · ¥0.00</p>
+            <p class="text-xs">{{ arranged ? tx("已调整时间线") : musicChanged && !changed.length ? tx("全片配乐") : tx("本次修改") + " " + changed.length + " " + tx("镜") }} · ¥0.00</p>
             <button class="btn primary" data-testid="save-edit" :disabled="busy || !ready || !dirty || !hasEdits || compare" @click="save">
               {{ busy && !listening ? tx("正在本机合成…") : tx("另存为") + ' V' + (source.version + 1) }}
             </button>
@@ -480,6 +523,7 @@ async function save() {
           <small v-if="editor.pictures_hash" class="block text-[10px] font-mono">{{ ((c.end_frame-c.start_frame)/fps).toFixed(2) }}s</small>
           <small v-if="c.transition" class="absolute bottom-10 inset-x-0 bg-black/80 text-amber-200 py-0.5 text-[10px]"
             :data-testid="'transition-'+c.shot_id">{{ transitionNames[c.transition.effect] }} {{ c.transition.frames }}f</small>
+          <small v-if="effectAt(c)" :data-testid="'effect-'+c.shot_id" class="absolute top-1 left-1 bg-black/80 text-amber-200 px-1 text-[10px]">{{ tx("音效") }}</small>
           <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />
         </button>
       </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { encodeMedia, type Changes, type Cue, type Dialogue } from "@/api/commercial";
+import { computed } from "vue";
+import RecordingInput from "./RecordingInput.vue";
+import { type Changes, type Cue, type Dialogue } from "@/api/commercial";
 import { tx } from "@/i18n";
 import { clock } from "./labels";
 
@@ -13,36 +14,16 @@ const emit = defineEmits<{
 }>();
 const value = computed<Dialogue>(() => props.current || { captions: {}, gain_db: 0, mute: false, take: "" });
 const at = (f: number) => clock(f * 1000 / props.fps);
-const consent = ref(false);
-const loading = ref(false);
-const error = ref("");
 function caption(c: Cue, text: string) {
   const captions = { ...value.value.captions };
   if (text === c.text) delete captions[c.id];
   else captions[c.id] = text;
   emit("edit", { ...value.value, captions });
 }
-async function choose(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file || !consent.value || loading.value) return;
-  loading.value = true;
-  error.value = "";
-  try {
-    if (file.size > 8 * 1024 * 1024) throw Error();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (String.fromCharCode(...bytes.slice(0, 4)) !== "RIFF" || String.fromCharCode(...bytes.slice(8, 12)) !== "WAVE") throw Error();
-    const { data, digest } = await encodeMedia(bytes);
-    if (consent.value && !props.disabled) emit("recording", { wav: data, authorized: true }, digest);
-    consent.value = false;
-  } catch { error.value = tx("请选择不超过 8 MiB 的 WAV 录音。"); }
-  finally { loading.value = false; }
-}
 </script>
 
 <template>
-  <fieldset class="grid gap-3 text-xs" :disabled="disabled || loading">
+  <fieldset class="grid gap-3 text-xs" :disabled="disabled">
     <div v-for="cue in cues" :key="cue.id" class="space-y-1">
       <div class="flex flex-wrap gap-2 items-center">
         <button type="button" class="font-mono text-gold-700" @click="emit('seek', cue.start_frame)">
@@ -70,9 +51,7 @@ async function choose(event: Event) {
     <details v-if="!disabled" class="space-y-2">
       <summary class="cursor-pointer text-gold-700">{{ tx("替换本镜配音") }}</summary>
       <p>{{ tx("48 kHz、16 位 PCM WAV，录音从镜头开头播放，不超过本镜时长。") }}</p>
-      <label class="flex gap-1"><input type="checkbox" v-model="consent" data-testid="voice-consent" />{{ tx("我确认该录音在本工单内部制作许可范围内") }}</label>
-      <input type="file" class="max-w-full" accept=".wav,audio/wav" data-testid="voice-file" :disabled="!consent" @change="choose" />
-      <p v-if="error" role="alert">{{ error }}</p>
+      <RecordingInput kind="voice" :disabled="disabled" @recording="(value, digest) => emit('recording', value, digest)" />
     </details>
     <div class="flex items-center flex-wrap gap-3">
       <button class="border border-gold-700 text-gold-700 px-3 py-2" data-testid="listen-shot" @click="emit('listen')">
