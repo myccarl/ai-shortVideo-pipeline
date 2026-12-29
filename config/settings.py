@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     frame_review_enabled: bool = True
     selection_tracking_enabled: bool = True
     ecom_canvas_workspaces: str = ""  # Frozen commercial canvases, requires merchant access.
+    client_review_workspaces: str = ""  # Opt-in review links for frozen commercial drafts.
     merchant_workspaces: str = ""  # Individual accounts only, explicit workspace IDs.
     scene_graph_workspaces: str = ""  # Explicit workspace IDs only. No rendering or billing.
     scene_studio_workspaces: str = ""  # Opt-in branch editing and explicit port connections.

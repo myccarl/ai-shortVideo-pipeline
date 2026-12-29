@@ -8,6 +8,7 @@ import { tx } from "@/i18n";
 import { canvasRoute, clock, orderRoute, problem, variantNames, visibleVariant } from "./labels";
 import { useTransfer, validateVersions } from "./transfer";
 import SourceSummary from "./SourceSummary.vue";
+import ReviewDesk from "./ReviewDesk.vue";
 
 const props = defineProps<{ order: Order; job?: EcomJobDetail }>();
 const { order, job } = props;
@@ -15,6 +16,7 @@ const { requestId, attempt, error, checking, submitting, preview, accepted, abse
   confirm, verify, dismiss, retry, parked, recall } = useTransfer(order, load);
 const state = shallowRef<OrderVersions>();
 const versions = computed(() => [...state.value?.versions ?? []].sort((a,b) => b.version - a.version));
+const sent = computed(() => state.value?.reviews?.find(r => r.id === state.value?.active_review_id));
 const latest = computed(() => versions.value[0]);
 const loading = ref(false);
 const mode = ref<"web" | "upload" | "">(job ? "web" : "");
@@ -162,9 +164,11 @@ async function check() {
       <dl v-if="!job" class="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div><dt>{{ tx("来源任务") }}</dt><dd>{{ latest?.available ? latest.job_id || tx("授权成片") : '—' }}</dd></div>
         <div><dt>{{ tx("当前工作稿") }}</dt><dd>{{ latest ? 'V' + latest.version : '—' }}</dd></div>
-        <div><dt>{{ tx("送审稿") }}</dt><dd>{{ state.active_review_id || '—' }}</dd></div>
+        <div><dt>{{ tx("送审稿") }}</dt><dd>{{ sent ? 'V' + sent.version : '—' }}</dd></div>
         <div><dt>{{ tx("客户确认稿") }}</dt><dd>{{ state.approved_package_id || '—' }}</dd></div>
       </dl>
+      <ReviewDesk v-if="!job && state.reviews && latest" :key="order.id" :state="state" :versions="versions"
+        :loading="loading" @refresh="load" />
       <ul v-if="versions.length" class="divide-y divide-neutral-200">
         <li v-for="v in versions" :key="v.project_id" class="flex items-center justify-between gap-2 flex-wrap py-2">
           <span>V{{ v.version }} · {{ tx("简报") }} V{{ v.brief_version }}

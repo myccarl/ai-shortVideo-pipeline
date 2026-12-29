@@ -1,0 +1,64 @@
+"""Concurrent phones must submit at most one batch to the same review round."""
+import asyncio
+import hashlib
+from importlib import import_module
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import HTTPException
+
+from config.settings import get_settings
+from services.accounts.context import Principal
+from services.merchant import canvas, reviews
+from tests.test_merchant import TERMS
+from tests.test_merchant_brief_pg import _arrange, _write
+from tests.test_merchant_canvas import film
+from tests.test_merchant_canvas_pg import _init
+from tests.test_merchant_pg import migrated, shop  # noqa: F401
+
+pytestmark = [pytest.mark.pg, pytest.mark.asyncio]
+
+
+def _migrate(conn, direction):
+    module = import_module("db.migrations.versions.039_client_reviews")
+    with Operations.context(MigrationContext.configure(conn)):
+        getattr(module, direction)()
+
+
+async def test_concurrent_review_submissions(shop, monkeypatch, tmp_path):
+    _, engine, client, scope = shop
+    monkeypatch.setitem(TERMS, "reviewers", ["owner"])
+    url, preview = await _arrange(client, engine, scope)
+    assert (await client.post(url, json=_write(preview))).status_code == 201
+    ws, oid = scope["workspace_id"], preview["order_id"]
+    for name in ("client_review_workspaces", "ecom_canvas_workspaces"):
+        monkeypatch.setattr(get_settings(), name, ws)
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path / "private")
+    async with engine.begin() as conn:
+        await conn.run_sync(_init)
+        for action in ("upgrade", "downgrade", "upgrade"):
+            await conn.run_sync(_migrate, action)
+    actor = Principal(ws, user_id=scope["actor_id"])
+    path = tmp_path / "movie.mp4"
+    sha = hashlib.sha256(film(path, seconds=15)).hexdigest()
+    target = canvas.FileInput(**scope, expected_revision=2, brief_version=1, parent_version=0,
+                              grant_id=preview["draft"]["existing_grant_id"])
+    check = await canvas.transfer(actor, oid, target, upload=path, upload_digest=sha)
+    proof = canvas.Confirm(request_id="upload-001", preview_hash=check["preview_hash"])
+    await canvas.transfer(actor, oid, target, proof, path, sha)
+    body = reviews.Invite(**scope, expected_revision=2, request_id="invite-001", version=1, reviewer="owner")
+    invited = await reviews.invite(actor, oid, body, "a"*64)
+    rid = invited["id"]
+    sessions = [await reviews.access(rid, key="a"*64) for _ in range(2)]
+    batches = [reviews.Batch(request_id=f"feedback-{n}", comments=[dict(text=str(n), category="字幕", start_ms=100)])
+               for n in range(2)]
+    results = await asyncio.gather(*(reviews.access(rid, session=s, batch=b)
+                                     for (_, s), b in zip(sessions, batches)), return_exceptions=True)
+    assert sorted(r.status_code if isinstance(r, HTTPException) else r["count"] for r in results) == [1, 409]
+    saved, = await reviews.manage(actor, oid, None)
+    i = int(saved["feedback"]["comments"][0]["text"])
+    assert await reviews.access(rid, session=sessions[i][1], batch=batches[i]) == results[i]
+    async with engine.begin() as conn:
+        with pytest.raises(RuntimeError, match="review records"):
+            await conn.run_sync(_migrate, "downgrade")
