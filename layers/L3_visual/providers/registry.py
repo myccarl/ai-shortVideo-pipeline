@@ -226,6 +226,7 @@ async def generate_video(
     end_image_path: str | None = None,
     existing_task: str | None = None,
     fallback_budget_cny: float = 0.0,
+    on_fallback: Callable[[ProviderPendingError], Awaitable[None]] | None = None,
 ) -> VideoResult:
     """``optional_ref_image_paths`` (e.g. the protagonist's photo) are used only when no explicit
     references are given, trimmed to what each provider takes, and silently dropped (with a
@@ -235,6 +236,9 @@ async def generate_video(
 
     ``fallback_budget_cny``: what the next models may still cost after a provider took a job and
     failed it. That job may be charged all the same, so by default nothing more is bought.
+
+    ``on_fallback``: awaited before one of them is paid, with the error this run would end in if it
+    was cut off there. Whoever saves it can let the next run collect that job instead of buying more.
     """
     chain = fallback_chain(provider)
     if existing_task is not None:
@@ -285,10 +289,15 @@ async def generate_video(
             move = describe_camera_move(camera_control)
             if move and move.lower() not in prompt.lower():
                 shot_prompt = f"{prompt} {move}"
+        job = VideoAttempt(name, caps.model, float(dur), None, tier)
         if failed:
             fallback_budget_cny -= _price(entry, int(dur), tier)
             if fallback_budget_cny < 0:
                 raise failed
+            if on_fallback:
+                cut_off = ProviderPendingError(f"{caps.label} 接手后还没有结果")
+                cut_off.job, cut_off.first_frame, cut_off.video_attempts = job, image_path, failed.video_attempts
+                await on_fallback(cut_off)
         try:
             result = await entry.fn(
                 image_path=image_path,
@@ -305,13 +314,14 @@ async def generate_video(
         except (ProviderSpecError, ProviderPendingError) as exc:
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
             exc.video_attempts = failed.video_attempts if failed else []
+            if isinstance(exc, ProviderPendingError):
+                exc.job, exc.first_frame = job, image_path
             raise
         except Exception as exc:  # noqa: BLE001 - every provider failure goes to the next one
             last_exc = exc
             log.warning("[registry] provider=%s 失败：%s", name, exc)
             if isinstance(exc, ProviderTaskFailedError):
-                exc.video_attempts = [*(failed.video_attempts if failed else []),
-                                      VideoAttempt(name, caps.model, float(dur), None, tier)]
+                exc.video_attempts = [*(failed.video_attempts if failed else []), job]
                 failed = exc
                 if not exc.transient:
                     raise

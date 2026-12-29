@@ -113,6 +113,18 @@ describe("useWebProjectStore", () => {
     expect(store.currentProject.status).toBe("completed");
   });
 
+  it("confirms the amount that Continue adds to the reservation", async () => {
+    const store = useWebProjectStore();
+    store.currentProject = makeProject({
+      status: "reviewing", cost: { estimated_total_cny: 5.82, spent_cny: 5.61, continue_extra_cny: 2.4 },
+    });
+    vi.mocked(webApi.reviewProjectClip).mockResolvedValueOnce({
+      project_id: "PROJ01", index: 0, status: "generating", action: "continue",
+    });
+    await store.reviewClip(0, { action: "continue" });
+    expect(webApi.reviewProjectClip).toHaveBeenCalledWith("PROJ01", 0, { action: "continue", max_cost_cny: 2.4 });
+  });
+
   it("reports saved edits independently from the current cut's stale flag", async () => {
     const store = useWebProjectStore();
     const shot = makeShot({ script_stale: true });
@@ -297,8 +309,12 @@ describe("StudioCenter 分镜编辑（W2）", () => {
     expect(strip.text()).toContain("v2 · 暗一点");
     await strip.findAll("button")[0].trigger("click");
     expect(wrapper.emitted("pick-version")?.[0]).toEqual([0, 1]);
-    await wrapper.get('[data-testid="use-this-version"]').trigger("click");
+    const next = wrapper.get('[data-testid="use-this-version"]');
+    expect(next.text()).not.toContain("¥");
+    await next.trigger("click");
     expect(wrapper.emitted("continue")?.[0]).toEqual([0]);
+    await wrapper.setProps({ project: { ...project, cost: { ...project.cost, continue_extra_cny: 2.4 } } });
+    expect(next.text()).toContain("追加 ¥2.40 继续");
   });
 });
 

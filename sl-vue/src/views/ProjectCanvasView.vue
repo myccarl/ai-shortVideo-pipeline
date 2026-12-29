@@ -782,6 +782,7 @@ async function startGeneration(): Promise<void> {
           :durations="durations"
           :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
           :submitting="store.submitting || busy"
+          :continue-extra="project.cost.continue_extra_cny"
           :next-chained="nextChained(selectedShot.index)"
           :final-made="!!finalUrl"
           :can-grab="!DEMO_MODE"

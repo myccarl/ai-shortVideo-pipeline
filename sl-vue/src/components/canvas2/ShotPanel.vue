@@ -31,6 +31,8 @@ const props = defineProps<{
   durations: number[];
   charsPerSec: number;
   submitting: boolean;
+  /** 点「继续」要给项目预占追加多少 */
+  continueExtra?: number;
   /** 下一镜是接这一镜尾帧拍的：换版本后衔接处可能会跳 */
   nextChained?: boolean;
   /** 已经出过成片：换版本后要重新合成才生效 */
@@ -528,7 +530,7 @@ function regenerate(): void {
           data-testid="cv-continue"
           @click="emit('continue')"
         >
-          {{ tx("用当前版，继续 →") }}
+          {{ continueExtra ? tx("前面用得比预估多，追加 ¥{0} 继续 →", [continueExtra.toFixed(2)]) : tx("用当前版，继续 →") }}
         </button>
       </template>
     </div>

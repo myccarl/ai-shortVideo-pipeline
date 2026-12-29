@@ -79,9 +79,30 @@ class ProviderPendingError(RuntimeError):
     """任务已提交（任务 ID 已保存），但查询或下载没完成。重新运行会接着这个任务，不重复提交，
     所以注册表不会对它做模型降级（否则会重复扣费）。"""
 
+    def __init__(self, message: str = "", task_id: str = "") -> None:
+        super().__init__(message)
+        self.task_id = task_id
+        self.job: VideoAttempt | None = None  # 还没收回的这条视频是谁接的、什么规格，由注册表填
+        self.first_frame = ""  # 它用的首帧，也由注册表填
+        self.video_attempts: list[VideoAttempt] = []  # 在它之前已经失败的
 
+
+# 明说内容不行的，原样再发还是不行。这类回复常常也客套一句“稍后重试”，不能因此当成临时故障。
+_REFUSED = re.compile(
+    r"审核(?:未|不|没|失败|拒)|未(?:能)?通过.{0,12}审|内容.{0,6}拒绝|内容安全|敏感|违规|违反|违禁|违法|不合规|风控|色情|暴力|侵权|版权|肖像|真人"
+    r"|(?:修改|调整|更换).{0,6}(?:提示词|内容|图片)|(?:modify|change|revise|rephrase)\s+(?:your|the)\s+(?:prompt|input)"
+    r"|content[ _-]?(?:polic|filter|check|review|security)|usage polic|violat|moderat|safety|guardrail|guideline|sensitive"
+    r"|inappropriate|prohibited|illegal|not allowed|nsfw|flagged|filtered|\brejected\b|inspection|risk[ _-]?control"
+    r"|copyright|infring|real[ _-]?person", re.I)
 _PASSING_FAULT = re.compile(
     r"\bexpired\b|time[d-]?\s?out|overload|at capacity|temporar|service unavailable|rate limit|busy|超时|繁忙|稍后", re.I)
+
+
+def failure_text(error: object, otherwise: object) -> str:
+    """服务端给的失败原因。拒绝的理由有时只写在 code 里，message 只是一句客套话，所以两样都留下。"""
+    if isinstance(error, dict):
+        error = " ".join(str(error[k]) for k in ("code", "message") if error.get(k)) or error
+    return str(error or otherwise)
 
 
 class ProviderTaskFailedError(RuntimeError):
@@ -96,7 +117,7 @@ class ProviderTaskFailedError(RuntimeError):
     @property
     def transient(self) -> bool:
         """只有明说是临时故障的才值得再买一次；内容审核、参数问题和说不清的原因，原样重发结果一样。"""
-        return bool(_PASSING_FAULT.search(str(self)))
+        return not _REFUSED.search(str(self)) and bool(_PASSING_FAULT.search(str(self)))
 
 
 class ImageProvider(ABC):

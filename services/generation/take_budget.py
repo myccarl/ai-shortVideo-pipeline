@@ -524,14 +524,36 @@ async def shoot(orch, cid, batch, review, key, note, hints):
     return "done" if len(made) == plan["candidates"] else "partial" if made else "failed"
 
 
+HOLD_SHORT = "前面的镜头用掉的比预估多（没拍成的视频也可能已扣费），项目预占不够拍第 {} 段，还差 ¥{:.2f}。确认追加后再继续"
+
+
+def first_takes(review):
+    """What the project's hold owes so far: v1 of each shot, and the videos of first takes that never came."""
+    made = sum((c["versions"][0].get("total_cny") or 0) for c in review["enriched_clips"] if c.get("versions"))
+    return max(0, round(made + review["project_hold"].get("failed_cny", 0), 4))
+
+
+def hold_left(review):
+    """What the project's hold still has for first takes."""
+    hold = review["project_hold"]
+    return hold["limit"] - hold["postprod"] - first_takes(review)
+
+
+def hold_short(review, next_cny):
+    """How much the project's hold lacks for another first take at ``next_cny``. 0: go on."""
+    if not review.get("project_hold"):
+        return 0.0
+    short = next_cny - hold_left(review)
+    # Every shot was quoted to the cent, so a film that goes to plan can be off by as much per shot.
+    return price(short) if short > 0.01 * len(review["enriched_clips"]) else 0.0
+
+
 async def close_project(review, *, completed):
     """The initial plan owns only v1 of each shot and post-production, not paid retakes."""
     hold = review.get("project_hold")
     if not hold:
         return
-    base = sum((c["versions"][0].get("total_cny") or 0) for c in review["enriched_clips"] if c.get("versions"))
-    total = min(hold["limit"], price(
-        base + (hold["postprod"] if completed else 0) + hold.get("failed_cny", 0)))
+    total = min(hold["limit"], price(first_takes(review) + (hold["postprod"] if completed else 0)))
     if total:
         await usage.settle("project", hold["id"], total)
     else:

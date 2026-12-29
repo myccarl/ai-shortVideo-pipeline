@@ -514,6 +514,8 @@ export interface WebProjectDetail extends WebProjectSummary {
     budget_cny?: number;
     over_budget?: boolean;
     price_verified?: boolean;
+    /** 前面用掉的比预估多：点「继续」拍下一段之前，项目预占要追加多少 */
+    continue_extra_cny?: number;
   };
   video?: VideoProviderOption & {
     ref_images: number;

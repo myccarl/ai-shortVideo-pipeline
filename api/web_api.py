@@ -217,6 +217,17 @@ async def require_admin(principal: Principal = Depends(require_web_auth)) -> Pri
     return principal
 
 
+def _next_shot_short(conversation_id: str, review: dict | None) -> float:
+    """What Continue has to add to the project's reservation before the next shot can be filmed."""
+    index = int((review or {}).get("current_index", 0)) + 1
+    clips = (review or {}).get("enriched_clips") or []
+    if index >= len(clips) or clips[index].get("versions") or (
+            GenerationOrchestrator.open_video(conversation_id, index, review)):
+        return 0.0
+    estimate = gen_cost.estimate_plan_cost([clips[index]], review.get("video_provider"))
+    return take_budget.hold_short(review, estimate.clips[0].total)
+
+
 async def _reserve_or_402(kind: str, ref_id: str, amount: float, title: str = "") -> None:
     try:
         await usage.reserve(kind, ref_id, amount, title=title)
@@ -768,6 +779,7 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                     > float(_get_settings().project_budget_cny or 0)
                 ),
                 "price_verified": _provider_dict(project_provider).get("price_verified", False),
+                "continue_extra_cny": _next_shot_short(proj.conversation_id, review) if is_active_review else 0,
             },
             "video": {
                 **_provider_dict(project_provider),
@@ -1640,6 +1652,15 @@ async def review_project_clip(
         await _reserve_or_402(
             "clip_regen", project_id, round(regen_cost * body.candidates, 2), title=proj.title or proj.theme
         )
+
+    short = _next_shot_short(proj.conversation_id, review) if body.action == "continue" else 0.0
+    if short:
+        if body.max_cost_cny is None or body.max_cost_cny < short:
+            raise HTTPException(409, take_budget.HOLD_SHORT.format(index + 2, short))
+        hold = review["project_hold"]
+        await _reserve_or_402("project", hold["id"], short, title=proj.title or proj.theme)
+        hold["limit"] = take_budget.price(hold["limit"] + short)
+        await _get_state_store().save(proj.conversation_id, pending_visual_clip_review=review)
 
     total_clips = int(review.get("total_clips", len(review.get("enriched_clips") or [])))
     if body.action == "cancel":

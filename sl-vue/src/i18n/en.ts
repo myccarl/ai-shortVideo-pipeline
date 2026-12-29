@@ -1331,6 +1331,7 @@ const messages: Record<string, string> = {
   "重拍 {0} 版": "Reshoot {0} versions",
   "重拍一版": "Reshoot",
   "用当前版，继续 →": "Use this version, continue →",
+  "前面用得比预估多，追加 ¥{0} 继续 →": "Spent more than estimated so far. Add ¥{0} and continue →",
   "商品有更新": "Product updated",
   "商品 · {0} 个镜头在用": "Product · in {0} {0|shot|shots}",
   "报价失败，请重试": "Quote failed. Please retry.",

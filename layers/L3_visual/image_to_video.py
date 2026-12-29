@@ -104,6 +104,7 @@ async def image_to_video(
     allow_fallback: bool = True,
     existing_task: str | None = None,
     fallback_budget_cny: float = 0.0,
+    on_fallback=None,
 ) -> VideoResult:
     """Route image-to-video generation through the provider registry (Round 2).
 
@@ -124,6 +125,7 @@ async def image_to_video(
         **({} if allow_fallback else {"allow_fallback": False}),
         **({"existing_task": existing_task} if existing_task is not None else {}),
         **({"fallback_budget_cny": fallback_budget_cny} if fallback_budget_cny else {}),
+        **({"on_fallback": on_fallback} if on_fallback else {}),
     )
 
 
@@ -374,7 +376,8 @@ async def _best_of_video_candidates(
             entries.append((cand_out, r))
         except Exception as exc:  # noqa: BLE001
             log.warning("[video-candidates] 候选 %d 生成失败：%s", k, exc)
-            failed += getattr(exc, "video_attempts", [])
+            still_running = getattr(exc, "job", None)  # nobody waits for it any more, but it may be charged
+            failed += [*getattr(exc, "video_attempts", []), *([still_running] if still_running else [])]
     records = []
     for path, r in entries:
         frame = await asyncio.to_thread(_middle_frame, path, f"{os.path.splitext(path)[0]}_mid.png")
@@ -419,9 +422,14 @@ async def generate_clip(
     product_ref_only: bool = False,
     take_run=None,
     single_video: bool = False,
+    existing_task: str | None = None,
+    on_fallback=None,
 ) -> VideoResult:
     """
     Complete pipeline: text/image prompt -> first frame -> image-to-video.
+
+    ``existing_task``: collect this video, which ``provider`` already took from ``first_frame_path``.
+    ``on_fallback``: see :func:`video_registry.generate_video`.
 
     Round 2: ``provider`` picks the video model (default settings.visual_video_provider),
     ``ref_image_paths`` are extra character references for models that accept them,
@@ -460,6 +468,16 @@ async def generate_clip(
 
     attempts: list[VideoAttempt] = []
     generated_frames = 0
+
+    def add_bought(exc: Exception) -> None:
+        """What was bought before the error still has to reach the books."""
+        exc.video_attempts = attempts + getattr(exc, "video_attempts", [])
+        exc.generated_frame_count = generated_frames
+
+    async def note_fallback(cut_off: Exception) -> None:
+        add_bought(cut_off)
+        await on_fallback(cut_off)
+
     for clip_attempt in range(max_video_attempts):
         image_prompt_for_attempt = safe_image_prompt
         kling_prompt_for_attempt = safe_kling_prompt
@@ -600,6 +618,8 @@ async def generate_clip(
             i2v_kwargs["provider"] = provider
         if ref_image_paths:
             i2v_kwargs["ref_image_paths"] = list(ref_image_paths)
+        if existing_task:
+            i2v_kwargs["existing_task"] = existing_task
         # What another model may cost, should the provider take this job and then fail it.
         spare_cny = retry_budget_cny
         if spare_cny is None:  # no cap at all, or one that this caller did not pass on
@@ -615,12 +635,11 @@ async def generate_clip(
                 character_ref_path=character_ref_path,
                 camera_control=camera_control,
                 fallback_budget_cny=spare_cny,
+                on_fallback=note_fallback if on_fallback else None,
                 **i2v_kwargs,
             )
         except Exception as exc:
-            # What was bought before the error still has to reach the books.
-            exc.video_attempts = attempts + getattr(exc, "video_attempts", [])
-            exc.generated_frame_count = generated_frames
+            add_bought(exc)
             raise
         if retry_budget_cny is not None:
             # A model that took over after a failed job was paid on top of the quoted one.
@@ -651,7 +670,7 @@ async def generate_clip(
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning
         result.extra_attempts = extra_attempts
-        result.first_frame_source = "chain" if chained_first_frame else "fresh"
+        result.first_frame_source = "fresh" if image_path_for_video == generated_first_frame_path else "chain"
         last_result = result
         if take_run:
             return result  # The quoted three-frame review checks artifacts.
