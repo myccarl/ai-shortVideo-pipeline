@@ -79,13 +79,28 @@ Huamei Bistro sent four photos. Follow the brief to the canvas, find the shot wh
 [00:15 Write the brief](https://youtu.be/P93NH0ErwW4?t=15) · [00:43 Test the motion](https://youtu.be/P93NH0ErwW4?t=43) · [01:13 Find shot 8 on the canvas](https://youtu.be/P93NH0ErwW4?t=73)<br>
 [01:36 Try another opening](https://youtu.be/P93NH0ErwW4?t=96) · [01:52 Check reuse and credits](https://youtu.be/P93NH0ErwW4?t=112) · [02:52 Watch the finished ad](https://youtu.be/P93NH0ErwW4?t=172)
 
-We edited the footage, added voiceover and captions locally, then imported the cut for review. Branching requires creative mode. **The merchant workspace is a development preview** and is off by default. Teams can manage merchant profiles, production orders and asset permissions. Client review is not available yet.
+We edited the footage, added voiceover and captions locally, then imported the cut for review. Branching requires creative mode.
+
+### From a client order to delivery · Phase 7
+
+For example, at **00:06.200** a café owner asks for a shot of milk being poured and a new weekend dine-in price of ¥16.90 per cup. The editor can jump to shot 2 from the comment, make the changes and send both versions back for comparison.
+
+| Step | What you can do |
+|---|---|
+| Order and script | Create a shop profile and open an order for one product. Record permissions, budget and revision rounds. Confirm a three-shot script or register an existing cut. |
+| Commercial canvas | Review an authorized MP4 as a whole. On eligible three-shot Web projects, replace footage and rebuild the price card. With registered local shots, layers and tracks, edit the sequence, visuals, transitions, captions, voiceover, music and sound effects. Save a new version. |
+| Mobile review | Clients can send one list of comments on moments, ranges or the whole video without a studio account. Track each request, send a revision and let the client compare versions and confirm the changes. |
+| Approval and delivery | Check the film, both covers and post copy. Enable downloads separately after final approval. Record receipt, publication, income, expenses and time, then open another order for the same shop. |
+
+Merchant features are off by default. Enable them per workspace for individual accounts. The public demo omits the client page. To share a link, serve the review page over trusted HTTPS at an address the client’s phone can reach.
+
+[Setup and walkthrough](docs/operations-manual.md#phase-7) · [Mobile review](docs/client-review.en.md) · [Approval, delivery and repeat orders](docs/merchant-delivery.en.md)
 
 ### Explore the studio
 
 [![Workbench with creation tools and recent projects](site/media/workbench.en.jpg)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 
-[Explore the workbench](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) with sample projects. Start from a topic, a reference video or product photos. The interface supports English and Chinese. Scripts and voiceovers currently use Chinese.
+[Explore the workbench](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) with sample projects. Start from a topic, a reference video or product photos. The studio and review page support English, Chinese and Russian. Switching languages leaves the video, copy and comments in their original language.
 
 ## 🎨 The canvas
 
@@ -319,7 +334,7 @@ myAiVideos/
 ## Documentation Index
 
 - [`architecture.md`](architecture.md) — Overall architecture and data flow
-- [`docs/operations-manual.md`](docs/operations-manual.md) — Operations manual: Feishu integration, testing, daily maintenance (中文: [`docs/操作使用手册.md`](docs/操作使用手册.md))
+- [Operations manual](docs/operations-manual.md) ([简体中文](docs/操作使用手册.md) · [Русский](docs/operations-manual.ru.md)) covers client orders and delivery, Feishu integration, testing and maintenance.
 - [`docs/启动-停止脚本.md`](docs/启动-停止脚本.md) — Cross-platform start / stop / log / troubleshooting guide
 - [`gateway/README.md`](gateway/README.md) — Java gateway (auth, routing, failover, circuit breaker, metering)
 - [`docs/metrics-import.md`](docs/metrics-import.md) — Importing post-publish metrics (Feishu / web API / CLI) and how rows are matched (Chinese)
