@@ -1407,3 +1407,35 @@ class CommercialEvent(Base):
     digest: Mapped[str] = mapped_column(String(64))
     event: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReviewRound(Base):
+    """One frozen delivery, one invited reviewer, one atomic feedback batch."""
+    __tablename__ = "review_rounds"
+    __table_args__ = (
+        ForeignKeyConstraint(["workspace_id", "order_id", "version"],
+                             ["delivery_versions.workspace_id", "delivery_versions.order_id", "delivery_versions.version"]),
+        UniqueConstraint("workspace_id", "actor_id", "request_id"),
+        Index("ix_review_order", "workspace_id", "order_id"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(16))
+    order_id: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(Integer)
+    actor_id: Mapped[str] = mapped_column(String(16))
+    request_id: Mapped[str] = mapped_column(String(64))
+    reviewer: Mapped[str] = mapped_column(String(64))
+    invite_hash: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[Optional[str]] = mapped_column(String(16))
+    feedback: Mapped[Optional[dict]] = mapped_column(JSONB)
+
+
+class ReviewSession(Base):
+    __tablename__ = "review_sessions"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    round_id: Mapped[str] = mapped_column(ForeignKey("review_rounds.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

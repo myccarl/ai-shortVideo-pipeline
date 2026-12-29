@@ -1,0 +1,87 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ReviewPage from "@/review/ReviewPage.vue";
+
+const id = "1".repeat(32);
+const key = "a".repeat(64);
+const sample = { shop: "样例店", product: "咖啡", version: 8, duration_ms: 30000, submitted: false,
+  expires_at: "2038-01-01T00:00:00Z" };
+const api = vi.fn();
+const answer = (data: unknown, status = 200) => ({ status, ok: status === 200, json: async () => data });
+const view = (name = id) => mount(ReviewPage, { props: { id: name } });
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", api);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+  api.mockResolvedValue(answer(sample));
+});
+afterEach(() => {
+  sessionStorage.clear();
+  api.mockReset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("requires a deliberate open and keeps the invitation out of the media URL", async () => {
+  const w = mount(ReviewPage, { props: { id, inviteKey: key } });
+  expect(api).not.toHaveBeenCalled();
+  expect(w.find("video").exists()).toBe(false);
+  await w.get("button").trigger("click");
+  await flushPromises();
+  expect(api.mock.calls[0][0]).toBe("/api/v1/review/" + id + "/open");
+  expect(api.mock.calls[0][1].headers).toEqual({ "X-Review": "1", "X-Review-Invite": key });
+  expect(w.get("video").attributes("src")).toBe("/api/v1/review/" + id + "/media/final");
+  expect(w.html()).not.toContain(key);
+  w.unmount();
+});
+
+it("keeps notes per invitation across refresh, edits times and reuses the lost receipt id", async () => {
+  let w = view();
+  await flushPromises();
+  w.get("video").element.currentTime = 17.2;
+  await w.get(".playbar button").trigger("click");
+  await w.get("textarea").setValue("字幕");
+  await w.get("form").trigger("submit");
+  await w.get(".notes .row button").trigger("click");
+  await w.get("textarea").setValue("整片节奏");
+  await w.get("form").trigger("submit");
+  w.unmount();
+  const other = view("2".repeat(32));
+  await flushPromises();
+  expect(other.findAll("article")).toHaveLength(0);
+  other.unmount();
+  w = view();
+  await flushPromises();
+  expect(w.findAll("article")).toHaveLength(2);
+  await w.get(".actions button").trigger("click");
+  await w.findAll("input")[1].setValue("17.1");
+  expect(w.get("form button.primary").attributes("disabled")).toBeDefined();
+  await w.findAll("input")[1].setValue("19.2");
+  await w.get("form").trigger("submit");
+  api.mockRejectedValueOnce(new Error("timeout"));
+  await w.get("footer button").trigger("click");
+  await flushPromises();
+  const payload = api.mock.calls.at(-1)![1].body;
+  const { request_id, comments } = JSON.parse(payload);
+  expect(comments.map((n: { start_ms: number; end_ms: number }) => [n.start_ms,n.end_ms]))
+    .toEqual([[17200,19200],[null,null]]);
+  expect(w.find(".actions").exists()).toBe(false);
+  api.mockResolvedValueOnce(answer({ request_id, count: 2 }));
+  await w.get("footer button").trigger("click");
+  await flushPromises();
+  expect(api.mock.calls.at(-1)![1].body).toBe(payload);
+  expect(w.text()).toContain("已收到 2 条修改意见");
+  expect(sessionStorage.getItem("review:" + id)).toBeNull();
+  w.unmount();
+});
+
+it("denies expired sessions without a media request or workbench login redirect", async () => {
+  api.mockResolvedValueOnce(answer({}, 404));
+  const w = view();
+  await flushPromises();
+  expect(w.text()).toContain("暂时无法审片");
+  expect(w.find("video").exists()).toBe(false);
+  expect(w.find("form").exists()).toBe(false);
+  w.unmount();
+});

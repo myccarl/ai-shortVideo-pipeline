@@ -52,6 +52,7 @@ export type Version = Identity & Source & {
 export type OrderVersions = Identity & {
   revision: number; brief_version: number; brief_status: string; versions: Version[];
   active_review_id?: string | null; approved_package_id?: string | null;
+  reviews?: ReviewRound[]; reviewers?: Record<number, string[]>;
 };
 export type Check = Source & {
   preview_hash: string; existing_project_id: string | null; order_id: string;
@@ -172,4 +173,25 @@ export async function refineVersion(source: Version, editor: Editor, adjustments
   const body = recipe(source, editor, adjustments, requestId, changes);
   return (await client.post<Version>(editPath(source) + "/refine",
     body, { ...options(), timeout: 240_000 })).data;
+}
+
+export type ReviewRound = {
+  id: string; version: number; reviewer: string; created_at: string; expires_at: string;
+  revoked: boolean; message: string;
+  feedback: null | { submitted_at: string; source: { kind: "link" | "offline"; evidence?: string; actor_id?: string };
+    comments: (import("@/review/notes").Note & { spans: Span[] })[] };
+};
+export async function inviteReviewer(state: OrderVersions, version: number, reviewer: string, hours: number,
+  message: string, key: string, request_id: string) {
+  return (await client.post<ReviewRound>(order(state.order_id) + "/reviews", {
+    actor_id: state.actor_id, workspace_id: state.workspace_id, expected_revision: state.revision,
+    request_id, version, reviewer, hours, message,
+  }, { headers: { ...authHeaders(), "X-Review-Invite": key } })).data;
+}
+export async function revokeReview(id: string, round: string) {
+  await client.post(order(id) + "/reviews/" + enc(round) + "/revoke", {}, options());
+}
+export async function recordReview(id: string, round: string, evidence: string, text: string, request_id: string) {
+  await client.post(order(id) + "/reviews/" + enc(round) + "/record",
+    { evidence, request_id, comments: [{ text, category: "其他" }] }, options());
 }
