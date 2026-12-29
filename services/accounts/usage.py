@@ -282,7 +282,7 @@ async def reserve_ecom_resume(ref_id: str, budget: float, spent: float, *, title
             raise QuotaExceeded("暂时无法核对续跑费用，请稍后再试") from exc
 
 
-async def settle(kind: str, ref_id: str, actual_total: float) -> None:
+async def settle(kind: str, ref_id: str, actual_total: float, *, reserved_only: bool = False) -> None:
     """Record the real cumulative cost of a run; open charges absorb the difference.
 
     Never raises (runs in background jobs after the money is already spent).
@@ -298,7 +298,7 @@ async def settle(kind: str, ref_id: str, actual_total: float) -> None:
             return
         settled = sum((_money(r.amount_cny) for r in rows if r.status != "reserved"), Decimal(0))
         open_rows = [r for r in rows if r.status == "reserved"]
-        if kind == "ecom" and (not open_rows or actual < settled):
+        if reserved_only and (not open_rows or actual < settled):
             return  # A replay must never rewrite a previously settled month.
         target = open_rows or rows[-1:]
         if not open_rows:

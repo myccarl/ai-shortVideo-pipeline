@@ -432,7 +432,7 @@ async def reconcile_done(job_id: str) -> None:
         return
     total = report.get("total")
     if isinstance(total, (float, int)) and math.isfinite(total) and total >= 0:
-        await usage.settle("ecom", job_id, total)
+        await usage.settle("ecom", job_id, total, reserved_only=True)
 
 
 def spent_cny(job_id: str) -> float:

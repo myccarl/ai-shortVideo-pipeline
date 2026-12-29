@@ -52,6 +52,9 @@ async def test_resume_after_settlement_loss_no_additive_reserve(env, rollover):
             await usage.reserve_ecom_resume(ref, 15, .082, title="过时断点")
         await usage.reserve_ecom_resume(ref, 15, 1.082, title="下一轮")
         await usage.settle("ecom", ref, 1.082)
+        # Late completion replays must not change an already settled balance.
+        await usage.settle("ecom", ref, .07, reserved_only=True)
+        await usage.settle("ecom", ref, 1.10, reserved_only=True)
         assert sum(amount for _, amount in await _charges(env, ws, ref)) == Decimal("1.082")
     finally:
         reset_current(tok)
