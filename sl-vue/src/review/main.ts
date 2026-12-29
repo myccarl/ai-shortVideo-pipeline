@@ -1,4 +1,5 @@
 import { createApp } from "vue";
+import { setupLocale, tx } from "@/i18n";
 import ReviewPage from "./ReviewPage.vue";
 import "./review.css";
 
@@ -6,4 +7,7 @@ import "./review.css";
 const [id, key] = location.hash.slice(1).split(".");
 window.addEventListener("hashchange", () => location.reload());
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-createApp(ReviewPage, { id, inviteKey: key }).mount("#review");
+void setupLocale().then(() => {
+  document.title = tx("样片审看");
+  createApp(ReviewPage, { id, inviteKey: key }).mount("#review");
+});

@@ -1,5 +1,6 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setupLocale } from "@/i18n";
 import ReviewPage from "@/review/ReviewPage.vue";
 
 const id = "1".repeat(32);
@@ -14,9 +15,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", api);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
   vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
-  api.mockResolvedValue(answer(sample));
+  api.mockImplementation(async () => answer({ ...sample }));
 });
-afterEach(() => {
+afterEach(async () => {
+  await setupLocale("zh");
   sessionStorage.clear();
   api.mockReset();
   vi.restoreAllMocks();
@@ -27,7 +29,7 @@ it("requires a deliberate open and keeps the invitation out of the media URL", a
   const w = mount(ReviewPage, { props: { id, inviteKey: key } });
   expect(api).not.toHaveBeenCalled();
   expect(w.find("video").exists()).toBe(false);
-  await w.get("button").trigger("click");
+  await w.get(".intro button").trigger("click");
   await flushPromises();
   expect(api.mock.calls[0][0]).toBe("/api/v1/review/" + id + "/open");
   expect(api.mock.calls[0][1].headers).toEqual({ "X-Review": "1", "X-Review-Invite": key });
@@ -84,4 +86,36 @@ it("denies expired sessions without a media request or workbench login redirect"
   expect(w.find("video").exists()).toBe(false);
   expect(w.find("form").exists()).toBe(false);
   w.unmount();
+});
+
+it.each([
+  ["en", "Comment here", "Subtitles", "We received 1 comment"],
+  ["ru", "Отметить", "Субтитры", "Получено 1 замечание"],
+] as const)("localizes %s review while preserving the original draft and category", async (lang, mark, category, receipt) => {
+  const w = view();
+  await flushPromises();
+  w.get("video").element.currentTime = 17.2;
+  await w.get(".playbar button").trigger("click");
+  await w.get("select").setValue("字幕");
+  await w.get("textarea").setValue("字幕");
+  await w.get("form").trigger("submit");
+  w.unmount();
+
+  await setupLocale(lang);
+  const localized = view();
+  await flushPromises();
+  expect(localized.get(".playbar button").text()).toContain(mark);
+  expect(localized.get("article small").text()).toBe(category);
+  expect(localized.get("article p").text()).toBe("字幕");
+  api.mockImplementationOnce(async (_, options) => {
+    const { request_id } = JSON.parse(options.body);
+    return answer({ request_id, count: 1 });
+  });
+  await localized.get("footer button").trigger("click");
+  await flushPromises();
+  expect(JSON.parse(api.mock.calls.at(-1)![1].body).comments).toEqual([
+    { category: "字幕", text: "字幕", start_ms: 17200, end_ms: null },
+  ]);
+  expect(localized.get(".done h2").text()).toBe(receipt);
+  localized.unmount();
 });

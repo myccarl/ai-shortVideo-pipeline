@@ -1290,5 +1290,16 @@ const messages: Record<string, string> = {
   "暂时无法保存实拍，请保留原文件并用原请求核对": "The footage could not be saved. Keep the original file and check the result using the original request ID.",
   "到店模式请去掉购物引导和方向箭头": "Remove shopping prompts and directional arrows in store visit mode.",
   "未知引导方式": "Unknown call to action setting.",
+  // 7d.1
+  "邀请不可用": "This invitation is unavailable.",
+  "请从原审片页面打开": "Open the original review page.",
+  "请从原审片页面提交": "Submit feedback from the original review page.",
+  "请核对本版所有素材的指定审看人及许可期限": "Check the reviewer and expiry dates for all assets in this version.",
+  "请刷新并核对原邀请": "Refresh and check the original invitation.",
+  "已有有效邀请，请先撤销原链接再开启新一轮": "An invitation is active. Revoke the current link before starting another round.",
+  "请核对成片及备份": "Check the video and its backup.",
+  "请核对批注的起止时间": "Check the start and end times of the comment.",
+  "本轮已有意见，请核对回执": "Feedback has already been submitted for this round. Check the receipt.",
+  "资料或工单已更新，请刷新后核对": "The profile or order changed. Refresh and check the details.",
 };
 export default messages;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { tx } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import { inviteReviewer, recordReview, revokeReview, type OrderVersions, type Version } from "@/api/commercial";
-import { randomKey, when } from "@/review/notes";
+import { randomKey, reviewDate, when } from "@/review/notes";
 import { problem, spanLabel } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 
@@ -56,7 +57,7 @@ async function jump(ms: number) {
 }
 async function copy() {
   try { await navigator.clipboard.writeText(link.value); copied.value = true; }
-  catch { error.value = "请选中下方链接手动复制。"; }
+  catch { error.value = tx("请选中下方链接手动复制。"); }
 }
 async function record() {
   offlineId.value ||= randomKey();
@@ -66,62 +67,62 @@ async function record() {
 
 <template>
   <details class="review-desk" data-testid="review-desk" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-    <summary>手机审片 <span v-if="active">· V{{ active.version }} {{ active.feedback ? "已收意见" : "待反馈" }}</span></summary>
+    <summary>{{ tx("手机审片") }} <span v-if="active">· V{{ active.version }} {{ active.feedback ? tx("已收意见") : tx("待反馈") }}</span></summary>
     <div class="flex items-center flex-wrap gap-3">
-      <label>样片
+      <label>{{ tx("样片") }}
         <select v-model="selected" :disabled="busy">
           <option v-for="v in versions" :key="v.version" :value="v.version">V{{ v.version }}</option>
         </select>
       </label>
-      <button v-if="version.available" @click="preview = !preview">{{ preview ? "收起样片" : "预览样片" }}</button>
-      <button :disabled="busy || loading" @click="emit('refresh')">刷新意见</button>
+      <button v-if="version.available" @click="preview = !preview">{{ preview ? tx("收起样片") : tx("预览样片") }}</button>
+      <button :disabled="busy || loading" @click="emit('refresh')">{{ tx("刷新意见") }}</button>
     </div>
     <MediaAsset v-if="expanded && version.available && preview"
       :key="version.project_id" ref="player" :project="version.project_id" :asset="version.assets[version.final].id"
-      kind="final" :label="'回看 V' + selected" hide-download :revalidate="async () => version.available" @denied="emit('refresh')" />
+      kind="final" :label="tx('回看 V{0}', [selected])" hide-download :revalidate="async () => version.available" @denied="emit('refresh')" />
     <fieldset :disabled="busy || loading">
       <template v-if="active">
-        <p>V{{ active.version }} · {{ active.reviewer }} · 有效至 {{ new Date(active.expires_at).toLocaleString() }}</p>
+        <p>V{{ active.version }} · {{ active.reviewer }} · {{ tx("有效至") }} {{ reviewDate(active.expires_at) }}</p>
         <p v-if="active.message">{{ active.message }}</p>
         <template v-if="link">
-          <input aria-label="审片链接" readonly :value="link" @focus="($event.target as HTMLInputElement).select()" />
-          <button class="primary" @click="copy">{{ copied ? "已复制" : "复制审片链接" }}</button>
-          <a :href="link" target="_blank" rel="noreferrer" class="underline">打开审片页 ↗</a>
+          <input :aria-label="tx('审片链接')" readonly :value="link" @focus="($event.target as HTMLInputElement).select()" />
+          <button class="primary" @click="copy">{{ copied ? tx("已复制") : tx("复制审片链接") }}</button>
+          <a :href="link" target="_blank" rel="noreferrer" class="underline">{{ tx("打开审片页") }} ↗</a>
         </template>
-        <p class="text-xs">链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样和评论。开启新一轮前请撤销原链接。</p>
-        <button @click="act(() => revokeReview(state.order_id, active!.id))">撤销链接</button>
+        <p class="text-xs">{{ tx("链接仅在创建时显示，请仅交给指定审看人。持有链接即可看样和评论。开启新一轮前请撤销原链接。") }}</p>
+        <button @click="act(() => revokeReview(state.order_id, active!.id))">{{ tx("撤销链接") }}</button>
         <details v-if="!active.feedback">
-          <summary>代录线下反馈</summary>
-          <p>代录会提交本轮意见，保留经办人和依据。</p>
-          <input v-model="evidence" placeholder="线下记录编号" maxlength="64" />
-          <textarea v-model="offline" maxlength="1000" placeholder="客户原话"></textarea>
-          <button :disabled="!offline.trim() || !evidence.trim()" @click="act(record)">确认代录本轮意见</button>
+          <summary>{{ tx("代录线下反馈") }}</summary>
+          <p>{{ tx("代录会提交本轮意见，保留经办人和依据。") }}</p>
+          <input v-model="evidence" :placeholder="tx('线下记录编号')" maxlength="64" />
+          <textarea v-model="offline" maxlength="1000" :placeholder="tx('客户原话')"></textarea>
+          <button :disabled="!offline.trim() || !evidence.trim()" @click="act(record)">{{ tx("确认代录本轮意见") }}</button>
         </details>
       </template>
       <template v-else-if="version.available && reviewers.length">
         <div class="flex flex-wrap gap-4">
-          <label>指定审看人
+          <label>{{ tx("指定审看人") }}
             <select v-model="reviewer"><option v-for="name in reviewers" :key="name">{{ name }}</option></select>
           </label>
-          <label>有效小时 <input type="number" v-model="hours" min="1" /></label>
+          <label>{{ tx("有效小时") }} <input type="number" v-model="hours" min="1" /></label>
         </div>
-        <textarea v-model="message" aria-label="给客户的说明" placeholder="给客户的说明（选填）" maxlength="500"></textarea>
-        <p class="text-xs">有效期不超过素材许可和活动期限。只创建链接，由你手动分享。</p>
-        <button class="primary" :disabled="!reviewer || !hours" @click="act(create)">创建 V{{ selected }} 审片链接</button>
+        <textarea v-model="message" :aria-label="tx('给客户的说明')" :placeholder="tx('给客户的说明（选填）')" maxlength="500"></textarea>
+        <p class="text-xs">{{ tx("有效期不超过素材许可和活动期限。只创建链接，由你手动分享。") }}</p>
+        <button class="primary" :disabled="!reviewer || !hours" @click="act(create)">{{ tx("创建 V{0} 审片链接", [selected]) }}</button>
       </template>
-      <p v-else>请核对本版成片及全部相关素材的指定审看人许可。</p>
+      <p v-else>{{ tx("请核对本版成片及全部相关素材的指定审看人许可。") }}</p>
     </fieldset>
     <p v-if="error" role="alert">{{ error }}</p>
     <article v-for="r in state.reviews?.filter(r => r.version === selected)" :key="r.id" class="border-t border-neutral-200">
-      <p>V{{ r.version }} · {{ r.reviewer }} · {{ new Date(r.created_at).toLocaleString() }}
-        {{ r.revoked ? "已撤销" : r.id === active?.id ? "" : "已过期" }}</p>
+      <p>V{{ r.version }} · {{ r.reviewer }} · {{ reviewDate(r.created_at) }}
+        {{ r.revoked ? tx("已撤销") : r.id === active?.id ? "" : tx("已过期") }}</p>
       <template v-if="r.feedback">
-        <b>{{ r.feedback.source.kind === "offline" ? "代录 · " + r.feedback.source.actor_id + " · " + r.feedback.source.evidence : "链接反馈" }}
-          · {{ r.feedback.comments.length }} 条 · {{ new Date(r.feedback.submitted_at).toLocaleString() }}</b>
+        <b>{{ r.feedback.source.kind === "offline" ? tx("代录 · {0} · {1}", [r.feedback.source.actor_id, r.feedback.source.evidence]) : tx("链接反馈") }}
+          · {{ tx("{0} 条意见", [r.feedback.comments.length]) }} · {{ reviewDate(r.feedback.submitted_at) }}</b>
         <div v-for="(n,i) in r.feedback.comments" :key="i" class="py-2">
           <button v-if="n.start_ms !== null && version.available" @click="jump(n.start_ms)">{{ when(n) }} ▶</button>
-          <span v-else>{{ when(n) }}</span>
-          {{ n.category }} · {{ [...new Set(n.spans.map(spanLabel))].join(" / ") }}
+          <span v-else>{{ when(n) }} ·</span>
+          {{ tx(n.category) }} <span v-if="n.spans.length">· {{ [...new Set(n.spans.map(spanLabel))].join(" / ") }}</span>
           <p class="whitespace-pre-wrap">{{ n.text }}</p>
         </div>
       </template>
