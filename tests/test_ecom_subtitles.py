@@ -8,7 +8,7 @@ import subprocess
 import pytest
 from PIL import Image
 
-from pipeline.ecommerce_video import assemble as asm
+from pipeline.ecommerce_video import assemble as asm, subtitles
 from pipeline.ecommerce_video.audio import estimate_word_timestamps
 from pipeline.ecommerce_video.models import Shot
 from pipeline.ecommerce_video.subtitles import FONT_PX, Line, font_px, hold_until_next, split_lines
@@ -38,7 +38,7 @@ def test_long_sentence_without_punctuation_loses_nothing():
     lines = [x.text for x in _lines(text)]
     assert "".join(lines) == text and len(lines) > 1
     assert "特别软" in "|".join(lines)
-    assert all(font_px(x) == FONT_PX and len(x) <= 13 for x in lines)
+    assert all(font_px(x) > 72 and len(x) <= 13 for x in lines)      # 长行会缩小，但仍比原来的 72 大
 
 
 def test_numbers_and_english_words_are_never_split():
@@ -71,7 +71,8 @@ def test_ass_events_are_large_single_lines():
     events = re.findall(r"^Dialogue: \d,([\d:.]+),([\d:.]+),.*,,(.*)$", ass, re.M)
     assert [re.sub(r"{.*?}", "", t) for *_, t in events] == ["这盒山间茶", "净含量五十克", "小小一盒", "这是一句有十二个字的口播"]
     assert all(a[1] <= b[0] for a, b in zip(events, events[1:]))
-    assert f",{FONT_PX}," in ass and r"\fs" not in ass.split("[Events]")[1]
+    assert f",{FONT_PX}," in ass
+    assert [r"\fs" in t for *_, t in events] == [False, False, False, True]      # 只有 12 字的长行缩小
     assert ass.count("[Events]") == 1
     assert asm.build_subtitles([]) == ""
 
@@ -83,14 +84,23 @@ def test_both_burners_draw_one_line_inside_the_frame(tmp_path, monkeypatch, has_
         pytest.skip("ffmpeg 没带 libass")
     monkeypatch.setattr(asm, "_ffmpeg_has_ass", lambda: has_ass)
     src = tmp_path / "in.mp4"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x305030:s=1080x1920:r=10:d=2", str(src)], check=True)
-    out = asm.burn_subtitles(str(src), [Line("喜欢就点下方小黄车", 0, 1000), Line("小小一盒", 1000, 1900)], tmp_path / "out.mp4")
-    boxes = []
-    for i, t in enumerate(("0.5", "1.5")):
-        png = tmp_path / f"{i}.png"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", t, "-i", out, "-frames:v", "1", str(png)], check=True)
-        boxes.append(Image.open(png).convert("L").point(lambda v: 255 if v > 220 else 0).getbbox())
-    (l, t, r, b), short = boxes
-    assert l > 40 and r < 1040 and 560 < r - l < 700    # 原来约 460；放大了，也没有出画
-    assert b - t < 110                                  # 只有一行
-    assert short[2] - short[0] < 450                    # 换句后前一句已经消失
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=0x305030:s=1080x1920:r=10:d=3", str(src)], check=True)
+    lines = [Line("喜欢就点下方小黄车", 0, 1000), Line("小小一盒", 1000, 1900), Line("这是一句正好十三个字的口播", 2000, 2900)]
+
+    def boxes(name):
+        video, found = asm.burn_subtitles(str(src), lines, tmp_path / f"{name}.mp4"), []
+        for i, t in enumerate(("0.5", "1.5", "2.5")):
+            png = tmp_path / f"{name}{i}.png"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", t, "-i", video, "-frames:v", "1", str(png)], check=True)
+            found.append(Image.open(png).convert("L").point(lambda v: 255 if v > 220 else 0).getbbox())
+        return found
+
+    normal, short, longest = boxes("new")
+    # 同一字号在不同字体下宽度不同（微软雅黑、思源黑体、文泉驿），所以和原来的 72 号比，不写死像素
+    monkeypatch.setattr(asm, "FONT_PX", 72)
+    monkeypatch.setattr(subtitles, "FONT_PX", 72)
+    before = boxes("old")[0]
+    assert 1.15 < (normal[2] - normal[0]) / (before[2] - before[0]) < 1.3
+    for l, t, r, b in (normal, short, longest):
+        assert l > 20 and r < 1060 and b - t < 110       # 没有出画，只有一行
+    assert short[2] - short[0] < (normal[2] - normal[0]) * 0.6      # 换句后前一句已经消失

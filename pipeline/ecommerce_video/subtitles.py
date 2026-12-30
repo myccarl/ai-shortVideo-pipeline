@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-FONT_PX = 88            # ASS 字号（1080 宽画面）；ASS 按行高算字号，实际每个汉字约宽 66
+FONT_PX = 88            # ASS 字号（1080 宽画面）；ASS 按行高算字号，每个汉字的实际宽度随字体变，微软雅黑约 66
 GLYPH_RATIO = 0.75      # 实际字宽 / ASS 字号，Pillow 按这个比例取字号，两条路径看起来一样大
 OUTLINE_PX = 7
 _LINE_PX = 950          # 一行最宽，左右各留约 65
@@ -32,9 +32,12 @@ def _width(text: str) -> float:
     return sum(0.55 if ord(c) < 128 else 1.0 for c in text)
 
 
-def font_px(text: str) -> int:
-    """拆不开的长串（如英文型号）缩小到放得下，其余一律 FONT_PX。"""
-    return min(FONT_PX, int(_LINE_PX / max(_width(text) * 0.8, 1)))
+def font_px(text: str, glyph: float = 1.0) -> int:
+    """长行缩小到放得下，其余一律 FONT_PX。
+
+    glyph 是字宽 / 字号。libass 用哪款字体由系统决定，按最宽的 1.0（如黑体）算，换字体也不会出画。
+    """
+    return min(FONT_PX, int(_LINE_PX / max(_width(text) * glyph, 1)))
 
 
 def _is_break(text: str, i: int) -> bool:

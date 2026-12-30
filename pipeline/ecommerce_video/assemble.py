@@ -200,7 +200,7 @@ def burn_subtitles(video: str, lines: list[Line], out: Path) -> str:
         items = [CaptionItem(text=x.text, start_sec=x.start_ms / 1000, end_sec=x.end_ms / 1000)
                  for x in hold_until_next(lines)]
         log.info("[电商] ffmpeg 无 ass 滤镜，改用 Pillow 烧录 %d 行", len(items))
-        size = min((font_px(x.text) for x in items), default=FONT_PX)
+        size = min((font_px(x.text, GLYPH_RATIO) for x in items), default=FONT_PX)
         asyncio.run(_burn_captions_with_pillow_overlay(Path(video), Path(out), items, font_size=round(size * GLYPH_RATIO)))
         return str(out)
     # ass 滤镜对 Windows 盘符路径转义很脆弱：字幕文件写到视频同目录，用相对文件名 + cwd 调用
