@@ -14,11 +14,14 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from layers.L4_audio.voiceover import WordTimestamp
-from layers.L5_postprod.captions import build_ass_content
+from layers.L5_postprod.captions import _ms_to_ass_time, build_ass_content
 from pipeline.ecommerce_video.guidance import Mode
 from pipeline.ecommerce_video.frames import FPS, H, W
 from pipeline.ecommerce_video.models import ProductInput, ProductScript, Shot
 from pipeline.ecommerce_video.receipt import digest, overlay_copy, price_label
+from pipeline.ecommerce_video.subtitles import (
+    FONT_PX, GLYPH_RATIO, OUTLINE_PX, TAIL_MS, Line, font_px, hold_until_next, split_lines,
+)
 
 log = logging.getLogger(__name__)
 
@@ -164,42 +167,41 @@ def mux_audio(video: str, voice: str, bgm: str | None, total: float, out: Path) 
     return str(out)
 
 
-def shot_word_timestamps(shots: list[Shot], timeline: list[tuple[float, float]]) -> list[list[WordTimestamp]]:
-    """每镜一组、已平移到全片时间轴的字级时间戳。"""
-    groups: list[list[WordTimestamp]] = []
-    for s, (start, _) in zip(shots, timeline):
-        off = int(start * 1000)
-        groups.append([WordTimestamp(word=w["word"], start_ms=w["start_ms"] + off, end_ms=w["end_ms"] + off)
-                       for w in s.word_timestamps])
-    return groups
+def subtitle_lines(shots: list[Shot], timeline: list[tuple[float, float]]) -> list[list[Line]]:
+    """每镜一组、已平移到全片时间轴的字幕行；一行不会跨镜头。"""
+    return [split_lines(s.narration, s.word_timestamps, int(start * 1000)) for s, (start, _) in zip(shots, timeline)]
 
 
-def build_subtitles(groups: list[list[WordTimestamp]]) -> str:
-    """逐镜生成字幕行再合并，保证一行字幕不会跨镜头（镜头切换时字幕同步切换）。"""
+def build_subtitles(lines: list[Line]) -> str:
     header, events = "", []
-    for words in groups:
-        if not words:
-            continue
-        content = build_ass_content(words, chars_per_line=12)
-        head, _, body = content.partition("\nDialogue:")
+    for line in hold_until_next(lines):
+        # 一次只交一行，不让通用字幕函数再按字数切；它会给结尾再加 TAIL_MS，这里先减掉
+        word = WordTimestamp(word=line.text, start_ms=line.start_ms, end_ms=line.end_ms - TAIL_MS)
+        head, _, body = build_ass_content([word], fontsize=FONT_PX, outline_px=OUTLINE_PX).partition("\nDialogue:")
         header = header or head + "\n"
-        events.append("Dialogue:" + body.rstrip("\n"))
+        fields = body.strip("\n").split(",", 9)
+        fields[1], fields[2] = _ms_to_ass_time(line.start_ms), _ms_to_ass_time(line.end_ms)
+        if font_px(line.text) < FONT_PX:
+            fields[9] = f"{{\\fs{font_px(line.text)}}}" + fields[9]
+        events.append("Dialogue:" + ",".join(fields))
     return header + "\n".join(events) + "\n" if events else ""
 
 
-def burn_subtitles(video: str, groups: list[list[WordTimestamp]], out: Path) -> str:
-    content = build_subtitles(groups)
+def burn_subtitles(video: str, lines: list[Line], out: Path) -> str:
+    content = build_subtitles(lines)
     if not content:
         log.warning("[电商] 无字级时间戳，跳过字幕")
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-c", "copy", str(out)])
         return str(out)
     if not _ffmpeg_has_ass():
         # 电商新管线：ffmpeg 没带 libass（如 Homebrew 默认版）时，复用主管线的 Pillow 字幕兜底
-        from layers.L5_postprod.captions import burn_captions_from_word_timestamps
+        from layers.L5_postprod.captions import CaptionItem, _burn_captions_with_pillow_overlay
 
-        words = [w for g in groups for w in g]
-        log.info("[电商] ffmpeg 无 ass 滤镜，改用 Pillow 烧录 %d 个字", len(words))
-        asyncio.run(burn_captions_from_word_timestamps(video, out, words, chars_per_line=12))
+        items = [CaptionItem(text=x.text, start_sec=x.start_ms / 1000, end_sec=x.end_ms / 1000)
+                 for x in hold_until_next(lines)]
+        log.info("[电商] ffmpeg 无 ass 滤镜，改用 Pillow 烧录 %d 行", len(items))
+        size = min((font_px(x.text) for x in items), default=FONT_PX)
+        asyncio.run(_burn_captions_with_pillow_overlay(Path(video), Path(out), items, font_size=round(size * GLYPH_RATIO)))
         return str(out)
     # ass 滤镜对 Windows 盘符路径转义很脆弱：字幕文件写到视频同目录，用相对文件名 + cwd 调用
     ass = Path(video).resolve().parent / "subtitles.ass"
@@ -238,6 +240,7 @@ def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path,
             sources[path] = digest(path)
         return sources[path]
 
+    subtitles = subtitle_lines(shots, timeline)
     parts, overlays = [], []
     for i, (s, (_, dur)) in enumerate(zip(shots, timeline)):
         media = {"clip": remember(s.clip_path), "frame": remember(s.frame_path),
@@ -253,7 +256,7 @@ def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path,
         media["part"] = remember(parts[-1])
         records.append({
             "index": s.index, "media": media, "labels": labels, "voice": s.voice_receipt,
-            "subtitle_text": "".join(w["word"] for w in s.word_timestamps),
+            "subtitle_text": "".join(x.text for x in subtitles[i]),
             "clip_receipt": s.clip_receipt, "frame_regenerated": s.frame_regenerated,
         })
 
@@ -263,7 +266,7 @@ def _assemble_sync(script: ProductScript, product: ProductInput, work_dir: Path,
     if bgm and Path(bgm).is_file():
         tracks["bgm"] = remember(bgm)
     mixed = mux_audio(silent, voice, bgm, total, post / "video_mixed.mp4")
-    final = burn_subtitles(mixed, shot_word_timestamps(shots, timeline), work_dir / "final.mp4")
+    final = burn_subtitles(mixed, [x for group in subtitles for x in group], work_dir / "final.mp4")
     cover = make_cover(shots[0].frame_path, overlays[0], work_dir / "cover.jpg")
     if (post / "subtitles.ass").is_file() and any(s.word_timestamps for s in shots) and _ffmpeg_has_ass():
         tracks["subtitles"] = remember(post / "subtitles.ass")
