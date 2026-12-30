@@ -1676,20 +1676,6 @@
     "two_images": false
    },
    {
-    "id": "dolly_zoom",
-    "category": "camera",
-    "title": "希区柯克变焦",
-    "hint": "人不动，身后的空间突然拉开",
-    "two_images": false
-   },
-   {
-    "id": "crash_zoom",
-    "category": "camera",
-    "title": "急速推镜",
-    "hint": "一下冲到脸上，适合开场和反转",
-    "two_images": false
-   },
-   {
     "id": "crane_up",
     "category": "camera",
     "title": "摇臂升起",
@@ -1704,17 +1690,17 @@
     "two_images": true
    },
    {
-    "id": "neon",
-    "category": "light",
-    "title": "霓虹夜色",
-    "hint": "粉紫和青蓝的灯光在脸上流动",
+    "id": "dolly_zoom",
+    "category": "camera",
+    "title": "希区柯克变焦",
+    "hint": "人不动，身后的空间突然拉开",
     "two_images": false
    },
    {
-    "id": "golden_hour",
-    "category": "light",
-    "title": "落日逆光",
-    "hint": "阳光从身后漫过来，头发发着光",
+    "id": "crash_zoom",
+    "category": "camera",
+    "title": "急速推镜",
+    "hint": "一下冲到脸上，适合开场和反转",
     "two_images": false
    },
    {
@@ -1729,6 +1715,20 @@
     "category": "light",
     "title": "初雪",
     "hint": "大片雪花安静地落下来",
+    "two_images": false
+   },
+   {
+    "id": "neon",
+    "category": "light",
+    "title": "霓虹夜色",
+    "hint": "粉紫和青蓝的灯光在脸上流动",
+    "two_images": false
+   },
+   {
+    "id": "golden_hour",
+    "category": "light",
+    "title": "落日逆光",
+    "hint": "阳光从身后漫过来，头发发着光",
     "two_images": false
    },
    {

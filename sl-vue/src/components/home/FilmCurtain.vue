@@ -1,31 +1,17 @@
 <script setup lang="ts">
 import LoopClip from "./LoopClip.vue";
-import { effectMedia } from "@/components/effects/media";
-import cup from "@/assets/wall/cup.mp4";
-import cupPoster from "@/assets/wall/cup.webp";
-import terrace from "@/assets/wall/terrace.mp4";
-import terracePoster from "@/assets/wall/terrace.webp";
-import kettle from "@/assets/wall/kettle.mp4";
-import kettlePoster from "@/assets/wall/kettle.webp";
 
-/** 一排网点剧照，每格一种颜色，悬停时变成彩色成片。窄屏只留前几条。 */
-const strips = [
-  effectMedia("embers"),
-  effectMedia("neon"),
-  { src: kettle, poster: kettlePoster },
-  effectMedia("first_snow"),
-  { src: cup, poster: cupPoster },
-  effectMedia("golden_hour"),
-  { src: terrace, poster: terracePoster },
-];
-const prints = import.meta.glob<string>("@/assets/halftone/*.webp", { eager: true, import: "default" });
-const print = (name: string) => Object.entries(prints).find(([path]) => path.endsWith(`/${name}.webp`))?.[1];
-const names = ["embers", "neon", "kettle", "first_snow", "cup", "golden_hour", "terrace"];
+/** 一排网点剧照，每格一种颜色和一个题材，悬停时变成彩色成片。窄屏只留前几条。
+ *  片子由画布生成；加一条就在 strips/ 放同名 mp4 和 webp，在 halftone/ 放网点图。 */
+const names = ["ramen", "market", "lighthouse", "cat", "perfume", "tea", "train"];
+const files = import.meta.glob<string>(["@/assets/strips/*", "@/assets/halftone/*.webp"], { eager: true, query: "?url", import: "default" });
+const file = (path: string) => Object.entries(files).find(([key]) => key.endsWith(path))?.[1] ?? "";
+const strips = names.map((name) => ({ src: file(`/strips/${name}.mp4`), poster: file(`/strips/${name}.webp`), print: file(`/halftone/${name}.webp`) }));
 </script>
 
 <template>
   <div class="flex" aria-hidden="true" data-testid="film-curtain">
-    <div v-for="(s, i) in strips" :key="s.src" class="strip" :style="{ backgroundImage: `url(${print(names[i])})`, backgroundColor: `var(--s${i})` }">
+    <div v-for="(s, i) in strips" :key="names[i]" class="strip" :style="{ backgroundImage: `url(${s.print})`, backgroundColor: `var(--s${i})` }">
       <LoopClip :src="s.src" :poster="s.poster" />
     </div>
   </div>

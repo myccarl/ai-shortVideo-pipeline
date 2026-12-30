@@ -21,8 +21,8 @@ vec3 full(sampler2D t, vec2 q) { return texture2D(t, clamp(q, .002, .998)).rgb; 
 vec3 blur(sampler2D t, vec2 q, float r) { vec3 s = vec3(0.); for (int i = 0; i < 24; i++) { float a = float(i) * 2.39996, d = sqrt(float(i) / 24.) * r; s += full(t, q + vec2(cos(a), sin(a) * ASPECT) * d); } return s / 24.; }
 vec3 zoomBlur(sampler2D t, vec2 q, vec2 at, float z, float r) { vec3 s = vec3(0.); for (int i = 0; i < 16; i++) s += full(t, zoom(q, z * (1. + r * float(i) / 16.), at)); return s / 16.; }
 vec3 sideBlur(sampler2D t, vec2 q, float r) { vec3 s = vec3(0.); for (int i = 0; i < 20; i++) { vec2 k = q + vec2((float(i) / 19. - .5) * r, 0.); k.x = abs(mod(k.x + 1., 2.) - 1.); s += full(t, k); } return s / 20.; }
-// soft light from one side, only near the outline of the cut-out
-float rim(sampler2D t, vec2 q, vec2 dir) { float a = cut(t, q).a, s = 0.; for (int i = 1; i <= 6; i++) s += a - cut(t, q + dir * float(i) * .008).a; return clamp(s / 3.5, 0., 1.) * a; }
+// soft light from one side, only near the outline of the cut-out (the picture border is no outline)
+float rim(sampler2D t, vec2 q, vec2 dir) { float a = cut(t, q).a, s = 0.; for (int i = 1; i <= 6; i++) s += a - texture2D(t, clamp(q + dir * float(i) * .008, .001, .999)).a; return clamp(s / 3.5, 0., 1.) * a; }
 // out-of-focus lights
 vec3 bokeh(vec2 q, float n, vec3 c1, vec3 c2, float seed) { vec3 s = vec3(0.); vec2 g = vec2(q.x * ASPECT, q.y) * n, id = floor(g);
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 c = id + vec2(x, y); vec2 h = hash2(c + seed); float r = .18 + .34 * hash(c + seed + 3.); float d = length(g - c - h);

@@ -20,16 +20,6 @@ templates:
     hint: 镜头绕着人走，背景跟着流动
     camera: {type: simple, config: {horizontal: 6}}
     prompt: The camera orbits smoothly around the subject in a wide arc while the subject stays centered and almost still. Strong parallax between the subject and the background, rim light sliding across the face.
-  - id: dolly_zoom
-    category: camera
-    title: 希区柯克变焦
-    hint: 人不动，身后的空间突然拉开
-    prompt: Dolly zoom (vertigo effect). The subject keeps exactly the same size in frame while the background dramatically stretches and rushes away behind them. Tense, surreal, cinematic.
-  - id: crash_zoom
-    category: camera
-    title: 急速推镜
-    hint: 一下冲到脸上，适合开场和反转
-    prompt: Sudden crash zoom that snaps from a medium shot to an extreme close-up of the subject in a split second, with motion blur during the move, then holds steady. The subject reacts with a sharp look at the camera.
   - id: crane_up
     category: camera
     title: 摇臂升起
@@ -42,17 +32,17 @@ templates:
     hint: 飞快一甩，从这张图甩到下一张
     two_images: true
     prompt: The camera whips sideways at very high speed with heavy horizontal motion blur, and lands precisely on the final scene, settling with a tiny overshoot.
+  - id: dolly_zoom
+    category: camera
+    title: 希区柯克变焦
+    hint: 人不动，身后的空间突然拉开
+    prompt: Dolly zoom (vertigo effect). The subject keeps exactly the same size in frame while the background dramatically stretches and rushes away behind them. Tense, surreal, cinematic.
+  - id: crash_zoom
+    category: camera
+    title: 急速推镜
+    hint: 一下冲到脸上，适合开场和反转
+    prompt: Sudden crash zoom that snaps from a medium shot to an extreme close-up of the subject in a split second, with motion blur during the move, then holds steady. The subject reacts with a sharp look at the camera.
 
-  - id: neon
-    category: light
-    title: 霓虹夜色
-    hint: 粉紫和青蓝的灯光在脸上流动
-    prompt: Night city atmosphere. Magenta and cyan neon signs flicker and sweep across the subject, wet reflections and colorful bokeh in the background. Moody cyberpunk color grade, subtle head movement.
-  - id: golden_hour
-    category: light
-    title: 落日逆光
-    hint: 阳光从身后漫过来，头发发着光
-    prompt: Golden hour backlight. Warm low sun flares behind the subject, light rays drift through the frame, hair glows and moves gently in the breeze, floating dust particles. Dreamy, warm film look.
   - id: rain_window
     category: light
     title: 雨夜玻璃
@@ -63,6 +53,16 @@ templates:
     title: 初雪
     hint: 大片雪花安静地落下来
     prompt: Gentle snowfall. Large soft snowflakes drift down at different depths in front of and behind the subject, cold blue ambient light with warm lamps in the distance, visible breath, slow and peaceful.
+  - id: neon
+    category: light
+    title: 霓虹夜色
+    hint: 粉紫和青蓝的灯光在脸上流动
+    prompt: Night city atmosphere. Magenta and cyan neon signs flicker and sweep across the subject, wet reflections and colorful bokeh in the background. Moody cyberpunk color grade, subtle head movement.
+  - id: golden_hour
+    category: light
+    title: 落日逆光
+    hint: 阳光从身后漫过来，头发发着光
+    prompt: Golden hour backlight. Warm low sun flares behind the subject, light rays drift through the frame, hair glows and moves gently in the breeze, floating dust particles. Dreamy, warm film look.
   - id: embers
     category: light
     title: 火星飞扬

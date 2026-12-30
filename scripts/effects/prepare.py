@@ -52,7 +52,8 @@ def main() -> None:
             im.putalpha(mask)
             im.save(out / f"{who}_{side}.png")
     crops = {"close-up": 0.35, "cup": 0.75, "kettle": 0.95, "lake": 0.5, "linwan": 0.2, "linzhiqiu": 0.2,
-             "night-phone": 0.45, "pour": 0.6, "terrace": 0.75, "window": 0.6}
+             "night-phone": 0.45, "pour": 0.6, "terrace": 0.75, "window": 0.6,
+             "cat": 0.75, "lighthouse": 0.35, "market": 0.4, "perfume": 0.6, "ramen": 0.45, "tea": 0.4, "train": 0.4}
     for name, at in crops.items():
         im = ImageOps.fit(Image.open(MEDIA / f"{name}.jpg").convert("RGB"), SIZE, Image.Resampling.LANCZOS, centering=(0.5, at))
         im.putalpha(255)
