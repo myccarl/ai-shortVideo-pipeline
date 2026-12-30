@@ -114,8 +114,8 @@ def make_hero_frame(src: str | Path, out: str | Path) -> str:
 
 
 def make_cta_frame(src: str | Path, out: str | Path) -> str:
-    """下单卡：商品上移缩小，给价格标签和引导按钮留出下半屏。"""
-    return _vertical(src, out, width=0.72, height=0.42, center_y=0.38, photo_height=0.60)
+    """下单卡：商品上移缩小，给价格标签和引导按钮留出下半屏（电商流程的价格标签从约 1130 开始）。"""
+    return _vertical(src, out, width=0.72, height=0.42, center_y=0.34, photo_height=0.48)
 
 
 def make_detail_frame(src: str | Path, out: str | Path, crop_ratio: float = 0.6) -> str:

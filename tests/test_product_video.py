@@ -181,8 +181,13 @@ def test_cta_frame_leaves_room_for_price(tmp_path, mod):
     tall = Image.new("RGB", (600, 900), (225, 220, 210))
     ImageDraw.Draw(tall).rectangle((150, 200, 450, 780), fill=(30, 60, 220))
     tall.save(tmp_path / "tall.jpg")
-    for src in (_white_product(tmp_path / "p.jpg"), tmp_path / "tall.jpg"):
-        assert _blue_box(mod.make_cta_frame(src, tmp_path / "c.jpg"))[3] < 1220   # 价格标签从 1270 开始
+    edge = Image.effect_noise((600, 900), 90).convert("RGB")    # 分不清商品在哪时，整张照片都要让开
+    ImageDraw.Draw(edge).rectangle((0, 100, 599, 880), fill=(0, 0, 255))
+    edge.save(tmp_path / "edge.jpg")
+    for src in (_white_product(tmp_path / "p.jpg"), tmp_path / "tall.jpg", tmp_path / "edge.jpg"):
+        bottom = _blue_box(mod.make_cta_frame(src, tmp_path / "c.jpg"))[3]
+        assert 960 + (bottom - 960) * 1.12 < 1240       # 推近到底也不超过原管线的价格标签
+        assert bottom < 1130                            # 电商管线的价格标签
 
 
 # ── 端到端（mock 付费接口） ───────────────────────────────────────
