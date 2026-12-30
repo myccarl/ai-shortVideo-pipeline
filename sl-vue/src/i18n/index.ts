@@ -80,9 +80,19 @@ export function tx(text: string, args: readonly unknown[] = []): string {
 export function txServer(text: string): string {
   if (locale === "zh") return text;
   if (text.includes("\n")) return text.split("\n").map(txServer).join("\n");
-  if (!/[\u4e00-\u9fff]/.test(text)) return text.replace(/（/g, " (").replace(/）/g, ")");
+  if (!/[\u4e00-\u9fff。]/.test(text)) return text.replace(/（/g, " (").replace(/）/g, ")");
   const key = text.trim();
   if (messages[key] !== undefined) return text.replace(key, () => messages[key]);
+  if (key.endsWith("，请恢复原素材或重新报价确认") && key.includes("、")) {
+    return key.split("、").map(txServer).join(" · ");
+  }
+  // QualityReport.format_summary_line groups several warnings into one notification.
+  const summary = /^⚠️ 本次成片有 (\d+) 项降级：(.+)$/.exec(key);
+  if (summary) {
+    const warnings = summary[2].split(/；(?=[A-Z_0-9]+（)/).map(item =>
+      item.replace(/^([A-Z_0-9]+)（(.+)）$/, (_, code, message) => `${code} (${txServer(message)})`));
+    return `⚠️ ${tx("{0} 项降级", [summary[1]])} · ${warnings.join(" · ")}`;
+  }
   if (key.length > 400) return text; // 方案全文这类长内容本来就是中文，不逐条比对
   for (const { test, to } of patterns) {
     const found = test.exec(key);

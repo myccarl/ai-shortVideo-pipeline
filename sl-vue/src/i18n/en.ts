@@ -2941,5 +2941,6 @@ const messages: Record<string, string> = {
   "向右": "right",
   "节点{0}移动，坐标 {1}, {2}": "Moved node {0} to {1}, {2}",
   "访问令牌": "Access token",
+  "{0} 批量渲染": "{0} · Batch render",
 };
 export default messages;

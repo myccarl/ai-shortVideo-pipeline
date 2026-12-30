@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tx } from "@/i18n";
+import { sceneLabel } from "@/utils/time";
 // 画布节点：镜头文案（旁白 + 画面描述）
 import { Handle, Position } from "@vue-flow/core";
 import { formatClipStatus } from "@/types/web";
@@ -21,7 +22,7 @@ defineProps<{ data: TextNodeData; selected?: boolean }>();
       <span>{{ tx("{0} 秒", [data.shot.duration]) }}</span>
     </div>
     <p class="mt-3 font-serif text-[16px] leading-[27px] text-neutral-900 line-clamp-4">{{ data.shot.narration || tx("（无旁白）") }}</p>
-    <p class="mt-2 text-[12px] leading-[18px] text-neutral-500 line-clamp-2">{{ visualOf(data.shot) }}</p>
+    <p class="mt-2 text-[12px] leading-[18px] text-neutral-500 line-clamp-2">{{ sceneLabel(visualOf(data.shot), true) }}</p>
     <Handle v-if="data.assetTarget" id="asset" type="target" :position="Position.Top" />
     <Handle type="source" :position="Position.Right" />
   </div>
