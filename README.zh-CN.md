@@ -6,6 +6,8 @@
 
 <p>专业画布 · 跨镜头角色一致性 · 局部重拍 · 电商带货 · 逐镜头成本追踪</p>
 
+⭐ 如果这个项目帮你省了时间，欢迎花两秒钟[给 GitHub 主仓库点个 Star](https://github.com/myccarl/ai-shortVideo-pipeline)。每一颗星都是我持续维护这个开源项目的动力。
+
 [![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![在线体验](https://img.shields.io/badge/在线体验-工作台-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 [![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-8fcbff?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)

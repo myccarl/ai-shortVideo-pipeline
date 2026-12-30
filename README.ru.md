@@ -6,6 +6,8 @@
 
 <p>Соберите раскадровку на холсте, используйте одних и тех же персонажей в разных сценах и переснимайте нужные фрагменты. А из фотографий товара можно сделать рекламный ролик.</p>
 
+⭐ Если myAiVideos сэкономил вам время, [поставьте проекту звезду на GitHub](https://github.com/myccarl/ai-shortVideo-pipeline). Каждая звезда вдохновляет меня развивать проект дальше.
+
 [![Посмотреть 24 эффекта](https://img.shields.io/badge/Каталог-24_эффекта-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Попробовать демоверсию](https://img.shields.io/badge/Демо-Рабочая_область-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 [![Сайт проекта](https://img.shields.io/badge/Сайт-Примеры_работ-1e1e1e?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)

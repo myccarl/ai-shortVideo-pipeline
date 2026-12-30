@@ -56,6 +56,10 @@ em { color: var(--gold); font-style: normal }
 .more { white-space: nowrap; border-bottom: 1px solid #efd09a66; padding-block: 3px }
 .more:hover { border-color: currentColor }
 .facts { margin-top: 17px; font-size: 13px; color: #a4acc0 }
+.star-link { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 6px; margin-top: 6px; padding-block: 8px; font-size: 14px }
+.star-link [aria-hidden], .star-link strong { color: var(--gold) }
+.star-link strong { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: #efd09a66 }
+.star-link:hover strong { text-decoration-color: currentColor }
 .hero .cta { row-gap: 12px }
 .tour-link { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; font-weight: 600; white-space: nowrap }
 .tour-link::before { content: ""; border-block: 6px solid transparent; border-left: 9px solid var(--gold) }

@@ -6,6 +6,8 @@
 
 <p>Plan shots on a canvas, reuse characters, reshoot a few seconds or turn product photos into a product video.</p>
 
+⭐ If myAiVideos saved you time, please [star the project on GitHub](https://github.com/myccarl/ai-shortVideo-pipeline). Every star encourages me to keep working on it.
+
 [![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Live demo](https://img.shields.io/badge/Live_demo-Workbench-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
 [![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-8fcbff?style=for-the-badge&labelColor=1e1e1e)](https://youtu.be/P93NH0ErwW4)
