@@ -1746,6 +1746,14 @@ async def resume_project(
         raise
 
 
+def _filmed(conversation_id: str, review: dict[str, Any], index: int) -> bool:
+    """Whether a shot has a take to review, with no other video of it still running at the provider."""
+    clip = review["enriched_clips"][index]
+    take = next((v for v in clip.get("versions") or [] if v.get("n") == clip.get("current_version")), None)
+    return bool(clip.get("status") == "waiting_review" and take and os.path.isfile(str(take.get("path") or ""))
+                and not GenerationOrchestrator.open_video(conversation_id, index, review))
+
+
 async def _start_resume(proj: WebProject, bg: BackgroundTasks, ticket: Ticket) -> dict[str, Any]:
     project_id = proj.id
     state = await _get_state_store().get(proj.conversation_id)
@@ -1765,6 +1773,14 @@ async def _start_resume(proj: WebProject, bg: BackgroundTasks, ticket: Ticket) -
             (i for i, c in enumerate(enriched_clips) if c.get("status") != "locked"),
             total_clips,
         )
+        if resume_index < total_clips and _filmed(proj.conversation_id, review, resume_index):
+            # The stored review is from before the work that was cut off, so this shot still waits for
+            # a decision although it is paid for. Ask again: Continue goes on from there.
+            await update_project_fields(project_id, status="reviewing", error="")
+            await append_project_event(project_id, "status", {
+                "status": "reviewing", "message": f"第 {resume_index + 1} 段已经拍好，请确认后继续"})
+            get_generation_queue().drop(ticket)
+            return {"project_id": project_id, "status": "reviewing", "resume_index": resume_index}
         next_status = "postprod" if resume_index >= total_clips else "generating"
         await update_project_fields(project_id, status=next_status, error="")
 

@@ -963,6 +963,7 @@ const messages: Record<string, string> = {
   "动作失败，已停止。请核对回执与已返回素材": "An action failed and work stopped. Check the receipt and returned assets",
   "场景 {0}": "Scene {0}",
   "重拍中断，已对账，请核对批次明细": "The reshoot was interrupted and reconciled. Please check the batch",
+  "第 {0} 段已经拍好，请确认后继续": "Clip {0} is already filmed. Review it to continue.",
   "服务重启导致任务中断，可点击续跑继续生成": "A server restart interrupted this. Click resume to continue",
   "同一时点值不同或累计回退，须逐行确认更正": "Values differ or went down for the same time. Confirm each correction",
   "文件内同作品数据冲突": "Conflicting data for the same post in this file",

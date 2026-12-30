@@ -2020,6 +2020,7 @@ const messages: Record<string, string> = {
   "重新合成失败": "Could not reassemble",
   "已从第 {0} 段续跑...": "Resumed from clip {0}...",
   "已触发续跑（第 {0} 段）": "Resume started (clip {0})",
+  "第 {0} 段已经拍好，请确认后继续": "Clip {0} is already filmed. Review it to continue.",
   "续跑失败": "Could not resume",
   "已提交评分：{0} 分": "Rating submitted: {0}",
   "提交评分失败": "Could not submit the rating",

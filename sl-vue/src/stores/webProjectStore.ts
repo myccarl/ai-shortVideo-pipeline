@@ -569,6 +569,12 @@ export const useWebProjectStore = defineStore("webProject", () => {
     try {
       const res = await resumeProject(currentProject.value.id);
       currentProject.value.status = res.status as WebProjectStatus;
+      if (res.status === "reviewing") {
+        // the shot was filmed before the interruption: nothing runs, it waits for a decision
+        await loadProject(currentProject.value.id, true);
+        notice.value = tx("第 {0} 段已经拍好，请确认后继续", [res.resume_index + 1]);
+        return true;
+      }
       progressMessage.value = tx("已从第 {0} 段续跑...", [res.resume_index + 1]);
       notice.value = tx("已触发续跑（第 {0} 段）", [res.resume_index + 1]);
       return true;
