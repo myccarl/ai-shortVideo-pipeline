@@ -7,11 +7,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from config.settings import get_settings
 from layers.L4_audio import voiceover
 from layers.L4_audio.voiceover import TTSResult, WordTimestamp
+from pipeline.ecommerce_video import frames as ecom_frames
 from pipeline.product_video import compliance, frames, runner, script as script_mod, visual
 from pipeline.product_video.cost import CostLedger
 from pipeline.product_video.models import ProductInput, ProductProfile
@@ -143,6 +144,45 @@ def test_cutout_skips_non_white_background(tmp_path, monkeypatch):
 def test_hero_frame_is_vertical(tmp_path):
     out = frames.make_hero_frame(_white_product(tmp_path / "p.jpg"), tmp_path / "h.jpg")
     assert Image.open(out).size == (frames.W, frames.H)
+
+
+def _blue_box(path) -> tuple[int, int, int, int]:
+    """成片画面里蓝色商品的外框。"""
+    r, _, b = Image.open(path).convert("RGB").split()
+    return ImageChops.subtract(b, r).point(lambda v: 255 if v > 80 else 0).getbbox()
+
+
+@pytest.mark.parametrize("mod", [frames, ecom_frames])
+def test_hero_frame_fills_screen_without_card_or_ghost(tmp_path, mod):
+    out = mod.make_hero_frame(_white_product(tmp_path / "p.jpg"), tmp_path / "h.jpg")
+    im = Image.open(out).convert("RGB")
+    # 四边都是照片自己的白底，没有压暗的虚化底，也没有第二个商品的重影
+    for xy in ((5, 5), (1074, 5), (5, 1914), (1074, 1914), (540, 1800), (540, 60)):
+        assert min(im.getpixel(xy)) > 245
+    x1, y1, x2, y2 = _blue_box(out)
+    assert abs((x1 + x2) / 2 - 540) < 12                  # 居中
+    assert (y2 - y1) / (x2 - x1) == pytest.approx(2, abs=0.05)   # 比例不变、没被裁
+    assert y2 - y1 > 850                                  # 足够大
+
+
+@pytest.mark.parametrize("mod", [frames, ecom_frames])
+def test_hero_frame_keeps_whole_photo_when_background_is_busy(tmp_path, mod):
+    im = Image.effect_noise((900, 900), 90).convert("RGB")
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 400, 40, 500), fill=(0, 0, 255))      # 贴着照片左右两边的内容也不能丢
+    d.rectangle((860, 400, 899, 500), fill=(0, 0, 255))
+    im.save(tmp_path / "busy.jpg")
+    x1, _, x2, _ = _blue_box(mod.make_hero_frame(tmp_path / "busy.jpg", tmp_path / "h.jpg"))
+    assert x1 <= 3 and x2 >= 1077
+
+
+@pytest.mark.parametrize("mod", [frames, ecom_frames])
+def test_cta_frame_leaves_room_for_price(tmp_path, mod):
+    tall = Image.new("RGB", (600, 900), (225, 220, 210))
+    ImageDraw.Draw(tall).rectangle((150, 200, 450, 780), fill=(30, 60, 220))
+    tall.save(tmp_path / "tall.jpg")
+    for src in (_white_product(tmp_path / "p.jpg"), tmp_path / "tall.jpg"):
+        assert _blue_box(mod.make_cta_frame(src, tmp_path / "c.jpg"))[3] < 1220   # 价格标签从 1270 开始
 
 
 # ── 端到端（mock 付费接口） ───────────────────────────────────────

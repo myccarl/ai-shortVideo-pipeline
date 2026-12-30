@@ -8,6 +8,7 @@ import logging
 import subprocess
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 log = logging.getLogger(__name__)
@@ -38,22 +39,83 @@ def _fit(im: Image.Image, max_w: int, max_h: int) -> Image.Image:
     return im
 
 
-def make_hero_frame(src: str | Path, out: str | Path, product_ratio: float = 0.82,
-                    max_height_ratio: float = 0.62, center_y_ratio: float = 0.44) -> str:
-    """商品原图居中 + 同图高斯模糊铺满背景（竖版 9:16）。"""
+def _product_box(im: Image.Image) -> tuple[float, float, float, float] | None:
+    """干净背景的商品图：返回商品外框（占整图的比例）。背景杂乱或商品贴边时返回 None。
+
+    每一行的背景色由左右两边的像素推算，所以带渐变、有桌面分界线的棚拍图也能识别。
+    """
+    a = np.asarray(im.resize((240, 240), Image.BILINEAR).filter(ImageFilter.GaussianBlur(1)), dtype=np.float32)
+    left, right = a[:, :4].mean(axis=1), a[:, -4:].mean(axis=1)
+    if max(np.abs(np.diff(left, axis=0)).max(), np.abs(np.diff(right, axis=0)).max()) > 14:
+        return None
+    if np.abs(left - right).max() > 40:
+        return None
+    t = np.linspace(0, 1, 240, dtype=np.float32)[None, :, None]
+    backdrop = left[:, None] * (1 - t) + right[:, None] * t
+    diff = np.abs(a - backdrop).max(axis=2) > 12
+    mask = Image.fromarray(diff.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    box = mask.getbbox()
+    if not box or min(box[0], box[1], 240 - box[2], 240 - box[3]) < 3:
+        return None
+    if (box[2] - box[0]) * (box[3] - box[1]) < 240 * 240 * 0.03:
+        return None
+    return box[0] / 240, box[1] / 240, box[2] / 240, box[3] / 240
+
+
+def _place(im: Image.Image, scale: float, ox: int, oy: int, feather: int = 90) -> Image.Image:
+    """照片按 scale 放到竖版画布的 (ox, oy)；没盖到的地方由照片边缘的颜色柔和延伸，看不出接缝。"""
+    im = im.resize((max(round(im.width * scale), 1), max(round(im.height * scale), 1)), Image.LANCZOS)
+    a = np.asarray(im)
+    xs, ys = np.arange(W) - ox, np.arange(H) - oy
+    photo = Image.fromarray(a[np.clip(ys, 0, im.height - 1)][:, np.clip(xs, 0, im.width - 1)])
+
+    def ramp(pos: np.ndarray, size: int, full: int) -> np.ndarray:
+        r = np.ones(full, dtype=np.float32)
+        if pos[0] < 0:
+            r = np.minimum(r, np.clip(pos / feather, 0, 1))
+        if pos[-1] > size - 1:
+            r = np.minimum(r, np.clip((size - 1 - pos) / feather, 0, 1))
+        return r
+
+    alpha = ramp(ys, im.height, H)[:, None] * ramp(xs, im.width, W)[None, :]
+    if alpha.min() >= 1:
+        return photo
+    mask = Image.fromarray((alpha * 255).astype(np.uint8))
+    return Image.composite(photo, photo.filter(ImageFilter.GaussianBlur(45)), mask)
+
+
+def _vertical(src: str | Path, out: str | Path, *, width: float, height: float, center_y: float,
+              photo_height: float) -> str:
     im = _open_rgb(src)
-    bg = ImageOps.fit(im, (W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(40))
-    bg = Image.blend(bg, Image.new("RGB", (W, H), (20, 20, 20)), 0.25)
-    fg = _fit(im, int(W * product_ratio), int(H * max_height_ratio))
-    bg.paste(fg, ((W - fg.width) // 2, int(H * center_y_ratio - fg.height / 2)))
+    box = _product_box(im)
+    if box:
+        x1, y1, x2, y2 = box
+        # 照片左右最多各裁掉一成，外框识别偏小时也不至于切到商品
+        scale = min(W * width / ((x2 - x1) * im.width), H * height / ((y2 - y1) * im.height), W * 1.25 / im.width)
+        ox = W / 2 - (x1 + x2) / 2 * im.width * scale
+        oy = H * center_y - (y1 + y2) / 2 * im.height * scale
+        if im.width * scale >= W:
+            ox = min(max(ox, W - im.width * scale), 0)
+        if im.height * scale >= H and photo_height >= 1:
+            oy = min(max(oy, H - im.height * scale), 0)
+    else:  # 分不清商品在哪：整张照片都保留，不裁
+        scale = min(W / im.width, H * photo_height / im.height)
+        ox = (W - im.width * scale) / 2
+        oy = max(H * center_y - im.height * scale / 2, 0)
+        oy = min(oy, max(H - im.height * scale, 0))
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    bg.save(out, quality=95)
+    _place(im, scale, round(ox), round(oy)).save(out, quality=95)
     return str(out)
+
+
+def make_hero_frame(src: str | Path, out: str | Path) -> str:
+    """主视觉：商品照片铺满竖版 9:16，商品完整、居中、尽量大。"""
+    return _vertical(src, out, width=0.84, height=0.70, center_y=0.47, photo_height=1.0)
 
 
 def make_cta_frame(src: str | Path, out: str | Path) -> str:
     """下单卡：商品上移缩小，给价格标签和引导按钮留出下半屏。"""
-    return make_hero_frame(src, out, product_ratio=0.72, max_height_ratio=0.42, center_y_ratio=0.38)
+    return _vertical(src, out, width=0.72, height=0.42, center_y=0.38, photo_height=0.60)
 
 
 def make_detail_frame(src: str | Path, out: str | Path, crop_ratio: float = 0.6) -> str:
