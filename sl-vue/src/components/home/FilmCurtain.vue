@@ -3,10 +3,12 @@ import LoopClip from "./LoopClip.vue";
 import { effectMedia } from "@/components/effects/media";
 import cup from "@/assets/wall/cup.mp4";
 import cupPoster from "@/assets/wall/cup.webp";
+import terrace from "@/assets/wall/terrace.mp4";
+import terracePoster from "@/assets/wall/terrace.webp";
 import kettle from "@/assets/wall/kettle.mp4";
 import kettlePoster from "@/assets/wall/kettle.webp";
 
-/** 首屏背景：一排斜切的竖屏镜头同时在放，悬停的那条展开。窄屏只留前几条。 */
+/** 一排网点剧照，每格一种颜色，悬停时变成彩色成片。窄屏只留前几条。 */
 const strips = [
   effectMedia("embers"),
   effectMedia("neon"),
@@ -14,34 +16,26 @@ const strips = [
   effectMedia("first_snow"),
   { src: cup, poster: cupPoster },
   effectMedia("golden_hour"),
-  effectMedia("cold_mist"),
+  { src: terrace, poster: terracePoster },
 ];
+const prints = import.meta.glob<string>("@/assets/halftone/*.webp", { eager: true, import: "default" });
+const print = (name: string) => Object.entries(prints).find(([path]) => path.endsWith(`/${name}.webp`))?.[1];
+const names = ["embers", "neon", "kettle", "first_snow", "cup", "golden_hour", "terrace"];
 </script>
 
 <template>
-  <div class="curtain absolute inset-y-0 flex gap-1.5" aria-hidden="true" data-testid="film-curtain">
-    <div v-for="(s, i) in strips" :key="s.src" class="strip relative min-w-0 overflow-hidden" :style="{ '--i': i }">
-      <div class="picture absolute inset-y-0"><LoopClip :src="s.src" :poster="s.poster" /></div>
+  <div class="flex" aria-hidden="true" data-testid="film-curtain">
+    <div v-for="(s, i) in strips" :key="s.src" class="strip" :style="{ backgroundImage: `url(${print(names[i])})`, backgroundColor: `var(--s${i})` }">
+      <LoopClip :src="s.src" :poster="s.poster" />
     </div>
   </div>
 </template>
 
 <style scoped>
-.curtain { left: -7%; right: -7%; }
-.strip {
-  flex: 1 1 0; transform: skewX(-7deg); background: theme("colors.neutral.900");
-  transition: flex-grow 0.8s cubic-bezier(0.22, 1, 0.36, 1);
-  animation: drop 1.1s cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(var(--i) * 70ms);
-}
-.strip:nth-child(even) { animation-name: lift; }
-/* 画面反向摆正，并留出斜切吃掉的两侧 */
-.picture { left: -34%; right: -34%; transform: skewX(7deg); }
-@keyframes drop { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
-@keyframes lift { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
-@media (hover: hover) { .strip:hover { flex-grow: 1.9; } }
+.strip { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; border-top: 1px solid theme("colors.ink"); background-position: center 22%; background-size: cover; }
+.strip + .strip { border-left: 1px solid theme("colors.ink"); }
+.strip > :deep(video) { position: absolute; inset: 0; object-position: center 22%; opacity: 0; }
+@media (hover: hover) { .strip:hover > :deep(video) { opacity: 1; } }
 @media (max-width: 1023px) { .strip:nth-child(n + 6) { display: none; } }
-@media (max-width: 639px) {
-  .curtain { left: -16%; right: -16%; }
-  .strip:nth-child(n + 4) { display: none; }
-}
+@media (max-width: 639px) { .strip:nth-child(n + 4) { display: none; } }
 </style>

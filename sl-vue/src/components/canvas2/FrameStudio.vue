@@ -182,7 +182,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
               <button type="button" class="h-9 w-9 text-2xl leading-none hover:text-white" :aria-label="tx('下一帧')" @click="seek(time + FRAME)">›</button>
             </div>
             <span class="font-serif text-lg tabular-nums text-gold-200">{{ clock(time) }}</span>
-            <button type="button" class="sheen bg-gold-300 px-6 py-2.5 text-neutral-950 disabled:opacity-40" :disabled="submitting || !duration" data-testid="cv-studio-grab" @click="grab">{{ tx("截下这一帧") }}</button>
+            <button type="button" class="sheen bg-gold-300 px-6 py-2.5 text-ink disabled:opacity-40" :disabled="submitting || !duration" data-testid="cv-studio-grab" @click="grab">{{ tx("截下这一帧") }}</button>
           </div>
         </div>
         <p v-else-if="frame" class="shrink-0 text-center text-[13px]">
@@ -222,7 +222,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
             >
               <img :src="buildAuthorizedAssetUrl(f.url)" alt="" :class="['w-full object-cover', vertical ? 'aspect-[9/16]' : 'aspect-video']" draggable="false" />
               <span class="absolute left-1.5 top-1.5 film bg-black/55 px-1 text-[11px] text-white">#{{ f.n }}</span>
-              <span v-if="f.n === target.raw.frame_pick" class="absolute inset-x-[3px] bottom-[3px] bg-gold-300 text-center text-[11px] text-neutral-950">{{ tx("已挑") }}</span>
+              <span v-if="f.n === target.raw.frame_pick" class="absolute inset-x-[3px] bottom-[3px] bg-gold-300 text-center text-[11px] text-ink">{{ tx("已挑") }}</span>
             </button>
           </div>
         </div>
@@ -241,7 +241,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
             <div class="flex items-center gap-3">
               <button
                 type="button" :disabled="submitting || !note.trim()" data-testid="cv-studio-edit"
-                :class="['border px-5 py-2 disabled:opacity-40', confirming ? 'border-rose-400 bg-rose-600 text-white' : 'border-gold-300 text-gold-200 hover:bg-gold-300 hover:text-neutral-950']" @click="edit"
+                :class="['border px-5 py-2 disabled:opacity-40', confirming ? 'border-rose-400 bg-rose-600 text-white' : 'border-gold-300 text-gold-200 hover:bg-gold-300 hover:text-ink']" @click="edit"
               >{{ submitting ? tx("正在处理…") : confirming ? tx("确认改图 · 约 ¥{0}", [cost.toFixed(2)]) : tx("改这张图 · 约 ¥{0}", [cost.toFixed(2)]) }}</button>
               <button v-if="confirming" type="button" class="text-slate-300" @click="confirming = false">{{ tx("取消") }}</button>
             </div>
@@ -251,7 +251,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
 
           <SaveMaterial :key="`${targetIndex}-${frame.n}`" :index="targetIndex" :n="frame.n" :submitting="submitting" />
           <div class="space-y-2 md:mt-auto">
-            <button type="button" :disabled="submitting || frame.stale" class="sheen w-full bg-gold-300 py-3 text-neutral-950 disabled:opacity-40" data-testid="cv-studio-use" @click="emit('use', targetIndex, frame.n)">
+            <button type="button" :disabled="submitting || frame.stale" class="sheen w-full bg-gold-300 py-3 text-ink disabled:opacity-40" data-testid="cv-studio-use" @click="emit('use', targetIndex, frame.n)">
               {{ willReshoot ? tx("用它当首帧，去重拍镜头 {0}", [target.no]) : tx("用它当镜头 {0} 的首帧", [target.no]) }}
             </button>
             <p v-if="willReshoot" class="text-center text-xs text-slate-300">{{ tx("这一步不花钱，重拍前会先报价。") }}</p>
@@ -268,15 +268,15 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
 .cv-scrub { appearance: none; display: block; width: 100%; height: 28px; background: transparent; cursor: ew-resize; }
 .cv-scrub::-webkit-slider-runnable-track {
   height: 1px;
-  background: linear-gradient(to right, theme("colors.gold.300") var(--played, 0%), rgba(255, 255, 255, 0.3) var(--played, 0%));
+  background: linear-gradient(to right, theme("colors.gold.300") var(--played, 0%), #a8a8a8 var(--played, 0%));
 }
-.cv-scrub::-moz-range-track { height: 1px; background: rgba(255, 255, 255, 0.3); }
+.cv-scrub::-moz-range-track { height: 1px; background: #a8a8a8; }
 .cv-scrub::-moz-range-progress { height: 1px; background: theme("colors.gold.300"); }
 .cv-scrub::-webkit-slider-thumb { appearance: none; width: 3px; height: 24px; margin-top: -12px; border: 0; border-radius: 0; background: theme("colors.gold.200"); }
 .cv-scrub::-moz-range-thumb { width: 3px; height: 24px; border: 0; border-radius: 0; background: theme("colors.gold.200"); }
 
-/* 快门：一道暖白光很快退去 */
-.cv-shutter { position: absolute; inset: 0; pointer-events: none; background: theme("colors.gold.50"); animation: shutter 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+/* 快门：一道白光很快退去 */
+.cv-shutter { position: absolute; inset: 0; pointer-events: none; background: #fff; animation: shutter 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 @keyframes shutter { from { opacity: 0.95; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .cv-shutter { display: none; } }
 </style>

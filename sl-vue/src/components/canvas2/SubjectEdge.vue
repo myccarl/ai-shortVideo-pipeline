@@ -27,8 +27,8 @@ const route = computed(() => {
 <template>
   <BaseEdge
     :id="id" v-bind="route" :label="label"
-    :label-show-bg="true" :label-bg-style="{ fill: '#f7e9d8' }"
+    :label-show-bg="true" :label-bg-style="{ fill: '#ffffff' }"
     :label-bg-padding="[6, 3]" :label-bg-border-radius="6"
-    :label-style="{ fontSize: '13px', fontWeight: 500, fill: '#7d4818' }"
+    :label-style="{ fontSize: '13px', fontWeight: 500, fill: '#1e1e1e' }"
   />
 </template>

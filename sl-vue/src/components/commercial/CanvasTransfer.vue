@@ -356,9 +356,9 @@ async function check() {
 .bridge { min-width: 0; overflow-wrap: anywhere; }
 .bridge dt { @apply mb-1 text-xs text-neutral-500; }
 .bridge button { @apply border border-neutral-300 text-neutral-800 px-3 py-2 hover:bg-neutral-100; }
-.bridge button.accent { @apply bg-gold-300 text-ink border-transparent font-semibold hover:bg-gold-700; }
+.bridge button.accent { @apply bg-ink text-white border-transparent font-medium hover:bg-black; }
 .bridge button:disabled { @apply opacity-50 cursor-not-allowed; }
 .bridge label { @apply grid gap-1.5 min-w-0; }
 .bridge .attest { @apply flex items-center gap-2; }
-.bridge select { @apply bg-ink text-neutral-900 p-2.5 border border-neutral-200 min-w-0 max-w-full w-full; }
+.bridge select { @apply bg-white text-neutral-900 p-2.5 border border-neutral-200 min-w-0 max-w-full w-full; }
 </style>

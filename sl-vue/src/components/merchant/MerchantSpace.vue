@@ -117,7 +117,7 @@ function close() {
 <style>
 .merchant { overflow-wrap: anywhere; }
 .merchant .sheet { @apply space-y-5 bg-white border border-neutral-200 px-4 py-5 md:p-7; }
-.merchant h2 { @apply font-serif text-2xl font-black; }
+.merchant h2 { @apply font-serif text-2xl font-medium; }
 .merchant h3 { @apply text-base text-gold-700 font-medium; }
 .merchant .hint { @apply text-neutral-500 text-xs leading-5; }
 .merchant .caution { @apply bg-amber-50 border-l-2 border-amber-500 px-4 py-3 text-amber-700; }
@@ -126,13 +126,13 @@ function close() {
 .merchant label { @apply grid gap-2 text-neutral-700 min-w-0; }
 .merchant .check { @apply flex items-center gap-2; }
 .merchant input:not([type=checkbox]), .merchant select, .merchant textarea {
-  @apply min-w-0 max-w-full block w-full p-2.5 border border-neutral-200 text-neutral-900 bg-ink;
+  @apply min-w-0 max-w-full block w-full p-2.5 border border-neutral-200 text-neutral-900 bg-white;
 }
 .merchant .order-row { @apply grid grid-cols-2 md:grid-cols-[2fr_1.4fr_1fr_1fr] gap-3 items-center text-left text-neutral-700 w-full px-2 py-4 hover:bg-neutral-50; }
 .merchant summary { @apply cursor-pointer text-neutral-600; }
 .merchant details p { @apply text-sm mt-2; }
 .merchant footer { @apply flex gap-3 border-t border-neutral-200 pt-4; }
-.merchant .primary { @apply px-4 py-2.5 font-semibold text-ink bg-gold-300 hover:bg-gold-700; }
+.merchant .primary { @apply px-4 py-2.5 font-medium text-white bg-ink hover:bg-black; }
 .merchant .muted { @apply px-4 py-2.5 text-neutral-800 border border-neutral-300 hover:bg-neutral-100; }
 .merchant button:disabled { @apply opacity-50 cursor-not-allowed; }
 </style>

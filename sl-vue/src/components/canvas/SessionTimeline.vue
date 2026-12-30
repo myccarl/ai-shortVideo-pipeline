@@ -13,16 +13,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (event: "select-clip", clipIndex: number): void }>();
 
-const STAGE_ICONS: Record<string, string> = {
-  session: "📦",
-  character: "👤",
-  scene: "🏞️",
-  refimg: "🖼️",
-  storyboard: "📋",
-  clip: "🎬",
-  final: "🎞️",
-};
-
 const STAGE_LABELS: Record<string, string> = {
   session: tx("会话"),
   character: tx("角色"),
@@ -108,7 +98,6 @@ function clickEvent(event: ClipReviewEvent): void {
       >
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
-            <span class="text-base">{{ STAGE_ICONS[event.stage] ?? "•" }}</span>
             <span class="text-slate-400">{{ stageLabel(event.stage) }}</span>
             <span :class="['font-medium', DECISION_TONE[event.decision] ?? 'text-slate-200']">
               {{ decisionLabel(event.decision) }}

@@ -13,7 +13,7 @@ const stage = computed(() => Boolean(route.meta.workbench) || route.matched?.len
   <main
     :class="[
       'flex-1 overflow-auto',
-      cinema ? 'film bg-ink text-white' : stage ? 'stage text-neutral-900' : 'satin-navy text-slate-100',
+      cinema ? 'flip bg-[#fff] text-white' : stage ? 'stage text-neutral-900' : 'flip bg-[#fff] text-slate-100',
       noPadding ? '' : 'p-5 md:p-8',
     ]"
   >

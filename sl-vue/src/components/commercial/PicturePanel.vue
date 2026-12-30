@@ -91,7 +91,7 @@ function candidate() {
           :aria-pressed="draft.motion === mode" @click="draft.motion = mode; draft.amount ||= 6">{{ label }}</button>
       </div>
       <template v-for="[key,label,min,max] in sliders" :key="key">
-        <label v-if="key !== 'amount' || draft.motion !== 'still'" class="grid grid-cols-[5em_1fr_3em] gap-2 items-center">
+        <label v-if="key !== 'amount' || draft.motion !== 'still'" class="grid grid-cols-[min(10em,34%)_1fr_3em] gap-2 items-center">
           {{ label }}
           <input class="min-w-0 w-full" type="range" :data-testid="'take-'+key" :min="min" :max="max" v-model.number="draft[key]" />
           <span class="font-mono text-right">{{ draft[key] }}%</span>
@@ -112,6 +112,6 @@ function candidate() {
 
 <style scoped>
 .choice { @apply border border-neutral-200 px-3 py-2 hover:border-amber-400; }
-.choice[aria-pressed=true], [data-testid=generate-take] { color: #17120a; background: #eac475; border-color: #eac475; }
+.choice[aria-pressed=true], [data-testid=generate-take] { color: #fff; background: #1e1e1e; border-color: #1e1e1e; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 </style>

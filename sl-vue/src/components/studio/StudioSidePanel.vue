@@ -245,7 +245,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
           </div>
         </div>
         <div v-else class="text-[13px] leading-6 text-neutral-800 whitespace-pre-line">
-          <span class="text-[11px] mr-1 text-neutral-400">✦</span>{{ shown(m) }}
+          {{ shown(m).replace(/[\p{Extended_Pictographic}\uFE0F]\s?/gu, "") }}
           <button v-if="m.text.length > LONG" type="button" class="text-[11px] text-blue-700 ml-1" @click="toggle(m.key)">
             {{ expanded.has(m.key) ? tx("收起") : tx("展开") }}
           </button>
