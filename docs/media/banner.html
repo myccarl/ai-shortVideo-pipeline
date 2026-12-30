@@ -1,5 +1,6 @@
 <!doctype html>
-<!-- Source of banner.webp: open in Chrome at 1280×440 and 2× scale, take a screenshot. Needs sl-vue/node_modules for the fonts. -->
+<!-- Source of banner.webp, banner.en.webp (add ?en) and banner.ru.webp (add ?ru): open in Chrome at 1280×440 and 2× scale,
+     take a screenshot. Needs sl-vue/node_modules for the fonts. -->
 <meta charset="utf-8">
 <link rel="stylesheet" href="../../sl-vue/node_modules/@fontsource-variable/hanken-grotesk/index.css">
 <link rel="stylesheet" href="../../sl-vue/node_modules/@fontsource-variable/noto-sans-sc/index.css">
@@ -23,3 +24,8 @@
   <i style="background-color:#ffd021;background-image:url(../../sl-vue/src/assets/halftone/tea.webp)"></i>
   <i style="background-color:#ff5c93;background-image:url(../../sl-vue/src/assets/halftone/train.webp)"></i>
 </div>
+<script>
+  const text = { en: ["Open-source", "AI video studio"], ru: ["Видеостудия с ИИ", "Открытый исходный код"] }[location.search.slice(1)];
+  if (text) document.querySelector("p").innerHTML = `<b>${text[0]}</b>${text[1]}`;
+  if (location.search === "?en") document.querySelector("p").style.cssText = "font-size:31px;font-weight:600;line-height:1.35";
+</script>
