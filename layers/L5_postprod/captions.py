@@ -86,6 +86,7 @@ async def _burn_captions_with_pillow_overlay(
     output_path: Path,
     items: list[CaptionItem],
     style: str = "military",
+    font_size: int | None = None,
 ) -> Path:
     """Fallback caption renderer using Pillow RGBA PNGs + ffmpeg overlay (works without libass/freetype)."""
     from PIL import Image, ImageDraw, ImageFont
@@ -96,7 +97,7 @@ async def _burn_captions_with_pillow_overlay(
     # Scale font size relative to 1080px reference width so 540x960 and 1080x1920 both look balanced
     scale = width / 1080.0
     base_px = max(32, int(params.get("fontsize", 44)))
-    font_px = max(22, int(round(base_px * 1.35 * scale)))
+    font_px = max(22, int(round((font_size or base_px * 1.35) * scale)))
     stroke_w = max(2, int(round(int(params.get("borderw", 3)) * scale)))
 
     if font_path:
@@ -816,12 +817,15 @@ def build_ass_content(
     word_timestamps: list,
     chars_per_line: int = 14,
     style: str = "military",
+    fontsize: int | None = None,
+    outline_px: int = 4,
 ) -> str:
     """从 word-level 时间戳生成 ASS 字幕文件内容（含风格配色与安全区 MarginV）。"""
     font = _detect_ass_font()
-    primary, outline, fontsize, margin_v = _ASS_STYLE_COLORS.get(
+    primary, outline, default_size, margin_v = _ASS_STYLE_COLORS.get(
         style, _ASS_STYLE_COLORS["military"]
     )
+    fontsize = fontsize or default_size
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -833,7 +837,7 @@ def build_ass_content(
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Default,{font},{fontsize},{primary},&H000000FF,{outline},&HA0000000,"
-        f"-1,0,0,0,100,100,0,0,1,4,1,2,60,60,{margin_v},134\n\n"
+        f"-1,0,0,0,100,100,0,0,1,{outline_px},1,2,60,60,{margin_v},134\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
