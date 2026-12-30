@@ -3,7 +3,7 @@
 * ``POST /auth/login`` — username + password → session token (sent as ``Authorization: Bearer``)
 * ``GET /auth/me`` — who is signed in, their workspace and this month's usage
 * ``POST /auth/logout`` / ``POST /auth/password``
-* ``/admin/*`` — workspaces (customers), accounts, monthly limits; administrators only
+* ``/admin/*`` — workspaces (customers), accounts, monthly limits, unverified charges; administrators only
 
 The shared ``WEB_ACCESS_TOKEN`` (and local access when it is unset) still works and acts as an
 administrator in the default workspace, so existing deployments and scripts are not locked out.
@@ -17,11 +17,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from api import web_api
 from api.amounts import exact_json_amount
 from api.web_api import require_admin, require_web_auth
 from services.accounts import store, usage
 from services.merchant.intake import with_access
-from services.generation import approval_policy as approval, cost_ledger, selection_report
+from services.generation import approval_policy as approval, cost_ledger, selection_report, take_budget
 from services.accounts.context import Principal
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,11 @@ class WorkspacePatch(BaseModel):
     monthly_budget_cny: float | None = None
     budget_version: int | None = Field(default=None, strict=True, ge=0, lt=2**31 - 1)
     disabled: bool | None = None
+
+
+class ChargeConfirmation(BaseModel):
+    receipt_id: str = Field(..., max_length=80)
+    result: Literal["charged", "refunded"]
 
 
 class UserBody(BaseModel):
@@ -136,7 +142,8 @@ async def my_usage(principal: Principal = Depends(require_web_auth)) -> dict[str
     """This month's spending in the caller's workspace, with the latest charges."""
     return {
         "usage": await usage.summary(principal.workspace_id),
-        "charges": await usage.recent_charges(principal.workspace_id),
+        "charges": await take_budget.with_receipts(
+            principal.workspace_id, await usage.recent_charges(principal.workspace_id)),
     }
 
 
@@ -184,8 +191,29 @@ async def workspace_charges(workspace_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="工作区不存在")
     return {
         "usage": await usage.summary(workspace_id),
-        "charges": await usage.recent_charges(workspace_id),
+        "charges": await take_budget.with_receipts(
+            workspace_id, await usage.recent_charges(workspace_id), admin=True),
     }
+
+
+@router.post("/admin/workspaces/{workspace_id}/charges/{batch_id}/confirm")
+async def confirm_charge(
+    workspace_id: str, batch_id: str, body: ChargeConfirmation, principal: Principal = Depends(require_admin),
+) -> dict[str, Any]:
+    """An unverified step of a batch of takes was charged after all, or its money came back."""
+    batch = await take_budget.owned(workspace_id, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="批次不存在")
+    try:
+        async with web_api.get_generation_queue().run(web_api._queue_ticket(batch.project_id, uses_slot=False)):
+            books = await take_budget.confirm(batch, body.receipt_id, body.result, principal.username)
+            if books:  # in the database already, but the store keeps a copy of its own for slow reads
+                await web_api._get_state_store().save(**books)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except take_budget.Changed as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return await workspace_charges(workspace_id)
 
 
 @router.get("/admin/cost-calibration", dependencies=[Depends(require_admin)])

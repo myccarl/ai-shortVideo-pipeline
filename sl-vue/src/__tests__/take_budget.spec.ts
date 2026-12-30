@@ -128,6 +128,17 @@ describe("confirmed take budgets", () => {
       expect(w.text()).toContain(text);
     }
   });
+
+  it("keeps the amount and the job of a refunded step", () => {
+    const w = mount(TakeReceipt, { props: { batch: {
+      batch_id: "b", request_id: "order-24", status: "failed", quote, settled_cny: 0, released_cny: 6.5, billing_status: "released",
+      receipts: [{ id: "one", slot: 1, retry: 0, kind: "video", state: "unknown", amount_cny: 0, actual_cny: null, task_id: "job-1",
+        confirmed: { result: "refunded", amount_cny: 3, at: "2026-12-29T02:30:00+00:00" } }],
+    } } });
+    expect(w.text()).toContain("已退款 ¥3.00");
+    expect(w.text()).toContain("任务号 job-1");
+    expect(w.text()).not.toContain("待核实");
+  });
 });
 
 it("never stacks an extra low-score round with artifact retries or a blind choice", async () => {

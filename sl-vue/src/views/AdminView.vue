@@ -2,6 +2,7 @@
 import { tx, txServer } from "@/i18n";
 import { computed, onMounted, reactive, ref } from "vue";
 import {
+  confirmCharge,
   createAccount,
   createWorkspace,
   listAccounts,
@@ -16,6 +17,8 @@ import ApprovalPanel from "@/components/ApprovalPanel.vue";
 import SelectionReport from "@/components/SelectionReport.vue";
 import { useAuthStore } from "@/stores/auth";
 import type { Account, UsageCharge, Workspace } from "@/types/account";
+import type { ChargeResult, TakeStep } from "@/types/web";
+import { stepText } from "@/utils/takeStep";
 
 const auth = useAuthStore();
 const workspaces = ref<Workspace[]>([]);
@@ -153,6 +156,26 @@ async function showCharges(w: Workspace): Promise<void> {
   }
 }
 
+function confirmStep(w: Workspace, c: UsageCharge, r: TakeStep, result: ChargeResult): Promise<void> {
+  const sum = r.amount_cny.toFixed(2);
+  const question = result === "refunded"
+    ? tx("供应商没有收取或已退回这 ¥{0}？确认后释放预占，不能改判。", [sum])
+    : tx("供应商已收取这 ¥{0}？确认后按此结算，不能改判。", [sum]);
+  if (!confirm(`${stepText(r)}\n\n${question}`)) return Promise.resolve();
+  const show = (data: { charges: UsageCharge[] }) => {
+    if (openCharges.value === w.id) charges.value = data.charges; // 等结果时可能已点开另一个客户
+  };
+  return run(async () => {
+    try {
+      show(await confirmCharge(w.id, c.ref_id, r.id, result));
+    } catch (err) {
+      show(await workspaceCharges(w.id)); // 可能已被另一位管理员确认，累计也要重读
+      await load();
+      throw err;
+    }
+  }, result === "refunded" ? tx("已确认退款，¥{0} 已释放", [sum]) : tx("已确认扣费，¥{0} 已结算", [sum]));
+}
+
 function addUser(): Promise<void> {
   return run(async () => {
     await createAccount({ ...newUser });
@@ -235,7 +258,7 @@ function toggleUser(a: Account): Promise<void> {
               </td>
             </tr>
             <tr v-if="openCharges === w.id">
-              <td colspan="5" class="bg-neutral-50 px-3 py-2"><UsageCharges :charges="charges" /></td>
+              <td colspan="5" class="bg-neutral-50 px-3 py-2"><UsageCharges :charges="charges" confirmable :busy="busy" @confirm="(c, r, result) => confirmStep(w, c, r, result)" /></td>
             </tr>
           </template>
         </tbody>

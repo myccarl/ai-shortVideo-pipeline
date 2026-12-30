@@ -288,6 +288,8 @@ const messages: Record<string, string> = {
   "评审或选择记录已关闭": "Review or selection records are turned off",
   "无法登记抽检素材": "Could not register the spot-check asset",
   "报价已变化": "The quote changed",
+  "费用记录不存在": "Charge not found",
+  "这笔费用不在待核实状态，请刷新": "This charge is not waiting to be verified. Please refresh",
   "无法登记抽检商品": "Could not register the spot-check product",
   "策略已停止": "The policy has stopped",
   "前面的镜头用掉的比预估多（没拍成的视频也可能已扣费），项目预占不够拍第 {0} 段，还差 ¥{1}。确认追加后再继续": "The shots so far used more than estimated (videos that never came back may be charged too). The project's reservation is ¥{1} short for clip {0}. Confirm the extra amount to continue",
