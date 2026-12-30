@@ -114,12 +114,12 @@ onBeforeUnmount(() => document.removeEventListener("paste", paste));
 </script>
 
 <template>
-  <dialog ref="dialog" class="maker film" :aria-label="txServer(template.title)" data-testid="effect-maker" @cancel.prevent="emit('close')" @click.self="emit('close')">
+  <dialog ref="dialog" class="maker flip" :aria-label="txServer(template.title)" data-testid="effect-maker" @cancel.prevent="emit('close')" @click.self="emit('close')">
     <div class="grid h-full grid-cols-1 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       <div class="relative h-[34vh] overflow-hidden bg-neutral-950 lg:h-auto">
         <LoopClip v-bind="effectMedia(template.id)" class="absolute inset-0" />
-        <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink via-ink/70 to-transparent px-6 pb-6 pt-24 lg:px-9 lg:pb-9">
-          <h2 class="font-serif text-[34px] font-black leading-tight text-white lg:text-[52px]">{{ txServer(template.title) }}</h2>
+        <div class="film absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink via-ink/70 to-transparent px-6 pb-6 pt-24 lg:px-9 lg:pb-9">
+          <h2 class="font-serif text-[34px] font-medium leading-tight text-white lg:text-[52px]">{{ txServer(template.title) }}</h2>
           <p class="mt-2 text-slate-200">{{ txServer(template.hint) }}</p>
           <p class="mt-3 text-xs text-slate-400">{{ tx("预览是效果示意，成片由你选的视频模型生成，每次会略有不同。") }}</p>
         </div>
@@ -137,7 +137,7 @@ onBeforeUnmount(() => document.removeEventListener("paste", paste));
         </div>
 
         <div v-if="library.length">
-          <p class="mb-2 text-sm text-slate-300">{{ needed === 2 ? tx("或者从已有的图里选，放进金色框的位置") : tx("或者从已有的图里选") }}</p>
+          <p class="mb-2 text-sm text-slate-300">{{ needed === 2 ? tx("或者从已有的图里选，放进粉色框的位置") : tx("或者从已有的图里选") }}</p>
           <div class="saved flex gap-2 overflow-x-auto pb-2" data-testid="effect-library">
             <button v-for="p in library" :key="p.key" type="button" class="h-[76px] w-[57px] shrink-0 overflow-hidden border border-white/15 hover:border-gold-300" :title="p.name" @click="useSaved(p.url)">
               <img :src="p.thumb || p.url" :alt="p.name" loading="lazy" class="h-full w-full object-cover" />
@@ -176,7 +176,7 @@ onBeforeUnmount(() => document.removeEventListener("paste", paste));
         </div>
         <p v-else class="border-l-2 border-amber-400 pl-3 text-sm leading-6 text-amber-200">{{ template.two_images ? tx("还没有能做转场的视频模型。请管理员配置可灵 3.0 或 Seedance 2.5 的密钥。") : tx("还没有可用的视频模型，请管理员先配置密钥。") }}</p>
 
-        <div class="sticky bottom-0 -mx-6 mt-auto border-t border-white/10 bg-ink px-6 pt-5 lg:-mx-9 lg:px-9">
+        <div class="sticky bottom-0 -mx-6 mt-auto border-t border-white/10 bg-[#fff] px-6 pt-5 lg:-mx-9 lg:px-9">
           <p v-if="error" role="alert" class="mb-3 text-sm text-rose-300" data-testid="effect-error">{{ txServer(error) }}</p>
           <p v-if="confirming" class="mb-3 text-sm text-gold-200">{{ catalog.fake_mode ? tx("现在是本地模拟，不会真的花钱。") : tx("确认后开始生成，按这个价格计入本月用量。") }}</p>
           <div class="flex gap-3 pb-1">
@@ -193,18 +193,17 @@ onBeforeUnmount(() => document.removeEventListener("paste", paste));
 </template>
 
 <style scoped>
-.maker { width: min(1180px, 100vw); height: min(860px, 100dvh); max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.14); background: theme("colors.ink"); color: #fff; }
-.maker::backdrop { background: rgba(2, 4, 9, 0.82); backdrop-filter: blur(10px); }
+.maker { width: min(1180px, 100vw); height: min(860px, 100dvh); max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid theme("colors.ink"); background: #fff; color: theme("colors.ink"); }
+.maker::backdrop { background: rgba(30, 30, 30, 0.7); }
 .maker[open] { animation: open 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes open { from { opacity: 0; transform: translateY(28px) scale(0.98); } }
-.field { display: block; width: 100%; border: 1px solid rgba(255, 255, 255, 0.22); background: transparent; padding: 11px 13px; color: #fff; }
+.field { display: block; width: 100%; border: 1px solid #c2c2c2; background: transparent; padding: 11px 13px; color: theme("colors.ink"); }
 .field::placeholder { color: theme("colors.slate.400"); }
-.field:focus { outline: none; border-color: theme("colors.gold.300"); }
-.field option { background: theme("colors.ink"); }
-.choice { flex: 1; white-space: nowrap; border: 1px solid rgba(255, 255, 255, 0.22); padding: 10px 6px; font-size: 13px; color: theme("colors.slate.300"); }
+.field:focus { outline: none; border-color: theme("colors.ink"); }
+.choice { flex: 1; white-space: nowrap; border: 1px solid #c2c2c2; padding: 10px 6px; font-size: 13px; color: theme("colors.slate.300"); }
 .choice + .choice { margin-left: -1px; }
-.choice:hover { color: #fff; }
-.choice[aria-pressed="true"] { position: relative; border-color: theme("colors.gold.300"); color: #fff; }
+.choice:hover { color: theme("colors.ink"); }
+.choice[aria-pressed="true"] { position: relative; border-color: theme("colors.ink"); background: theme("colors.ink"); color: #fff; }
 .saved { scrollbar-width: thin; scrollbar-color: theme("colors.slate.700") transparent; }
 @media (max-width: 1023px) { .maker { overflow-y: auto; } .maker > div { height: auto; } .maker form { overflow: visible; } }
 @media (prefers-reduced-motion: reduce) { .maker[open] { animation: none; } }

@@ -121,13 +121,13 @@ function draw() {
     lines.push({ id: from + ":" + to, path, color });
   }
   for (const scene of props.doc.scenes) {
-    if (scene.included !== false) line("out" + scene.id, "final", "#ae8a4c");
+    if (scene.included !== false) line("out" + scene.id, "final", "#1e1e1e");
     for (const k of scene.members) {
       const item = props.doc.shots[k];
-      for (const id of item.refs) line("product" + id, "target" + k, "#3d5c8f");
+      for (const id of item.refs) line("product" + id, "target" + k, "#767676");
       if (scene.whole && k !== scene.members[0]) continue;
-      if (item.source.shot) line("tail" + item.source.shot, "target" + k, "#b8722e");
-      if (item.source.frame) line("frame" + item.source.frame, "target" + k, "#a96a7c");
+      if (item.source.shot) line("tail" + item.source.shot, "target" + k, "#e06a10");
+      if (item.source.frame) line("frame" + item.source.frame, "target" + k, "#d93f72");
     }
   }
   paths.value = lines;
@@ -336,7 +336,7 @@ defineExpose({ clear, focus, reset });
 
 <style scoped>
 .viewport {
-  background: theme("colors.ink");
+  background: radial-gradient(rgba(30, 30, 30, 0.22) 1px, transparent 1.2px) 0 0 / 22px 22px #ececec;
   overflow: auto;
   min-height: 0;
   position: relative;
@@ -407,7 +407,6 @@ article,
 .product {
   border-radius: 2px;
   background: theme("colors.white");
-  box-shadow: 0 3px 12px #0f172a09;
   border: 1px solid theme("colors.neutral.200");
   position: relative;
 }
@@ -416,7 +415,7 @@ article {
 }
 .picked {
   border-color: theme("colors.blue.600");
-  box-shadow: 0 0 0 3px #2563eb16;
+  box-shadow: 0 0 0 3px rgb(var(--screen) / 0.35);
 }
 header,
 footer,

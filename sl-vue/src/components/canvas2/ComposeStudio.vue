@@ -139,7 +139,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
                 :class="['group relative border p-[3px] text-left transition-colors disabled:opacity-40', keys.includes(p.key) ? 'border-gold-300' : 'border-white/15 hover:border-white/50']" @click="toggle(p)"
               >
                 <img :src="p.url" alt="" :class="['w-full object-cover', p.frame ? (vertical ? 'aspect-[9/16]' : 'aspect-video') : 'aspect-square']" loading="lazy" draggable="false" />
-                <span v-if="keys.includes(p.key)" class="absolute left-[3px] top-[3px] bg-gold-300 px-1.5 text-[11px] text-neutral-950">{{ keys.indexOf(p.key) + 1 }}</span>
+                <span v-if="keys.includes(p.key)" class="absolute left-[3px] top-[3px] bg-gold-300 px-1.5 text-[11px] text-ink">{{ keys.indexOf(p.key) + 1 }}</span>
                 <span class="block truncate px-0.5 pt-1 text-[11px]">{{ p.title }}</span>
               </button>
             </div>
@@ -149,7 +149,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
 
         <div class="shrink-0 space-y-3 border-t border-white/15 pt-4">
           <template v-if="result">
-            <button type="button" :disabled="submitting" class="sheen w-full bg-gold-300 py-3 text-neutral-950 disabled:opacity-40" data-testid="cv-compose-use" @click="emit('use', shot.index, result.n)">
+            <button type="button" :disabled="submitting" class="sheen w-full bg-gold-300 py-3 text-ink disabled:opacity-40" data-testid="cv-compose-use" @click="emit('use', shot.index, result.n)">
               {{ willReshoot ? tx("用它当首帧，去重拍镜头 {0}", [shot.no]) : tx("用它当镜头 {0} 的首帧", [shot.no]) }}
             </button>
             <SaveMaterial :key="result.n" :index="shot.index" :n="result.n" :submitting="submitting" />
@@ -163,7 +163,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey, true));
             <div class="flex items-center gap-3">
               <button
                 type="button" :disabled="submitting || chosen.length < 2" data-testid="cv-compose-make"
-                :class="['flex-1 py-3 disabled:opacity-40', confirming ? 'bg-rose-600 text-white' : 'sheen bg-gold-300 text-neutral-950']" @click="compose"
+                :class="['flex-1 py-3 disabled:opacity-40', confirming ? 'bg-rose-600 text-white' : 'sheen bg-gold-300 text-ink']" @click="compose"
               >{{ submitting ? tx("正在处理…") : confirming ? tx("确认合成 · 约 ¥{0}", [offer.cost_cny.toFixed(2)]) : tx("合成一张 · 约 ¥{0}", [offer.cost_cny.toFixed(2)]) }}</button>
               <button v-if="confirming" type="button" class="text-slate-300" @click="confirming = false">{{ tx("取消") }}</button>
             </div>

@@ -37,7 +37,7 @@ function dotClass(status: string): string {
       <button
         v-if="finalUrl"
         type="button"
-        :class="['col-span-2 relative rounded-xl overflow-hidden aspect-video bg-black', selected === 'final' ? 'ring-2 ring-blue-700 ring-offset-2 ring-offset-ink' : '']"
+        :class="['col-span-2 relative rounded-xl overflow-hidden aspect-video bg-black', selected === 'final' ? 'ring-[3px] ring-gold-300 ring-offset-2 ring-offset-white' : '']"
         @click="emit('select', 'final')"
       >
         <video :src="finalUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
@@ -49,7 +49,7 @@ function dotClass(status: string): string {
         :key="s.index"
         type="button"
         :title="tx('镜头 {0} · {1}', [s.no, CLIP_STATUS_LABELS[s.status as ClipStatus] ?? s.status])"
-        :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-2 ring-blue-700 ring-offset-2 ring-offset-ink' : '']"
+        :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-[3px] ring-gold-300 ring-offset-2 ring-offset-white' : '']"
         @click="emit('select', s.index)"
       >
         <video v-if="s.thumbUrl" :src="s.thumbUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />

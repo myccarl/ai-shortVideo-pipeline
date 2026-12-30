@@ -253,8 +253,8 @@ onUnmounted(() => {
           >
             <video v-if="version" ref="reel" :key="version.url" :src="version.url" class="hidden" muted playsinline preload="auto" @loadeddata="startReel" @seeked="drawCell" />
             <canvas v-for="i in CELLS" :key="i" ref="strip" class="h-full min-w-0 flex-1 object-cover" aria-hidden="true" />
-            <span class="pointer-events-none absolute inset-y-0 left-0 bg-[#0b1430]/75" :style="{ width: pct(start) }" />
-            <span class="pointer-events-none absolute inset-y-0 right-0 bg-[#0b1430]/75" :style="{ width: pct(total - end) }" />
+            <span class="pointer-events-none absolute inset-y-0 left-0 bg-ink/75" :style="{ width: pct(start) }" />
+            <span class="pointer-events-none absolute inset-y-0 right-0 bg-ink/75" :style="{ width: pct(total - end) }" />
             <span
               role="slider" tabindex="0" :aria-label="tx('重拍的位置')" :aria-valuemin="0" :aria-valuemax="Number(latest.toFixed(1))" :aria-valuenow="Number(start.toFixed(1))"
               :aria-valuetext="tx('第 {0}–{1} 秒', [sec(start), sec(end)])" :aria-disabled="!movable" data-testid="cv-part-window"
@@ -314,7 +314,7 @@ onUnmounted(() => {
               {{ plan.to_end ? tx("结尾画面会变，如果下一镜是接着它拍的，换上后要重新接一次。") : "" }}
             </p>
             <button
-              type="button" class="sheen w-full bg-gold-300 py-3 text-neutral-950 disabled:opacity-40" data-testid="cv-part-confirm"
+              type="button" class="sheen w-full bg-gold-300 py-3 text-ink disabled:opacity-40" data-testid="cv-part-confirm"
               :disabled="!note.trim() || loading || store.submitting" @click="confirm"
             >{{ loading ? tx("正在核对价格…") : tx("重拍这 {0} 秒 · 约 ¥{1}", [plan.length_sec, plan.cost_cny.toFixed(2)]) }}</button>
             <p class="text-center text-xs text-slate-300">{{ tx("会另存一版，原来的仍在使用，满意再换。") }}</p>

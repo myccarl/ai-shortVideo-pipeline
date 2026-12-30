@@ -40,7 +40,7 @@ async function toggle() {
       <p v-if="error" role="alert" class="text-rose-700">{{ error }}</p>
       <p v-else-if="loading">{{ tx("加载中…") }}</p>
       <div v-else class="flex flex-wrap items-center gap-3">
-        <select v-model="selected" class="max-w-full w-full sm:w-96 p-2.5 bg-ink border border-neutral-200"
+        <select v-model="selected" class="max-w-full w-full sm:w-96 p-2.5 bg-white border border-neutral-200"
           :aria-label="tx('选择制作工单')" data-testid="canvas-order">
           <option value="">{{ tx("选择制作工单") }}</option>
           <option v-for="o in orders" :key="o.id" :value="o.id">{{ o.fields.product }} · {{ o.id }}</option>

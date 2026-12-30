@@ -27,11 +27,11 @@ async function signOut(): Promise<void> {
 </script>
 
 <template>
-  <header class="film relative z-40 flex shrink-0 flex-wrap items-center gap-x-8 bg-ink px-5 text-white md:px-8 lg:h-16 lg:flex-nowrap">
-    <RouterLink to="/" class="flex h-14 items-center font-serif text-[17px] sm:text-[21px] font-black tracking-[0.06em] text-white">{{ tx("短视频工作台") }}</RouterLink>
+  <header class="relative z-40 flex shrink-0 flex-wrap items-center gap-x-8 border-b border-ink bg-white px-5 text-ink md:px-8 lg:h-16 lg:flex-nowrap">
+    <RouterLink to="/" class="flex h-14 items-center font-serif text-[17px] sm:text-[21px] font-semibold tracking-[-0.03em] text-ink">{{ tx("短视频工作台") }}</RouterLink>
 
     <!-- 窄屏时导航单独一行，左右滑动 -->
-    <nav v-if="auth.me" class="nav order-last -mx-5 flex w-screen items-center gap-x-6 overflow-x-auto px-5 text-sm font-medium whitespace-nowrap md:-mx-8 md:px-8 lg:order-none lg:mx-0 lg:w-auto lg:min-w-0 lg:flex-1 lg:px-0">
+    <nav v-if="auth.me" class="nav order-last -mx-5 flex w-screen items-center gap-x-1 overflow-x-auto px-5 text-sm font-medium whitespace-nowrap md:-mx-8 md:px-8 lg:order-none lg:mx-0 lg:w-auto lg:min-w-0 lg:flex-1 lg:px-0">
       <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
       <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
       <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
@@ -48,15 +48,15 @@ async function signOut(): Promise<void> {
         v-if="auth.me"
         type="button"
         data-testid="user-menu"
-        class="account flex items-center gap-2 whitespace-nowrap py-1 text-xs hover:text-white"
+        class="account flex items-center gap-2 whitespace-nowrap py-1 text-xs hover:underline"
         @click="menuOpen = !menuOpen"
       >
         <span class="font-medium">{{ txServer(auth.me.display_name) }}</span>
-        <span class="hidden text-slate-400 xl:inline">{{ txServer(auth.me.workspace.name) }}</span>
-        <span v-if="usageText" data-testid="usage-badge" :class="['hidden sm:inline', nearLimit ? 'text-rose-300' : 'text-slate-400']">{{ usageText }}</span>
+        <span class="hidden text-ink xl:inline">{{ txServer(auth.me.workspace.name) }}</span>
+        <span v-if="usageText" data-testid="usage-badge" :class="['hidden sm:inline', nearLimit ? 'font-semibold text-rose-800' : 'text-ink']">{{ usageText }}</span>
       </button>
       <LocaleSwitch />
-      <RouterLink v-if="auth.me" to="/projects/new" class="hidden whitespace-nowrap bg-gold-300 px-4 py-2 text-sm font-semibold text-ink transition-colors hover:bg-gold-200 sm:block">{{ tx("新建项目") }}</RouterLink>
+      <RouterLink v-if="auth.me" to="/projects/new" class="hidden whitespace-nowrap bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-black sm:block">{{ tx("新建项目") }}</RouterLink>
     </div>
 
     <div
@@ -74,17 +74,14 @@ async function signOut(): Promise<void> {
 <style scoped>
 @media (min-width: 1024px) {
   header:lang(ru) { column-gap: 1rem; min-height: 4rem; height: auto; }
-  .nav:lang(ru) { column-gap: 0.75rem; flex-wrap: wrap; }
-  .nav:lang(ru) .nav-link { padding-block: 0.375rem; }
-  .nav:lang(ru) .nav-link.router-link-exact-active::after { bottom: 0; }
+  .nav:lang(ru) { column-gap: 0; flex-wrap: wrap; }
+  .nav:lang(ru) .nav-link { padding: 0.3rem 0.45rem; font-size: 13px; }
 }
 @media (min-width: 1024px) and (max-width: 1407px) {
   header:lang(ru) { padding-inline: 1rem; }
-  .nav:lang(ru) { column-gap: 0.625rem; }
   .account:lang(ru) { flex-direction: column; align-items: flex-start; gap: 0; }
 }
 .nav { scrollbar-width: none; }
-.nav-link { position: relative; padding: 12px 0; color: theme("colors.slate.400"); transition: color 0.2s; }
-.nav-link:hover, .nav-link.router-link-exact-active { color: #fff; }
-.nav-link.router-link-exact-active::after { content: ""; position: absolute; left: 0; right: 0; bottom: 6px; height: 2px; background: theme("colors.gold.300"); }
+.nav-link { position: relative; padding: 5px 10px; color: theme("colors.ink"); }
+.nav-link:hover, .nav-link.router-link-exact-active { background: theme("colors.ink"); color: #fff; }
 </style>

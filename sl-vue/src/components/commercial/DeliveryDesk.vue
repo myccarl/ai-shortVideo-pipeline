@@ -239,9 +239,8 @@ async function save(r: ReviewRound, action = operation.value) {
 <style scoped>
 .delivery {
   padding: 14px;
-  border-radius: 8px;
-  background: var(--color-neutral-50);
-  border: 1px solid var(--color-neutral-200);
+  background: theme("colors.neutral.50");
+  border: 1px solid theme("colors.neutral.200");
 }
 .delivery fieldset {
   display: grid;
@@ -251,8 +250,7 @@ async function save(r: ReviewRound, action = operation.value) {
 }
 .delivery button {
   padding: 9px 12px;
-  border: 1px solid #978a6866;
-  border-radius: 6px;
+  border: 1px solid theme("colors.neutral.300");
 }
 .delivery summary {
   font-weight: 600;

@@ -24,7 +24,7 @@ const mode = defineModel<StoryMode>("mode", {required: true});
 
 <style scoped>
 .languages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px;margin:16px 0 22px}
-label{display:grid;gap:6px;min-width:0;color:#bcc8dc;font-size:14px}
-select{background:#0a1120;color:white;border:1px solid #34415a;border-radius:5px;padding:12px;font-size:15px;width:100%}
-select:focus-visible{outline:2px solid #e4ca96}
+label{display:grid;gap:6px;min-width:0;color:#5e5e5e;font-size:14px}
+select{background:#fff;color:#1e1e1e;border:1px solid #dcdcdc;padding:12px;font-size:15px;width:100%}
+select:focus-visible{outline:2px solid #1e1e1e}
 </style>

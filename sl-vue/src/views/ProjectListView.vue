@@ -59,27 +59,26 @@ const MODE_LABELS: Record<string, string> = {
 </script>
 
 <template>
-  <div class="film cinema overflow-x-clip pb-24">
-    <section class="relative isolate flex min-h-[640px] flex-col justify-end overflow-hidden lg:min-h-[max(660px,calc(100vh-104px))]">
-      <FilmCurtain class="-z-10" />
-      <div class="veil pointer-events-none absolute inset-0 -z-10" />
-      <form class="rise pointer-events-none relative mx-auto w-full max-w-[1360px] px-5 pb-8 pt-40 md:px-10 md:pb-12" @submit.prevent="start()">
-        <h1 :class="['font-serif font-black text-white', locale !== 'zh' ? 'max-w-[12ch] text-[clamp(52px,8.4vw,128px)] leading-[0.94] tracking-[-0.02em]' : 'text-[clamp(56px,10.4vw,156px)] leading-[1.02]']">{{ tx("今天，") }}<wbr />{{ locale === "zh" ? "" : " " }}<span class="inline-block">{{ tx("拍点什么？") }}</span></h1>
+  <div class="cinema overflow-x-clip pb-24">
+    <section class="film flex min-h-[640px] flex-col overflow-hidden bg-white lg:min-h-[max(660px,calc(100vh-104px))]">
+      <form class="relative w-full px-5 pb-8 pt-8 md:px-8 md:pb-10 md:pt-10" @submit.prevent="start()">
+        <h1 :class="['font-serif font-medium text-ink', locale !== 'zh' ? 'max-w-[12ch] text-[clamp(52px,8.4vw,128px)] leading-[0.94] tracking-[-0.02em]' : 'text-[clamp(54px,11.6vw,190px)] leading-[0.98] tracking-[-0.07em] -ml-[0.04em]']">{{ tx("今天，") }}<wbr />{{ locale === "zh" ? "" : " " }}<span class="inline-block">{{ tx("拍点什么？") }}</span></h1>
         <div class="composer pointer-events-auto mt-6 md:mt-9 md:flex md:items-end md:gap-5">
           <div class="min-w-0 flex-1">
-            <label for="idea" class="block text-sm text-slate-300">{{ tx("写下一个想法，剧本、分镜、画面和配音都会为你备好。") }}</label>
+            <label for="idea" class="block text-sm text-neutral-600">{{ tx("写下一个想法，剧本、分镜、画面和配音都会为你备好。") }}</label>
             <textarea
               id="idea" ref="ideaInput" v-model="idea" rows="1" maxlength="2000" :placeholder="tx('一家开在海边的旧书店…')" data-testid="home-idea"
-              class="mt-2 block min-h-[44px] w-full resize-none border-0 bg-transparent p-0 text-xl leading-8 text-white [field-sizing:content] placeholder:text-slate-400 focus:outline-none md:text-2xl md:leading-10"
+              class="mt-2 block min-h-[44px] w-full resize-none border-0 bg-transparent p-0 text-xl leading-8 text-ink [field-sizing:content] placeholder:text-neutral-400 focus:outline-none md:text-2xl md:leading-10"
               @keydown.enter.exact="onEnter"
             />
           </div>
-          <button type="submit" class="sheen mt-4 w-full shrink-0 bg-gold-300 px-10 py-4 text-lg font-semibold text-ink transition-colors hover:bg-gold-200 md:mt-0 md:w-auto">{{ tx("开始创作") }}</button>
+          <button type="submit" class="mt-4 w-full shrink-0 bg-ink px-10 py-4 text-lg font-medium text-white hover:bg-black md:mt-0 md:w-auto">{{ tx("开始创作") }}</button>
         </div>
-        <div class="pointer-events-auto mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-300">
-          <button v-for="s in starters" :key="s" type="button" class="py-1 underline decoration-white/30 underline-offset-4 transition-colors hover:text-white hover:decoration-gold-300" @click="useIdea(s)">{{ s }}</button>
+        <div class="pointer-events-auto mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-ink">
+          <button v-for="s in starters" :key="s" type="button" class="py-1 underline underline-offset-4 hover:no-underline" @click="useIdea(s)">{{ s }}</button>
         </div>
       </form>
+      <FilmCurtain class="min-h-[220px] flex-1" />
     </section>
 
     <EffectReel class="pt-14 md:pt-20">
@@ -109,7 +108,7 @@ const MODE_LABELS: Record<string, string> = {
 
       <div v-else class="grid grid-cols-2 gap-x-3 gap-y-10 md:gap-x-5 lg:grid-cols-4">
         <article
-          v-for="proj in store.projects" :key="proj.id"
+          v-for="(proj, i) in store.projects" :key="proj.id"
           class="group flex min-w-0 cursor-pointer flex-col"
           @click="router.push({ name: 'workbench', params: { id: proj.id } })"
         >
@@ -118,10 +117,10 @@ const MODE_LABELS: Record<string, string> = {
               v-if="proj.cover_url" :src="buildAuthorizedAssetUrl(proj.cover_url)" :alt="proj.title" loading="lazy"
               class="h-full w-full object-cover transition-transform duration-700 motion-safe:group-hover:scale-[1.05]"
             />
-            <div v-else class="satin-navy flex h-full items-end p-4 md:p-6">
-              <span class="line-clamp-5 font-serif text-[22px] font-black leading-[1.25] text-white md:text-[30px]">{{ proj.theme || proj.title }}</span>
+            <div v-else :style="{ background: `var(--s${i % 5})` }" class="satin-navy flex h-full items-end p-4 md:p-6">
+              <span class="line-clamp-5 font-serif text-[22px] font-medium leading-[1.25] text-white md:text-[30px]">{{ proj.theme || proj.title }}</span>
             </div>
-            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" class="absolute left-3 top-3" />
+            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" class="film absolute left-3 top-3" />
           </div>
           <div class="mt-4 flex flex-1 flex-col">
             <h3 v-if="proj.cover_url" class="line-clamp-2 text-base font-semibold leading-6 text-white">{{ proj.title }}</h3>
@@ -162,12 +161,12 @@ const MODE_LABELS: Record<string, string> = {
       <RouterLink to="/tools" class="tile group min-h-[470px] md:min-h-[600px]">
         <div class="relative z-10 p-6 md:p-10">
           <h2 class="title">{{ tx("一张画布，管住每个镜头") }}</h2>
-          <p class="mt-4 max-w-[36ch] leading-7 text-slate-300">{{ tx("主角、场景、道具和镜头连在一起，不满意就只重拍那一段。") }}</p>
+          <p class="mt-4 max-w-[36ch] leading-7 text-ink">{{ tx("主角、场景、道具和镜头连在一起，不满意就只重拍那一段。") }}</p>
         </div>
         <div v-if="locale === 'ru'" aria-hidden="true" class="board bg-slate-900 text-xs text-white">
-          <div class="flex gap-4 bg-white px-4 py-3 text-ink">
+          <div class="flex gap-4 bg-[#fff] px-4 py-3 text-ink">
             {{ tx("一杯手冲是怎么做出来的") }}
-            <span class="text-emerald-700">{{ tx("已完成") }}</span>
+            <span class="film text-emerald-700">{{ tx("已完成") }}</span>
           </div>
           <div class="flex gap-6 p-5">
             <div v-for="(still, index) in [kettle, pour, cup]" :key="still" class="relative w-1/4">
@@ -191,13 +190,14 @@ const MODE_LABELS: Record<string, string> = {
 </template>
 
 <style scoped>
-.band { margin-inline: auto; width: 100%; max-width: 1360px; padding-inline: 20px; }
-@media (min-width: 768px) { .band { padding-inline: 40px; } }
-.title { font-family: theme("fontFamily.serif"); font-weight: 900; font-size: clamp(34px, 4.4vw, 60px); line-height: 1.12; color: #fff; text-wrap: balance; }
-.veil { background: linear-gradient(to top, theme("colors.ink") 4%, rgba(5, 8, 15, 0.86) 30%, rgba(5, 8, 15, 0.12) 72%, rgba(5, 8, 15, 0.35)); }
-.composer { background: rgba(5, 8, 15, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); padding: 18px 20px; transition: border-color 0.3s; }
-.composer:focus-within { border-color: theme("colors.gold.300"); }
-.tile { position: relative; overflow: hidden; background: theme("colors.neutral.900"); }
+.band { margin-inline: auto; width: 100%; padding-inline: 20px; }
+@media (min-width: 768px) { .band { padding-inline: 32px; } }
+.title { font-family: theme("fontFamily.serif"); font-weight: 500; font-size: clamp(38px, 5.6vw, 84px); line-height: 1.02; letter-spacing: -0.05em; color: theme("colors.white"); text-wrap: balance; }
+.title:lang(ru) { font-size: clamp(32px, 3.6vw, 54px); line-height: 1.08; letter-spacing: -0.03em; }
+.composer { background: #fff; border: 1px solid theme("colors.ink"); padding: 18px 20px; transition: border-color 0.3s; }
+.composer:focus-within { outline: 2px solid theme("colors.ink"); }
+.tile { position: relative; overflow: hidden; background: theme("colors.screen"); }
+.tile + .tile { background: #ececec; }
 .board { position: absolute; left: 9%; top: 50%; width: 108%; max-width: none; transform: perspective(1400px) rotateX(24deg) rotateZ(-6deg); transform-origin: 0 0; transition: transform 1.2s cubic-bezier(0.22, 1, 0.36, 1); }
 @media (hover: hover) { .tile:hover .board { transform: perspective(1400px) rotateX(12deg) rotateZ(-3deg) translateY(-6%); } }
 .cinema :deep(.cast-row) { scrollbar-color: theme("colors.slate.700") transparent; }

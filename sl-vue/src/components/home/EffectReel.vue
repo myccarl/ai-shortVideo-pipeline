@@ -40,7 +40,7 @@ onMounted(async () => {
 .back { animation-direction: reverse; }
 .belt:hover, .belt:focus-within { animation-play-state: paused; }
 .cell { position: relative; display: block; width: clamp(150px, 17vw, 250px); aspect-ratio: 3 / 4; overflow: hidden; background: theme("colors.neutral.900"); }
-.label { position: absolute; inset: auto 0 0; padding: 44px 14px 12px; background: linear-gradient(to top, rgba(5, 8, 15, 0.85), transparent); font-family: theme("fontFamily.serif"); font-size: 20px; font-weight: 900; color: #fff; }
+.label { position: absolute; inset: auto 0 0; padding: 44px 14px 12px; background: linear-gradient(to top, rgba(5, 8, 15, 0.85), transparent); font-family: theme("fontFamily.serif"); font-size: 20px; font-weight: 500; color: #fff; }
 .cell::after { content: ""; position: absolute; inset: 0; border: 2px solid theme("colors.gold.300"); opacity: 0; transition: opacity 0.2s; }
 .cell:is(:hover, :focus-visible)::after { opacity: 1; }
 @keyframes slide { to { transform: translateX(-50%); } }

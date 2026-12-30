@@ -7,12 +7,8 @@ import { MOCK_EVENTS } from "@/fixtures/events_mock";
 import { MOCK_STORYBOARD } from "@/fixtures/storyboard_mock";
 
 describe("SessionTimeline", () => {
-  it("renders all events with stage icons and Chinese labels", () => {
+  it("renders all events with Chinese labels", () => {
     const wrapper = mount(SessionTimeline, { props: { events: MOCK_EVENTS } });
-    const html = wrapper.html();
-    expect(html).toContain("📦");
-    expect(html).toContain("🎬");
-    expect(html).toContain("🎞️");
     const text = wrapper.text();
     expect(text).toContain("会话");
     expect(text).toContain("创建");

@@ -191,10 +191,10 @@ async function record() {
 </template>
 
 <style scoped>
-.review-desk {border:1px solid var(--color-neutral-200, #978a683d); padding:12px; overflow-wrap:anywhere}
+.review-desk {border:1px solid theme("colors.neutral.200"); padding:12px; overflow-wrap:anywhere}
 summary {cursor:pointer; font-weight:600}
 .review-desk > * + *, fieldset > * + *, article > * {margin-top:10px}
-button, select, input, textarea {padding:7px 10px; border:1px solid #978a6866; border-radius:4px}
+button, select, input, textarea {padding:7px 10px; border:1px solid theme("colors.neutral.300")}
 input:not([type=number]), textarea {width:100%}
 input[type=number] {width:88px}
 button + a {margin-left:12px}

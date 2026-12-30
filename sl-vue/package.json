@@ -11,8 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource-variable/bodoni-moda": "^5.3.1",
-    "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@fontsource-variable/noto-sans-sc": "^6.0.1",
     "@vue-flow/core": "^1.41.6",
     "axios": "^1.7.7",
     "pinia": "^2.2.4",

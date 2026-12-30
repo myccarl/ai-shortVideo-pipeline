@@ -42,5 +42,5 @@ const sliders = [
 .option[aria-pressed=true] { @apply border-gold-700 font-bold; }
 .option span { display: inline-block; padding: 1px 4px; color: white; background: #655b50; text-shadow: 0 0 2px black; }
 .option .warm { color: #ffda68; }
-.option .box { background: #171717; border-radius: 3px; }
+.option .box { background: #171717; }
 </style>

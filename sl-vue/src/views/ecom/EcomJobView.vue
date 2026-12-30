@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
             <h2 class="font-serif text-neutral-900">{{ tx("分镜（{0} 镜）", [job.shots.length]) }}</h2>
             <ol class="space-y-2 text-sm">
               <li v-for="s in job.shots" :key="s.index" class="flex gap-3">
-                <span class="shrink-0 w-20 text-neutral-500">{{ SHOT_ROLE_LABELS[s.role] || s.role }}</span>
+                <span class="shrink-0 min-w-20 text-neutral-500">{{ SHOT_ROLE_LABELS[s.role] || s.role }}</span>
                 <span class="text-neutral-800">{{ s.narration }}</span>
               </li>
             </ol>
