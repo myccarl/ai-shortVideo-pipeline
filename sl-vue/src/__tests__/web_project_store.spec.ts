@@ -211,6 +211,19 @@ describe("useWebProjectStore", () => {
     expect(store.currentProject?.current_review_index).toBe(0);
   });
 
+  it("续跑时镜头已经拍好：回到审核，不显示正在续跑", async () => {
+    vi.mocked(webApi.fetchProject)
+      .mockResolvedValueOnce(makeProject({ status: "interrupted" }))
+      .mockResolvedValue(makeProject({ status: "reviewing", current_review_index: 1 }));
+    vi.mocked(webApi.resumeProject).mockResolvedValue({ project_id: "PROJ01", status: "reviewing", resume_index: 1 });
+    const store = useWebProjectStore();
+    await store.loadProject("PROJ01");
+
+    expect(await store.resume()).toBe(true);
+    expect(store.currentProject).toMatchObject({ status: "reviewing", current_review_index: 1 });
+    expect(store.notice).toBe("第 2 段已经拍好，请确认后继续");
+  });
+
   it("handles resume and score actions", async () => {
     vi.mocked(webApi.fetchProject).mockResolvedValue(makeProject({ status: "interrupted" }));
     vi.mocked(webApi.resumeProject).mockResolvedValue({

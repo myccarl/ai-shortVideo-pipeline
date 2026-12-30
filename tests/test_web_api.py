@@ -797,6 +797,79 @@ async def test_interrupted_recovery_and_resume(web_env):
     assert final_detail["final_video"]["asset_id"]
 
 
+async def _interrupted_after_shot(web_env, shots: int, *, during: str) -> str:
+    """A project whose last filmed shot still says "waiting for review" when the server restarts.
+
+    That is what is stored while the next shot is filmed (or the final video is made): the review
+    is only saved again once that work succeeds.
+    """
+    client: httpx.AsyncClient = web_env["client"]
+    project = (await client.post("/api/v1/web/projects", json={"theme": "续跑不重拍", "mode": "vertical"})).json()["id"]
+    await client.post(f"/api/v1/web/projects/{project}/plans/1/select")
+    await client.post(f"/api/v1/web/projects/{project}/generate")
+    for index in range(shots - 1):
+        await client.post(f"/api/v1/web/projects/{project}/clips/{index}/review", json={"action": "continue"})
+    await update_project_fields(project, status=during)
+    assert project in await mark_interrupted_projects()
+    return project
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shots,during", [(1, "generating"), (2, "postprod")])
+async def test_resume_does_not_film_a_finished_shot_again(web_env, shots, during):
+    client: httpx.AsyncClient = web_env["client"]
+    project = await _interrupted_after_shot(web_env, shots, during=during)
+    url, index = f"/api/v1/web/projects/{project}", shots - 1
+    before = (await client.get(url)).json()
+    assert len(before["shots"][index]["versions"]) == 1
+
+    resumed = await client.post(f"{url}/resume")
+    assert resumed.status_code == 202
+    after = (await client.get(url)).json()
+    assert (len(after["shots"][index]["versions"]), after["cost"]["spent_cny"]) == (1, before["cost"]["spent_cny"])
+    assert (after["status"], after["current_review_index"], after["error"]) == ("reviewing", index, "")
+    assert resumed.json() == {"project_id": project, "status": "reviewing", "resume_index": index}
+
+    # Continuing from there finishes the video with one take per shot.
+    for i in range(index, len(after["shots"])):
+        assert (await client.post(f"{url}/clips/{i}/review", json={"action": "continue"})).status_code == 202
+    done = (await client.get(url)).json()
+    assert done["status"] == "completed"
+    assert [len(s["versions"]) for s in done["shots"]] == [1] * len(done["shots"])
+
+
+@pytest.mark.asyncio
+async def test_resume_still_collects_a_video_that_is_running(web_env, monkeypatch):
+    """A retake the provider has taken but not returned is collected, not left behind."""
+    client: httpx.AsyncClient = web_env["client"]
+    project = await _interrupted_after_shot(web_env, 1, during="generating")
+    started = []
+
+    async def collect(self, conversation_id, review, *, start_index=0, **_):
+        started.append(start_index)
+
+    monkeypatch.setattr(web_api.GenerationOrchestrator, "open_video", classmethod(lambda *_: {"task_id": "t1"}))
+    monkeypatch.setattr(web_api.GenerationOrchestrator, "generate_next_clip", collect)
+    assert (await client.post(f"/api/v1/web/projects/{project}/resume")).json()["status"] == "generating"
+    assert started == [0]
+
+
+@pytest.mark.asyncio
+async def test_resume_films_a_shot_again_when_its_take_is_lost(web_env):
+    client: httpx.AsyncClient = web_env["client"]
+    project = await _interrupted_after_shot(web_env, 1, during="generating")
+    store, conv = web_env["store"], f"web:{project}"
+    review = (await store.get(conv)).payload["pending_visual_clip_review"]
+    for take in review["enriched_clips"][0]["versions"]:
+        take["path"] += ".gone"
+    review["current_clip_path"] += ".gone"
+    await store.save(conv, pending_visual_clip_review=review)
+
+    assert (await client.post(f"/api/v1/web/projects/{project}/resume")).json()["status"] == "generating"
+    detail = (await client.get(f"/api/v1/web/projects/{project}")).json()
+    assert detail["status"] == "reviewing" and detail["shots"][0]["versions"][-1]["n"] == 2
+
+
 @pytest.mark.asyncio
 async def test_regenerate_with_several_candidates_keeps_every_take(web_env):
     """Canvas side-by-side pick: one regenerate request shoots N takes, all kept as one batch."""
