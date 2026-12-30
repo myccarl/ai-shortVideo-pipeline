@@ -59,8 +59,8 @@ async function useToken(): Promise<void> {
 
 <template>
   <div class="-m-5 grid min-h-[calc(100vh-4rem)] md:-m-8 lg:grid-cols-2">
-    <div class="satin-navy hidden items-end p-14 lg:flex">
-      <p class="font-serif text-[52px] leading-[1.3] tracking-[0.06em] text-white">{{ tx("从一个选题，") }}<br />{{ tx("到一支成片。") }}</p>
+    <div class="flip bg-screen hidden items-end p-14 lg:flex">
+      <p class="font-serif text-[clamp(60px,7vw,120px)] font-medium leading-none tracking-[-0.06em] text-white">{{ tx("从一个选题，") }}<br />{{ tx("到一支成片。") }}</p>
     </div>
     <div class="flex items-center justify-center bg-white p-6">
     <div class="w-full max-w-sm space-y-8">

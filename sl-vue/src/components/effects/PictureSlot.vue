@@ -36,12 +36,12 @@ function pick(event: Event): void {
   >
     <input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" :aria-label="label" @change="pick" />
     <img v-if="url" :src="url" alt="" class="absolute inset-0 h-full w-full object-cover" />
-    <span v-else class="m-auto px-3 text-center text-sm leading-6 text-slate-300"><span class="block text-3xl font-light leading-none text-gold-300">+</span>{{ label }}</span>
-    <span v-if="url" class="absolute inset-x-0 bottom-0 bg-ink/75 px-2 py-1.5 text-center text-xs text-white">{{ label }} · {{ tx("点击更换") }}</span>
+    <span v-else class="m-auto px-3 text-center text-sm leading-6 text-slate-300"><span class="block text-3xl font-light leading-none text-white">+</span>{{ label }}</span>
+    <span v-if="url" class="film absolute inset-x-0 bottom-0 bg-ink/75 px-2 py-1.5 text-center text-xs text-white">{{ label }} · {{ tx("点击更换") }}</span>
   </label>
 </template>
 
 <style scoped>
-.slot { position: relative; display: flex; width: 100%; cursor: pointer; overflow: hidden; border-width: 1px; background: rgba(255, 255, 255, 0.04); transition: border-color 0.2s; }
+.slot { position: relative; display: flex; width: 100%; cursor: pointer; overflow: hidden; border-width: 1px; background: #f6f6f6; transition: border-color 0.2s; }
 .slot:focus-within { outline: 2px solid theme("colors.gold.300"); outline-offset: 2px; }
 </style>

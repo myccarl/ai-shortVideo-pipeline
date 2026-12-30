@@ -1,7 +1,7 @@
 @import "@vue-flow/core/dist/style.css";
 @import "@vue-flow/core/dist/theme-default.css";
-@import "@fontsource-variable/bodoni-moda/wght.css";
-@import "@fontsource-variable/noto-serif-sc/wght.css";
+@import "@fontsource-variable/hanken-grotesk/wght.css";
+@import "@fontsource-variable/noto-sans-sc/wght.css";
 @import "./theme.css";
 
 @tailwind base;
@@ -9,8 +9,8 @@
 @tailwind utilities;
 
 html {
-  color-scheme: dark;
-  background: theme("colors.ink");
+  color-scheme: light;
+  background: #fff;
 }
 html,
 body,
@@ -21,7 +21,7 @@ body,
 
 @layer base {
   :focus-visible {
-    outline: 1px solid theme("colors.gold.600");
+    outline: 2px solid theme("colors.ink");
     outline-offset: 3px;
   }
   ::selection {
@@ -34,32 +34,23 @@ body,
   }
   /* 没写底色的输入框：不用浏览器自带的灰 */
   :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, select) {
-    background-color: theme("colors.ink");
+    background-color: #fff;
   }
   input[type="checkbox"],
   input[type="radio"],
   input[type="range"] {
-    accent-color: #d6bd88;
+    accent-color: #1e1e1e;
   }
 }
 
 @layer components {
-  /* 夜场页面：近黑底色，顶上一束蓝光 */
-  .stage { background: radial-gradient(110% 560px at 50% -120px, #14244a, transparent 72%) theme("colors.ink"); }
-  .stage h1.font-serif, .stage h2.font-serif { font-weight: 900; }
-  /* 会流动的午夜蓝绸缎：只移动位图层，不重算模糊 */
-  .satin-flow { position: relative; isolation: isolate; overflow: hidden; background: theme("colors.neutral.900"); }
-  .satin-flow::before {
-    content: ""; position: absolute; inset: -14%; z-index: -1; will-change: transform;
-    background: url("@/assets/satin-navy.webp") center / cover no-repeat;
-    animation: satin-drift 22s ease-in-out infinite alternate;
-  }
-  /* 跟着指针走的一点暖光 */
-  .satin-flow::after {
-    content: ""; position: absolute; left: 0; top: 0; z-index: -1; width: 560px; height: 560px; margin: -280px 0 0 -280px; pointer-events: none;
-    background: radial-gradient(circle, rgba(214, 189, 136, 0.2), transparent 68%);
-    transform: translate(var(--light-x, 30%), var(--light-y, 40%)); transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
-  }
+  /* 工作台页面：白底 */
+  .stage { background: #fff; }
+  .stage h1.font-serif, .stage h2.font-serif { font-weight: 500; }
+  /* 页面大标题：靠字号和收紧的字距，不靠加粗 */
+  .stage h1.font-serif[class*="text-[3"], .stage h1.font-serif.text-3xl { font-size: clamp(40px, 5.4vw, 76px); line-height: 1.04; letter-spacing: -0.045em; }
+  /* 画布：中性灰底加点阵，不影响看画面的颜色 */
+  .satin-flow { background: radial-gradient(rgba(30, 30, 30, 0.22) 1px, transparent 1.2px) 0 0 / 22px 22px #ececec; }
   /* 悬停时掠过一道光 */
   .sheen { position: relative; overflow: hidden; }
   .sheen::after {
@@ -72,13 +63,10 @@ body,
   .rise > :nth-child(2) { animation-delay: 0.12s; }
   .rise > :nth-child(3) { animation-delay: 0.22s; }
   .rise > :nth-child(4) { animation-delay: 0.32s; }
-  .satin-navy { background: theme("colors.neutral.900") url("@/assets/satin-navy.webp") center / cover no-repeat; }
+  /* 画布里的整屏弹层和旧页面的底色 */
+  .satin-navy { background: #ececec; }
 }
 
-@keyframes satin-drift {
-  from { transform: translate3d(-5%, 3%, 0) scale(1); }
-  to { transform: translate3d(5%, -4%, 0) scale(1.12); }
-}
 @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
 @keyframes appear { from { opacity: 0; } }
 @keyframes light-run { to { stroke-dashoffset: -240; } }

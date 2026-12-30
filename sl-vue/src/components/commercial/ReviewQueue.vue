@@ -113,7 +113,7 @@ async function mark(event?: Event, mergedInto?: number) {
 </template>
 
 <style scoped>
-.queue { border-left:3px solid var(--color-gold-700,#957238) }
+.queue { border-left:3px solid #1e1e1e }
 button, select { padding:5px 9px; border:1px solid #978a6855; border-radius:4px }
 button:disabled { opacity:.4 }
 button[aria-pressed=true] { @apply border-gold-700 text-gold-700 }

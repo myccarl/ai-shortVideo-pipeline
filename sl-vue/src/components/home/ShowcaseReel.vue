@@ -75,13 +75,13 @@ onBeforeUnmount(() => {
         />
         <div v-if="i === active" class="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div class="h-full origin-left bg-gold-300" :style="{ transform: `scaleX(${progress})` }" /></div>
       </div>
-      <p class="mt-3 line-clamp-2 text-[13px] font-medium leading-5 text-white md:text-base md:leading-6">{{ clip.title }}</p>
-      <button type="button" class="mt-1.5 text-left text-[13px] underline decoration-gold-300/60 underline-offset-4 text-gold-200 transition-colors hover:text-white hover:decoration-gold-200" @click.stop="emit('use', clip.theme)">{{ tx("拍同款") }}</button>
+      <p class="mt-3 line-clamp-2 text-[13px] font-medium leading-5 text-ink md:text-base md:leading-6">{{ clip.title }}</p>
+      <button type="button" class="mt-1.5 text-left text-[13px] underline underline-offset-4 text-ink hover:no-underline" @click.stop="emit('use', clip.theme)">{{ tx("拍同款") }}</button>
     </article>
   </div>
 </template>
 
 <style scoped>
-.film video { filter: saturate(0.75) brightness(0.72); transition: filter 0.6s; }
+.film video { filter: grayscale(1); transition: filter 0.6s; }
 .film.is-active video { filter: none; }
 </style>

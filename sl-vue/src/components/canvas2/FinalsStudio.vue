@@ -99,7 +99,7 @@ async function confirm(): Promise<void> {
               picked.includes(s.index) ? 'border-gold-300 outline outline-1 outline-offset-4 outline-gold-500' : 'border-white/20 opacity-50 hover:opacity-80']"
           >
             <video :src="clipUrl(s.index, s.version)" class="h-full w-full object-cover" muted loop playsinline preload="metadata" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />
-            <span v-if="picked.includes(s.index)" class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-gold-300 text-[13px] text-neutral-950" aria-hidden="true">✓</span>
+            <span v-if="picked.includes(s.index)" class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-gold-300 text-[13px] text-ink" aria-hidden="true">✓</span>
           </span>
           <span class="mt-3 flex items-baseline justify-between">
             <span class="font-serif text-[17px] text-white">{{ tx("镜头 {0}", [shotOf(s.index)?.no ?? s.index + 1]) }}</span>
@@ -122,7 +122,7 @@ async function confirm(): Promise<void> {
         </p>
         <button v-if="!plan && !loading" type="button" class="underline underline-offset-4" @click="load()">{{ tx("重新获取价格") }}</button>
         <button
-          type="button" class="sheen ml-auto bg-gold-300 px-6 py-2.5 text-neutral-950 disabled:opacity-40" data-testid="cv-finals-confirm"
+          type="button" class="sheen ml-auto bg-gold-300 px-6 py-2.5 text-ink disabled:opacity-40" data-testid="cv-finals-confirm"
           :disabled="!plan || !picked.length || loading || store.submitting" @click="confirm"
         >{{ picked.length ? tx("出 {0} 镜正片 · 约 ¥{1}", [picked.length, (plan?.total_cny ?? 0).toFixed(2)]) : tx("先选镜头") }}</button>
       </div>

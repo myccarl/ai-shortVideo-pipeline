@@ -112,6 +112,6 @@ function candidate() {
 
 <style scoped>
 .choice { @apply border border-neutral-200 px-3 py-2 hover:border-amber-400; }
-.choice[aria-pressed=true], [data-testid=generate-take] { color: #17120a; background: #eac475; border-color: #eac475; }
+.choice[aria-pressed=true], [data-testid=generate-take] { color: #fff; background: #1e1e1e; border-color: #1e1e1e; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 </style>

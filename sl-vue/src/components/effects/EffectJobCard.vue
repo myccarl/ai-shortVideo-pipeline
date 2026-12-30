@@ -47,10 +47,10 @@ function ask(what: "retry" | "remove"): void {
 </template>
 
 <style scoped>
-.act { padding: 4px 0; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.25); text-underline-offset: 4px; }
-.act:hover { color: #fff; text-decoration-color: theme("colors.gold.300"); }
+.act { padding: 4px 0; text-decoration: underline; text-decoration-color: #a8a8a8; text-underline-offset: 4px; }
+.act:hover { color: theme("colors.white"); text-decoration-color: theme("colors.gold.300"); }
 .developing { filter: brightness(0.55) saturate(0.6); }
-.scan { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, rgba(214, 189, 136, 0.35) 50%, transparent 65%) 0 0 / 260% 100%; animation: scan 2.2s linear infinite; }
+.scan { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, 0.35) 50%, transparent 65%) 0 0 / 260% 100%; animation: scan 2.2s linear infinite; }
 @keyframes scan { from { background-position: 130% 0; } to { background-position: -130% 0; } }
 @media (prefers-reduced-motion: reduce) { .scan { animation: none; } }
 </style>

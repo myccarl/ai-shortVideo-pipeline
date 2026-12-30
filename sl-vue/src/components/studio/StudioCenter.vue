@@ -85,9 +85,9 @@ function stepSelect(delta: number): void {
 </script>
 
 <template>
-  <main class="flex flex-col min-h-0 min-w-0 bg-ink">
+  <main class="flex flex-col min-h-0 min-w-0 bg-[#ececec]">
     <!-- 顶栏 -->
-    <div class="min-h-14 shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2 border-b border-black/[0.06] bg-white/70">
+    <div class="min-h-14 shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2 border-b border-black/[0.06] bg-white">
       <button type="button" class="w-8 h-8 rounded-full hover:bg-neutral-100 text-neutral-500" :title="tx('返回项目列表')" @click="emit('back')">←</button>
       <div class="min-w-0 flex-1 basis-44">
         <div class="flex items-center gap-2">

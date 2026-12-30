@@ -2643,7 +2643,7 @@ const messages: Record<string, string> = {
   "开头的画面": "Opening picture",
   "结尾的画面": "Closing picture",
   "或者从已有的图里选": "Or use one you already have",
-  "或者从已有的图里选，放进金色框的位置": "Or use one you already have. It goes into the slot with the gold frame.",
+  "或者从已有的图里选，放进粉色框的位置": "Or use one you already have. It goes into the slot with the pink frame.",
   "补充一句（可选）": "Add a direction (optional)",
   "比如：她慢慢转头，对着镜头笑": "For example: she slowly turns and smiles at the camera",
   "画幅": "Shape",

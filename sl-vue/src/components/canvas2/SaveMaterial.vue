@@ -43,7 +43,7 @@ async function save(): Promise<void> {
           v-model="title" maxlength="40" :placeholder="tx('起个名字')" :aria-label="tx('素材名称')" data-testid="cv-keep-title"
           class="min-w-0 flex-1 border border-white/20 bg-white/5 px-3 py-2 text-white placeholder:text-slate-400 focus:border-gold-300 focus:outline-none"
         />
-        <button type="submit" class="border border-gold-300 px-4 text-gold-200 hover:bg-gold-300 hover:text-neutral-950 disabled:opacity-40" :disabled="submitting || !title.trim()" data-testid="cv-keep-save">{{ tx("保存") }}</button>
+        <button type="submit" class="border border-gold-300 px-4 text-gold-200 hover:bg-gold-300 hover:text-ink disabled:opacity-40" :disabled="submitting || !title.trim()" data-testid="cv-keep-save">{{ tx("保存") }}</button>
       </div>
     </form>
   </div>

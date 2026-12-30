@@ -86,7 +86,7 @@ async function handleSubmit(): Promise<void> {
 </script>
 
 <template>
-  <div class="max-w-3xl mx-auto space-y-6">
+  <div class="max-w-5xl mx-auto space-y-6">
     <div class="flex items-center justify-between">
       <div>
         <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ tx("新建视频项目") }}</h1>
@@ -111,7 +111,7 @@ async function handleSubmit(): Promise<void> {
     </div>
 
     <form
-      class="bg-white border border-neutral-200 rounded-2xl p-6 space-y-6"
+      class="border-t border-ink pt-8 space-y-10"
       @submit.prevent="handleSubmit"
     >
       <!-- Theme -->

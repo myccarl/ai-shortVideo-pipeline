@@ -458,7 +458,7 @@ async function save() {
           :label="saved ? tx('已保存成片') + ' · V' + source.version : tx('实时预览') + ' · ' + cut.shot_id"
           :hide-download="!saved && (source.project_id !== editor.master_id || dirty)"
           class="shot-player" :revalidate="revalidate" @denied="emit('denied', $event)" v-slot="{ href }">
-          <div class="grid place-items-center" style="background:#060c15">
+          <div class="grid place-items-center" style="background:#1e1e1e">
             <div class="aspect-[9/16] max-w-full overflow-hidden" style="height:var(--player-height)">
               <video ref="video" :src="href" data-testid="canvas-final" playsinline :style="preview"
                 class="w-full h-full object-contain" @loadedmetadata="loaded" @click="play"
@@ -594,9 +594,9 @@ async function save() {
 <style scoped>
 .shot-player { --player-height: min(46vh, 114vw); }
 .shot-player :deep([role="status"]) { height: var(--player-height); }
-.editor { overflow-wrap: anywhere; accent-color: #a66c12; }
+.editor { overflow-wrap: anywhere; accent-color: #1e1e1e; }
 .btn { @apply px-3 py-2 bg-white border border-neutral-200 text-xs hover:border-amber-500; }
-.primary, .tile[aria-current=true], .btn[aria-pressed=true] { background: #eac475; color: #17120a; border-color: #eac475; font-weight: 600; }
+.primary, .tile[aria-current=true], .btn[aria-pressed=true] { background: #1e1e1e; color: #fff; border-color: #1e1e1e; font-weight: 600; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .tile { @apply border-2 border-transparent min-w-0 pb-1 hover:border-amber-400; }
 </style>

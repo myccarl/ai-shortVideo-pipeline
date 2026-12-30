@@ -93,19 +93,19 @@ watch(() => route.query.use, (id) => { if (!id) { again.value = null; void loadJ
     :id="String(route.query.story || '')" @close="close" @open="visit"/>
   <div v-else class="pb-20">
     <header class="px-5 pb-7 pt-10 md:px-8 md:pb-9 md:pt-14">
-      <h1 :class="['font-serif font-black text-white', locale === 'en' ? 'text-[clamp(46px,7vw,108px)] leading-[0.95] tracking-[-0.02em]' : 'text-[clamp(44px,7.6vw,116px)] leading-[1.05]']">{{ tx("一张图，就能动起来") }}</h1>
+      <h1 :class="['font-serif font-medium text-white', locale === 'en' ? 'text-[clamp(46px,7vw,108px)] leading-[0.95] tracking-[-0.02em]' : 'text-[clamp(44px,7.6vw,116px)] leading-[1.05]']">{{ tx("一张图，就能动起来") }}</h1>
       <p class="mt-4 max-w-[52ch] text-lg leading-8 text-slate-300">{{ tx("选一个效果，放一张图，几分钟后拿到一段视频。") }}</p>
     </header>
 
     <p v-if="error" role="alert" class="mx-5 mb-6 border-l-2 border-rose-400 pl-3 text-sm text-rose-300 md:mx-8">{{ txServer(error) }}</p>
 
     <section v-if="jobs.length || stories?.jobs.length" ref="mine" class="scroll-mt-6 px-5 pb-10 md:px-8" data-testid="effect-jobs">
-      <h2 class="mb-4 font-serif text-2xl font-black text-white">{{ tx("我的短片") }}</h2>
+      <h2 class="mb-4 font-serif text-2xl font-medium text-white">{{ tx("我的短片") }}</h2>
       <div class="row flex snap-x gap-4 overflow-x-auto pb-3">
         <button v-for="j in stories?.jobs" :key="j.id" class="w-44 shrink-0 snap-start text-left" @click="visit(j.id)">
           <img :src="buildAuthorizedAssetUrl(j.cover)" alt="" class="aspect-[9/14] w-full object-cover"/>
           <b class="mt-3 block text-white">{{ tx('响指旅行') }} {{ j.example ? '· ' + tx('低一点点') : '' }}</b>
-          <span class="text-sm text-gold-300">{{ txServer(j.status) }} · {{ tx('继续编辑') }} →</span>
+          <span class="text-sm text-white underline underline-offset-4">{{ txServer(j.status) }} · {{ tx('继续编辑') }} →</span>
         </button>
         <EffectJobCard
           v-for="j in jobs" :key="j.id" :job="j" :busy="busy === j.id"
@@ -115,14 +115,14 @@ watch(() => route.query.use, (id) => { if (!id) { again.value = null; void loadJ
     </section>
 
     <template v-if="catalog">
-      <div class="tabs sticky top-0 z-20 flex gap-7 overflow-x-auto bg-ink/90 px-5 backdrop-blur md:px-8" role="group" :aria-label="tx('效果分类')">
+      <div class="tabs sticky top-0 z-20 flex gap-7 overflow-x-auto bg-[#fff] px-5 md:px-8" role="group" :aria-label="tx('效果分类')">
         <button v-for="c in [{ id: '', title: '全部' }, ...catalog.categories]" :key="c.id" type="button" :aria-pressed="category === c.id" class="tab" @click="category = c.id">{{ c.id ? txServer(c.title) : tx("全部") }}</button>
         <button v-if="stories" type="button" class="tab" :aria-pressed="category==='story'" @click="category='story'">{{ tx("照片故事") }}</button>
       </div>
       <div class="wall px-1.5" data-testid="effect-wall">
         <button v-if="stories && (!category || category==='story')" class="tile" data-testid="snap-trip" @click="visit()">
           <img src="@/assets/snap-trip.svg" class="picture absolute inset-0 h-full w-full object-cover" alt=""/>
-          <span class="absolute left-3 top-3 bg-ink/70 px-2 py-1 text-xs text-gold-200">{{ tx("照片故事 · 30 秒") }}</span>
+          <span class="absolute left-3 top-3 film bg-ink px-2 py-1 text-xs text-gold-200">{{ tx("照片故事 · 30 秒") }}</span>
           <span class="caption"><span class="name">{{ tx("响指旅行") }}</span><span class="hint">{{ tx("一张自拍，演完五场英式喜剧") }} →</span></span>
         </button>
         <button v-for="t in shown" :key="t.id" type="button" :class="['tile', !category && LARGE.has(t.id) ? 'large' : '']" :data-testid="`effect-${t.id}`" @click="show(t.id)">
@@ -131,7 +131,7 @@ watch(() => route.query.use, (id) => { if (!id) { again.value = null; void loadJ
             <span class="name">{{ txServer(t.title) }}</span>
             <span class="hint">{{ txServer(t.hint) }}</span>
           </span>
-          <span v-if="t.two_images" class="absolute left-3 top-3 bg-ink/70 px-2 py-1 text-xs text-white">{{ tx("两张图") }}</span>
+          <span v-if="t.two_images" class="absolute left-3 top-3 film bg-ink px-2 py-1 text-xs text-white">{{ tx("两张图") }}</span>
         </button>
       </div>
     </template>
@@ -144,14 +144,14 @@ watch(() => route.query.use, (id) => { if (!id) { again.value = null; void loadJ
 .row, .tabs { scrollbar-width: thin; scrollbar-color: theme("colors.slate.700") transparent; }
 .tabs { scrollbar-width: none; }
 .tab { flex-shrink: 0; border-bottom: 2px solid transparent; padding: 16px 0 14px; font-size: 16px; color: theme("colors.slate.400"); transition: color 0.2s; }
-.tab:hover { color: #fff; }
-.tab[aria-pressed="true"] { border-color: theme("colors.gold.300"); color: #fff; }
+.tab:hover { color: theme("colors.white"); }
+.tab[aria-pressed="true"] { border-color: theme("colors.white"); color: theme("colors.white"); }
 .wall { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; gap: 6px; }
 .tile { position: relative; aspect-ratio: 3 / 4; overflow: hidden; background: theme("colors.neutral.900"); text-align: left; animation: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .large { grid-area: span 2 / span 2; }
 .picture { transition: transform 1.1s cubic-bezier(0.22, 1, 0.36, 1); }
 .caption { position: absolute; inset: auto 0 0; padding: 60px 14px 13px; background: linear-gradient(to top, rgba(5, 8, 15, 0.88), transparent); color: #fff; }
-.name { display: block; font-family: theme("fontFamily.serif"); font-weight: 900; font-size: 19px; line-height: 1.25; }
+.name { display: block; font-family: theme("fontFamily.serif"); font-weight: 500; font-size: 19px; line-height: 1.25; }
 .large .name { font-size: clamp(26px, 3.4vw, 52px); }
 .hint { display: block; margin-top: 4px; font-size: 13px; line-height: 1.5; color: theme("colors.slate.200"); }
 .tile::after { content: ""; position: absolute; inset: 0; border: 2px solid theme("colors.gold.300"); opacity: 0; transition: opacity 0.2s; }

@@ -555,7 +555,7 @@ async function startGeneration(): Promise<void> {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 flex flex-col bg-ink text-neutral-900 outline-none">
+  <div class="fixed inset-0 z-40 flex flex-col bg-[#ececec] text-neutral-900 outline-none">
     <SceneStudio v-if="creating && project && (project.scene_studio_enabled || DEMO_MODE)" :key="project.id"
       :project="project" :demo="DEMO_MODE" :event="sceneEvent" :connection="connectionState" :initial-branch="entryBranch" @close="exitStudio" />
     <!-- 顶栏 -->
@@ -696,7 +696,7 @@ async function startGeneration(): Promise<void> {
         <button v-if="!showList && shots.length" type="button" class="px-3 py-1.5 rounded-sm bg-white border border-neutral-200 shadow-sm" @click="showList = true">{{ tx("☰ 镜头") }}</button>
         <button
           v-if="shots.length && !DEMO_MODE" type="button" :disabled="busy || store.submitting" data-testid="cv-add-material"
-          class="film border border-gold-500 bg-neutral-900/80 px-3.5 py-1.5 tracking-wide text-gold-200 shadow-sm transition-colors hover:bg-gold-500 hover:text-neutral-900 disabled:opacity-40"
+          class="film border border-ink bg-ink px-3.5 py-1.5 tracking-wide text-white shadow-sm transition-colors hover:bg-white hover:text-ink disabled:opacity-40"
           @click="openAddMaterial"
         ><span class="hidden sm:inline">{{ tx("＋ 场景 / 道具") }}</span><span class="sm:hidden" :aria-label="tx('＋ 场景 / 道具')">＋</span></button>
       </div>
@@ -713,7 +713,7 @@ async function startGeneration(): Promise<void> {
       </div>
       <CanvasMap v-if="showMap" class="absolute right-3 top-14 z-[5] hidden md:block" :flow-id="FLOW_ID" :selected-id="selectedNodeId" />
       <CanvasSearch v-if="searching" :input="{ shots, subjects, character, groups }" @go="goTo" @close="searching = false" />
-      <div v-show="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="film pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-slate-200 md:flex">
+      <div v-show="!selectedShot && !selectedProduct && !characterSelected && !selectedMaterial && !addingMaterial" class="pointer-events-none absolute inset-x-4 bottom-3 hidden items-center justify-between text-[12px] text-neutral-700 md:flex">
         <ul class="flex gap-4" data-testid="cv-legend">
           <li v-for="l in legend" :key="l.text" class="flex items-center gap-1.5"><span :class="['h-[2px] w-6', l.color]" />{{ l.text }}</li>
         </ul>
@@ -859,7 +859,7 @@ async function startGeneration(): Promise<void> {
   box-shadow: theme("boxShadow.2xl");
 }
 
-/* 细线：浅色是制作顺序，金色汇入成片，人物和商品各有自己的颜色 */
+/* 细线：浅色是制作顺序，黑色汇入成片，人物和商品各有自己的颜色 */
 .cv-flow .vue-flow__edge-path { stroke: theme("colors.slate.600"); stroke-width: 1.1; }
 .cv-flow .edge-current .vue-flow__edge-path { stroke: theme("colors.slate.300"); stroke-width: 1.4; }
 .cv-flow .edge-final .vue-flow__edge-path { stroke: theme("colors.gold.500"); stroke-width: 1.4; }
