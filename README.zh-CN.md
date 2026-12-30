@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos · 开源 AI 视频创作工作台" width="100%">
+<img src="docs/media/banner.webp" alt="myAiVideos · 开源 AI 视频创作工作台" width="100%">
 
 <h3>一张图片生成特效短片，一句选题制作完整视频。</h3>
 

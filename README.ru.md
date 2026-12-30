@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos · видеостудия с ИИ и открытым исходным кодом" width="100%">
+<img src="docs/media/banner.webp" alt="myAiVideos · видеостудия с ИИ и открытым исходным кодом" width="100%">
 
 <h3>Оживите фотографию или создайте фильм по своей идее.</h3>
 
