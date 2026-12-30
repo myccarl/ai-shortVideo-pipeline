@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from config.settings import get_settings
+from core.files import replace_file
 from pipeline.ecommerce_video import assets as A
 from pipeline.ecommerce_video.assemble import assemble
 from pipeline.ecommerce_video.claims import review_claims
@@ -41,7 +42,7 @@ class Manifest:
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        replace_file(tmp, self.path)
 
 
 def _stage_inputs(product: ProductInput, work_dir: Path) -> ProductInput:

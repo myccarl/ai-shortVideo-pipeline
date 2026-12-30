@@ -32,6 +32,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from config.settings import get_settings
+from core.files import replace_file
 from pipeline.ecommerce_video.guidance import CART, action_text
 from services.accounts import usage
 from services.accounts.context import current_workspace, owned
@@ -127,7 +128,11 @@ def job_lock(job_id: str, *, write: bool = False):
                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS. Sharing is scoped to
         # the directory handle; children can still be opened for rendering.
-        handle = open_folder(str(base), 0x80000000, 0 if write else 1, None, 3, 0x02000000, None)
+        # Every lock asks for read access: readers share it (1), a writer does
+        # not, so a writer excludes all other locks. Both share write access
+        # (2), because Windows opens the parent folder for writing to move a
+        # file into place and would otherwise refuse our own atomic replaces.
+        handle = open_folder(str(base), 0x80000000, 2 if write else 3, None, 3, 0x02000000, None)
         if handle == wintypes.HANDLE(-1).value:
             raise HTTPException(409, busy)
         try:
@@ -167,7 +172,7 @@ def _read_json(path: Path) -> dict:
 def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    replace_file(tmp, path)
 
 
 def _now() -> str:
