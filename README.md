@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/banner.webp" alt="myAiVideos · Open-source AI video studio" width="100%">
+<img src="docs/media/banner.en.webp" alt="myAiVideos · Open-source AI video studio" width="100%">
 
 <h3>Animate a photo or turn a single idea into a finished film.</h3>
 
