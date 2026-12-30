@@ -14,9 +14,9 @@ export default {
       },
       fontFamily: {
         sans: ['"Hanken Grotesk Variable"', '"Noto Sans SC Variable"', '"PingFang SC"', '"Microsoft YaHei"', "sans-serif"],
-        // 数字和字母落在 Bodoni，汉字落在思源宋体
         serif: ['"Hanken Grotesk Variable"', '"Noto Sans SC Variable"', '"PingFang SC"', '"Microsoft YaHei"', "sans-serif"],
-        mono: ['"JetBrains Mono"', "Menlo", "monospace"],
+        // 时间码和编号也用正文字体，数字等宽见 main.css
+        mono: ['"Hanken Grotesk Variable"', '"Noto Sans SC Variable"', '"PingFang SC"', '"Microsoft YaHei"', "sans-serif"],
       },
     },
   },

@@ -32,11 +32,11 @@ watch([() => props.item, playback], async ([item, play], _, dispose) => {
 
 <template>
   <figure class="space-y-2">
-    <div v-if="item.kind === 'clip' && !playback" class="grid aspect-video items-center justify-center bg-ink">
+    <div v-if="item.kind === 'clip' && !playback" class="grid aspect-video items-center justify-center bg-neutral-100">
       <button type="button" class="muted" @click="playback = true">▶ {{ tx("查看原片") }}</button>
     </div>
     <p v-else-if="error" class="caution">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
-    <div v-else-if="!url" class="aspect-video grid place-items-center bg-ink hint">{{ tx("正在读取…") }}</div>
+    <div v-else-if="!url" class="aspect-video grid place-items-center bg-neutral-100 hint">{{ tx("正在读取…") }}</div>
     <video v-else-if="item.kind === 'clip'" class="aspect-video w-full object-contain bg-ink" controls playsinline
       :src="url" @error="error = true" />
     <img v-else class="aspect-video w-full object-contain bg-ink" :src="url" :alt="mediaName(item)" @error="error = true" />

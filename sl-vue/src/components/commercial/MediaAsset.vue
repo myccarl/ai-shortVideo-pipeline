@@ -99,7 +99,7 @@ watch([() => props.project, () => props.asset, retryCount], async ([pid, aid], _
         :disabled="retrying" @click="retryPreview">{{ retrying ? tx("正在核对…") : tx("重试") }}</button>
     </p>
     <p v-else-if="invalid" class="text-amber-700">{{ tx("预览不可用，请重新核实原件及许可。") }}</p>
-    <p v-else-if="!href" class="p-4 bg-ink" role="status">{{ tx("正在读取…") }}</p>
+    <p v-else-if="!href" class="grid place-items-center p-4 bg-neutral-100 text-neutral-600" role="status">{{ tx("正在读取…") }}</p>
     <img v-else-if="kind === 'frame'" class="aspect-video w-full object-contain bg-ink" :src="href" :alt="label" @error="invalid = true" />
     <audio v-else-if="kind === 'audio'" class="w-full max-w-full" controls :src="href" :aria-label="label" @error="invalid = true" />
     <slot v-else-if="$slots.default" :href="href" />

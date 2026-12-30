@@ -44,6 +44,7 @@ body,
 }
 
 @layer components {
+  .font-mono { font-variant-numeric: tabular-nums; }
   /* 工作台页面：白底 */
   .stage { background: #fff; }
   .stage h1.font-serif, .stage h2.font-serif { font-weight: 500; }

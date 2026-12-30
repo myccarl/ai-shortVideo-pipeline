@@ -380,7 +380,7 @@ const messages: Record<string, string> = {
   "正在本机合成…": "Rendering locally…",
   "另存为": "Save as",
   "已全部还原，可从工单查看母版。": "All adjustments reset. Open the master from the order.",
-  "金点标记本次修改，离开前请另存。": "Gold dots mark changes. Save before leaving.",
+  "粉点标记本次修改，离开前请另存。": "Pink dots mark changes. Save before leaving.",
   "镜头来源": "Shot sources",
   "音色": "Voice",
   "读取图片失败": "Could not read the image",

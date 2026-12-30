@@ -538,7 +538,7 @@ async function save() {
           </div>
         </template>
         <fieldset v-else class="grid gap-3 border-y border-neutral-200 py-4" :disabled="!editor.editable || saved || busy || !ready">
-          <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[5em_1fr_3em] items-center gap-2 text-xs">
+          <label v-for="[key,label,min,max] in sliders" :key="key" class="grid grid-cols-[min(10em,34%)_1fr_3em] items-center gap-2 text-xs">
             {{ label }}
             <input type="range" class="min-w-0 w-full" :min="min" :max="max" :value="tune[key]" :data-testid="'tune-'+key"
               :disabled="(key === 'x' || key === 'y') && tune.zoom === 100"
@@ -571,7 +571,7 @@ async function save() {
       </div>
     </div>
     <div class="space-y-3 p-4 border-t border-neutral-200">
-      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ tx("{0} 个镜头", [cuts.length]) }} · {{ at(length) }} · {{ fps }} {{ tx("fps") }} · {{ canArrange ? tx("可拖动镜头排序。") : "" }}{{ tx("金点标记本次修改，离开前请另存。") }}</p>
+      <p class="text-xs text-neutral-600">{{ tx("分镜") }} · {{ tx("{0} 个镜头", [cuts.length]) }} · {{ at(length) }} · {{ fps }} {{ tx("fps") }} · {{ canArrange ? tx("可拖动镜头排序。") : "" }}{{ tx("粉点标记本次修改，离开前请另存。") }}</p>
       <div class="grid gap-1 grid-cols-4 sm:grid-cols-7 lg:grid-cols-[repeat(14,minmax(0,1fr))]">
         <button v-for="(c,i) in cuts" :key="c.shot_id" class="tile relative" :title="sceneLabel(c.scene_summary, true)"
           :draggable="!!canArrange && !busy && ready" @dragstart="dragging=i" @dragend="dragging=-1"
@@ -584,7 +584,7 @@ async function save() {
             :data-testid="'transition-'+c.shot_id">{{ transitionNames[c.transition.effect] }} {{ tx("{0}f", [c.transition.frames]) }}</small>
           <small v-if="styleAt(c)" :data-testid="'style-'+c.shot_id" class="absolute top-6 left-1 bg-black/80 text-amber-200 px-1 text-[10px]">{{ tx("字幕") }}</small>
           <small v-if="effectAt(c)" :data-testid="'effect-'+c.shot_id" class="absolute top-1 left-1 bg-black/80 text-amber-200 px-1 text-[10px]">{{ tx("音效") }}</small>
-          <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-amber-400 border border-white rounded-full w-3 h-3" />
+          <i v-if="changed.includes(c)" class="absolute top-1 right-1 bg-screen border border-white rounded-full w-3 h-3" />
         </button>
       </div>
     </div>
