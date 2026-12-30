@@ -9,8 +9,6 @@ export const variantNames = {
 };
 // Uploaded masters and their local edits have system titles. Web jobs have merchant titles.
 export const versionTitle = (source: Source) => source.variant === "upload" ? tx(source.title) : source.title;
-export const sceneLabel = (summary: string, withDuration = false) =>
-  summary.replace(/（([0-9.]+) 秒）$/, (_, seconds) => withDuration ? tx("（{0}）", [tx("{0} 秒", [seconds])]) : "");
 
 export function visibleVariant(job: EcomJobDetail): WebVariant {
   if (job.branded) return "branded";

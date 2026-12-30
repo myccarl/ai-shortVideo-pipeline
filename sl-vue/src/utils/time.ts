@@ -1,4 +1,8 @@
-import { locale } from "@/i18n";
+import { locale, tx } from "@/i18n";
+
+// Localize only the duration appended by the importer. The scene description is authored text.
+export const sceneLabel = (summary: string, withDuration = false) =>
+  summary.replace(/（([0-9.]+) 秒）$/, (_, seconds) => withDuration ? tx("（{0}）", [tx("{0} 秒", [seconds])]) : "");
 
 const dateLocale = () => ({ zh: "zh-CN", en: "en-GB", ru: "ru-RU" })[locale];
 const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;

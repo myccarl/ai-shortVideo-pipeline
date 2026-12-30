@@ -10,7 +10,8 @@ import type { CaptionTimes, Cue, FramePair, CaptionStyle, ShotEffect, Cut, Slot,
 import DialoguePanel from "./DialoguePanel.vue";
 import { audition, type Changes, type Dialogue, refineVersion, getCanvasReceipt, type Adjustment, type Editor, type Version } from "@/api/commercial";
 import { tx, txServer } from "@/i18n";
-import { canvasRoute, clock, problem, sameUser, sceneLabel, transitionNames } from "./labels";
+import { sceneLabel } from "@/utils/time";
+import { canvasRoute, clock, problem, sameUser, transitionNames } from "./labels";
 import MediaAsset from "./MediaAsset.vue";
 
 const props = defineProps<{ source: Version; editor: Editor; revalidate: () => Promise<boolean | undefined> }>();

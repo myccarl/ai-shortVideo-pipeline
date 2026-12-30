@@ -2,9 +2,9 @@
 import { locale, switchLocale, tx, type Locale } from "@/i18n";
 
 const options: { value: Locale; label: string; lang: string }[] = [
-  { value: "zh", label: locale === "ru" ? tx("中文") : "中文", lang: "zh-CN" },
-  { value: "en", label: locale === "ru" ? tx("英语") : "English", lang: "en" },
-  { value: "ru", label: "Русский", lang: "ru" },
+  { value: "zh", label: tx("中文"), lang: "zh-CN" },
+  { value: "en", label: locale === "zh" ? "English" : tx("英语"), lang: "en" },
+  { value: "ru", label: locale === "zh" ? "Русский" : tx("俄语"), lang: "ru" },
 ];
 </script>
 
@@ -14,7 +14,7 @@ const options: { value: Locale; label: string; lang: string }[] = [
       <span v-if="i" aria-hidden="true" class="text-slate-500">/</span>
       <button
         type="button"
-        :lang="locale === 'ru' ? 'ru' : o.lang"
+        :lang="locale === 'zh' ? o.lang : locale"
         :aria-pressed="locale === o.value"
         :data-testid="`locale-${o.value}`"
         :class="locale === o.value ? 'text-gold-300' : 'text-slate-300 hover:text-white'"

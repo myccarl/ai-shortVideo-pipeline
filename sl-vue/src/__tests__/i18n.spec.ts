@@ -1,6 +1,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { mount } from "@vue/test-utils";
+import LocaleSwitch from "@/components/layout/LocaleSwitch.vue";
+import UsageCharges from "@/components/UsageCharges.vue";
+import { sceneLabel } from "@/utils/time";
 import { setupLocale, tx, txServer } from "@/i18n";
 import en from "@/i18n/en";
 import ru from "@/i18n/ru";
@@ -88,13 +92,68 @@ describe("中文 / English", () => {
     expect(missing).toEqual([]);
   });
 
-  it("keeps the same slots and leaves no Chinese punctuation in English", () => {
+  it("keeps the same slots and leaves no Chinese or Cyrillic text in English", () => {
     for (const [zh, text] of Object.entries(en)) expect(slots(text), zh).toBe(slots(zh));
-    for (const [zh, text] of Object.entries({ ...server, ...en })) {
+    for (const [zh, text] of [...Object.entries(server), ...Object.entries(en)]) {
       // 后端的长提示可以省掉用不上的数，但不能多出没有来源的
       for (const slot of text.match(/\{\d+/g) ?? []) expect(zh).toContain(slot);
-      expect(text, zh).not.toMatch(/[，。；：（）]/);
+      expect(text, zh).not.toMatch(/[\p{Script=Han}\p{Script=Cyrillic}，。；：（）]/u);
     }
+  });
+
+  it("labels all three language buttons in English", async () => {
+    await setupLocale("en");
+    const buttons = mount(LocaleSwitch).findAll("button");
+    expect(buttons.map(b => b.text())).toEqual(["Chinese", "English", "Russian"]);
+    expect(buttons.map(b => b.attributes("lang"))).toEqual(["en", "en", "en"]);
+  });
+
+  it("localizes workbench access, recording and account messages", async () => {
+    await setupLocale("en");
+    expect(txServer("仅开放工作台接口")).toContain("workbench");
+    expect(txServer("本机试样仅供查看分镜与成片，未开放生成和计费操作。")).toContain("billing");
+    expect(txServer("密码至少 8 位")).toContain("8 characters");
+    expect(txServer("客户名称最多 40 个字")).toBe("Client name can have at most 40 characters");
+    expect(txServer("S08 录音须为 48 kHz、16 位单声道或双声道 PCM WAV，时长不能超过本镜")).toMatch(/^S08.*48 kHz.*shot/);
+  });
+
+  it("keeps experiment names intact while translating the charge", async () => {
+    await setupLocale("en");
+    const charge = { kind: "experiment_batch", ref_id: "", status: "settled", kind_label: "实验批量渲染", amount_cny: 0, created_at: "" } as const;
+    const w = mount(UsageCharges, { props: { charges: [
+      { ...charge, title: "封面 批量渲染" },
+      { ...charge, title: "实验批量续办（跨月增量）" },
+    ] } });
+    expect(w.text()).toContain("封面");
+    expect(w.text()).not.toMatch(/批量|跨月/);
+  });
+
+  it("localizes imported shot metadata and preserves the original description", async () => {
+    await setupLocale("en");
+    expect(txServer("可灵 4.0 Flash · 原片3秒 · 实扣1.8点")).toBe("Kling 4.0 Flash · Source 3s · 1.8 credits charged");
+    expect(txServer("可灵试用包实扣 1 点，输出 5 秒")).toContain("1 credit charged");
+    expect(sceneLabel("店门（1.70 秒）", true)).toBe("店门 (1.70s)");
+    expect(txServer("冬日夜跑·快节奏核心拆解")).toBe("冬日夜跑 · Quick breakdown");
+  });
+
+  it("translates nested shot changes, batch failures and resumption notices", async () => {
+    await setupLocale("en");
+    for (const source of [
+      "第 1 段已切换到 v2（初版）。第 2 段是接它的结尾画面拍的，可以按新结尾重拍一版接上。成片还是旧的，更新后生效。",
+      "变体 A 首帧（xyz）缺失或内容已变化、基准成片 R（004）缺失或内容已变化，请恢复原素材或重新报价确认",
+      "作业断点缺少对应预占，请先核对费用",
+      "所有视频模型都失败了（Kling）：可灵生成超时（300s） task=ABC",
+      "工作区、评审或选择记录已停用",
+      "已完成 1/2 项，在「重拍镜头 2」时停止。请检查预算或稍后重试",
+    ]) expect(txServer(source), source).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it("translates the completion summary and each fallback, keeping diagnostic codes", async () => {
+    await setupLocale("en");
+    const result = txServer("视频生成完成（4.0MB，5/5 段成功）。BGM: Blue。\n⚠️ 本次成片有 2 项降级：TTS_FAILED（AI 配音生成失败，成片将无旁白）；COVER_FAILED（封面生成失败）");
+    expect(result).toContain("Music: Blue.");
+    expect(result).toMatch(/2 fallbacks.*TTS_FAILED.*voice.*COVER_FAILED.*cover/i);
+    expect(result).not.toMatch(/[\p{Script=Han}。；]/u);
   });
 
   it("shows Chinese unchanged by default", () => {
