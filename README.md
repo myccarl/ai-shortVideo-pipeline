@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos · Open-source AI video studio" width="100%">
+<img src="docs/media/banner.webp" alt="myAiVideos · Open-source AI video studio" width="100%">
 
 <h3>Animate a photo or turn a single idea into a finished film.</h3>
 
 <p>Plan shots on a canvas, reuse characters, reshoot a few seconds or turn product photos into a product video.</p>
 
-[![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
-[![Live demo](https://img.shields.io/badge/Live_demo-Workbench-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-267363?style=for-the-badge)](https://youtu.be/P93NH0ErwW4)
-[![Website](https://img.shields.io/badge/Website-Showcase-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
+[![Browse 24 effects](https://img.shields.io/badge/Explore-24_effects-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
+[![Live demo](https://img.shields.io/badge/Live_demo-Workbench-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![Watch the 3-minute walkthrough on YouTube](https://img.shields.io/badge/Walkthrough-03%3A22-8fcbff?style=for-the-badge&labelColor=1e1e1e)](https://youtu.be/P93NH0ErwW4)
+[![Website](https://img.shields.io/badge/Website-Showcase-1e1e1e?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
 
-[![Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles](https://img.shields.io/badge/Travel_in_a_Snap-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
-[![Open the Travel in a Snap demo](https://img.shields.io/badge/Travel_in_a_Snap-Live_demo-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
+[![Watch Travel in a Snap on YouTube with British English narration and English and Chinese subtitles](https://img.shields.io/badge/Travel_in_a_Snap-01%3A53-8fcbff?style=for-the-badge&labelColor=1e1e1e&logo=youtube)](https://youtu.be/3pTYo5gn92c)
+[![Open the Travel in a Snap demo](https://img.shields.io/badge/Travel_in_a_Snap-Live_demo-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 

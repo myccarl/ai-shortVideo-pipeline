@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="myAiVideos · 开源 AI 视频创作工作台" width="100%">
+<img src="docs/media/banner.webp" alt="myAiVideos · 开源 AI 视频创作工作台" width="100%">
 
 <h3>一张图片生成特效短片，一句选题制作完整视频。</h3>
 
 <p>专业画布 · 跨镜头角色一致性 · 局部重拍 · 电商带货 · 逐镜头成本追踪</p>
 
-[![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-f4bd6b?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
-[![在线体验](https://img.shields.io/badge/在线体验-工作台-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-267363?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
-[![官网](https://img.shields.io/badge/官网-作品与介绍-21212a?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
+[![浏览 24 款特效](https://img.shields.io/badge/特效短片-24_款模板-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
+[![在线体验](https://img.shields.io/badge/在线体验-工作台-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
+[![观看上手实录，3 分 21 秒](https://img.shields.io/badge/上手实录-03%3A21-8fcbff?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/media/huamei-walkthrough-zh.mp4)
+[![官网](https://img.shields.io/badge/官网-作品与介绍-1e1e1e?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=zh)
 
-[![在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕](https://img.shields.io/badge/响指旅行-01%3A53-267363?style=for-the-badge&logo=youtube)](https://youtu.be/3pTYo5gn92c)
-[![打开「响指旅行」在线演示](https://img.shields.io/badge/响指旅行-在线演示-312f3d?style=for-the-badge)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
+[![在 YouTube 观看「响指旅行」工作台实录，英式英语讲解，中英双语字幕](https://img.shields.io/badge/响指旅行-01%3A53-8fcbff?style=for-the-badge&labelColor=1e1e1e&logo=youtube)](https://youtu.be/3pTYo5gn92c)
+[![打开「响指旅行」在线演示](https://img.shields.io/badge/响指旅行-在线演示-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Tests](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11+-3776ab) ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 
