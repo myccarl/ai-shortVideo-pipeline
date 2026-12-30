@@ -14,12 +14,12 @@ const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Applic
 // template -> pictures; the order is the shader's `fx`
 const LOOKS = [
   ["push_in", "su_wan_front", "window"], ["orbit", "chen_xing_side"], ["dolly_zoom", "lin_yue_side", "lake"],
-  ["crash_zoom", "ye_cheng_front"], ["crane_up", "terrace"], ["whip_pan", "lin_yue_front", "ye_cheng_side"],
-  ["neon", "ye_cheng_side"], ["golden_hour", "su_wan_side"], ["rain_window", "night-phone"], ["first_snow", "lin_yue_side"],
-  ["embers", "chen_xing_side"], ["morning_fog", "lake"], ["old_film", "ye_cheng_front"],
-  ["burn", "close-up", "lake"], ["ink", "terrace", "su_wan_front"], ["glitch", "chen_xing_front", "ye_cheng_front"],
-  ["shatter", "linwan", "window"], ["light_leak", "cup", "lin_yue_front"],
-  ["light_sweep", "kettle"], ["spotlight", "cup"], ["splash", "pour"], ["petals", "kettle"], ["cold_mist", "kettle"], ["macro", "cup"],
+  ["crash_zoom", "ye_cheng_front"], ["crane_up", "tea"], ["whip_pan", "cat", "market"],
+  ["neon", "ye_cheng_side"], ["golden_hour", "su_wan_side"], ["rain_window", "market"], ["first_snow", "train"],
+  ["embers", "ramen"], ["morning_fog", "lake"], ["old_film", "lighthouse"],
+  ["burn", "lighthouse", "tea"], ["ink", "tea", "train"], ["glitch", "chen_xing_front", "ye_cheng_front"],
+  ["shatter", "perfume", "lighthouse"], ["light_leak", "cat", "tea"],
+  ["light_sweep", "kettle"], ["spotlight", "cup"], ["splash", "pour"], ["petals", "perfume"], ["cold_mist", "kettle"], ["macro", "ramen"],
 ];
 const SEC = 4, FPS = 24, W = 480, H = 640;
 mkdirSync(out, { recursive: true });
@@ -61,7 +61,7 @@ async function render([id, a, b], fx) {
   for (let i = 0; i < total; i += 24) frames.push(...await page.evaluate((f, t, n, s) => window.frames_(f, t, n, s), i, i + 24, total, SEC));
   await page.close();
   const bytes = frames.map((f) => Buffer.from(f, "base64"));
-  await run(["-f", "image2pipe", "-c:v", "mjpeg", "-r", String(FPS), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", "29", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(out, `${id}.mp4`)],
+  await run(["-f", "image2pipe", "-c:v", "mjpeg", "-r", String(FPS), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", id === "old_film" ? "31" : "29", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(out, `${id}.mp4`)],
     async (stdin) => { for (const f of bytes) if (!stdin.write(f)) await new Promise((r) => stdin.once("drain", r)); stdin.end(); });
   const still = join(out, `${id}.jpg`);
   writeFileSync(still, bytes[Math.round(total * (id === "spotlight" ? 0.55 : id === "light_sweep" ? 0.4 : 0.2))]);
