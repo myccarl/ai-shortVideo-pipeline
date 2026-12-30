@@ -230,7 +230,7 @@ const score = ref<number>(props.project.final_video?.final_score ?? 8);
     <div v-if="tab === 'chat'" ref="thread" class="flex-1 overflow-y-auto px-4 py-4 space-y-3" data-testid="studio-chat">
       <template v-for="m in items" :key="m.key">
         <div v-if="m.kind === 'user'" class="flex justify-end">
-          <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-blue-50">{{ txServer(m.text) }}</div>
+          <div class="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 text-[13px] bg-blue-50">{{ m.text }}</div>
         </div>
         <div v-else-if="m.kind === 'system'" class="flex justify-center">
           <span class="px-2.5 py-0.5 rounded-sm bg-neutral-100 text-[11px] text-neutral-500">{{ txServer(m.text) }}</span>

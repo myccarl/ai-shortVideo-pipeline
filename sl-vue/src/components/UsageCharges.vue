@@ -10,6 +10,10 @@ const emit = defineEmits<{ (e: "confirm", charge: UsageCharge, step: TakeStep, r
 const minute = (iso: string) => iso.slice(0, 16).replace("T", " ");
 
 function chargeTitle({kind, title}: UsageCharge) {
+  if (kind === "experiment_batch") {
+    if (title === "实验批量续办（跨月增量）") return txServer(title);
+    return title.replace(/^(.+) 批量渲染$/, (_, name) => tx("{0} 批量渲染", [name]));
+  }
   if (kind === "effect" || kind === "clip_regen" || (kind === "ecom" && title === "起草价格卡卖点")) return txServer(title);
   if (kind !== "photo_story" || locale === "zh") return title;
   return title.split(" · ").map(part => part.split("、").map(txServer).join(", ")).join(" · ");

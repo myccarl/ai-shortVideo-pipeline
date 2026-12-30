@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { sceneLabel, transitionNames } from "./labels";
+import { sceneLabel } from "@/utils/time";
+import { transitionNames } from "./labels";
 import type { Cut, Slot, Transition } from "@/api/commercial";
 import { tx } from "@/i18n";
 

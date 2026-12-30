@@ -127,7 +127,7 @@ function stepSelect(delta: number): void {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div v-for="p in project.plans" :key="p.choice" class="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col gap-3 hover:shadow-md transition-shadow">
             <div class="flex items-start justify-between gap-3">
-              <div class="font-medium leading-snug">{{ p.angle }}</div>
+              <div class="font-medium leading-snug">{{ txServer(p.angle) }}</div>
               <span class="shrink-0 text-xs text-neutral-500">{{ tx("方案 {0}", [p.choice]) }}</span>
             </div>
             <div class="text-xs text-neutral-500">{{ tx("{0} 个镜头 · {1}s · 约 ¥{2}", [p.clip_count, p.total_duration_sec, p.estimated_cost_cny.toFixed(2)]) }}</div>

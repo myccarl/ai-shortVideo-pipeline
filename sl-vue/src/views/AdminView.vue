@@ -124,7 +124,7 @@ async function saveBudget(w: Workspace): Promise<void> {
       w.budget_version = saved.budget_version;
       if (pendingBudget === amount) break;
     }
-    if (!error.value) flash(tx("已保存「{0}」的每月额度", [w.name]));
+    if (!error.value) flash(tx("已保存「{0}」的每月额度", [txServer(w.name)]));
   } catch (err) {
     if ((err as { response?: { status?: number } })?.response?.status === 409) {
       savingBudgetId.value = "";
@@ -139,7 +139,7 @@ async function saveBudget(w: Workspace): Promise<void> {
 }
 
 function toggleWorkspace(w: Workspace): Promise<void> {
-  if (!w.disabled && !confirm(tx("停用「{0}」？它的所有账号会立即退出，且不能再登录。", [w.name]))) return Promise.resolve();
+  if (!w.disabled && !confirm(tx("停用「{0}」？它的所有账号会立即退出，且不能再登录。", [txServer(w.name)]))) return Promise.resolve();
   return run(() => updateWorkspace(w.id, { disabled: !w.disabled }), w.disabled ? tx("已启用") : tx("已停用"));
 }
 
