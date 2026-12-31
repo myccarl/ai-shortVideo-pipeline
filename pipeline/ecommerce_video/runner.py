@@ -177,7 +177,8 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
 
     if guided:
         take_decisions()  # 上次停在确认之后、应用之前时，决定还在文件里
-        if m.data.get("approved") and G.costs_more_than_agreed(script.shots, m.data, ledger.total, provider):
+        # 出过成片的，再跑只是改台词或换镜头，价格已在收片页确认过
+        if m.data.get("approved") and "result" not in m.data and G.costs_more_than_agreed(script.shots, m.data, ledger.total, provider):
             m.data.update(approved=False, requoted=True)
             save_script()
         if not m.data.get("approved"):

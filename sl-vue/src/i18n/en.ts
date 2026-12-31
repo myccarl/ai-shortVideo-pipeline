@@ -3035,5 +3035,15 @@ const messages: Record<string, string> = {
   "看每一镜和报价": "See every shot and the price",
   "还不会开拍，只花写分镜和配音的几分钱": "Nothing is shot yet. The storyboard and voiceover cost a few fen",
   "这一版约 {0} 秒，比你选的 {1} 秒长。把台词改短，片子和花费都会跟着降。": "This version runs about {0} s, longer than the {1} s you chose. Shorter lines make it shorter and cheaper.",
+  "导出审片文件": "Export review file",
+  "审片文件发给客户，打开就能看片、写意见，里面没有花费。": "Send the review file to your client to watch the video and write comments. It shows no costs.",
+  "台词": "Line",
+  "改台词失败": "Could not change the lines",
+  "拍好的画面只有 {0} 秒，这句念完大约多出 {1} 秒，画面会停在最后一帧。": "The shot is only {0} s long. This line runs about {1} s over, so the picture will hold on its last frame.",
+  "只改念的和字幕，画面上的价格和按钮文字不变。": "This changes the voice and subtitles only. The price and button text on screen stay the same.",
+  "改好 {0} 句，重新合成 约 ¥{1}": "Remake with {0} changed line(s), about ¥{1}",
+  "只重新配音和合成，不重拍。其他镜头的台词也可以一起改。": "Only the voice and final cut are redone, nothing is filmed again. You can change lines in other shots too.",
+  "正在重新合成，不拍新镜头": "Remaking the video, nothing is being filmed",
+  "重新合成停住了": "Remaking the video has stopped",
 };
 export default messages;

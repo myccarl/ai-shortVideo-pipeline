@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /** 收片：看成片、看花了多少，只改需要改的那一镜。 */
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { tx } from "@/i18n";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
-import { FOOTAGE_ACCEPT, clientFee, clock, shotName, type GuidedPlan, type ShotDecisionPayload } from "@/types/ecom";
+import { FOOTAGE_ACCEPT, clientFee, clock, shotName, type GuidedPlan, type RewriteLinesPayload, type ShotDecisionPayload } from "@/types/ecom";
 
-const props = defineProps<{ plan: GuidedPlan; video: string; poster: string; download: string; busy: boolean }>();
-const emit = defineEmits<{ decide: [index: number, payload: ShotDecisionPayload]; footage: [index: number, file: File] }>();
+const props = defineProps<{ plan: GuidedPlan; video: string; poster: string; download: string; review: string; busy: boolean }>();
+const emit = defineEmits<{ decide: [index: number, payload: ShotDecisionPayload]; footage: [index: number, file: File]; lines: [payload: RewriteLinesPayload] }>();
 
 const player = ref<HTMLVideoElement | null>(null);
 const at = ref(0);
@@ -16,6 +16,27 @@ const after = computed(() => props.plan.spent + (shot.value.ai_price ?? 0));
 const raised = computed(() => (after.value > props.plan.budget + 0.004 ? Math.ceil(after.value) : null));
 const others = computed(() => shot.value.takes.filter((t) => !t.selected || shot.value.source !== "ai"));
 const made = { ai: tx("AI 拍"), local: tx("本机做"), footage: tx("你的实拍") };
+
+// 台词可以一次改好几句，最后一起配音、合成一次
+const words = reactive<Record<number, string>>(Object.fromEntries(props.plan.shots.map((s) => [s.index, s.narration])));
+const changed = computed(() => props.plan.shots.filter((s) => words[s.index].trim() !== s.narration));
+const empty = computed(() => changed.value.some((s) => !words[s.index].trim()));
+const voiceCost = computed(() => changed.value.reduce((sum, s) => sum + words[s.index].trim().length, 0) * (props.plan.voice_cny_per_char ?? 0));
+const lineRaise = computed(() => (props.plan.spent + voiceCost.value > props.plan.budget - 0.01 ? Math.ceil(props.plan.spent + voiceCost.value + 0.01) : null));
+/** 新台词念得比拍好的画面长多少秒，按这一句原来的语速估 */
+const overrun = computed(() => {
+  const s = shot.value, clip = s.clip_seconds;
+  if (!clip || words[s.index].trim() === s.narration) return 0;
+  const gap = 0.2 + (at.value === props.plan.shots.length - 1 ? 1 : 0);
+  const speech = ((s.seconds - gap) * words[s.index].trim().length) / Math.max(1, s.narration.length);
+  return Math.max(0, speech + gap - clip);
+});
+function undo(): void {
+  for (const s of props.plan.shots) words[s.index] = s.narration;
+}
+function rewrite(): void {
+  emit("lines", { lines: changed.value.map((s) => ({ index: s.index, narration: words[s.index].trim() })), budget_cny: lineRaise.value });
+}
 
 function go(index: number): void {
   at.value = index;
@@ -64,8 +85,25 @@ function pick(event: Event): void {
           <h2>{{ tx("第 {0} 镜 {1}", [shot.index + 1, shotName(shot)]) }}</h2>
           <span class="flex items-center gap-2"><span class="gv-dot" :data-fill="shot.source" />{{ made[shot.source] }}</span>
         </div>
-        <p class="text-lg">{{ shot.narration }}</p>
-        <div v-if="shot.type !== 'cta'" class="flex flex-wrap gap-2.5">
+        <div class="space-y-2">
+          <label class="block font-medium" :for="`line-${shot.index}`">{{ tx("台词") }}</label>
+          <textarea
+            :id="`line-${shot.index}`" v-model="words[shot.index]" rows="2" maxlength="60" class="gv-input" :disabled="busy"
+            data-testid="review-line" @focus="player?.pause()"
+          />
+          <p v-if="overrun > 0.3" role="status" class="text-sm" data-testid="line-long">
+            {{ tx("拍好的画面只有 {0} 秒，这句念完大约多出 {1} 秒，画面会停在最后一帧。", [shot.clip_seconds!.toFixed(1), overrun.toFixed(1)]) }}
+          </p>
+          <p v-if="shot.type === 'cta' && words[shot.index].trim() !== shot.narration" class="gv-soft text-sm">{{ tx("只改念的和字幕，画面上的价格和按钮文字不变。") }}</p>
+        </div>
+        <div v-if="changed.length" class="flex flex-wrap items-center gap-2.5" data-testid="line-actions">
+          <button type="button" class="gv-btn gv-main" data-testid="review-rewrite" :disabled="busy || empty || (lineRaise ?? 0) > plan.max_budget" @click="rewrite">
+            {{ tx("改好 {0} 句，重新合成 约 ¥{1}", [changed.length, Math.max(0.01, voiceCost).toFixed(2)]) }}<template v-if="lineRaise">{{ tx("，上限提高到 ¥{0}", [lineRaise]) }}</template>
+          </button>
+          <button type="button" class="gv-btn" data-testid="review-undo" :disabled="busy" @click="undo">{{ tx("撤销") }}</button>
+          <p class="gv-soft text-sm w-full">{{ tx("只重新配音和合成，不重拍。其他镜头的台词也可以一起改。") }}</p>
+        </div>
+        <div v-if="shot.type !== 'cta' && !changed.length" class="flex flex-wrap gap-2.5">
           <button
             v-if="shot.ai_price !== null" type="button" class="gv-btn" data-testid="review-retake" :disabled="busy || (raised ?? 0) > plan.max_budget"
             @click="emit('decide', shot.index, { action: 'retake', budget_cny: raised })"
@@ -78,7 +116,7 @@ function pick(event: Event): void {
             <input type="file" class="sr-only" :accept="FOOTAGE_ACCEPT" :disabled="busy" @change="pick" />
           </label>
         </div>
-        <div v-if="others.length" class="space-y-2">
+        <div v-if="others.length && !changed.length" class="space-y-2">
           <p class="gv-soft">{{ tx("这一镜拍过的其他版本，换回来不花钱") }}</p>
           <div class="flex flex-wrap gap-3">
             <div v-for="t in others" :key="t.take" class="w-[110px] space-y-2">
@@ -87,10 +125,16 @@ function pick(event: Event): void {
             </div>
           </div>
         </div>
-        <p class="gv-soft text-sm">{{ tx("改一镜后会在本机重新合成整条片子，其他镜头不动。") }}</p>
+        <p v-if="!changed.length" class="gv-soft text-sm">{{ tx("改一镜后会在本机重新合成整条片子，其他镜头不动。") }}</p>
       </section>
 
-      <a v-if="download" :href="download" class="gv-btn gv-main" data-testid="review-download">{{ tx("导出成片") }}</a>
+      <div v-if="!changed.length" class="space-y-3">
+        <div class="flex flex-wrap gap-2.5">
+          <a v-if="download" :href="download" class="gv-btn gv-main" data-testid="review-download">{{ tx("导出成片") }}</a>
+          <a v-if="review && !busy" :href="review" class="gv-btn !min-h-[56px]" data-testid="review-file">{{ tx("导出审片文件") }}</a>
+        </div>
+        <p class="gv-soft text-sm">{{ tx("审片文件发给客户，打开就能看片、写意见，里面没有花费。") }}</p>
+      </div>
     </div>
   </section>
 </template>

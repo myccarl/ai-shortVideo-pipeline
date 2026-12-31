@@ -12,6 +12,7 @@ const asking = computed(() => props.plan.shots.filter((s) => s.step === "needs")
 const active = computed(() => props.status === "running" || props.status === "queued");
 const heading = computed(() => {
   if (asking.value.length) return tx("有 {0} 镜等你决定", [asking.value.length]);
+  if (props.plan.remixing) return active.value ? tx("正在重新合成，不拍新镜头") : tx("重新合成停住了");
   if (!active.value) return tx("拍摄停住了");
   return props.plan.shots.every((s) => s.step === "done") ? tx("镜头齐了，正在合成") : tx("正在拍，好了会告诉你");
 });

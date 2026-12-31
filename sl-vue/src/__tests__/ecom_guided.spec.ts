@@ -9,6 +9,8 @@ vi.mock("@/api/ecomApi", () => ({
   decideEcomShot: vi.fn(),
   uploadEcomFootage: vi.fn(),
   continueEcomJob: vi.fn(),
+  rewriteEcomLines: vi.fn(),
+  ecomReviewFileUrl: (id: string) => `/jobs/${id}/review-file`,
 }));
 
 import * as api from "@/api/ecomApi";
@@ -134,11 +136,35 @@ describe("finished video", () => {
     expect(w.text()).toContain("一共花 ¥6.10");
     expect(w.text()).toContain("¥43.90");
     expect(w.get("[data-testid=review-download]").attributes("href")).toContain("download=1");
+    expect(w.get("[data-testid=review-file]").attributes("href")).toContain("/review-file");
     await w.get("[data-testid=review-shot-1]").trigger("click");
     vi.mocked(api.decideEcomShot).mockResolvedValue(job("queued", { stage: "shoot", shots: [shot(1)] }));
     await w.get("[data-testid=review-use-1]").trigger("click");
     await flushPromises();
     expect(api.decideEcomShot).toHaveBeenCalledWith("g-1", 1, { action: "use", take: 1 });
+    w.unmount();
+  });
+
+  it("changes several lines at once, warns when the picture is too short, and films nothing", async () => {
+    const w = await open(job("done", { stage: "done", spent: 6.1, to_spend: 0, voice_cny_per_char: 0.0005, shots: [
+      shot(0, { step: "done", seconds: 2.2, narration: "四个字啊", clip_seconds: 3 }), shot(1, { step: "done", ...LOCAL, clip_seconds: null })] }));
+    expect(w.find("[data-testid=line-actions]").exists()).toBe(false);
+    await w.get("[data-testid=review-line]").setValue("五个字了啊");
+    expect(w.find("[data-testid=line-long]").exists()).toBe(false);
+    await w.get("[data-testid=review-line]").setValue("这一句比原来的长了足足一倍还多");
+    expect(w.get("[data-testid=line-long]").text()).toContain("3.0 秒");
+    expect(w.find("[data-testid=review-file]").exists()).toBe(false);
+    await w.get("[data-testid=review-shot-1]").trigger("click");
+    await w.get("[data-testid=review-line]").setValue("  ");
+    expect(w.get("[data-testid=review-rewrite]").attributes("disabled")).toBeDefined();
+    await w.get("[data-testid=review-line]").setValue("新结尾 ");
+    expect(w.find("[data-testid=line-long]").exists()).toBe(false);
+    vi.mocked(api.rewriteEcomLines).mockResolvedValue(job("queued", { stage: "shoot", remixing: true, shots: [shot(0)] }));
+    await w.get("[data-testid=review-rewrite]").trigger("click");
+    expect(api.rewriteEcomLines).toHaveBeenCalledWith("g-1", { budget_cny: null, lines: [
+      { index: 0, narration: "这一句比原来的长了足足一倍还多" }, { index: 1, narration: "新结尾" }] });
+    await flushPromises();
+    expect(w.text()).toContain("不拍新镜头");
     w.unmount();
   });
 });

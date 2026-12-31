@@ -134,9 +134,19 @@ export interface GuidedShot {
   takes: { take: number; selected: boolean; url: string }[];
   clip_url: string;
   frame_url: string;
+  /** 拍好的画面有多长；null 表示本机做的，会跟着台词变 */
+  clip_seconds?: number | null;
+}
+
+export interface RewriteLinesPayload {
+  lines: { index: number; narration: string }[];
+  budget_cny: number | null;
 }
 
 export interface GuidedPlan {
+  voice_cny_per_char?: number;
+  /** 成片只是在本机重新配音、合成，没有镜头要拍 */
+  remixing?: boolean;
   stage: "script" | "quote" | "shoot" | "done";
   shots: GuidedShot[];
   seconds: number;
