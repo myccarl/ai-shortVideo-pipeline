@@ -60,12 +60,14 @@ _REWRITE = (
 )
 # 指定了片长：宁可短，不凑字数。详情写得少时，凑字数只会让每一镜都念同一句话
 _REWRITE_SHORT = (
-    "有别的依据就换一个没说过的点，没有就写短，不要凑字数；每镜不超过 {most} 字；"
+    "有别的依据就换一个没说过的点，长度和原文差不多；没有就写短，不要凑字数；每镜不超过 {most} 字；"
     "各镜不要重复同一句话或同一个卖点，价格和净含量各只说一次；口语化短句；没有问题就原样返回"
 )
 _VISIBLE = """【商品图里看得见的】
 {notes}
-（颜色、图案、包装样式、画面里的动作和场景，图上看得见就算有依据；口感、香气、功效、材质、产地、工艺不算，不能从图上推断）
+（颜色、图案、包装样式、画面里的动作和场景，图上看得见就算有依据；口感、香气、功效、材质、产地、工艺不算，不能从图上推断。
+对外观的主观感受（好看、清爽、耐看）、日常使用场景（早上、办公室、阳台）、开场的提问和烦恼，都不是卖点，不需要依据，原样保留；
+但说自己用过多久、别人怎么评价、比别家好，仍然要有依据）
 """
 
 # 改写后的口播至少保留原文这么多字（不然带货感会变弱）
@@ -192,7 +194,7 @@ def ensure_price(script: ProductScript, product: ProductInput) -> None:
         return
     last = script.shots[-1]
     number = re.sub(r"[^\d.]", "", product.price)
-    if number and number not in last.narration and not re.search(r"[一二三四五六七八九十百千][块元]", last.narration):
+    if number and number not in last.narration and not re.search(r"[\d一二三四五六七八九十百千][块元]", last.narration):
         last.narration = f"{product.price_note}{product.price}，{action_text('commerce', product.cta_text)}。"
 
 

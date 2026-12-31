@@ -71,7 +71,11 @@ describe("quote", () => {
     w.unmount();
     const ok = await open(quote({ seconds: 16, target_sec: 15 }));
     expect(ok.find("[data-testid=quote-long]").exists()).toBe(false);
+    expect(ok.find("[data-testid=quote-short]").exists()).toBe(false);
     ok.unmount();
+    const brief = await open(quote({ seconds: 21.6, target_sec: 30 }));
+    expect(brief.get("[data-testid=quote-short]").text()).toContain("22 秒");
+    brief.unmount();
   });
 
   it("needs an explicit yes to go over the limit", async () => {
