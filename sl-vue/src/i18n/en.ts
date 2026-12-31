@@ -3035,5 +3035,7 @@ const messages: Record<string, string> = {
   "看每一镜和报价": "See every shot and the price",
   "还不会开拍，只花写分镜和配音的几分钱": "Nothing is shot yet. The storyboard and voiceover cost a few fen",
   "这一版约 {0} 秒，比你选的 {1} 秒长。把台词改短，片子和花费都会跟着降。": "This version runs about {0} s, longer than the {1} s you chose. Shorter lines make it shorter and cheaper.",
+  "导出审片文件": "Export review file",
+  "审片文件发给客户，打开就能看片、写意见，里面没有花费。": "Send the review file to your client to watch the video and write comments. It shows no costs.",
 };
 export default messages;

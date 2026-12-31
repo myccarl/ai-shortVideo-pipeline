@@ -115,6 +115,9 @@ export async function continueEcomJob(jobId: string): Promise<EcomJobDetail> {
   return (await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/continue`, null, { headers: authHeaders(), timeout: 60_000 })).data;
 }
 
+/** 给客户的审片文件：一个自带片子的 HTML */
+export const ecomReviewFileUrl = (jobId: string) => `${BASE}/jobs/${enc(jobId)}/review-file`;
+
 // ── 商品库 ──
 
 export async function listProducts(): Promise<EcomProduct[]> {

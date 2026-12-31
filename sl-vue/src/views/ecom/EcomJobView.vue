@@ -9,6 +9,7 @@ import {
   approveEcomPlan,
   continueEcomJob,
   decideEcomShot,
+  ecomReviewFileUrl,
   fetchEcomJob,
   fetchEcomOptions,
   listBrandKits,
@@ -305,7 +306,7 @@ onBeforeUnmount(() => {
         @proceed="act((i) => continueEcomJob(i), tx('继续失败'))" />
       <GuidedReview v-else-if="plan?.stage === 'done'" :key="job.updated_at" :plan="plan" :busy="busy !== '' || rendering"
         :video="buildAuthorizedAssetUrl(withVersion(job.video_url))" :poster="buildAuthorizedAssetUrl(withVersion(job.cover_url))"
-        :download="buildAuthorizedAssetUrl(withVersion(job.download_url))"
+        :download="buildAuthorizedAssetUrl(withVersion(job.download_url))" :review="buildAuthorizedAssetUrl(ecomReviewFileUrl(job.job_id))"
         @decide="(index, payload) => act((i) => decideEcomShot(i, index, payload), tx('提交决定失败'))" @footage="footage" />
 
       <EcomCanvas v-if="auth?.commercialCanvas && auth.me?.user_id && job.job_id === id && job.source === 'web' && job.status === 'done' && !rendering && !busy"

@@ -5,7 +5,7 @@ import { tx } from "@/i18n";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import { FOOTAGE_ACCEPT, clientFee, clock, shotName, type GuidedPlan, type ShotDecisionPayload } from "@/types/ecom";
 
-const props = defineProps<{ plan: GuidedPlan; video: string; poster: string; download: string; busy: boolean }>();
+const props = defineProps<{ plan: GuidedPlan; video: string; poster: string; download: string; review: string; busy: boolean }>();
 const emit = defineEmits<{ decide: [index: number, payload: ShotDecisionPayload]; footage: [index: number, file: File] }>();
 
 const player = ref<HTMLVideoElement | null>(null);
@@ -90,7 +90,13 @@ function pick(event: Event): void {
         <p class="gv-soft text-sm">{{ tx("改一镜后会在本机重新合成整条片子，其他镜头不动。") }}</p>
       </section>
 
-      <a v-if="download" :href="download" class="gv-btn gv-main" data-testid="review-download">{{ tx("导出成片") }}</a>
+      <div class="space-y-3">
+        <div class="flex flex-wrap gap-2.5">
+          <a v-if="download" :href="download" class="gv-btn gv-main" data-testid="review-download">{{ tx("导出成片") }}</a>
+          <a v-if="review && !busy" :href="review" class="gv-btn !min-h-[56px]" data-testid="review-file">{{ tx("导出审片文件") }}</a>
+        </div>
+        <p class="gv-soft text-sm">{{ tx("审片文件发给客户，打开就能看片、写意见，里面没有花费。") }}</p>
+      </div>
     </div>
   </section>
 </template>

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<title>__TITLE__ 审片</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: #1e1e1e; font: 16px/1.5 "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+button, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; min-height: 48px; padding: 0 16px; border: 1px solid #1e1e1e; border-radius: 10px; background: #fff; }
+:focus-visible { outline: 2px solid #1e1e1e; outline-offset: 2px; }
+button:disabled { border-color: #dcdcdc; background: #f2f2f2; color: #6a6a6a; cursor: default; }
+[hidden] { display: none !important; }
+.film { background: #0b0f16; display: flex; justify-content: center; }
+video { display: block; width: 100%; height: 50vh; height: 50svh; object-fit: contain; }
+main { padding: 14px 20px 28px; display: grid; gap: 12px; align-content: start; }
+h1 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 600; text-wrap: balance; }
+p { margin: 0; }
+.soft { color: #5e5e5e; font-size: 15px; }
+.shots { display: flex; gap: 4px; }
+.shots button { flex: 1 1 0; min-width: 0; padding: 0; border: 0; border-radius: 0; border-top: 6px solid #dcdcdc; }
+.shots button[aria-pressed="true"] { border-top-color: #ff5c93; font-weight: 600; }
+label { display: block; font-weight: 600; margin-bottom: 6px; }
+textarea { display: block; width: 100%; padding: 11px 14px; border: 1px solid #767676; border-radius: 10px; background: #fff; resize: vertical; }
+.write { display: flex; gap: 8px; align-items: flex-start; }
+.write textarea { flex: 1; min-width: 0; min-height: 48px; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { display: flex; gap: 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid #dcdcdc; }
+li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+li .at { min-width: 56px; padding: 0; border: 0; font-weight: 600; text-align: left; text-decoration: underline; }
+li .del { padding: 0 4px; border: 0; color: #5e5e5e; }
+.send { display: flex; gap: 10px; }
+.send button { flex: 1; min-height: 54px; padding: 0 8px; border-radius: 12px; }
+.main:enabled { background: #1e1e1e; color: #fff; font-weight: 600; }
+.out { padding: 16px; border-radius: 12px; background: #f2f2f2; display: grid; gap: 10px; }
+@media (min-width: 860px) {
+  body { display: grid; grid-template-columns: minmax(320px, 46vw) minmax(0, 560px); min-height: 100vh; }
+  .film { position: sticky; top: 0; height: 100vh; }
+  video { height: 100vh; }
+  main { padding: 48px 40px; }
+}
+</style>
+</head>
+<body>
+<div class="film"><video id="film" controls playsinline preload="auto" poster="__POSTER__"></video></div>
+<main>
+  <noscript><p>这里不能播放。请点右上角，选“用浏览器打开”或“用其他应用打开”，再看片和写意见。</p></noscript>
+  <p id="broken" role="alert" hidden>这里放不了片子。请点右上角，选“用浏览器打开”或“用其他应用打开”。</p>
+  <div>
+    <h1>__TITLE__，看看哪里要改</h1>
+    <p class="soft">停在要改的地方写意见。__VERSION__ 版</p>
+  </div>
+  <div>
+    <div class="shots" id="shots" role="group" aria-label="镜头"></div>
+    <p id="line" style="min-height:28px;padding-top:4px"></p>
+  </div>
+  <div>
+    <label for="text" id="where"></label>
+    <div class="write">
+      <textarea id="text" rows="1" maxlength="300" placeholder="哪里要改？"></textarea>
+      <button type="button" id="add">加上</button>
+    </div>
+  </div>
+  <ul id="notes" aria-label="写好的意见"></ul>
+  <div class="send">
+    <button type="button" id="ok">没问题，确认</button>
+    <button type="button" id="send" class="main" disabled>发回意见</button>
+  </div>
+  <section class="out" id="out" hidden>
+    <p id="said" role="status" style="font-weight:600"></p>
+    <textarea id="message" rows="6" readonly aria-label="要发回的文字"></textarea>
+    <button type="button" id="copy">再复制一次</button>
+  </section>
+</main>
+<script type="text/plain" id="video">__VIDEO__</script>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var data = JSON.parse($("data").textContent), film = $("film"), shots = data.shots;
+  var key = "review-" + data.id, notes = [], at = 0;
+  try { notes = JSON.parse(localStorage.getItem(key)) || []; } catch (e) { notes = []; }
+
+  var raw = atob($("video").textContent.trim()), bytes = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  film.addEventListener("error", function () { $("broken").hidden = false; });
+  film.src = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+
+  function clock(t) { t = Math.floor(t); return ("0" + Math.floor(t / 60)).slice(-2) + ":" + ("0" + t % 60).slice(-2); }
+  function shotAt(t) {
+    var found = 0;
+    shots.forEach(function (s, n) { if (s.start <= t + 0.01) found = n; });
+    return shots.length && t > shots[found].end + 0.2 ? -1 : found;
+  }
+  function name(t) { var n = shotAt(t); return !shots.length ? "" : n < 0 ? "片尾" : "第 " + (n + 1) + " 镜"; }
+  function show(t) {
+    at = t;
+    var n = shotAt(t);
+    $("where").textContent = "在 " + clock(t) + " 写意见" + (name(t) ? "（" + name(t) + "）" : "");
+    $("line").textContent = n >= 0 && shots[n] ? "台词：" + shots[n].line : "";
+    Array.prototype.forEach.call($("shots").children, function (b, k) { b.setAttribute("aria-pressed", String(k === n)); });
+  }
+  function jump(t) { film.pause(); film.currentTime = t; show(t); }
+  function draw() {
+    var list = $("notes");
+    list.textContent = "";
+    notes.sort(function (a, b) { return a.t - b.t; });
+    notes.forEach(function (n) {
+      var li = document.createElement("li"), go = document.createElement("button"), text = document.createElement("span"), del = document.createElement("button");
+      go.type = del.type = "button"; go.className = "at"; del.className = "del";
+      go.textContent = clock(n.t); go.setAttribute("aria-label", "看 " + clock(n.t));
+      text.textContent = n.x; del.textContent = "删掉"; del.setAttribute("aria-label", "删掉这条意见：" + n.x);
+      go.onclick = function () { jump(n.t); };
+      del.onclick = function () { notes.splice(notes.indexOf(n), 1); draw(); };
+      li.appendChild(go); li.appendChild(text); li.appendChild(del); list.appendChild(li);
+    });
+    $("out").hidden = true;
+    buttons();
+    try { localStorage.setItem(key, JSON.stringify(notes)); } catch (e) { /* 存不了也能用 */ }
+  }
+  function buttons() {
+    var count = notes.length + ($("text").value.trim() ? 1 : 0);
+    $("send").disabled = !count;
+    $("send").textContent = count ? "发回 " + count + " 条意见" : "发回意见";
+    $("ok").disabled = count > 0;
+  }
+  function add() {
+    var text = $("text").value.replace(/\s+/g, " ").trim();
+    if (!text) return;
+    notes.push({ t: at, x: text });
+    $("text").value = "";
+    draw();
+  }
+  function copy() {
+    var box = $("message"), done = function (ok) {
+      $("said").textContent = ok ? "已复制。回到微信，粘贴发回去就行。" : "请长按下面的文字，全选复制，再发回去。";
+    };
+    box.focus(); box.select(); box.setSelectionRange(0, box.value.length);
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    if (ok || !navigator.clipboard) return done(ok);
+    navigator.clipboard.writeText(box.value).then(function () { done(true); }, function () { done(false); });
+  }
+  function send(lines) {
+    film.pause();
+    $("message").value = ["【审片】" + data.title + "（" + data.version + " 版）"].concat(lines).join("\n");
+    $("message").rows = Math.min(lines.length + 2, 10);
+    $("out").hidden = false;
+    copy();
+    $("out").scrollIntoView({ block: "nearest" });
+  }
+
+  shots.forEach(function (s, n) {
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = n + 1; b.setAttribute("aria-label", "第 " + (n + 1) + " 镜：" + s.line);
+    b.onclick = function () { jump(s.start + 0.05); };
+    $("shots").appendChild(b);
+  });
+  film.addEventListener("timeupdate", function () { if (!$("text").value.trim()) show(film.currentTime); });
+  $("text").addEventListener("focus", function () { film.pause(); });
+  $("text").addEventListener("input", buttons);
+  $("add").onclick = add;
+  $("ok").onclick = function () { send(["没问题，确认"]); };
+  $("send").onclick = function () {
+    add();
+    send(notes.map(function (n) { return clock(n.t) + (name(n.t) ? " " + name(n.t) : "") + "：" + n.x; }));
+  };
+  $("copy").onclick = copy;
+  show(0); draw();
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 """Web workbench: e-commerce product videos (pipeline/ecommerce_video) from the browser."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
@@ -9,8 +10,9 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -25,7 +27,7 @@ from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
 from services.accounts import usage
 from pipeline.ecommerce_video.cost import CostLedger
-from services.ecom import guided_jobs, library, offer_card, web_jobs
+from services.ecom import guided_jobs, library, offer_card, review_file, web_jobs
 from services.ecom.library import LibraryNotFound
 from services.ecom.web_jobs import EcomJobError
 
@@ -348,6 +350,19 @@ async def get_ecom_video(
         raise HTTPException(status_code=404, detail="成片还没生成")
     name = f"{detail['title'][:40] or job_id}.mp4" if download else None
     return stream_file_response(path, request, media_type="video/mp4", download_name=name)
+
+
+@router.get("/jobs/{job_id}/review-file", dependencies=[Depends(require_web_auth_with_query)])
+async def get_ecom_review_file(job_id: str) -> Response:
+    """给客户的审片文件：一个自带片子的 HTML，不含花费。"""
+    _job_or_404(job_id)
+    try:
+        name, page = await asyncio.to_thread(review_file.build, job_id)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(page, media_type="text/html; charset=utf-8", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/jobs/{job_id}/cover", dependencies=[Depends(require_web_auth_with_query)])

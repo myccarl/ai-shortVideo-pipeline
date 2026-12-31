@@ -9,6 +9,7 @@ vi.mock("@/api/ecomApi", () => ({
   decideEcomShot: vi.fn(),
   uploadEcomFootage: vi.fn(),
   continueEcomJob: vi.fn(),
+  ecomReviewFileUrl: (id: string) => `/jobs/${id}/review-file`,
 }));
 
 import * as api from "@/api/ecomApi";
@@ -134,6 +135,7 @@ describe("finished video", () => {
     expect(w.text()).toContain("一共花 ¥6.10");
     expect(w.text()).toContain("¥43.90");
     expect(w.get("[data-testid=review-download]").attributes("href")).toContain("download=1");
+    expect(w.get("[data-testid=review-file]").attributes("href")).toContain("/review-file");
     await w.get("[data-testid=review-shot-1]").trigger("click");
     vi.mocked(api.decideEcomShot).mockResolvedValue(job("queued", { stage: "shoot", shots: [shot(1)] }));
     await w.get("[data-testid=review-use-1]").trigger("click");
