@@ -2,6 +2,7 @@ import { tx } from "@/i18n";
 import client from "./client";
 import { authHeaders } from "./webApi";
 import type {
+  ApprovePlanPayload,
   BrandKit,
   BrandKitInput,
   CreateEcomJobPayload,
@@ -12,6 +13,7 @@ import type {
   EcomJobSummary,
   EcomOptions,
   OfferCard,
+  ShotDecisionPayload,
 } from "@/types/ecom";
 
 const BASE = "/api/v1/web/ecom";
@@ -85,6 +87,32 @@ export async function draftOfferPoints(title: string, details: string): Promise<
 
 export async function saveJobAsProduct(jobId: string): Promise<EcomProduct> {
   return (await client.post<EcomProduct>(`${BASE}/jobs/${enc(jobId)}/save-product`, null, opts())).data;
+}
+
+// ── 引导模式 ──
+
+/** 确认报价：只有这一步会开始拍摄 */
+export async function approveEcomPlan(jobId: string, payload: ApprovePlanPayload): Promise<EcomJobDetail> {
+  return (await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/plan`, payload, { headers: authHeaders(), timeout: 60_000 })).data;
+}
+
+export async function decideEcomShot(jobId: string, index: number, payload: ShotDecisionPayload): Promise<EcomJobDetail> {
+  return (
+    await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/shots/${index}/decision`, payload, { headers: authHeaders(), timeout: 60_000 })
+  ).data;
+}
+
+export async function uploadEcomFootage(jobId: string, index: number, file: File): Promise<EcomJobDetail> {
+  return (
+    await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/shots/${index}/footage`, file, {
+      headers: { ...authHeaders(), "Content-Type": "application/octet-stream" },
+      timeout: 600_000,
+    })
+  ).data;
+}
+
+export async function continueEcomJob(jobId: string): Promise<EcomJobDetail> {
+  return (await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/continue`, null, { headers: authHeaders(), timeout: 60_000 })).data;
 }
 
 // ── 商品库 ──

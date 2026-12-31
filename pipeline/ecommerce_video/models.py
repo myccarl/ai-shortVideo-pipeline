@@ -35,6 +35,7 @@ class ProductInput:
     # 电商新管线：人工标注要抹掉的叠加物 [{"image": 0, "box": [x1,y1,x2,y2]}]（0~1 相对坐标）
     manual_overlays: list[dict] = field(default_factory=list)
     category_hint: str = ""    # 指定品类剧本（apparel / hard_goods），为空则自动判断
+    target_sec: int = 0        # 目标片长（15 / 30），0 表示按品类剧本的默认范围
 
 
 @dataclass
@@ -83,6 +84,12 @@ class Shot:
     clip_receipt: dict = field(default_factory=dict)  # 原镜生成当时实际使用的图片，续跑不重建凭据
     image_receipt: dict = field(default_factory=dict)  # 已发出的生图请求及返回文件摘要
     frame_regenerated: bool = False  # 复用原镜时另补的图片不能充任旧镜的首帧
+    # ── 引导模式（见 guided.py）──
+    choice: str = ""           # 人选的做法：ai / local / footage，空为按镜头类型默认
+    needs: str = ""            # 等人决定的原因：mismatch（商品走样）/ failed（生成失败）/ budget（超出上限）
+    needs_note: str = ""
+    takes_allowed: int = 0     # 允许拍到第几条；每次重拍都要人点头才加一
+    ai_frame: str = ""         # 改用商品图或实拍时收起的 AI 场景首帧，改回 AI 时不重复买
 
 
 @dataclass

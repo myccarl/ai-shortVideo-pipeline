@@ -2,7 +2,7 @@ import { tx } from "@/i18n";
 import type { GenerationQueueStatus } from "./web";
 // E-commerce product videos (backend: api/ecom_api.py, services/ecom/web_jobs.py)
 
-export type EcomJobStatus = "queued" | "running" | "done" | "failed" | "pending" | "interrupted";
+export type EcomJobStatus = "queued" | "running" | "done" | "failed" | "pending" | "interrupted" | "waiting";
 
 export const ECOM_STATUS_CLASSES: Record<EcomJobStatus, string> = {
   queued: "bg-sky-50 text-sky-700 border-sky-200",
@@ -11,6 +11,7 @@ export const ECOM_STATUS_CLASSES: Record<EcomJobStatus, string> = {
   failed: "bg-rose-50 text-rose-700 border-rose-200",
   pending: "bg-violet-50 text-violet-700 border-violet-200",
   interrupted: "bg-orange-50 text-orange-700 border-orange-200",
+  waiting: "bg-neutral-900 text-white border-neutral-900",
 };
 
 export function ecomStatusClass(status: string): string {
@@ -74,6 +75,8 @@ export interface EcomOptions {
   fake_mode: boolean;
   /** unavailable: why this server cannot draw price cards; empty when it can */
   offer_card?: { unavailable: string; seconds: number };
+  /** 引导模式：默认上限，以及每个模型 15 / 30 秒的大概花费 */
+  guided?: { budget_cny: number; estimates: Record<string, Record<string, GuidedEstimate>> };
 }
 
 export interface EcomImagePayload {
@@ -97,6 +100,80 @@ export interface CreateEcomJobPayload {
   brand_kit_id?: string | null;
   /** 结尾接卖点价格卡 */
   offer_card?: OfferCard | null;
+  /** 先报价、确认后才开拍；镜头有问题停下来问 */
+  guided?: boolean;
+  target_sec?: number;
+}
+
+export interface GuidedEstimate {
+  ai_seconds: number;
+  ai: number;
+  other: number;
+  total: number;
+}
+
+export type ShotSource = "ai" | "local" | "footage";
+
+export interface GuidedShot {
+  index: number;
+  role: string;
+  type: string;
+  part: string;
+  narration: string;
+  onscreen_text: string;
+  image_index: number;
+  start: number;
+  seconds: number;
+  source: ShotSource;
+  /** AI 拍一次的价格；null 表示这一镜只能在本机做 */
+  ai_price: number | null;
+  step: "waiting" | "filming" | "done" | "needs" | "decided";
+  needs: "" | "mismatch" | "failed" | "budget";
+  needs_note: string;
+  score: number | null;
+  takes: { take: number; selected: boolean; url: string }[];
+  clip_url: string;
+  frame_url: string;
+}
+
+export interface GuidedPlan {
+  stage: "script" | "quote" | "shoot" | "done";
+  shots: GuidedShot[];
+  seconds: number;
+  spent: number;
+  to_spend: number;
+  budget: number;
+  max_budget: number;
+  can_continue: boolean;
+  requoted?: boolean;
+}
+
+export interface ApprovePlanPayload {
+  shots: { index: number; source: ShotSource; narration: string | null }[];
+  /** 确认时看到的总价；之后若更贵会再问一次 */
+  total_cny: number;
+  budget_cny: number | null;
+}
+
+export interface ShotDecisionPayload {
+  action: "retake" | "local" | "use";
+  take?: number;
+  budget_cny?: number | null;
+}
+
+export const FOOTAGE_ACCEPT = "video/mp4,video/quicktime";
+export const clock = (seconds: number) =>
+  `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+const FEE_KEY = "ecom_client_fee";
+/** 客户付的钱只记在这台电脑的浏览器里 */
+export function clientFee(next?: number): number {
+  try {
+    if (next !== undefined) localStorage.setItem(FEE_KEY, String(next));
+    return Math.max(0, Number(localStorage.getItem(FEE_KEY)) || 0);
+  } catch {
+    return next ?? 0;
+  }
 }
 
 export interface EcomCostItem {
@@ -157,6 +234,7 @@ export interface EcomJobDetail extends Omit<EcomJobSummary, "percent"> {
   asset_warnings: string[];
   video_problems: string[];
   shots: EcomShot[];
+  guided?: GuidedPlan | null;
   video_url: string;
   download_url: string;
   /** set when the video carries a brand or a price card: the plain original */
@@ -227,3 +305,5 @@ export const SHOT_ROLE_LABELS: Record<string, string> = {
   proof: tx("佐证"),
   cta: tx("引导下单"),
 };
+
+export const shotName = (s: Pick<GuidedShot, "onscreen_text" | "role">) => s.onscreen_text || SHOT_ROLE_LABELS[s.role] || s.role;

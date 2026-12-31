@@ -66,6 +66,15 @@ def _playbook(profile: ProductProfile) -> Playbook:
     return PLAYBOOKS.get(profile.playbook, PLAYBOOKS["hard_goods"])
 
 
+def limits(product: ProductInput, pb: Playbook) -> tuple[int, int, int, int]:
+    """(最少镜头, 最多镜头, 最少字数, 最多字数)；指定片长时按语速换算。"""
+    if not product.target_sec:
+        return pb.min_shots, pb.max_shots, pb.min_chars, pb.max_chars
+    chars = round(product.target_sec * CHARS_PER_SEC)
+    shots = (3, 4) if product.target_sec <= 15 else (6, 7)
+    return *shots, round(chars * 0.8), chars
+
+
 def available_parts(profile: ProductProfile) -> list[str]:
     parts: list[str] = []
     for a in profile.analyses:
@@ -77,6 +86,7 @@ def available_parts(profile: ProductProfile) -> list[str]:
 
 def _build_prompt(product: ProductInput, profile: ProductProfile) -> str:
     pb = _playbook(profile)
+    min_shots, max_shots, min_chars, max_chars = limits(product, pb)
     images = "\n".join(
         f"{i}. {note or '商品图'}" for i, note in enumerate(profile.image_notes or [""] * len(product.image_paths))
     )
@@ -89,10 +99,10 @@ def _build_prompt(product: ProductInput, profile: ProductProfile) -> str:
         scenes="；".join(profile.use_scenes) or "由你根据品类设定",
         price=f"{product.price_note}{product.price}" if product.price else "不提价格",
         images=images,
-        min_shots=pb.min_shots,
-        max_shots=pb.max_shots,
-        min_chars=pb.min_chars,
-        max_chars=pb.max_chars,
+        min_shots=min_shots,
+        max_shots=max_shots,
+        min_chars=min_chars,
+        max_chars=max_chars,
         cameras=" / ".join(CAMERA_MOVES),
         onscreen_max=ONSCREEN_MAX,
         parts="、".join(available_parts(profile)) or "无（不要用 part 类型）",
@@ -110,7 +120,7 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
     raw_shots = [s for s in (data.get("shots") or []) if isinstance(s, dict)]
     if len(raw_shots) < 3:
         raise RuntimeError(f"脚本镜头过少（{len(raw_shots)}），无法成片")
-    raw_shots = raw_shots[:pb.max_shots]
+    raw_shots = raw_shots[:limits(product, pb)[1]]
 
     flags: list[str] = []
     shots: list[Shot] = []
@@ -166,7 +176,7 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
 
     script = ProductScript(hook_title=hook_title[:12], shots=shots, compliance_flags=sorted(set(flags)))
     total = len(script.full_narration)
-    if total > pb.max_chars * 1.3:
+    if total > limits(product, pb)[3] * 1.3:
         log.warning("[电商] 口播 %d 字偏长，成片可能超过 30 秒", total)
     return script
 
@@ -187,7 +197,7 @@ async def write_script(product: ProductInput, profile: ProductProfile, *,
             log.warning("[电商] 脚本第 %d 次不可用: %s", attempt + 1, e)
             continue
         total = len(script.full_narration)
-        if total < _playbook(profile).min_chars * 0.7 and attempt == 0:
+        if total < limits(product, _playbook(profile))[2] * 0.7 and attempt == 0:
             log.warning("[电商] 口播仅 %d 字，重写一次", total)
             last_err = RuntimeError(f"口播过短（{total} 字）")
             continue

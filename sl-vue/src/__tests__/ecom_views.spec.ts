@@ -117,6 +117,7 @@ describe("EcomNewJobView", () => {
     expect(payload.title).toBe("冲锋裤");
     expect(payload.budget_cny).toBe(15);
     expect(payload.provider).toBeNull();
+    expect(payload).toMatchObject({ guided: true, target_sec: 30 });
     expect(payload.images).toEqual([{ filename: "pants.png", data_base64: "data:x" }]);
     expect(push).toHaveBeenCalledWith({ name: "ecom-job", params: { id: "web-1" } });
   });

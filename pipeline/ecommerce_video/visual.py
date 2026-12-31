@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -121,20 +123,43 @@ async def score_consistency(reference: str, images: list[str]) -> tuple[float | 
         return None, f"评分无法解析: {raw[:80]}"
 
 
+def resolve_provider(provider: str | None) -> str:
+    """Select a configured alternative only before dispatch. Once an adapter
+    starts, a transport failure may mean a paid job was already created."""
+    chain = video_registry.fallback_chain(provider)
+    if len(chain) > 1:
+        return next((p for p in chain if video_registry.is_available(p)), chain[0])
+    return chain[0]
+
+
+def clip_seconds(provider: str, duration_sec: float) -> int:
+    """时长按视频模型能力取「能装下口播」的最短档。"""
+    allowed = sorted(video_registry.get_capabilities(provider).durations)
+    need = max(1, math.ceil(duration_sec))
+    return next((d for d in allowed if d >= need), allowed[-1])
+
+
+def wants_ai_motion(shot: Shot) -> bool:
+    if shot.choice in ("local", "footage") or shot.type in ("cta", "part", "fit"):
+        return False
+    if shot.type in ("motion", "lifestyle"):
+        return not shot.fallback.endswith("_fit")
+    if shot.type in ("hero", "detail"):
+        return shot.choice == "ai" or get_settings().product_ai_motion_for_hero
+    return True
+
+
 class VisualProducer:
     def __init__(self, product: ProductInput, profile: ProductProfile, work_dir: Path, ledger: CostLedger,
-                 provider: str | None = None, *, checkpoint: Callable[[], None] | None = None):
+                 provider: str | None = None, *, checkpoint: Callable[[], None] | None = None,
+                 guided: bool = False):
         self.product = product
         self.profile = profile
         self.dir = work_dir
         self.ledger = ledger
         self.cfg = get_settings()
-        # Select a configured alternative only before dispatch. Once an adapter
-        # starts, a transport failure may mean a paid job was already created.
-        chain = video_registry.fallback_chain(provider)
-        self.provider = chain[0]
-        if len(chain) > 1:
-            self.provider = next((p for p in chain if video_registry.is_available(p)), self.provider)
+        self.provider = resolve_provider(provider)
+        self.guided = guided  # 引导模式：不自动重拍、不自动降级，停下来等人决定
         self._cutouts: dict[int, str | None] = {}
         self.checkpoint = checkpoint or (lambda: None)
 
@@ -195,6 +220,9 @@ class VisualProducer:
         out = self.dir / "frames" / f"shot{shot.index:02d}.jpg"
         src = self._image(shot.image_index)
         a = self._analysis(shot.image_index)
+        if shot.choice == "local" and shot.type in ("scene", "lifestyle"):
+            # 另存一份，不覆盖已经买过的 AI 场景图
+            return A.vertical_frame(src, a.product_box, out.with_name(f"shot{shot.index:02d}_local.jpg"))
         if shot.type in ("motion", "fit"):
             return A.vertical_frame(src, a.product_box, out)
         if shot.type == "part":
@@ -294,33 +322,25 @@ class VisualProducer:
 
     # ── 动态镜头 ────────────────────────────────────────────────────
     def wants_ai_motion(self, shot: Shot) -> bool:
-        if shot.type in ("cta", "part", "fit"):
-            return False
-        if shot.type in ("motion", "lifestyle"):
-            return not shot.fallback.endswith("_fit")
-        if shot.type in ("hero", "detail"):
-            return self.cfg.product_ai_motion_for_hero
-        return True
+        return wants_ai_motion(shot)
 
     async def make_clip(self, shot: Shot, duration_sec: float, reserve: float = 0.0) -> str:
         """生成镜头视频。reserve：为后续镜头预留的预算。"""
         clips_dir = self.dir / "clips"
         clips_dir.mkdir(parents=True, exist_ok=True)
         out = clips_dir / f"shot{shot.index:02d}.mp4"
-        # 电商新管线：时长按视频模型能力取「能装下口播」的最短档
-        import math
-
-        allowed = sorted(video_registry.get_capabilities(self.provider).durations)
-        need = max(1, math.ceil(duration_sec))
-        api_dur = next((d for d in allowed if d >= need), allowed[-1])
+        api_dur = clip_seconds(self.provider, duration_sec)
         cost = CostLedger.video_cost(api_dur, self.provider)
         apparel = shot.type in ("motion", "lifestyle")
         refs_only = shot.type == "lifestyle" and self.lifestyle_refs_mode()
 
-        if shot.clip_receipt.get("method") != "ken_burns" and (self.wants_ai_motion(shot) or self.has_video_task(shot)):
-            max_attempts = max(1 + self.cfg.product_max_clip_retries, len(shot.video_tasks), 1)
+        if (shot.choice != "local" and shot.clip_receipt.get("method") != "ken_burns"
+                and (self.wants_ai_motion(shot) or self.has_video_task(shot))):
+            retries = max(shot.takes_allowed, 1) if self.guided else 1 + self.cfg.product_max_clip_retries
+            max_attempts = max(retries, len(shot.video_tasks), 1)
+            closed = ("rejected", "failed") if self.guided else ("rejected",)
             for attempt in range(1, max_attempts + 1):
-                if len(shot.video_tasks) >= attempt and shot.video_tasks[attempt - 1]["state"] == "rejected":
+                if len(shot.video_tasks) >= attempt and shot.video_tasks[attempt - 1]["state"] in closed:
                     continue
                 cand = video_tasks.candidate(clips_dir, shot, attempt)
                 ref_key, ref_path = self._ref_asset(shot.image_index)
@@ -367,7 +387,8 @@ class VisualProducer:
                     raise ValueError(f"镜头 {shot.index + 1} 生成期间素材发生变化，请核对原镜")
                 if score is None or score >= self.cfg.product_consistency_threshold:
                     if returned != out:
-                        returned.replace(out)
+                        # 引导模式留着每一条，重拍得更差时可以免费换回来
+                        shutil.copyfile(returned, out) if self.guided else returned.replace(out)
                     shot.clip_receipt = {**task["inputs"], "clip_sha256": clip_sha} if task["inputs"] else {}
                     if task["inputs"] == inputs:
                         shot.frame_regenerated = False
@@ -375,9 +396,20 @@ class VisualProducer:
                         shot.fallback = ""
                     return str(out)
                 log.warning("[电商] 镜头%d 第%d次商品走样（%.1f：%s）", shot.index, attempt, score, issues)
-                shot.fallback = "inconsistent"
                 task["state"] = "rejected"
+                if self.guided:
+                    shot.needs, shot.needs_note = "mismatch", issues[:200]
+                else:
+                    shot.fallback = "inconsistent"
                 self.checkpoint()
+                if self.guided:
+                    return ""
+            if self.guided:
+                # 不自动改成慢推：钱花没花、够不够，都由人看过再定
+                shot.needs = "budget" if shot.fallback == "budget_ken_burns" else shot.needs or "failed"
+                shot.fallback = ""
+                self.checkpoint()
+                return ""
 
         frame_sha = digest(shot.frame_path)
         F.ken_burns(shot.frame_path, out, max(duration_sec, 1.0), shot.camera)

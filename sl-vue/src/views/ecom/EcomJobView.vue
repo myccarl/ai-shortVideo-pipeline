@@ -6,16 +6,24 @@ import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { queueLabel } from "@/types/web";
 import {
   applyJobBrand,
+  approveEcomPlan,
+  continueEcomJob,
+  decideEcomShot,
   fetchEcomJob,
   fetchEcomOptions,
   listBrandKits,
   resumeEcomJob,
   saveJobAsProduct,
   setJobOfferCard,
+  uploadEcomFootage,
 } from "@/api/ecomApi";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "@/stores/auth";
 import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
+import GuidedQuote from "@/components/ecom/GuidedQuote.vue";
+import GuidedReview from "@/components/ecom/GuidedReview.vue";
+import GuidedShoot from "@/components/ecom/GuidedShoot.vue";
+import GuidedSteps from "@/components/ecom/GuidedSteps.vue";
 import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
 import {
   SHOT_ROLE_LABELS,
@@ -60,6 +68,32 @@ async function openCard(): Promise<void> {
     cardBlocked.value = ""; // 提交时后端还会再查一次
   }
 }
+
+// 引导模式：报价 → 拍摄 → 收片。旧作业没有 guided，照旧显示。
+const plan = computed(() => job.value?.guided ?? null);
+const step = computed(() => ({ script: 1, quote: 1, shoot: 2, done: 3 } as const)[plan.value?.stage ?? "done"]);
+const wide = computed(() => !plan.value || plan.value.stage === "script" || plan.value.stage === "done");
+
+async function act(send: (id: string) => Promise<EcomJobDetail>, fallback: string): Promise<void> {
+  if (busy.value) return;
+  const id = props.id;
+  busy.value = "guided";
+  error.value = "";
+  notice.value = "";
+  try {
+    const detail = await send(id);
+    if (id === props.id) job.value = detail;
+  } catch (err) {
+    if (id !== props.id) return;
+    const message = extractApiError(err, fallback);
+    await load(); // 状态可能已经变了，先换成最新的再说明原因
+    error.value = message;
+  } finally {
+    busy.value = "";
+    schedule();
+  }
+}
+const footage = (index: number, file: File) => act((id) => uploadEcomFootage(id, index, file), tx("上传实拍失败"));
 
 async function saveCard(next: OfferCard | null): Promise<void> {
   busy.value = "card";
@@ -212,7 +246,7 @@ onBeforeUnmount(() => {
         {{ tx("← 带货视频") }}
       </button>
       <div class="flex flex-wrap items-center gap-3 mt-2">
-        <h1 class="font-serif text-[34px] leading-tight text-neutral-900">{{ job?.title || id }}</h1>
+        <component :is="plan && plan.stage !== 'script' ? 'p' : 'h1'" :class="plan ? 'text-lg font-semibold text-neutral-900' : 'font-serif text-[34px] leading-tight text-neutral-900'">{{ job?.title || id }}</component>
         <span
           v-if="job"
           data-testid="ecom-status"
@@ -221,6 +255,7 @@ onBeforeUnmount(() => {
         >
           {{ queueLabel(job.queue) || txServer(job.status_label) }}
         </span>
+        <GuidedSteps v-if="plan" :at="step" class="sm:ml-auto" />
         <span v-if="job?.source === 'cli'" class="text-xs text-neutral-500">{{ tx("命令行创建（只读）") }}</span>
       </div>
     </div>
@@ -263,12 +298,22 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <GuidedQuote v-if="plan?.stage === 'quote' && job.status === 'waiting'" :key="id" :plan="plan" :images="job.image_urls" :busy="busy !== ''"
+        @approve="(payload) => act((i) => approveEcomPlan(i, payload), tx('开拍失败'))" @footage="footage" />
+      <GuidedShoot v-else-if="plan?.stage === 'shoot'" :plan="plan" :images="job.image_urls" :status="job.status" :busy="busy !== ''"
+        @decide="(index, payload) => act((i) => decideEcomShot(i, index, payload), tx('提交决定失败'))" @footage="footage"
+        @proceed="act((i) => continueEcomJob(i), tx('继续失败'))" />
+      <GuidedReview v-else-if="plan?.stage === 'done'" :key="job.updated_at" :plan="plan" :busy="busy !== '' || rendering"
+        :video="buildAuthorizedAssetUrl(withVersion(job.video_url))" :poster="buildAuthorizedAssetUrl(withVersion(job.cover_url))"
+        :download="buildAuthorizedAssetUrl(withVersion(job.download_url))"
+        @decide="(index, payload) => act((i) => decideEcomShot(i, index, payload), tx('提交决定失败'))" @footage="footage" />
+
       <EcomCanvas v-if="auth?.commercialCanvas && auth.me?.user_id && job.job_id === id && job.source === 'web' && job.status === 'done' && !rendering && !busy"
         :key="JSON.stringify([auth.me.workspace.id, auth.me.user_id, id, job.updated_at, job.branded?.applied_at, job.offer_card?.updated_at])"
         :job="job" :scope="{ workspace_id: auth.me.workspace.id, actor_id: auth.me.user_id }" />
-      <div class="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
+      <div v-if="wide" class="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
         <div class="space-y-3">
-          <div class="aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 flex items-center justify-center">
+          <div v-if="plan?.stage !== 'done'" class="aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 flex items-center justify-center">
             <video
               v-if="job.video_url"
               data-testid="ecom-video"
@@ -283,7 +328,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <a
-            v-if="job.download_url"
+            v-if="job.download_url && !plan"
             :href="buildAuthorizedAssetUrl(withVersion(job.download_url))"
             class="block text-center px-4 py-2 rounded-lg bg-neutral-900 hover:bg-blue-700 text-white text-sm font-medium"
           >
@@ -366,7 +411,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="space-y-6">
-          <section class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+          <section v-if="plan?.stage !== 'done'" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <div class="flex items-center justify-between">
               <h2 class="font-serif text-neutral-900">{{ tx("进度") }}</h2>
               <span class="text-sm text-neutral-500">{{ job.progress.percent }}%</span>
@@ -412,7 +457,7 @@ onBeforeUnmount(() => {
             <p class="text-xs text-neutral-500">{{ tx("按各模型单价估算，以服务商账单为准。") }}</p>
           </section>
 
-          <section v-if="job.shots.length" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
+          <section v-if="job.shots.length && !plan" class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-3">
             <h2 class="font-serif text-neutral-900">{{ tx("分镜（{0} 镜）", [job.shots.length]) }}</h2>
             <ol class="space-y-2 text-sm">
               <li v-for="s in job.shots" :key="s.index" class="flex gap-3">
