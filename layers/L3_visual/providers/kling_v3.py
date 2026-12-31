@@ -10,7 +10,8 @@ import httpx
 import jwt
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import VideoResult
+from layers.L3_visual.providers.base import ProviderTaskFailedError, VideoResult, failure_text
+from layers.L3_visual.providers.task_receipt import paid_task, payload_sha256
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ async def image_to_video(
     quality: str = "standard",
     character_ref_path: str | None = None,
     camera_control: dict | None = None,
+    existing_task: str | None = None,
 ) -> VideoResult:
     """
     调用可灵图生视频 API。
@@ -185,30 +187,33 @@ async def image_to_video(
     if character_ref_path:
         log.debug("[Kling] i2v API 不支持 character_ref 字段，角色一致性由首帧文生图保障")
 
-    async with httpx.AsyncClient(timeout=300) as c:
-        resp = await c.post(
-            f"{cfg.kling_base_url}/v1/videos/image2video",
-            headers=kling_headers(),
-            json=payload,
-        )
-        resp_data = resp.json()
-        # 兜底：camera_control 仍报错（1201）→ 剥离重试一次
-        if resp_data.get("code") == 1201 and "camera_control" in payload:
-            log.warning(
-                "[Kling] 1201 camera_control invalid (%s)，剥离 camera_control 后重试",
-                resp_data.get("message"),
-            )
-            payload_retry = {k: v for k, v in payload.items() if k != "camera_control"}
+    request = {**payload, "image": image_path}
+    async with httpx.AsyncClient(timeout=300) as c, paid_task("kling", output_path, request, existing_task) as task:
+        if not task.id:
             resp = await c.post(
                 f"{cfg.kling_base_url}/v1/videos/image2video",
                 headers=kling_headers(),
-                json=payload_retry,
+                json=payload,
             )
             resp_data = resp.json()
-        if resp_data.get("code") != 0:
-            raise RuntimeError(f"可灵提交失败: {resp_data.get('message')} | {resp_data}")
+            # 兜底：camera_control 仍报错（1201）→ 剥离重试一次
+            if resp_data.get("code") == 1201 and "camera_control" in payload:
+                log.warning(
+                    "[Kling] 1201 camera_control invalid (%s)，剥离 camera_control 后重试",
+                    resp_data.get("message"),
+                )
+                payload_retry = {k: v for k, v in payload.items() if k != "camera_control"}
+                resp = await c.post(
+                    f"{cfg.kling_base_url}/v1/videos/image2video",
+                    headers=kling_headers(),
+                    json=payload_retry,
+                )
+                resp_data = resp.json()
+            if resp_data.get("code") != 0:
+                raise RuntimeError(f"可灵提交失败: {resp_data.get('message')} | {resp_data}")
+            task.accepted(str(resp_data["data"]["task_id"]), [payload_sha256(img_b64)])
 
-        task_id = resp_data["data"]["task_id"]
+        task_id = task.id
         log.info("[Kling] task_id=%s, 开始轮询", task_id)
 
         delay = 5
@@ -231,6 +236,7 @@ async def image_to_video(
                 log.info("[Kling] 成功，下载视频")
 
                 raw = await c.get(video_url)
+                raw.raise_for_status()
                 os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
                 with open(output_path, "wb") as f:
                     f.write(raw.content)
@@ -244,10 +250,11 @@ async def image_to_video(
                 )
 
             if status == "failed":
-                raise RuntimeError(f"可灵生成失败: {data.get('task_status_msg')}")
+                reason = failure_text(data.get("task_status_msg"), status)
+                raise ProviderTaskFailedError(f"可灵生成失败 task_id={task_id}: {reason}", task_id)
 
             log.debug("[Kling] 状态=%s, 已等待%ds", status, elapsed)
             # 指数退避，上限 20s
             delay = min(delay * 1.3, 20)
 
-    raise RuntimeError(f"可灵生成超时（{max_wait}秒），task_id={task_id}")
+        raise RuntimeError(f"可灵生成超时（{max_wait}秒），task_id={task_id}")

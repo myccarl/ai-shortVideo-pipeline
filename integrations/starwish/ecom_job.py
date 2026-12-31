@@ -27,6 +27,7 @@ import sys
 import tempfile
 import traceback
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -311,8 +312,14 @@ async def run_job(request_path: str | Path, input_dir: str | Path, output_dir: s
         title=spec.title, details=spec.details, image_paths=spec.images,
         price=spec.price, price_note=spec.price_note, cta_text=spec.cta, category_hint=spec.category,
     )
+    run = partial(run_ecom_video, product, job_id=spec.job_id, budget=spec.budget_cny, provider=spec.provider)
     try:
-        report = await run_ecom_video(product, job_id=spec.job_id, budget=spec.budget_cny, provider=spec.provider)
+        try:
+            report = await run()
+        except ProviderPendingError as exc:
+            # 平台一单只调用一次，工作目录随后就没了：趁任务号还在，当场再取一次。只查询原任务，不会重新下单
+            log.warning("视频还没取回，再取一次：%s", exc)
+            report = await run()
     except ProviderPendingError as exc:
         write_failure(out, "incomplete", str(exc), cost=_manifest_cost(root, spec.job_id),
                       resumable=True, job_id=spec.job_id)

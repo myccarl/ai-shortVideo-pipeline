@@ -30,6 +30,9 @@ async def test_kling_v3_omits_unsupported_character_ref_field(monkeypatch, tmp_p
         def json(self):
             return self._data
 
+        def raise_for_status(self):
+            pass
+
     class _FakeClient:
         def __init__(self, *a, **k):
             pass

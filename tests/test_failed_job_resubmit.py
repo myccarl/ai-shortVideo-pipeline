@@ -267,12 +267,13 @@ async def test_a_first_shot_that_is_still_running_is_paid_once_when_the_film_sta
         web_env, pipeline_spy):
     c, _, url, _ = await setup(web_env)
     entry = registry._entry((await c.get(url)).json()["video"]["name"])
-    working, fn = entry.fn, AsyncMock(side_effect=ProviderPendingError("job-1 is still running"))
+    working, fn = entry.fn, AsyncMock(side_effect=ProviderPendingError("job-1 is still running", "job-1"))
     pipeline_spy.setattr(entry, "fn", fn)
     assert (await c.post(url + "/generate")).is_success
     assert (await c.get(url)).json()["status"] == "failed"
     fn.side_effect = working
     assert (await c.post(url + "/generate")).is_success
+    assert fn.await_args.kwargs["existing_task"] == "job-1"
     film = (await c.get(url)).json()
     assert film["status"] == "reviewing" and film["cost"]["spent_cny"] == 3.21  # like a film without a hitch
     assert (await c.post(url + "/clips/0/review", json={"action": "cancel"})).is_success
@@ -328,7 +329,7 @@ async def test_continue_needs_a_new_yes_once_the_reservation_is_used_up(second_s
 
 async def test_continue_collects_the_video_that_is_still_running(second_shot):
     film = second_shot
-    film.fn.side_effect = ProviderPendingError("job-2 is still running")
+    film.fn.side_effect = ProviderPendingError("job-2 is still running", "job-2")
     for _ in range(2):  # the second press only asks for it again
         answer, project, charge = await film.press()
         assert answer.status_code == 202 and project["status"] == "failed"
@@ -337,12 +338,14 @@ async def test_continue_collects_the_video_that_is_still_running(second_shot):
     answer, project, charge = await film.press()
     assert answer.status_code == 202 and project["status"] == "reviewing" and project["current_review_index"] == 1
     assert len({(kw["image_path"], kw["prompt"]) for _, kw in film.fn.await_args_list}) == 1
+    assert [kw.get("existing_task") for _, kw in film.fn.await_args_list] == [None, "job-2", "job-2"]
     assert charge == ("reserved", 6.07) and project["cost"]["spent_cny"] == project["cost"]["estimated_total_cny"]
 
 
-async def test_a_running_video_that_failed_for_free_comes_off_the_books(second_shot):
+async def test_a_running_video_that_failed_for_free_comes_off_the_books(second_shot, monkeypatch):
     """Fliq keeps the job in a state file of its own, and charges nothing for a failed one."""
     film = second_shot
+    monkeypatch.setattr("services.generation.orchestrator.RESUMABLE_PROVIDERS", ())  # it finds its job by itself
     film.fn.side_effect = [ProviderPendingError("job-2 is still running"), RuntimeError("job-2 failed")]
     await film.press()
     _, project, _ = await film.press()

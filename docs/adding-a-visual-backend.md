@@ -67,6 +67,8 @@ Inline results (`b64_json`) need no download: decode with `base64.b64decode(...,
   `ProviderPendingError(message, task_id)`. It counts at your estimate from then on, and the
   next attempt at the shot collects that task, from whichever model took it, instead of paying again.
   Add the backend to `RESUMABLE_PROVIDERS`, so that a restart in the middle of a fallback does the same.
+  `paid_task` in `task_receipt.py` does this and the next point for a backend that submits once and polls
+  (see `atlascloud.py`).
 * When the provider itself reports the task as failed, call `archive_failed` and raise
   `ProviderTaskFailedError(message, task_id)`. The task may still be charged: its receipt
   stays beside the clip as `<receipt>.<task id>.failed`, it counts at your estimate, and

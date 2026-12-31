@@ -36,6 +36,8 @@ def _receipt(row: dict, saved: dict, result: VideoResult | None) -> dict:
     inputs = dict(row.get("inputs") or {})
     if saved:
         images = saved.get("submitted_images")
+        if inputs.get("method") == "references":  # sent without a first frame
+            return inputs if images == list(inputs["references"].values()) else {}
         if not isinstance(images, list) or not images or images[0] != inputs.get("first_frame_sha256"):
             return {}
         if images[1:] != list(inputs.get("references", {}).values()):
