@@ -9,6 +9,7 @@ import pytest
 import db.connection as db_connection
 import integrations.llm_client as llm
 from config.settings import get_settings
+from desktop import key_check, server
 from desktop import keys as K
 from desktop.local_db import use_sqlite
 from desktop.server import create_app
@@ -31,6 +32,9 @@ def app(tmp_path, monkeypatch):
     (web / "assets").mkdir(parents=True)
     (web / "index.html").write_text("<title>page</title>")
     (web / "assets" / "a.js").write_text("1")
+    async def answer(name, key):
+        return {"bad": "wrong", "offline": "unknown"}.get(key, "ok")
+    monkeypatch.setattr(server, "check", answer)
     engine = use_sqlite(tmp_path / "studio.db")
     yield create_app(web, tmp_path, 47615)
     engine.dispose()
@@ -81,6 +85,32 @@ async def test_keys_are_encrypted_used_at_once_and_never_sent_back(app, tmp_path
         assert (await c.put("/api/v1/desktop/keys", json={"keys": {"glm": "two words"}})).status_code == 400
         assert (await c.put("/api/v1/desktop/keys", json={"keys": {"other": "x"}})).status_code == 400
     assert K.KeyStore(tmp_path / "keys.dat").load() == {"glm": "test-glm"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_is_not_saved_and_no_network_does_not_block(app):
+    async with client(app) as c:
+        await c.put("/api/v1/desktop/keys", json={"keys": {"glm": "good"}})
+        res = (await c.put("/api/v1/desktop/keys", json={"keys": {"glm": "bad", "kling": "offline"}})).json()
+    assert res["wrong"] == ["glm"] and res["unchecked"] == ["kling"] and res["keys"]["glm"]
+    assert get_settings().glm_api_key == "good" and get_settings().kling_api_key == "offline"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, status, body, verdict", [
+    ("deepseek", 200, {"data": []}, "ok"), ("glm", 401, {}, "wrong"), ("glm", 500, {}, "unknown"),
+    ("kling", 401, {"code": 1002}, "wrong"), ("kling", 400, {"code": 1201}, "ok"),
+    ("kling", 429, {"code": 1102}, "unknown"), ("deepseek", None, {}, "unknown"),
+])
+async def test_what_each_answer_means(monkeypatch, name, status, body, verdict):
+    def handler(request):
+        assert request.method == "GET" and request.headers["authorization"] == "Bearer k"
+        if status is None:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(status, json=body)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(key_check.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    assert await key_check.check(name, "k") == verdict
 
 
 def test_a_key_file_from_another_computer_counts_as_empty(tmp_path, monkeypatch):

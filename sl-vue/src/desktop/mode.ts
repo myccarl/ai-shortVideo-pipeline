@@ -16,8 +16,17 @@ export async function fetchDesktopSettings(): Promise<DesktopSettings> {
   return (await client.get(`${D}/settings`)).data;
 }
 
-export async function saveDesktopKeys(keys: Partial<Record<KeyName, string>>): Promise<DesktopSettings["keys"]> {
-  return (await client.put(`${D}/keys`, { keys })).data.keys;
+export interface SavedKeys {
+  keys: DesktopSettings["keys"];
+  /** refused by their service, so not saved */
+  wrong: KeyName[];
+  /** saved, but the service could not be reached */
+  unchecked: KeyName[];
+}
+
+/** New keys are tried against their own service first (free). */
+export async function saveDesktopKeys(keys: Partial<Record<KeyName, string>>): Promise<SavedKeys> {
+  return (await client.put(`${D}/keys`, { keys })).data;
 }
 
 /** Whether a video can be made: every service has a key, or nothing real is called. */

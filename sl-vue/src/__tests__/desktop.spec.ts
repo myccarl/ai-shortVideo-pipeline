@@ -23,7 +23,7 @@ describe("desktop app", () => {
       data: url.endsWith("/settings") ? settings : { me: { workspace: {} }, usage: null },
     }));
     client.put.mockImplementation(async (_url: string, body: { keys: Record<string, string> }) => ({
-      data: { keys: { ...settings.keys, ...Object.fromEntries(Object.entries(body.keys).map(([k, v]) => [k, !!v])) } },
+      data: { wrong: Object.keys(body.keys).filter((k) => body.keys[k] === "bad"), unchecked: [], keys: { ...settings.keys, ...Object.fromEntries(Object.entries(body.keys).map(([k, v]) => [k, !!v])) } },
     }));
   });
 
@@ -53,6 +53,11 @@ describe("desktop app", () => {
     expect((w.get("#key-kling").element as HTMLInputElement).value).toBe("");
     expect(w.get("[data-testid=key-kling]").text()).toContain("已填好");
     expect(w.get("[data-testid=key-glm]").text()).toContain("还没填");
+    await w.get("#key-voice").setValue("bad");
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    expect(w.get("[data-testid=key-voice] [role=alert]").text()).toContain("没有保存");
+    expect((w.get("#key-voice").element as HTMLInputElement).value).toBe("bad");
     w.unmount();
   });
 });

@@ -5,6 +5,9 @@
 Run it on Windows with the project's own Python (64-bit, requirements.txt installed) after
 `npm ci` in sl-vue. Nothing is downloaded: Python, its packages and FFmpeg are copied from
 this computer, and the double-click file is compiled with the C# compiler that is part of Windows.
+
+FFmpeg decides most of the size. Give --ffmpeg the bin folder of an unpacked "essentials" build
+(https://github.com/GyanD/codexffmpeg/releases): less than half of a "full" one.
 """
 from __future__ import annotations
 
@@ -23,6 +26,12 @@ CODE = ["api", "config", "core", "db", "desktop", "integrations", "layers", "pip
 # What the product video part imports; their own requirements follow.
 PACKAGES = ["fastapi", "uvicorn", "httpx", "openai", "zhipuai", "python-dotenv", "pydantic", "pydantic-settings",
             "pyyaml", "pyjwt", "sqlalchemy", "greenlet", "pillow", "numpy", "scipy", "websockets", "filelock"]
+FFMPEG_NEEDS = {
+    "encoders": {"libx264", "aac", "libmp3lame", "pcm_s16le"},
+    "decoders": {"h264", "hevc", "aac", "mp3", "png", "mjpeg"},
+    "filters": {"ass", "drawtext", "overlay", "zoompan", "xfade", "acrossfade", "tpad", "loudnorm", "sidechaincompress",
+                "amix", "adelay", "atempo", "boxblur", "noise", "eq", "concat"},
+}
 SKIP_LIB = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "__pycache__"}
 
 
@@ -68,8 +77,13 @@ def copy_python(target: Path) -> None:
 
 def copy_code(target: Path) -> None:
     """Only files known to git, so keys and local files can never slip in."""
-    names = subprocess.run(["git", "ls-files", "-z", "--", *CODE], cwd=ROOT, capture_output=True, check=True).stdout
-    for name in names.decode().split("\0"):
+    def listed(*flags: str) -> str:
+        return subprocess.run(["git", "ls-files", "-z", *flags, "--", *CODE], cwd=ROOT, capture_output=True,
+                              check=True).stdout.decode()
+
+    if new := listed("--others", "--exclude-standard").strip("\0"):
+        sys.exit("这些新文件还没 git add，不会进包：" + new.replace("\0", "、"))
+    for name in listed().split("\0"):
         if not name or name.startswith("config/character_refs/"):
             continue
         out = target / name
@@ -81,6 +95,20 @@ def build_pages(target: Path) -> None:
     subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(target), "--emptyOutDir",
                     "--logLevel", "warn"], cwd=ROOT / "sl-vue", env={**os.environ, "VITE_DESKTOP": "1"}, check=True)
     shutil.rmtree(target / "demo-data", ignore_errors=True)  # only the online demo reads it
+
+
+def copy_ffmpeg(source: Path, target: Path) -> None:
+    for flag, needed in FFMPEG_NEEDS.items():
+        out = subprocess.run([str(source / "ffmpeg.exe"), "-hide_banner", f"-{flag}"], capture_output=True, text=True,
+                             check=True).stdout
+        have = {line.split()[1] for line in out.splitlines() if len(line.split()) > 2}
+        if missing := needed - have:
+            sys.exit(f"这个 FFmpeg 缺少 {flag}：{', '.join(sorted(missing))}")
+    target.mkdir()
+    for name in ("ffmpeg.exe", "ffprobe.exe"):
+        shutil.copy2(source / name, target)
+    for notice in source.parent.glob("LICENSE*"):
+        shutil.copy2(notice, target / "FFmpeg-LICENSE.txt")
 
 
 def make_icon(path: Path) -> None:
@@ -107,27 +135,30 @@ def main() -> None:
     args.add_argument("--out", type=Path, default=ROOT / "output" / "desktop")
     args.add_argument("--ffmpeg", type=Path, help="default: the one on PATH")
     opt = args.parse_args()
-    ffmpeg = opt.ffmpeg or Path(shutil.which("ffmpeg") or sys.exit("找不到 ffmpeg，请用 --ffmpeg 指定")).parent
-    folder = opt.out.resolve() / NAME
+    ffmpeg = (opt.ffmpeg or Path(shutil.which("ffmpeg") or sys.exit("找不到 ffmpeg，请用 --ffmpeg 指定")).parent).resolve()
+    final = opt.out.resolve() / NAME
+    if final.exists() and not (final / "app" / "desktop" / "main.py").is_file():
+        sys.exit(f"{final} 不是之前打的包，不敢覆盖")
+    folder = final.with_name(NAME + ".building")  # a build that fails leaves the last good one alone
     if folder.exists():
-        if not (folder / "app" / "desktop" / "main.py").is_file():
-            sys.exit(f"{folder} 不是之前打的包，不敢覆盖")
         shutil.rmtree(folder)
+    copy_code(folder / "app")
     copy_python(folder / "runtime")
     copy_packages(folder / "runtime" / "Lib" / "site-packages")
-    copy_code(folder / "app")
     build_pages(folder / "app" / "web")
-    (folder / "bin").mkdir()
-    for name in ("ffmpeg.exe", "ffprobe.exe"):
-        shutil.copy2(ffmpeg / name, folder / "bin")
-    for notice in ffmpeg.parent.glob("LICENSE*"):
-        shutil.copy2(notice, folder / "bin" / "FFmpeg-LICENSE.txt")
+    copy_ffmpeg(ffmpeg, folder / "bin")
     compile_launcher(folder)
+    subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-B", "-X", "utf8", "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); import desktop.main, desktop.server",
+                    str(folder / "app")], check=True, cwd=folder)  # nothing it starts with is missing
+    if final.exists():
+        shutil.rmtree(final)
+    folder.rename(final)
     # compiled ahead: a faster first start, and nothing to write next to the program
-    subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-m", "compileall", "-q", "-j", "0",
-                    str(folder / "runtime" / "Lib"), str(folder / "app")], check=False)
-    size = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
-    print(f"{folder}  {size / 1e6:.0f} MB")
+    subprocess.run([str(final / "runtime" / "python.exe"), "-I", "-m", "compileall", "-q", "-j", "0",
+                    str(final / "runtime" / "Lib"), str(final / "app")], check=False)
+    size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
+    print(f"{final}  {size / 1e6:.0f} MB")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """The product video pages and API, served to one window on this computer."""
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import os
 import time
@@ -12,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from desktop.keys import KeyStore
+from desktop.key_check import check
+from desktop.keys import NAMES, KeyStore
 
 # Windows takes these from the registry, where other programs often break them;
 # a script served as text/plain leaves the window blank.
@@ -77,15 +79,20 @@ def create_app(web: Path, data: Path, port: int, open_window: Callable[[], None]
 
     @app.put("/api/v1/desktop/keys")
     async def save_keys(body: KeysBody):
-        if any(len(v) > 500 or any(c.isspace() for c in v.strip()) for v in body.keys.values()):
-            raise HTTPException(400, "密钥里不能有空格或换行，请重新复制")
-        try:
-            store.save(body.keys)
-        except ValueError:
+        keys = {name: value.strip() for name, value in body.keys.items()}
+        if not keys.keys() <= NAMES.keys():
             raise HTTPException(400, "没有这一项密钥")
+        if any(len(v) > 500 or not v.isascii() or any(c.isspace() for c in v) for v in keys.values()):
+            raise HTTPException(400, "密钥里不能有空格、换行或中文，请重新复制")
+        new = [name for name, value in keys.items() if value]
+        found = dict(zip(new, await asyncio.gather(*(check(name, keys[name]) for name in new))))
+        try:
+            # a wrong key never replaces one that may work
+            store.save({name: value for name, value in keys.items() if found.get(name) != "wrong"})
         except OSError:
             raise HTTPException(500, "密钥没有存成功，请检查磁盘空间后重试")
-        return {"keys": store.status()}
+        return {"keys": store.status(), "wrong": [n for n in new if found[n] == "wrong"],
+                "unchecked": [n for n in new if found[n] == "unknown"]}
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def missing(path: str):

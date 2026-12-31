@@ -16,7 +16,7 @@ const services: { name: KeyName; label: string; use: string; url: string }[] = [
 const settings = ref<DesktopSettings | null>(null);
 const typed = reactive<Record<KeyName, string>>({ deepseek: "", glm: "", kling: "", voice: "" });
 const busy = ref(false);
-const saved = ref(false);
+const result = reactive<Partial<Record<KeyName, "ok" | "wrong" | "unchecked">>>({});
 const error = ref("");
 const changes = computed(() => Object.fromEntries(
   Object.entries(typed).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)) as Partial<Record<KeyName, string>>);
@@ -33,12 +33,16 @@ onMounted(async () => {
 async function save(keys: Partial<Record<KeyName, string>>): Promise<void> {
   if (!settings.value || busy.value || !Object.keys(keys).length) return;
   busy.value = true;
-  saved.value = false;
+  for (const name of Object.keys(keys) as KeyName[]) delete result[name];
   error.value = "";
   try {
-    settings.value.keys = await saveDesktopKeys(keys);
-    for (const name of Object.keys(keys) as KeyName[]) typed[name] = "";
-    saved.value = true;
+    const done = await saveDesktopKeys(keys);
+    settings.value.keys = done.keys;
+    for (const name of Object.keys(keys) as KeyName[]) {
+      const wrong = done.wrong.includes(name);
+      if (keys[name]) result[name] = wrong ? "wrong" : done.unchecked.includes(name) ? "unchecked" : "ok";
+      if (!wrong) typed[name] = "";
+    }
   } catch (err) {
     error.value = extractApiError(err, tx("密钥没有存成功，请再试一次"));
   } finally {
@@ -65,14 +69,18 @@ async function save(keys: Partial<Record<KeyName, string>>): Promise<void> {
         <p class="gv-soft text-sm">{{ s.use }} · <a :href="s.url" target="_blank" rel="noopener" class="underline underline-offset-2">{{ tx("去官网拿密钥") }}</a></p>
         <div class="flex gap-3">
           <input :id="`key-${s.name}`" v-model="typed[s.name]" type="password" autocomplete="new-password" spellcheck="false" maxlength="500"
-            class="gv-input min-w-0 flex-1" :placeholder="settings.keys[s.name] ? tx('要换新的再填') : tx('粘贴到这里')" />
+            class="gv-input min-w-0 flex-1" :aria-invalid="result[s.name] === 'wrong'" :placeholder="settings.keys[s.name] ? tx('要换新的再填') : tx('粘贴到这里')" />
           <button v-if="settings.keys[s.name]" type="button" class="min-h-[44px] px-2 underline underline-offset-2" :disabled="busy" @click="save({ [s.name]: '' })">{{ tx("删除") }}</button>
         </div>
+        <p v-if="result[s.name]" :role="result[s.name] === 'wrong' ? 'alert' : 'status'" class="text-sm" :class="result[s.name] === 'wrong' && 'text-rose-700'">
+          {{ result[s.name] === "wrong" ? tx("这个密钥不对，没有保存。看看是不是少复制了几位，或者拿成了别家的。")
+            : result[s.name] === "unchecked" ? tx("已保存，但现在连不上这家服务，还不知道对不对。")
+            : tx("已保存，检查过能用。") }}
+        </p>
       </div>
       <div class="flex flex-wrap items-center gap-4">
         <button type="submit" data-testid="save-keys" :disabled="busy || !Object.keys(changes).length"
-          class="min-h-[48px] rounded-[10px] bg-neutral-900 px-6 font-semibold text-white disabled:opacity-40">{{ busy ? tx("正在保存") : tx("保存密钥") }}</button>
-        <span v-if="saved" role="status">{{ tx("已保存。") }}</span>
+          class="min-h-[48px] rounded-[10px] bg-neutral-900 px-6 font-semibold text-white disabled:opacity-40">{{ busy ? tx("正在检查") : tx("保存密钥") }}</button>
         <RouterLink v-if="ready" to="/ecom/new" class="font-semibold underline underline-offset-4">{{ tx("去做一条视频") }}</RouterLink>
       </div>
     </form>
