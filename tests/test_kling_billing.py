@@ -5,8 +5,10 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import select
 
 from config.settings import get_settings
+from db.models import UsageCharge
 from layers.L3_visual import image_to_video as i2v
 from layers.L3_visual.image_to_video import generate_clip as real_loop
 from layers.L3_visual.providers import registry
@@ -15,6 +17,7 @@ from layers.L3_visual.providers.task_receipt import find_task
 from services.generation import cost_ledger, fakes
 from tests.test_confirm_charges import owed  # noqa: F401
 from tests.test_failed_job_resubmit import backup  # noqa: F401
+from tests.test_frame_review import setup
 from tests.test_paid_task import Shop
 from tests.test_product_subjects import pipeline_spy  # noqa: F401
 from tests.test_take_budget import confirm, receipt
@@ -143,6 +146,31 @@ async def test_failure_overrun_consumes_the_fallback_budget(tmp_path, monkeypatc
     with pytest.raises(ProviderTaskFailedError):
         await shop.order(fallback_budget_cny=.5)
     assert not backup.await_count
+
+
+@pytest.mark.parametrize("actual", [None, 0, .7])
+async def test_the_customer_pays_what_a_slow_job_cost_in_the_end(web_env, pipeline_spy, actual):
+    c, _, url, _ = await setup(web_env)
+    entry = registry._entry((await c.get(url)).json()["video"]["name"])
+    made, fn = entry.fn, AsyncMock(side_effect=ProviderPendingError("job-1 is still running", "job-1"))
+    pipeline_spy.setattr(entry, "fn", fn)
+
+    async def charged():
+        async with web_env["session_factory"]() as db:
+            rows = (await db.execute(select(UsageCharge).filter_by(kind="project"))).scalars().all()
+        return float(sum(row.amount_cny for row in rows))
+
+    await c.post(url + "/generate")
+    assert await charged() == pytest.approx((await c.get(url)).json()["cost"]["spent_cny"], abs=.01)  # the quote
+    fn.side_effect = ProviderTaskFailedError("job-1 failed: content check", "job-1", actual_cny=actual)
+    await c.post(url + "/generate")
+    fn.side_effect = made  # a new job
+    await c.post(url + "/generate")
+
+    film = (await c.get(url)).json()
+    assert film["status"] == "reviewing" and "existing_task" not in fn.await_args.kwargs
+    assert (await c.post(url + "/clips/0/review", json={"action": "cancel"})).is_success
+    assert await charged() == pytest.approx(film["cost"]["spent_cny"], abs=.02)
 
 
 @pytest.fixture

@@ -1572,8 +1572,10 @@ async def start_project_generation(
         except gen_cost.BudgetExceeded as exc:
             raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
         if take_budget.enabled():
+            # Below 0: a job the last run was charged for turned out to cost less. This run starts with the rest.
+            back = min(0, (prepared.get("project_hold") or {}).get("failed_cny", 0))
             prepared["project_hold"] = {"id": uuid.uuid4().hex, "limit": estimate.total,
-                                        "postprod": estimate.postprod}
+                                        "postprod": estimate.postprod, "failed_cny": back}
         await _reserve_or_402("project", prepared.get("project_hold", {}).get("id", project_id),
                               estimate.total, title=proj.title or proj.theme)
 
