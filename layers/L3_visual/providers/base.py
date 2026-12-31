@@ -79,9 +79,10 @@ class ProviderPendingError(RuntimeError):
     """任务已提交（任务 ID 已保存），但查询或下载没完成。重新运行会接着这个任务，不重复提交，
     所以注册表不会对它做模型降级（否则会重复扣费）。"""
 
-    def __init__(self, message: str = "", task_id: str = "") -> None:
+    def __init__(self, message: str = "", task_id: str = "", *, actual_cny: float | None = None) -> None:
         super().__init__(message)
         self.task_id = task_id
+        self.actual_cny = actual_cny
         self.job: VideoAttempt | None = None  # 还没收回的这条视频是谁接的、什么规格，由注册表填
         self.first_frame = ""  # 它用的首帧，也由注册表填
         self.video_attempts: list[VideoAttempt] = []  # 在它之前已经失败的
@@ -107,11 +108,12 @@ def failure_text(error: object, otherwise: object) -> str:
 
 class ProviderTaskFailedError(RuntimeError):
     """服务端接受了任务，后来明确回报失败 / 取消 / 过期：没有可以续接的，但不等于没有扣费
-    （内容审核拦下的成片也可能计费）。所以带着任务号，按预估价记账，再买一次要先有剩余预算。"""
+    （内容审核拦下的成片也可能计费）。没有确切金额时才预占报价，再买一次要先有剩余预算。"""
 
-    def __init__(self, message: str, task_id: str = "") -> None:
+    def __init__(self, message: str, task_id: str = "", *, actual_cny: float | None = None) -> None:
         super().__init__(message)
         self.task_id = task_id
+        self.actual_cny = actual_cny
         self.video_attempts: list[VideoAttempt] = []  # 到这一步为止买过的视频，由注册表和 generate_clip 填
 
     @property

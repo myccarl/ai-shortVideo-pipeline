@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # 留空 = 跟随 KLING_BASE_URL 的地区（国内站 api-beijing / 国际站 api-singapore，两站新版接口路径相同，
     # 2026-12-12 已在国内站文档核实）
     kling_api_base_url: str = ""
+    kling_video_unit_cny: float = 0.0  # CNY per video credit. Zero means no verified conversion rate.
     kling30_resolution: str = "720p"        # 720p | 1080p | 4k
     kling30_native_audio: bool = False      # True → settings.audio="native"（单价更高）
 

@@ -176,11 +176,13 @@ async def test_failure_is_free_and_a_retry_is_paid_again(client, model):
 
 
 @pytest.mark.asyncio
-async def test_a_job_the_model_took_and_failed_keeps_its_price(client, model):
-    model.fail = ProviderTaskFailedError("job-1 failed: blocked by the content check", "job-1")
+@pytest.mark.parametrize("actual", [None, 0, .34])
+async def test_failed_job_uses_deduction_or_keeps_its_price(client, model, actual):
+    model.fail = ProviderTaskFailedError("job-1 failed: blocked by the content check", "job-1", actual_cny=actual)
     job = await _finish((await client.post(f"{BASE}/jobs", json=_body())).json()["id"])
-    assert job["status"] == "failed" and "job-1" in job["error"] and job["cost_cny"] == job["price_cny"]
-    assert await _charges(job["id"]) == [("settled", job["price_cny"])]
+    expected = job["price_cny"] if actual is None else actual
+    assert job["status"] == "failed" and "job-1" in job["error"] and job["cost_cny"] == expected
+    assert await _charges(job["id"]) == [("settled", expected)]
 
 
 @pytest.mark.asyncio

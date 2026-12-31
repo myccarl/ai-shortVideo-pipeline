@@ -165,7 +165,8 @@ async def test_a_clip_made_from_references_alone_is_tied_to_them(tmp_path, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resumed", [False, True])
-async def test_a_failed_job_is_booked_once_and_nothing_else_is_bought(tmp_path, monkeypatch, resumed):
+@pytest.mark.parametrize("actual", [None, 0, .34])
+async def test_a_failed_job_is_booked_once_and_nothing_else_is_bought(tmp_path, monkeypatch, resumed, actual):
     producer, shot, ledger = _setup(tmp_path, monkeypatch)
     calls = []
 
@@ -174,7 +175,7 @@ async def test_a_failed_job_is_booked_once_and_nothing_else_is_bought(tmp_path, 
         if resumed and len(calls) == 1:
             _record(kw["output_path"], "openrouter")
             raise ProviderPendingError("poll interrupted")
-        raise ProviderTaskFailedError("initial failed", "initial")
+        raise ProviderTaskFailedError("initial failed", "initial", actual_cny=actual)
 
     monkeypatch.setattr(visual, "image_to_video", video)
     monkeypatch.setattr(visual.F, "ken_burns", lambda src, out, *args: out.write_bytes(b"local pan"))
@@ -188,7 +189,7 @@ async def test_a_failed_job_is_booked_once_and_nothing_else_is_bought(tmp_path, 
     task, = shot.video_tasks
     assert (task["state"], task["task_id"]) == ("failed", "initial")
     assert calls == ([None, "initial"] if resumed else [None])
-    assert [i.amount for i in ledger.items] == [task["amount"]] == [task["estimate"]]
+    assert [i.amount for i in ledger.items] == [task["amount"]] == [task["estimate"] if actual is None else actual]
 
 
 @pytest.mark.asyncio

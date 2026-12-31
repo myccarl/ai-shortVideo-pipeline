@@ -133,14 +133,16 @@ def _patch_extract(monkeypatch, tmp_path: Path, *, tail_name="tail.png"):
 
 
 @pytest.mark.anyio
-async def test_regenerate_prompt_only_bumps_version(session_factory, monkeypatch, tmp_path):
+@pytest.mark.parametrize("measured", [False, True])
+async def test_regenerate_prompt_only_bumps_version(session_factory, monkeypatch, tmp_path, measured):
     await _seed_storyboard(session_factory)
     _patch_style(monkeypatch)
     captured = {}
 
     async def _fake_generate_clip(**kwargs):
         captured.update(kwargs)
-        return VideoResult(url="http://new/video-1.mp4", local_path=str(tmp_path / "video.mp4"), model="kling-v1")
+        return VideoResult(url="http://new/video-1.mp4", local_path=str(tmp_path / "video.mp4"), model="kling-v1",
+                           cost_cny=0, cost_is_estimate=not measured)
 
     monkeypatch.setattr("layers.L3_visual.regenerate.generate_clip", _fake_generate_clip)
     _patch_extract(monkeypatch, tmp_path)
@@ -149,6 +151,7 @@ async def test_regenerate_prompt_only_bumps_version(session_factory, monkeypatch
 
     assert result.new_version == 2
     assert result.new_video_url == "http://new/video-1.mp4"
+    assert (result.cost_cny == 0) == measured
     assert captured["image_prompt"] == "new prompt"
     assert captured["kling_prompt"] == "kling 1"
 

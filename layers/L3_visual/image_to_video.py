@@ -396,7 +396,7 @@ async def _best_of_video_candidates(
     best.local_path = output_path
     best.video_attempts = [a for _, r in entries for a in r.video_attempts or [VideoAttempt.from_result(r)]] + failed
     best.cost_cny = round(sum(float(r.cost_cny or 0) for _, r in entries) + video_registry.attempts_cost(failed), 4)
-    best.cost_is_estimate = bool(failed) or any(r.cost_is_estimate for _, r in entries)
+    best.cost_is_estimate = any(a.actual_cny is None for a in best.video_attempts)
     best.video_candidates = records
     best.first_frame_candidates = first.first_frame_candidates
     log.info("[video-candidates] %d 选 1：第 %d 条 score=%s", len(entries), best_i + 1, records[best_i]["score"])
@@ -643,7 +643,12 @@ async def generate_clip(
             raise
         if retry_budget_cny is not None:
             # A model that took over after a failed job was paid on top of the quoted one.
-            retry_budget_cny -= video_registry.attempts_cost(result.video_attempts[1:])
+            bought = result.video_attempts or [VideoAttempt.from_result(result)]
+            first = bought[0]
+            if first.actual_cny is not None:
+                quoted = video_registry.estimate_cost(first.provider or provider, duration_sec, quality)
+                retry_budget_cny -= max(0, first.actual_cny - quoted)
+            retry_budget_cny -= video_registry.attempts_cost(bought[1:])
         if candidate_records:
             result.first_frame_candidates = candidate_records
         n_video = max(1, int(getattr(cfg, "video_candidates", 1) or 1))

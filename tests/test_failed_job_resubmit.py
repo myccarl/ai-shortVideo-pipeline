@@ -352,7 +352,8 @@ async def test_a_running_video_that_failed_for_free_comes_off_the_books(second_s
     assert project["cost"]["spent_cny"] == pytest.approx(3.21, abs=0.01)
 
 
-async def test_a_failed_refresh_is_settled_at_its_quote(web_env):  # noqa: F811
+@pytest.mark.parametrize("actual", [None, 0, .35])
+async def test_failed_refresh_uses_invoice_or_holds_quote(web_env, actual):  # noqa: F811
     c = web_env["client"]
     with pytest.MonkeyPatch.context() as patch:
         url, product = await completed(web_env, patch)
@@ -360,7 +361,7 @@ async def test_a_failed_refresh_is_settled_at_its_quote(web_env):  # noqa: F811
         plan = (await c.get(url + "/refresh-plan")).json()
         before = (await c.get(url)).json()
         entry = registry._entry(before["video"]["name"])
-        fn = AsyncMock(side_effect=ProviderTaskFailedError(f"job-1 failed: {REFUSED}", "job-1"))
+        fn = AsyncMock(side_effect=ProviderTaskFailedError(f"job-1 failed: {REFUSED}", "job-1", actual_cny=actual))
         patch.setattr(entry, "fn", fn)
         quoted = plan["items"][0]
         assert quoted["kind"] == "reshoot"
@@ -369,10 +370,14 @@ async def test_a_failed_refresh_is_settled_at_its_quote(web_env):  # noqa: F811
         assert fn.await_count == 1 and film["status"] == "completed"
         assert [s["status"] for s in film["shots"]] == [s["status"] for s in before["shots"]]
         price = registry.estimate_cost(entry.caps.name, film["shots"][quoted["index"]]["duration_sec"])
-        assert film["cost"]["spent_cny"] == pytest.approx(before["cost"]["spent_cny"] + price, abs=0.01)
+        expected = price if actual is None else actual
+        assert film["cost"]["spent_cny"] == pytest.approx(before["cost"]["spent_cny"] + expected, abs=0.01)
         async with web_env["session_factory"]() as db:
             charge = (await db.execute(select(UsageCharge).filter_by(kind="refresh"))).scalar_one()
-            assert float(charge.amount_cny) == pytest.approx(quoted["cost_cny"], abs=0.01)
+            if actual == 0:
+                assert charge.status == "released"
+            else:
+                assert float(charge.amount_cny) == pytest.approx(quoted["cost_cny"] if actual is None else actual, abs=0.01)
 
 
 # ── the automatic job ──

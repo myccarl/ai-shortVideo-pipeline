@@ -74,11 +74,12 @@ async def record_video(conversation_id: str, result: VideoResult, provider: str,
         attempts = [VideoAttempt(provider, getattr(result, "model", ""), duration,
                                  getattr(result, "cost_cny", None) if measured else None,
                                  getattr(result, "tier", ""))]
-    complete = all(a.actual_cny is not None for a in attempts)
     groups = defaultdict(list)
     for attempt in attempts:
         groups[attempt.provider or provider, attempt.model].append(attempt)
     for (name, model), group in groups.items():
+        # A fallback without a bill does not invalidate another provider's measured cost.
+        complete = all(a.actual_cny is not None for a in group)
         await record(
             conversation_id, provider=name, model=model, duration_sec=duration,
             quoted_cny=sum(registry.estimate_cost(name, a.duration_sec or duration, a.tier) for a in group),

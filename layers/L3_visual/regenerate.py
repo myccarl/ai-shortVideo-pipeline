@@ -115,7 +115,9 @@ async def regenerate_clip(
     # reports one, otherwise the per-second estimate. Fall back to the Kling table only
     # when nothing was filled in.
     cost_usd = video_result.cost_usd
-    cost_cny = float(video_result.cost_cny or 0.0) or _estimate_clip_cost(duration_sec)
+    cost_cny = float(video_result.cost_cny or 0.0)
+    if not cost_cny and video_result.cost_is_estimate:
+        cost_cny = _estimate_clip_cost(duration_sec)
 
     async with factory() as session:
         clip_db = await session.get(Clip, clip_id)

@@ -11,6 +11,7 @@ import jwt
 
 from config.settings import get_settings
 from layers.L3_visual.providers.base import ProviderTaskFailedError, VideoResult, failure_text
+from layers.L3_visual.providers.kling_billing import record_billing
 from layers.L3_visual.providers.task_receipt import paid_task, payload_sha256
 
 log = logging.getLogger(__name__)
@@ -228,8 +229,13 @@ async def image_to_video(
                 f"{cfg.kling_base_url}/v1/videos/image2video/{task_id}",
                 headers=kling_headers(),
             )
-            data = st.json().get("data", {})
+            response = st.json()
+            data = response.get("data", {})
             status = data.get("task_status")
+            if status in ("succeed", "failed"):
+                if response.get("code", 0) != 0 or str(data.get("task_id", task_id)) != task_id:
+                    raise RuntimeError("可灵查询结果与任务不匹配，请核对任务和费用")
+                record_billing(task, data, cfg, legacy=True)
 
             if status == "succeed":
                 video_url = data["task_result"]["videos"][0]["url"]
@@ -247,6 +253,8 @@ async def image_to_video(
                     duration_sec=duration_sec,
                     task_id=task_id,
                     model=f"{model}/{mode}",
+                    cost_cny=task.receipt["actual_cost_cny"] or 0.0,
+                    cost_is_estimate=task.receipt["actual_cost_cny"] is None,
                 )
 
             if status == "failed":

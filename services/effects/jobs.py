@@ -279,7 +279,7 @@ async def _run(job_id: str, start: asyncio.Event | None = None) -> None:
                 provider=state["provider"],
                 allow_fallback=False,
             )
-        spent += float(result.cost_cny or state["price_cny"])
+        spent += float(state["price_cny"] if result.cost_is_estimate and not result.cost_cny else result.cost_cny)
         if not out.is_file():
             raise RuntimeError("模型没有返回视频文件")
         plays = await asyncio.to_thread(probe_video_duration, str(out)) > 0
@@ -287,7 +287,7 @@ async def _run(job_id: str, start: asyncio.Event | None = None) -> None:
               warnings=[m for _, m in result.provider_warnings] + ([] if plays else ["视频文件可能不完整，请下载检查"]))
     except ProviderPendingError as exc:
         _save(job_id, status="pending", error=f"视频任务已提交，结果还没取回：{exc}")
-        spent += float(state["price_cny"])
+        spent += float(state["price_cny"] if exc.actual_cny is None else exc.actual_cny)
     except ProviderSpecError as exc:
         spent += float(state["price_cny"]) if collecting else 0.0
         _save(job_id, status="failed", error=f"视频模型不支持这些参数：{exc}", spent_cny=spent)
@@ -297,6 +297,9 @@ async def _run(job_id: str, start: asyncio.Event | None = None) -> None:
     except Exception as exc:  # noqa: BLE001 - shown on the page
         log.error("[特效] job=%s 失败：%s", job_id, exc, exc_info=True)
         # a job the model took and then failed may be charged too
-        spent += float(state["price_cny"]) if collecting or isinstance(exc, ProviderTaskFailedError) else 0.0
+        if isinstance(exc, ProviderTaskFailedError) and exc.actual_cny is not None:
+            spent += exc.actual_cny
+        elif collecting or isinstance(exc, ProviderTaskFailedError):
+            spent += float(state["price_cny"])
         _save(job_id, status="failed", error=str(exc)[:500], spent_cny=spent)
     await usage.settle(KIND, job_id, spent)
