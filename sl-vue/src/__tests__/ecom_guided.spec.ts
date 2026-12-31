@@ -63,6 +63,15 @@ describe("quote", () => {
     w.unmount();
   });
 
+  it("says when the film runs longer than chosen", async () => {
+    const w = await open(quote({ seconds: 29, target_sec: 15 }));
+    expect(w.get("[data-testid=quote-long]").text()).toContain("29 秒");
+    w.unmount();
+    const ok = await open(quote({ seconds: 16, target_sec: 15 }));
+    expect(ok.find("[data-testid=quote-long]").exists()).toBe(false);
+    ok.unmount();
+  });
+
   it("needs an explicit yes to go over the limit", async () => {
     const w = await open(quote({ budget: 5 }));
     const go = w.get("[data-testid=quote-approve]");

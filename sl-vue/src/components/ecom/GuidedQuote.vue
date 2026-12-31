@@ -23,6 +23,7 @@ const price = (s: GuidedShot, how: ShotSource) => (how === "ai" ? s.ai_price ?? 
 const voice = computed(() => Math.max(0, props.plan.to_spend - props.plan.shots.reduce((sum, s) => sum + price(s, s.source), 0)));
 const total = computed(() => props.plan.spent + voice.value + props.plan.shots.reduce((sum, s) => sum + price(s, source[s.index]), 0));
 const over = computed(() => total.value > props.plan.budget + 0.004);
+const long = computed(() => !!props.plan.target_sec && props.plan.seconds > props.plan.target_sec * 1.2);
 const raise = ref(false);
 const raised = computed(() => Math.min(props.plan.max_budget, Math.ceil(total.value)));
 const tooMuch = computed(() => total.value > props.plan.max_budget);
@@ -56,6 +57,10 @@ function approve(): void {
 
     <p v-if="plan.requoted" role="status" class="rounded-[10px] bg-neutral-100 px-4 py-3 text-base" data-testid="quote-again">
       {{ tx("改过的台词念出来更长，总价比你确认的高，所以还没开拍。请再看一遍。") }}
+    </p>
+
+    <p v-if="long" role="status" class="rounded-[10px] bg-neutral-100 px-4 py-3 text-base" data-testid="quote-long">
+      {{ tx("这一版约 {0} 秒，比你选的 {1} 秒长。把台词改短，片子和花费都会跟着降。", [Math.round(plan.seconds), plan.target_sec]) }}
     </p>
 
     <div class="gv-strip" aria-hidden="true">

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
+from difflib import SequenceMatcher
 
 from core.parsers import parse_json_object
 from integrations.llm_client import call_deepseek
 from pipeline.ecommerce_video.compliance import COMPLIANCE_RULES_PROMPT, sanitize
+from pipeline.ecommerce_video.guidance import action_text
 from pipeline.ecommerce_video.models import (
     CAMERA_MOVES,
     SHOT_ROLES,
@@ -70,9 +73,32 @@ def limits(product: ProductInput, pb: Playbook) -> tuple[int, int, int, int]:
     """(最少镜头, 最多镜头, 最少字数, 最多字数)；指定片长时按语速换算。"""
     if not product.target_sec:
         return pb.min_shots, pb.max_shots, pb.min_chars, pb.max_chars
-    chars = round(product.target_sec * CHARS_PER_SEC)
+    chars = round((product.target_sec - 2) * CHARS_PER_SEC)  # 留 2 秒给镜头间隙和结尾停顿
     shots = (3, 4) if product.target_sec <= 15 else (6, 7)
     return *shots, round(chars * 0.8), chars
+
+
+def shot_chars(product: ProductInput, n_shots: int) -> int:
+    """指定片长时每镜口播的字数上限；0 表示不限。"""
+    if not product.target_sec:
+        return 0
+    return math.ceil((product.target_sec - 2) * CHARS_PER_SEC / max(1, n_shots)) + 2
+
+
+def length_issues(narrations: list[str], product: ProductInput) -> list[str]:
+    """指定片长时，口播太长、或几镜说的是同一句话，返回给大模型的修改意见。"""
+    if not product.target_sec:
+        return []
+    issues, most = [], shot_chars(product, len(narrations))
+    total, limit = sum(map(len, narrations)), round((product.target_sec - 2) * CHARS_PER_SEC)
+    if total > limit * 1.15:
+        issues.append(f"口播共 {total} 字，{product.target_sec} 秒念不完。压到 {limit} 字以内，每镜不超过 {most} 字")
+    for i, a in enumerate(narrations):
+        for j in range(i):
+            if SequenceMatcher(None, narrations[j], a).ratio() > 0.6:
+                issues.append(f"镜头 {i} 和镜头 {j} 说的几乎一样，换一句，没有新内容就写短")
+                break
+    return issues
 
 
 def available_parts(profile: ProductProfile) -> list[str]:
@@ -184,11 +210,18 @@ def normalize_script(data: dict, product: ProductInput, profile: ProductProfile)
 async def write_script(product: ProductInput, profile: ProductProfile, *,
                        charge: Callable[[], None] | None = None) -> ProductScript:
     prompt = _build_prompt(product, profile)
+    if product.target_sec:
+        most = shot_chars(product, limits(product, _playbook(profile))[1])
+        prompt += (f"\n\n成片只有 {product.target_sec} 秒：每镜口播不超过 {most} 字，一镜只说一件事，各镜不要重复。"
+                   "每镜的 image_index 选画面和这句口播对得上的那张图，几张图尽量都用上。"
+                   f"最后一镜的口播必须{f'说出{product.price_note}{product.price}，并' if product.price else ''}"
+                   f"引导「{action_text('commerce', product.cta_text)}」，价格只在这一镜说。")
+    feedback = ""
     last_err: Exception | None = None
     for attempt in range(2):
         if charge:
             charge()
-        raw = await call_deepseek(_SYSTEM, prompt, temperature=0.8)
+        raw = await call_deepseek(_SYSTEM, prompt + feedback, temperature=0.8)
         data = parse_json_object(raw)
         try:
             script = normalize_script(data, product, profile)
@@ -200,6 +233,12 @@ async def write_script(product: ProductInput, profile: ProductProfile, *,
         if total < limits(product, _playbook(profile))[2] * 0.7 and attempt == 0:
             log.warning("[电商] 口播仅 %d 字，重写一次", total)
             last_err = RuntimeError(f"口播过短（{total} 字）")
+            continue
+        issues = length_issues([s.narration for s in script.shots], product)
+        if issues and attempt == 0:
+            log.warning("[电商] 脚本重写一次: %s", "；".join(issues))
+            last_err = RuntimeError("；".join(issues))
+            feedback = "\n\n【上一次的问题，请修正】\n" + "\n".join(issues)
             continue
         log.info("[电商] 脚本: %d 镜 / %d 字 / 预计 %.0fs", len(script.shots), total, total / CHARS_PER_SEC)
         return script
