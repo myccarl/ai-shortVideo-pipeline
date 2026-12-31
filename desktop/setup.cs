@@ -1,0 +1,206 @@
+// The one file people get. The program's files follow this one as a zip, then a 32-byte
+// SHA-256 of that zip, its length (8 bytes) and MAGIC (see scripts/build_desktop.py).
+// Unpacking 11,000 files by hand is easily cut short, and then nothing starts; here a new copy
+// takes the old one's place only when all of it is there. Films and keys are kept elsewhere.
+//
+//   /dir=<folder>  install there    /quiet  no window, no shortcuts, do not open the program
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+static class Setup
+{
+    const string Name = "短视频工作台";
+    const string Magic = "SVSETUP1";
+    const string CloseFirst = "请先关掉正在开着的" + Name + "，再安装一次。如果片子还在做，等它做完。";
+
+    class Problem : Exception { public Problem(string text) : base(text) { } }
+
+    // Part of a file, as a stream of its own.
+    class Part : Stream
+    {
+        readonly Stream file; readonly long start, length; long at;
+        public Part(Stream file, long start, long length) { this.file = file; this.start = start; this.length = length; }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            file.Position = start + at;
+            int n = file.Read(buffer, offset, (int)Math.Min(count, Math.Max(0, length - at)));
+            at += n;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            return at = offset + (origin == SeekOrigin.Begin ? 0 : origin == SeekOrigin.Current ? at : length);
+        }
+        public override long Position { get { return at; } set { at = value; } }
+        public override long Length { get { return length; } }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return true; } }
+        public override bool CanWrite { get { return false; } }
+        public override void Flush() { }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+    }
+
+    static void Install(string target, Action<int, string> progress)
+    {
+        using (var file = File.OpenRead(Application.ExecutablePath))
+        {
+            progress(0, "正在检查安装文件…");
+            const string broken = "安装文件不完整，多半是没传完。请重新下载或重新发送一次。";
+            var tail = new byte[48];
+            if (file.Length < tail.Length) throw new Problem(broken);
+            file.Seek(-tail.Length, SeekOrigin.End);
+            for (int n = 0; n < tail.Length; ) n += file.Read(tail, n, tail.Length - n);
+            long size = BitConverter.ToInt64(tail, 32);
+            long start = file.Length - tail.Length - size;
+            if (Encoding.ASCII.GetString(tail, 40, 8) != Magic || size <= 0 || start <= 0) throw new Problem(broken);
+            using (var sha = SHA256.Create())
+                if (!sha.ComputeHash(new BufferedStream(new Part(file, start, size), 1 << 20)).SequenceEqual(tail.Take(32)))
+                    throw new Problem(broken);
+
+            string fresh = target + ".new", old = target + ".old";
+            if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any()
+                && !File.Exists(Path.Combine(target, "app", "desktop", "main.py")))
+                throw new Problem("这个文件夹里有别的东西，不能装在这里：\n" + target);
+            // Windows would let the folder be moved away under a running copy, which may be filming
+            string running = Path.Combine(target, "runtime", "python.exe");
+            if (File.Exists(running))
+                try { using (File.Open(running, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } }
+                catch (IOException) { throw new Problem(CloseFirst); }
+            Remove(fresh);
+            using (var zip = new ZipArchive(new Part(file, start, size), ZipArchiveMode.Read))
+            {
+                long needed = zip.Entries.Sum(e => e.Length), done = 0;
+                var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(target)));
+                if (drive.AvailableFreeSpace < needed + 200000000)
+                    throw new Problem("磁盘空间不够，需要约 " + (needed / 1000000 + 200) + " MB。");
+                foreach (var entry in zip.Entries)
+                {
+                    string path = Path.GetFullPath(Path.Combine(fresh, entry.FullName));
+                    if (!path.StartsWith(Path.GetFullPath(fresh) + Path.DirectorySeparatorChar)) throw new Problem(broken);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    entry.ExtractToFile(path, true);
+                    if (new FileInfo(path).Length != entry.Length) throw new Problem("有文件没写完整，请再装一次。");
+                    done += entry.Length;
+                    progress((int)(done * 100 / Math.Max(1, needed)), "正在安装…");
+                }
+            }
+            try
+            {
+                Remove(old);
+                if (Directory.Exists(target)) Directory.Move(target, old);
+            }
+            catch (IOException) { throw new Problem(CloseFirst); }
+            catch (UnauthorizedAccessException) { throw new Problem(CloseFirst); }
+            // a virus scanner may still be reading the new files
+            for (int i = 0; ; i++)
+            {
+                try { Directory.Move(fresh, target); break; }
+                catch (IOException)
+                {
+                    if (i < 20) { Thread.Sleep(500); continue; }
+                    if (Directory.Exists(old)) Directory.Move(old, target);
+                    throw;
+                }
+            }
+            try { Remove(old); } catch (Exception) { }  // only wasted space; the next install clears it
+        }
+    }
+
+    static void Remove(string folder)
+    {
+        if (Directory.Exists(folder)) Directory.Delete(folder, true);
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW
+    {
+        void GetPath(IntPtr a, int b, IntPtr c, uint d);
+        void GetIDList(out IntPtr a);
+        void SetIDList(IntPtr a);
+        void GetDescription(IntPtr a, int b);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string a);
+        void GetWorkingDirectory(IntPtr a, int b);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string a);
+        void GetArguments(IntPtr a, int b);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string a);
+        void GetHotkey(out short a);
+        void SetHotkey(short a);
+        void GetShowCmd(out int a);
+        void SetShowCmd(int a);
+        void GetIconLocation(IntPtr a, int b, out int c);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string a, int b);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string a, uint b);
+        void Resolve(IntPtr a, uint b);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string a);
+    }
+
+    static void Shortcut(string folder, string exe)
+    {
+        var link = (IShellLinkW)new ShellLink();
+        link.SetPath(exe);
+        link.SetWorkingDirectory(Path.GetDirectoryName(exe));
+        ((IPersistFile)link).Save(Path.Combine(folder, Name + ".lnk"), true);
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        bool quiet = args.Contains("/quiet");
+        string dir = args.Where(a => a.StartsWith("/dir=")).Select(a => a.Substring(5)).FirstOrDefault()
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
+        dir = Path.GetFullPath(dir).TrimEnd('\\');
+        if (quiet)
+        {
+            try { Install(dir, (p, t) => { }); return 0; }
+            catch (Exception e) { File.WriteAllText(dir + ".error.txt", e.Message); return 1; }
+        }
+
+        Application.EnableVisualStyles();
+        Exception failed = null;
+        var form = new Form
+        {
+            Text = Name, ClientSize = new Size(420, 130), FormBorderStyle = FormBorderStyle.FixedDialog, BackColor = Color.White,
+            StartPosition = FormStartPosition.CenterScreen, ControlBox = false, Font = new Font("Microsoft YaHei UI", 11f)
+        };
+        var label = new Label { Location = new Point(24, 28), Size = new Size(372, 30) };
+        var bar = new ProgressBar { Location = new Point(24, 70), Size = new Size(372, 18) };
+        form.Controls.AddRange(new Control[] { label, bar });
+        var worker = new BackgroundWorker { WorkerReportsProgress = true };
+        int last = -1;
+        worker.DoWork += (s, e) => Install(dir, (p, t) => { if (p != last) worker.ReportProgress(last = p, t); });
+        worker.ProgressChanged += (s, e) => { bar.Value = Math.Min(100, e.ProgressPercentage); label.Text = (string)e.UserState; };
+        worker.RunWorkerCompleted += (s, e) => { failed = e.Error; form.Close(); };
+        form.Shown += (s, e) => worker.RunWorkerAsync();
+        Application.Run(form);
+        if (failed != null)
+        {
+            MessageBox.Show((failed is Problem ? "" : "没有装成功：") + failed.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+        string exe = Path.Combine(dir, Name + ".exe");
+        try
+        {
+            Shortcut(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), exe);
+            Shortcut(Environment.GetFolderPath(Environment.SpecialFolder.Programs), exe);
+        }
+        catch (Exception e)
+        {
+            MessageBox.Show("已经装好，但没能放桌面图标：" + e.Message + "\n程序在：" + exe, Name);
+        }
+        Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = dir });
+        return 0;
+    }
+}

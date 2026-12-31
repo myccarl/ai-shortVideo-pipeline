@@ -1,4 +1,5 @@
-"""Build the Windows desktop app as one folder that runs without Python, Node or Docker.
+"""Build the Windows desktop app: a folder that runs without Python, Node or Docker, and one
+setup file that installs it. Hand out only the setup file.
 
     python scripts/build_desktop.py [--out output/desktop] [--ffmpeg <folder with ffmpeg.exe>]
 
@@ -12,11 +13,13 @@ FFmpeg decides most of the size. Give --ffmpeg the bin folder of an unpacked "es
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from importlib import metadata
 from pathlib import Path
 
@@ -121,13 +124,29 @@ def make_icon(path: Path) -> None:
     img.save(path, sizes=[(s, s) for s in (16, 32, 48, 256)])
 
 
-def compile_launcher(folder: Path) -> None:
+def compile_exe(source: str, out: Path, icon: Path, *references: str) -> None:
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    icon = folder / "app" / "icon.ico"
-    make_icon(icon)
-    subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001",
-                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", f"/win32icon:{icon}", f"/out:{folder / (NAME + '.exe')}",
-                    str(ROOT / "desktop" / "launcher.cs")], check=True)
+    subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001", f"/win32icon:{icon}",
+                    f"/out:{out}", *(f"/r:{r}.dll" for r in ("System.Windows.Forms", "System.Drawing", *references)),
+                    str(ROOT / "desktop" / source)], check=True)
+
+
+def pack_setup(stub: Path, folder: Path, out: Path) -> None:
+    """desktop/setup.cs reads this layout: stub, zip, SHA-256 of the zip, its length, magic."""
+    payload = out.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        for file in sorted(f for f in folder.rglob("*") if f.is_file()):
+            z.write(file, file.relative_to(folder))
+    partial = out.with_suffix(".tmp")
+    digest = hashlib.sha256()
+    with open(partial, "wb") as target, open(payload, "rb") as source:
+        target.write(stub.read_bytes())
+        while block := source.read(1 << 20):
+            digest.update(block)
+            target.write(block)
+        target.write(digest.digest() + payload.stat().st_size.to_bytes(8, "little") + b"SVSETUP1")
+    payload.unlink()
+    partial.replace(out)
 
 
 def main() -> None:
@@ -147,18 +166,27 @@ def main() -> None:
     copy_packages(folder / "runtime" / "Lib" / "site-packages")
     build_pages(folder / "app" / "web")
     copy_ffmpeg(ffmpeg, folder / "bin")
-    compile_launcher(folder)
+    icon = folder / "app" / "icon.ico"
+    make_icon(icon)
+    compile_exe("launcher.cs", folder / f"{NAME}.exe", icon)
     subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-B", "-X", "utf8", "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]); import desktop.main, desktop.server",
                     str(folder / "app")], check=True, cwd=folder)  # nothing it starts with is missing
     if final.exists():
         shutil.rmtree(final)
     folder.rename(final)
-    # compiled ahead: a faster first start, and nothing to write next to the program
-    subprocess.run([str(final / "runtime" / "python.exe"), "-I", "-m", "compileall", "-q", "-j", "0",
-                    str(final / "runtime" / "Lib"), str(final / "app")], check=False)
+    # Compiled ahead for a faster start. By hash: the setup file does not keep exact file times,
+    # and Python would otherwise compile everything again.
+    subprocess.run([str(final / "runtime" / "python.exe"), "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
+                    "--invalidation-mode", "unchecked-hash",
+                    str(final / "runtime" / "Lib"), str(final / "app")], check=True)
     size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
     print(f"{final}  {size / 1e6:.0f} MB")
+    stub, setup = final.with_name("setup-stub.exe"), final.with_name(f"{NAME}-安装.exe")
+    compile_exe("setup.cs", stub, final / "app" / "icon.ico", "System.IO.Compression", "System.IO.Compression.FileSystem")
+    pack_setup(stub, final, setup)
+    stub.unlink()
+    print(f"{setup}  {setup.stat().st_size / 1e6:.0f} MB")
 
 
 if __name__ == "__main__":

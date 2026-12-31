@@ -17,7 +17,7 @@ static class Launcher
         try
         {
             if (!File.Exists(python) || !File.Exists(script))
-                return Fail("程序文件不完整。请把整个文件夹一起解压，不要只拿出这一个文件。");
+                return Fail("程序文件不完整，请重新安装。");
             var info = new ProcessStartInfo(python, "-I -X utf8 \"" + script + "\" " + string.Join(" ", args));
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
@@ -29,7 +29,7 @@ static class Launcher
                 process.WaitForExit(int.MaxValue);
                 if (process.ExitCode == 0) return 0;
             }
-            return Fail("没能打开。原因记在用户文件夹里的「短视频工作台\\app.log」。");
+            return Fail("没能打开。请先重新安装一次；还不行的话，原因记在用户文件夹里的「短视频工作台\\app.log」。");
         }
         catch (Exception e)
         {
