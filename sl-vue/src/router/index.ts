@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory, createWebHistory, type RouteRecordRaw } from "vue-router";
 import { DEMO_MODE } from "@/demo/mode";
+import { DESKTOP_MODE, fetchDesktopSettings, isReady } from "@/desktop/mode";
 import { useAuthStore } from "@/stores/auth";
 
 const routes: RouteRecordRaw[] = [
@@ -135,6 +136,13 @@ const routes: RouteRecordRaw[] = [
   },
 ];
 
+if (DESKTOP_MODE) {
+  const kept = routes.filter((r) => r.path.startsWith("/ecom"));
+  routes.splice(0, routes.length, ...kept,
+    { path: "/settings", name: "desktop-settings", component: () => import("@/views/DesktopSettingsView.vue"), meta: { workbench: true, public: true } },
+    { path: "/:rest(.*)*", redirect: "/ecom" });
+}
+
 const router = createRouter({
   // the demo is static files on GitHub Pages: hash URLs need no server-side fallback
   history: DEMO_MODE ? createWebHashHistory(import.meta.env.BASE_URL) : createWebHistory(import.meta.env.BASE_URL),
@@ -145,6 +153,14 @@ const router = createRouter({
 // access token / local access, which the server reports as an administrator).
 router.beforeEach(async (to) => {
   const auth = useAuthStore();
+  if (DESKTOP_MODE) {
+    // nobody signs in here; a first start or a new video needs the service keys
+    const first = !auth.checked;
+    if (first) await auth.load();
+    if (to.name !== "ecom-new" && !(first && to.name === "ecom")) return true;
+    const settings = await fetchDesktopSettings().catch(() => null);
+    return !settings || isReady(settings) || { name: "desktop-settings" };
+  }
   if (!auth.checked || (!auth.me && !to.meta.public)) await auth.load();
   if (!to.meta.public && !auth.me) return { name: "login", query: { redirect: to.fullPath } };
   if (to.name === "merchant" && !auth.merchantAccess) return { path: "/" };

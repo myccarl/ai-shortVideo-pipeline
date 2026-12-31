@@ -6,6 +6,7 @@ import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { createEcomJob, fetchEcomOptions, filesToPayload, listBrandKits, listProducts } from "@/api/ecomApi";
 import GuidedSteps from "@/components/ecom/GuidedSteps.vue";
 import OfferCardForm from "@/components/ecom/OfferCardForm.vue";
+import { DESKTOP_MODE } from "@/desktop/mode";
 import { clientFee, editableCard, isCardReady, type BrandKit, type EcomOptions, type EcomProduct } from "@/types/ecom";
 
 const ACCEPT = ["image/jpeg", "image/png", "image/webp"];
@@ -236,7 +237,7 @@ async function submit(): Promise<void> {
         </div>
 
         <details class="border-t border-neutral-300 pt-4">
-          <summary class="min-h-[44px] flex items-center cursor-pointer font-semibold">{{ tx("更多设置：模型、上限、品牌、价格卡") }}</summary>
+          <summary class="min-h-[44px] flex items-center cursor-pointer font-semibold">{{ DESKTOP_MODE ? tx("更多设置：模型、上限、品牌") : tx("更多设置：模型、上限、品牌、价格卡") }}</summary>
           <div class="grid gap-4 sm:grid-cols-2 pt-3">
             <label class="block space-y-1.5">
               <span class="text-sm font-medium text-neutral-800">{{ tx("价格说明") }}</span>
@@ -288,7 +289,8 @@ async function submit(): Promise<void> {
           </span>
         </label>
           </div>
-      <section class="mt-4 rounded-xl border border-neutral-200 p-4 space-y-4">
+      <!-- the card is drawn with Node, which the desktop app does not carry -->
+      <section v-if="!DESKTOP_MODE" class="mt-4 rounded-xl border border-neutral-200 p-4 space-y-4">
         <label class="flex items-start gap-3" :class="cardBlocked ? 'opacity-60' : 'cursor-pointer'">
           <input
             type="checkbox"

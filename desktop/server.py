@@ -1,0 +1,100 @@
+"""The product video pages and API, served to one window on this computer."""
+from __future__ import annotations
+
+import mimetypes
+import os
+import time
+from pathlib import Path
+from typing import Callable
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from desktop.keys import KeyStore
+
+# Windows takes these from the registry, where other programs often break them;
+# a script served as text/plain leaves the window blank.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
+APP_ID = "short-video-studio"
+
+
+class KeysBody(BaseModel):
+    keys: dict[str, str] = Field(..., max_length=10)
+
+
+def create_app(web: Path, data: Path, port: int, open_window: Callable[[], None] = lambda: None) -> FastAPI:
+    import api.ecom_api as ecom
+    from services.accounts import usage
+    from services.accounts.context import SYSTEM
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.last_seen = time.monotonic()
+    store = KeyStore(data / "keys.dat")
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    origins = {f"http://{h}" for h in hosts}
+
+    @app.middleware("http")
+    async def only_this_window(request: Request, call_next):
+        # Any website open in a browser here can send requests to this port, and they can
+        # spend money. Refuse other sites, and other names pointed at this computer.
+        origin = request.headers.get("origin")
+        foreign = (request.headers.get("host") not in hosts or (origin is not None and origin not in origins)
+                   or request.headers.get("sec-fetch-site") in ("cross-site", "same-site"))
+        if foreign and not (request.method == "GET" and request.headers.get("host") in hosts
+                            and request.headers.get("sec-fetch-mode") == "navigate"
+                            and not request.url.path.startswith("/api/")):
+            return JSONResponse({"detail": "只能从本机的窗口使用"}, status_code=403)
+        app.state.last_seen = time.monotonic()
+        return await call_next(request)
+
+    app.include_router(ecom.router)
+
+    @app.get("/api/v1/web/auth/me")
+    async def me():
+        return {
+            "me": {"user_id": None, "username": SYSTEM.username, "display_name": "本机", "is_admin": False,
+                   "via_token": True, "workspace": {"id": SYSTEM.workspace_id, "name": "本机"}},
+            "usage": await usage.summary(SYSTEM.workspace_id),
+        }
+
+    @app.get("/api/v1/desktop/ping")
+    async def ping():
+        return {"app": APP_ID}
+
+    @app.post("/api/v1/desktop/open")
+    async def show():
+        open_window()
+        return {"ok": True}
+
+    @app.get("/api/v1/desktop/settings")
+    async def settings():
+        return {"keys": store.status(), "data_dir": str(data),
+                "fake_mode": bool(os.getenv("WEB_FAKE_PIPELINE"))}
+
+    @app.put("/api/v1/desktop/keys")
+    async def save_keys(body: KeysBody):
+        if any(len(v) > 500 or any(c.isspace() for c in v.strip()) for v in body.keys.values()):
+            raise HTTPException(400, "密钥里不能有空格或换行，请重新复制")
+        try:
+            store.save(body.keys)
+        except ValueError:
+            raise HTTPException(400, "没有这一项密钥")
+        except OSError:
+            raise HTTPException(500, "密钥没有存成功，请检查磁盘空间后重试")
+        return {"keys": store.status()}
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def missing(path: str):
+        raise HTTPException(404, "试验版还没有这个功能")
+
+    app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
+
+    @app.get("/{path:path}")
+    async def page(path: str):
+        return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app

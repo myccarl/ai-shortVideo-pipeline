@@ -1,0 +1,58 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+const settings = { keys: { deepseek: false, glm: false, kling: false, voice: false }, data_dir: "C:/films", fake_mode: false };
+const client = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
+vi.mock("@/api/client", () => ({ default: client }));
+
+async function app(path: string) {
+  vi.resetModules();
+  vi.stubEnv("VITE_DESKTOP", "1");
+  window.history.replaceState(null, "", path);
+  setActivePinia(createPinia());
+  const router = (await import("@/router")).default;
+  await router.push(path);
+  return router;
+}
+
+describe("desktop app", () => {
+  beforeEach(() => {
+    settings.keys = { deepseek: false, glm: false, kling: false, voice: false };
+    client.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith("/settings") ? settings : { me: { workspace: {} }, usage: null },
+    }));
+    client.put.mockImplementation(async (_url: string, body: { keys: Record<string, string> }) => ({
+      data: { keys: { ...settings.keys, ...Object.fromEntries(Object.entries(body.keys).map(([k, v]) => [k, !!v])) } },
+    }));
+  });
+
+  it("asks for the keys first, then opens the videos", async () => {
+    let router = await app("/");
+    expect(router.currentRoute.value.name).toBe("desktop-settings");
+    await router.push("/ecom");  // looking around needs no keys
+    expect(router.currentRoute.value.name).toBe("ecom");
+    await router.push("/ecom/new");
+    expect(router.currentRoute.value.name).toBe("desktop-settings");
+    settings.keys = { deepseek: true, glm: true, kling: true, voice: true };
+    router = await app("/");
+    expect(router.currentRoute.value.name).toBe("ecom");
+    await router.push("/characters");  // not part of the desktop app
+    expect(router.currentRoute.value.name).toBe("ecom");
+  });
+
+  it("sends only the keys typed and clears them from the page", async () => {
+    const router = await app("/settings");
+    const View = (await import("@/views/DesktopSettingsView.vue")).default;
+    const w = mount(View, { global: { plugins: [router] } });
+    await flushPromises();
+    await w.get("#key-kling").setValue(" test-kling ");
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    expect(client.put).toHaveBeenCalledWith("/api/v1/desktop/keys", { keys: { kling: "test-kling" } });
+    expect((w.get("#key-kling").element as HTMLInputElement).value).toBe("");
+    expect(w.get("[data-testid=key-kling]").text()).toContain("已填好");
+    expect(w.get("[data-testid=key-glm]").text()).toContain("还没填");
+    w.unmount();
+  });
+});
