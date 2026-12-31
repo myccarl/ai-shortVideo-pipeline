@@ -2551,8 +2551,15 @@ async def _execute_refresh(
                 charged += item["cost_cny"]
             completed += 1
     except Exception as exc:
-        if getattr(exc, "video_attempts", None):
-            charged += item["cost_cny"]  # the shot was submitted and may be charged, though no video came back
+        attempts = getattr(exc, "video_attempts", None)
+        if attempts:
+            # Keep the quote when no receipt is available. An explicit zero only releases
+            # the video portion: newly generated first frames still count.
+            if any(a.actual_cny is not None for a in attempts):
+                frames = getattr(exc, "generated_frame_count", 0) * _get_settings().image_cost_cny
+                charged += min(item["cost_cny"], video_registry.attempts_cost(attempts) + frames)
+            else:
+                charged += item["cost_cny"]
         reason = _PLAN_CHANGED if str(exc) == _PLAN_CHANGED else "请检查预算或稍后重试"
         if isinstance(exc, gen_cost.BudgetExceeded):
             reason = "已达到项目预算，请调整预算后再试"

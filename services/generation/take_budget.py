@@ -446,22 +446,27 @@ class Run:
         await checkpoint(self.batch, receipts=[*records, receipt])
         self.pending = kind
 
-    async def returned(self, result=None, *, state="returned", task_id=""):
+    async def returned(self, result=None, *, state="returned", task_id="", actual_cny=None):
         receipts = self.batch.receipts
         last = dict(receipts[-1], state=state, simulated=self.simulated)
-        if task_id:
-            last["task_id"] = task_id
         if result is not None:
             last.update(provider=result.provider, model=result.model)
-            if not result.cost_is_estimate and result.cost_cny is not None and not self.simulated:
-                actual = price(result.cost_cny)
-                last["actual_cny"] = actual
-                # A larger invoice is a reconciliation exception, never consent to buy more.
-                if actual > last["amount_cny"]:
-                    self.stop = True
-                    last.update(overrun=True, task_id=result.task_id)
-                last["amount_cny"] = min(actual, last["amount_cny"])
-        if state == "failed":
+            task_id = result.task_id
+            if not result.cost_is_estimate:
+                actual_cny = result.cost_cny
+            elif result.provider in ("kling", "kling3", "kling4_flash") and task_id and not self.simulated:
+                last["state"] = "unknown"
+        if task_id:
+            last["task_id"] = task_id
+        if actual_cny is not None and not self.simulated:
+            actual = price(actual_cny)
+            last["actual_cny"] = actual_cny
+            # A larger invoice is a reconciliation exception, never consent to buy more.
+            if actual_cny > last["amount_cny"]:
+                self.stop = True
+                last["overrun"] = True
+            last["amount_cny"] = min(actual, last["amount_cny"])
+        elif state == "failed":
             last["amount_cny"] = 0
         await checkpoint(self.batch, receipts=[*receipts[:-1], last])
         self.pending = None
@@ -584,8 +589,10 @@ async def shoot(orch, cid, batch, review, key, note, hints):
             uncertain = next((e for e in (exc, exc.__cause__) if isinstance(
                 e, (ProviderPendingError, ProviderTaskFailedError, TimeoutError))), None)
             if run.pending:
-                await run.returned(state="unknown" if uncertain else "failed",
-                                   task_id=getattr(uncertain, "task_id", ""))
+                actual = getattr(uncertain, "actual_cny", None) if run.pending == "video" else None
+                unknown = uncertain and (actual is None or run.simulated)
+                await run.returned(state="unknown" if unknown else "failed",
+                                   task_id=getattr(uncertain, "task_id", ""), actual_cny=actual)
             failed.append(slot)
             run.stop |= uncertain is not None or isinstance(exc, Changed)
         else:

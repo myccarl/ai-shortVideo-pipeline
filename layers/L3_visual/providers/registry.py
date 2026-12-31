@@ -19,7 +19,7 @@ price is an estimate that must be calibrated against real bills.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
 from config.settings import get_settings
@@ -180,7 +180,8 @@ def estimate_cost(name: str | None, duration_sec: float | int, quality: str = ""
 
 
 def attempts_cost(attempts: list[VideoAttempt]) -> float:
-    return round(sum(estimate_cost(a.provider, a.duration_sec, a.tier) for a in attempts), 4)
+    return round(sum(a.actual_cny if a.actual_cny is not None
+                     else estimate_cost(a.provider, a.duration_sec, a.tier) for a in attempts), 4)
 
 
 async def finish_draft(
@@ -315,12 +316,16 @@ async def generate_video(
             # 规格不支持：照实报给调用方，不换模型；任务已提交未完成：换模型会重复扣费
             exc.video_attempts = failed.video_attempts if failed else []
             if isinstance(exc, ProviderPendingError):
-                exc.job, exc.first_frame = job, image_path
+                exc.job, exc.first_frame = replace(job, actual_cny=exc.actual_cny), image_path
             raise
         except Exception as exc:  # noqa: BLE001 - every provider failure goes to the next one
             last_exc = exc
             log.warning("[registry] provider=%s 失败：%s", name, exc)
             if isinstance(exc, ProviderTaskFailedError):
+                if exc.actual_cny is not None:
+                    job = replace(job, actual_cny=exc.actual_cny)
+                    # A larger invoice consumes spare budget. A refund does not authorize extra orders.
+                    fallback_budget_cny -= max(0, exc.actual_cny - _price(entry, int(dur), tier))
                 exc.video_attempts = [*(failed.video_attempts if failed else []), job]
                 failed = exc
                 if not exc.transient:
@@ -346,7 +351,7 @@ async def generate_video(
         if failed:
             result.video_attempts = [*failed.video_attempts, VideoAttempt.from_result(result)]
             result.cost_cny = round(result.cost_cny + attempts_cost(failed.video_attempts), 4)
-            result.cost_is_estimate = True
+            result.cost_is_estimate = any(a.actual_cny is None for a in result.video_attempts)
         return result
     if failed:
         raise failed

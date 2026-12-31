@@ -107,6 +107,39 @@ def shop(request, tmp_path, monkeypatch):
     return Shop(request.param, tmp_path, monkeypatch)
 
 
+@pytest.mark.parametrize("damage", ["json", "permission", "missing-id", "missing-key", "provider", "orphan"])
+async def test_uncertain_receipt_cannot_buy_again(shop, backup, monkeypatch, damage):
+    shop.settings.video_provider_fallback = "backup"
+    await shop.order_a_slow_one()
+    path = Path(f"{shop.out}.{shop.provider}.json")
+    row = find_task(shop.out)
+    if damage == "json":
+        path.write_text("{", encoding="utf-8")
+    elif damage == "permission":
+        read = Path.read_bytes
+
+        def denied(p):
+            if p == path:
+                raise PermissionError("locked")
+            return read(p)
+
+        monkeypatch.setattr(Path, "read_bytes", denied)
+    elif damage == "orphan":
+        path.rename(f"{path}.tmp")
+    else:
+        if damage == "missing-id":
+            del row["task_id"]
+        elif damage == "missing-key":
+            del row["request_fingerprint"]
+        else:
+            row["provider"] = "different"
+        path.write_text(json.dumps(row), encoding="utf-8")
+
+    with pytest.raises(ProviderPendingError):
+        await shop.order()
+    assert len(shop.bought) == 1 and not backup.await_count
+
+
 async def test_a_video_slower_than_the_wait_is_collected_by_the_next_run(shop, backup):  # noqa: F811
     shop.settings.video_provider_fallback = "backup"
     await shop.order_a_slow_one()

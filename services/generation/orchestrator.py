@@ -1895,11 +1895,12 @@ class GenerationOrchestrator:
             extra_attempts = int(getattr(video_result, "extra_attempts", 0) or 0)
             # Count frame retries separately. They do not imply another video or voice-over.
             attempts = getattr(video_result, "video_attempts", None)
+            measured = sum(a.actual_cny for a in attempts or [] if a.actual_cny is not None)
             if attempts:
                 cfg = settings_mod.get_settings()
-                video_cost = sum(
+                video_cost = measured + sum(
                     video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"], a.tier)
-                    for a in attempts
+                    for a in attempts if a.actual_cny is None
                 )
                 budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
                                + narration_chars * cfg.tts_cost_cny_per_char)
@@ -1908,8 +1909,13 @@ class GenerationOrchestrator:
                     used_provider, clip["duration_sec"], narration_chars=narration_chars,
                     fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
                 ).total * (1 + extra_attempts)
+                if not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
+                    measured = float(video_result.cost_cny or 0)
+                    quoted = video_registry.estimate_cost(
+                        used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
+                    budget_cost = max(0, budget_cost - quoted) + measured
             clip_cost = round(budget_cost, 4)
-            if used_provider == gen_cost.LEGACY_PROVIDER:
+            if used_provider == gen_cost.LEGACY_PROVIDER and getattr(video_result, "cost_is_estimate", True):
                 # Preserve the historical rate in legacy notifications.
                 clip_cost = cost_mod.estimate_clip_cost(
                     model="kling-v2-5-turbo",
@@ -1944,18 +1950,7 @@ class GenerationOrchestrator:
             })
             if len(clip.get("versions") or []) > before_archive:
                 take = clip["versions"][-1]
-                # Replace only the video portion for which we have a vendor receipt.
-                measured = replaced = 0.0
-                for attempt in attempts or []:
-                    if attempt.actual_cny is not None:
-                        measured += attempt.actual_cny
-                        replaced += video_registry.estimate_cost(
-                            attempt.provider or used_provider, attempt.duration_sec or clip["duration_sec"], attempt.tier)
-                if not attempts and not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
-                    measured = float(video_result.cost_cny or 0)
-                    replaced = video_registry.estimate_cost(
-                        used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
-                take.update(total_cny=round(max(0, budget_cost - replaced) + measured, 4),
+                take.update(total_cny=round(budget_cost, 4),
                             measured_cny=round(measured, 4), candidate_id=uuid.uuid4().hex)
                 if take_run:
                     take_run.annotate(take, out_path)

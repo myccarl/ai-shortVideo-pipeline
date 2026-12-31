@@ -130,9 +130,13 @@ async def acquire(shot: Shot, cand: Path, *, attempt: int, provider: str, inputs
             shot.attempts -= 1
             save()
             raise
-        ledger.add("video", row["estimate"], f"shot{shot.index} 图生视频失败（可能已扣费）")
-        row.update(state="failed", charge_index=len(ledger.items) - 1, amount=ledger.items[-1].amount,
-                   **({"task_id": exc.task_id} if failed else {}))
+        actual = exc.actual_cny if failed else None
+        task_id = exc.task_id if failed else ""
+        label = "待核实，按预估预留" if actual is None else "实际扣费"
+        charge = ledger.record_video(row["provider"], task_id, row["estimate"] if actual is None else actual,
+                                     f"shot{shot.index} 图生视频失败（{label}）")
+        row.update(state="failed", charge_index=charge, amount=ledger.items[charge].amount,
+                   **({"task_id": task_id} if task_id else {}))
         shot.fallback = "i2v_error"
         save()
         return None
