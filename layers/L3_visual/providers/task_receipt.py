@@ -17,7 +17,8 @@ from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFa
 log = logging.getLogger(__name__)
 
 RESUMABLE_PROVIDERS = (
-    "openrouter", "wanyou", "imagineart", "fliq", "kling", "kling3", "kling4_flash", "atlascloud", "muapi", "uberllm")
+    "openrouter", "wanyou", "imagineart", "fliq", "kling", "kling3", "kling4_flash", "atlascloud", "muapi", "uberllm",
+    "loopling")
 
 
 def file_sha256(path: str) -> str:

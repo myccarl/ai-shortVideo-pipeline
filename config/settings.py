@@ -133,7 +133,7 @@ class Settings(BaseSettings):
     # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
     visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "aiapi_network" | "hopbase" | "openrouter" | "wanyou" | "imagineart"
     # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
-    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou" | "imagineart"
+    visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou" | "imagineart" | "loopling"
     atlascloud_api_key: str = ""
     atlascloud_media_base_url: str = "https://api.atlascloud.ai/api/v1"
     atlascloud_image_model: str = "bytedance/seedream-v5.0-lite"
@@ -200,6 +200,13 @@ class Settings(BaseSettings):
     # 按 $0.003/credit 约 $0.129/秒，向上取整）；未经真实账单校准，宁可高估不要低估
     imagine_usd_per_sec: float = 0.13
     imagine_allow_fake_ip_dns: bool = True
+    # loopling backend (optional): image-to-video, several models on one key
+    loopling_api_key: str = ""
+    loopling_video_model: str = "seedance-2.0-mini"
+    loopling_video_resolution: str = "720p"
+    loopling_video_generate_audio: bool = False
+    # 预估单价（美元/秒），用来卡预算；所选模型的公开价高于它时提交前报错，不会少预留
+    loopling_usd_per_sec: float = 0.08
 
     # ── 带货视频 product_video ──
     product_budget_cny: float = 15.0            # 单条成片预算上限，超出后剩余镜头降级为本地运镜
