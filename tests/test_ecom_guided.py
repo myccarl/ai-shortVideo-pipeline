@@ -330,7 +330,7 @@ def test_ready_needs_the_quote_and_every_shot(tmp_path):
 
 def test_length_sets_the_number_of_words_and_shots():
     product = ProductInput("杯子", "杯子", ["a"], target_sec=15)
-    assert limits(product, HARD_GOODS)[3] == 65
+    assert limits(product, HARD_GOODS)[3] == 73
     assert limits(ProductInput("杯子", "杯子", ["a"]), HARD_GOODS) == (5, 7, 70, 150)
     profile = ProductProfile(name="杯子", category="", appearance="", selling_points=[])
     raw = {"shots": [{"narration": f"第{i}句", "type": "hero"} for i in range(7)]}
@@ -368,7 +368,7 @@ async def test_the_claims_check_sees_the_photos_and_never_pads(monkeypatch):
     assert [s.narration for s in script.shots] == ["小小一盒。", "热水一冲就好。"]
 
 
-@pytest.mark.parametrize("line,kept", [("看着就清爽。", False), ("到手价¥39.9，点击下方小黄车带走。", True), ("三十九块九。", True)])
+@pytest.mark.parametrize("line,kept", [("看着就清爽。", False), ("到手价¥39.9，点击下方小黄车带走。", True), ("三十九块九。", True), ("到手价39块9，点下方小黄车。", True)])
 def test_the_last_line_always_says_the_price(line, kept):
     from pipeline.ecommerce_video.claims import ensure_price
 
@@ -442,3 +442,27 @@ async def test_lines_of_a_finished_video_change_without_filming(client, studio, 
     await client.post(url, json={"lines": [{"index": s["index"], "narration": f"第{s['index']}句新台词。"} for s in now]})
     again = await _settle(client, job_id)
     assert (again["status"], len(studio.calls)) == ("done", filmed), again["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_script_too_short_for_the_length_is_filled_and_the_best_draft_kept(monkeypatch):
+    from pipeline.ecommerce_video import script as S
+
+    product = ProductInput("山间茶", "净含量50g", ["a"], target_sec=15)
+    profile = ProductProfile(name="山间茶", category="", appearance="", selling_points=[])
+    good = ["早上起来先烧一壶水，桌上放好玻璃杯。", "热水顺着杯壁倒下去，叶子一片片舒展。", "米白盒子配一片绿叶，摆着也清爽。", "到手价三十九块九，点下方小黄车。"]
+    drafts = [["喝茶吗？", "热水一冲。", "盒子好看。", "点小黄车。"], good, good]
+    prompts = []
+
+    async def llm(system, prompt, **kw):
+        prompts.append(prompt)
+        return json.dumps({"shots": [{"narration": t, "type": "hero"} for t in drafts[len(prompts) - 1]]})
+
+    monkeypatch.setattr(S, "call_deepseek", llm)
+    script = await S.write_script(product, profile)
+    assert len(prompts) == 2 and "撑不满 15 秒" in prompts[1] and "热水一冲。" in prompts[1]
+    assert [s.narration for s in script.shots] == good
+    prompts.clear()
+    drafts[:] = [drafts[0], ["喝茶吗？", "喝茶吗？", "喝茶吗？", "点小黄车。"], ["喝茶。", "热水。", "盒子。", "点。"]]
+    kept = await S.write_script(product, profile)
+    assert len(prompts) == 3 and kept.shots[1].narration == "热水一冲。"

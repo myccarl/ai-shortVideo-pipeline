@@ -3045,5 +3045,6 @@ const messages: Record<string, string> = {
   "只重新配音和合成，不重拍。其他镜头的台词也可以一起改。": "Only the voice and final cut are redone, nothing is filmed again. You can change lines in other shots too.",
   "正在重新合成，不拍新镜头": "Remaking the video, nothing is being filmed",
   "重新合成停住了": "Remaking the video has stopped",
+  "这一版约 {0} 秒，比你选的 {1} 秒短。多半是商品详情太少：可以在下面把台词写长，或者补几条卖点再做一条。": "This version runs about {0} s, shorter than the {1} s you chose. The product details are probably too brief: write longer lines below, or add selling points and start another video.",
 };
 export default messages;
