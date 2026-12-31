@@ -31,7 +31,7 @@ def rendered(tmp_path_factory):
     drawn = []
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(base)
-        for name in ("_title", "_pill"):
+        for name in ("_pill",):
             original = getattr(assemble, name)
 
             def capture(draw, text, *args, orig=original, **kwargs):
@@ -70,8 +70,8 @@ def test_actual_labels_and_all_links_match_render_time_bytes(job, rendered):
     plan = _inspect()
     view = plan.snapshot
     first, mid, tail = view["shots"]
-    assert [line for shot in view["shots"] for line in shot["onscreen_text"].splitlines()] == rendered[1] == [
-        "实绘首屏", "S2", "店内价 66.66", "点击下方小黄车 ↓",
+    assert [line for shot in view["shots"] for line in (shot["onscreen_text"] or "").splitlines()] == rendered[1] == [
+        "店内价 66.66", "点击下方小黄车 ↓",
     ]
     assert first["script_onscreen_text"] == "S1" and tail["script_onscreen_text"] == "S3"
     assert all(s["onscreen_status"] == "verified" and s["source_verified"] for s in view["shots"])
@@ -99,7 +99,7 @@ def test_no_clock_still_checks_all_offers_and_rendered_lines(job):
     view = _inspect().snapshot
     assert view["mode"] == "whole" and not view["shots"]
     assert [o["price"] for o in view["body_offers"]] == ["12", "66.66"]
-    assert set(view["body_lines"]) >= {"实绘首屏", "店内价 66.66", "特价 12", "点击下方小黄车 ↓"}
+    assert set(view["body_lines"]) >= {"店内价 66.66", "特价 12", "点击下方小黄车 ↓"}
 
 
 def test_narration_drift_not_presented_as_actual_voice(job):
@@ -146,7 +146,7 @@ def test_same_length_replacement_and_changed_tracks_never_bind_wrong_bytes(job):
     final = digest(job / "final.mp4")
     for suffix in ("mp4", "wav", "png"):
         shutil.copyfile(job / f"S1.{suffix}", job / f"S2.{suffix}")
-    shutil.copyfile(job / "post/overlay00.png", job / "post/overlay01.png")
+    shutil.copyfile(job / "post/overlay02.png", job / "post/overlay01.png")
     plan = _inspect()
     first, second, last = plan.snapshot["shots"]
     assert first["source_verified"] and last["source_verified"] and not second["source_verified"]
@@ -156,7 +156,7 @@ def test_same_length_replacement_and_changed_tracks_never_bind_wrong_bytes(job):
     for key in ("clip", "frame", "audio", "overlay"):
         assert second["source_status"][key] == "mismatch"
         assert not second[key] and f"S2.{key}" not in plan.files
-    assert second["onscreen_text"] == "S2" and second["onscreen_status"] == "verified"
+    assert second["onscreen_text"] is None and second["onscreen_status"] == "verified"
     recheck(plan)
     shutil.copyfile(job / "S3.mp4", job / "S2.mp4")
     with pytest.raises(HTTPException) as exc:

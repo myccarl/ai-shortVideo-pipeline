@@ -238,7 +238,7 @@ class VisualProducer:
         if shot.type == "hero":
             return F.make_hero_frame(src, out)
         if shot.type == "detail":
-            return F.make_detail_frame(src, out)
+            return F.make_detail_frame(src, out, product_box=a.product_box)
 
         # scene：优先「真图抠图 + AI 空场景」合成，商品像素 100% 真实
         if not shot.image_receipt and not self.ledger.can_afford(CostLedger.image_cost()):

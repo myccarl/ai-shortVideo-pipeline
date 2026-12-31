@@ -1,4 +1,4 @@
-"""后期合成：贴纸/价格/引导叠加 → 按口播时长对齐镜头 → 拼接 → 人声 + BGM 闪避 → 字幕 → 封面。
+"""后期合成：价格/引导叠加 → 按口播时长对齐镜头 → 拼接 → 人声 + BGM 闪避 → 字幕 → 封面。
 
 贴纸用 PIL 渲染成透明 PNG 再叠加，避免 drawtext 在 Windows/Linux 上的字体路径与转义问题，
 也让「文字只在后期出现、不让 AI 画字」这条原则得到保证。
@@ -73,25 +73,13 @@ def _pill(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int, fill, color,
     draw.text(((W - tw) // 2 - l, cy - th // 2 - t), text, font=font, fill=color)
 
 
-def _title(draw: ImageDraw.ImageDraw, text: str, cy: int, size: int) -> None:
-    font = _font(size)
-    l, t, r, b = draw.textbbox((0, 0), text, font=font, stroke_width=8)
-    x = (W - (r - l)) // 2 - l
-    draw.text((x, cy - (b - t) // 2 - t), text, font=font, fill=(255, 230, 0),
-              stroke_width=8, stroke_fill=(20, 20, 20))
-
-
 def render_overlay(shot: Shot, script: ProductScript, product: ProductInput, out: Path, is_first: bool,
                    *, mode: Mode = "commerce", receipt: dict | None = None) -> str:
-    labels = overlay_copy(first=is_first, hook_title=script.hook_title if is_first else "", shot_type=shot.type,
-                          onscreen_text=shot.onscreen_text, price=product.price,
+    # 台词已有字幕，再叠标题和贴字是重复，还会挡住商品；画面上只留结尾的价格和引导
+    labels = overlay_copy(first=is_first, hook_title="", shot_type=shot.type, onscreen_text="", price=product.price,
                           price_note=product.price_note if product.price else "", cta_text=product.cta_text, mode=mode)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    if labels["title"]:
-        _title(d, labels["title"], 300, 96)
-    elif labels["sticker"]:
-        _pill(d, labels["sticker"], 300, 64, (255, 45, 85, 235), (255, 255, 255))
     if labels["price"]:
         _pill(d, price_label(labels), 1215, 92, (255, 230, 0, 245), (230, 20, 40), pad=(56, 26))
     if labels["cta"]:

@@ -374,3 +374,35 @@ def test_the_last_line_always_says_the_price(line, kept):
     script = ProductScript("茶", [_shot(narration=line)])
     ensure_price(script, ProductInput("山间茶", "", ["a"], price="¥39.9", price_note="到手价", cta_text="点击下方小黄车", target_sec=15))
     assert script.shots[0].narration == (line if kept else "到手价¥39.9，点击下方小黄车。")
+
+
+def test_only_the_price_and_buying_prompt_are_drawn_over_the_film(tmp_path):
+    from PIL import Image
+
+    from pipeline.ecommerce_video.assemble import render_overlay
+
+    product = ProductInput("茶", "", ["a"], price="¥39.9", cta_text="点击下方小黄车")
+    script = ProductScript("喝茶别将就", [_shot(onscreen_text="茶叶图案"), _shot(index=1, onscreen_text="茶叶图案")])
+    for i, shot in enumerate(script.shots):
+        assert Image.open(render_overlay(shot, script, product, tmp_path / f"{i}.png", is_first=i == 0)).getbbox() is None
+    tail = _shot(index=2, type="cta")
+    assert Image.open(render_overlay(tail, script, product, tmp_path / "t.png", is_first=False)).getbbox()
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_a_closeup_keeps_the_product_above_the_subtitles(tmp_path, monkeypatch, seen):
+    from PIL import Image
+
+    from pipeline.ecommerce_video.frames import SUBTITLE_TOP, make_detail_frame
+
+    photo = Image.new("RGB", (720, 1280), (200, 200, 200))
+    photo.paste((20, 90, 40), (160, 300, 560, 960))
+    photo.save(tmp_path / "p.png")
+    box = None
+    if seen:  # 程序自己认不出，用识图给的范围
+        monkeypatch.setattr("pipeline.ecommerce_video.frames._product_box", lambda im: None)
+        box = [160 / 720, 300 / 1280, 560 / 720, 960 / 1280]
+    frame = Image.open(make_detail_frame(tmp_path / "p.png", tmp_path / "f.jpg", product_box=box)).convert("RGB")
+    column = [frame.getpixel((540, y))[0] < 110 for y in range(frame.height)]
+    assert abs(max(y for y, dark in enumerate(column) if dark) - SUBTITLE_TOP) < 40
+    assert sum(column) > 1300
