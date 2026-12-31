@@ -13,6 +13,7 @@ FFmpeg decides most of the size. Give --ffmpeg the bin folder of an unpacked "es
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import os
 import re
@@ -169,6 +170,9 @@ def main() -> None:
     icon = folder / "app" / "icon.ico"
     make_icon(icon)
     compile_exe("launcher.cs", folder / f"{NAME}.exe", icon)
+    compile_exe("setup.cs", folder / "app" / "uninstall.exe", icon, "System.IO.Compression",
+                "System.IO.Compression.FileSystem")
+    (folder / "app" / "version.txt").write_text(f"{datetime.date.today():%Y.%m.%d}")
     subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-B", "-X", "utf8", "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]); import desktop.main, desktop.server",
                     str(folder / "app")], check=True, cwd=folder)  # nothing it starts with is missing
@@ -182,10 +186,8 @@ def main() -> None:
                     str(final / "runtime" / "Lib"), str(final / "app")], check=True)
     size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
     print(f"{final}  {size / 1e6:.0f} MB")
-    stub, setup = final.with_name("setup-stub.exe"), final.with_name(f"{NAME}-安装.exe")
-    compile_exe("setup.cs", stub, final / "app" / "icon.ico", "System.IO.Compression", "System.IO.Compression.FileSystem")
-    pack_setup(stub, final, setup)
-    stub.unlink()
+    setup = final.with_name(f"{NAME}-安装.exe")
+    pack_setup(final / "app" / "uninstall.exe", final, setup)
     print(f"{setup}  {setup.stat().st_size / 1e6:.0f} MB")
 
 
