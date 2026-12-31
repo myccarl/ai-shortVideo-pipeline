@@ -7,8 +7,10 @@ so a click while other shots are still being filmed never races with its manifes
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import uuid
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,23 @@ def _takes(job_id: str, shot: Shot, clips: Path) -> list[dict]:
     return out
 
 
+@lru_cache(maxsize=256)
+def _probe_seconds(path: str, _version: int) -> float | None:
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+        return round(float(out), 2)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _fixed_seconds(shot: Shot, clip: Path | None) -> float | None:
+    """Length of a bought or filmed clip. Pictures moved locally are remade to fit any line."""
+    if clip is None or shot.clip_receipt.get("method") == "ken_burns":
+        return None
+    return _probe_seconds(str(clip), clip.stat().st_mtime_ns)
+
+
 def _url(job_id: str, index: int) -> str:
     return f"/api/v1/web/ecom/jobs/{job_id}/shots/{index}"
 
@@ -73,7 +92,7 @@ def view(job_id: str, status: str, state: dict, manifest: dict) -> dict[str, Any
     provider = _provider(state.get("spec") or {})
     approved = bool(manifest.get("approved") or decisions.get("approved"))
     spent = float((manifest.get("cost") or {}).get("total") or 0)
-    rows, start, to_spend, filming = [], 0.0, 0.0, False
+    rows, start, to_spend, filming, buying = [], 0.0, 0.0, False, False
     shots = _shots(manifest)
     for shot in shots:
         decision = decided.get(str(shot.index)) or {}
@@ -96,6 +115,7 @@ def view(job_id: str, status: str, state: dict, manifest: dict) -> dict[str, Any
             step = "waiting"
         paying = action == "retake" if action and approved else source == "ai" and not clip and not shot.needs
         paid_pending = any(r["state"] in ("submitting", "pending") for r in shot.video_tasks)
+        buying = buying or paid_pending or bool(paying)
         if paying and price and not paid_pending:
             to_spend += price
         if not shot.audio_path or text != shot.narration:
@@ -110,6 +130,7 @@ def view(job_id: str, status: str, state: dict, manifest: dict) -> dict[str, Any
             "source": source, "ai_price": price, "step": step, "needs": shot.needs, "needs_note": shot.needs_note,
             "score": shot.consistency_score, "takes": _takes(job_id, shot, base / "clips"),
             "clip_url": f"{_url(job_id, shot.index)}/clip?v={version or 'local'}" if clip else "",
+            "clip_seconds": _fixed_seconds(shot, clip) if status == "done" else None,
             "frame_url": f"{_url(job_id, shot.index)}/frame?v={frame.stat().st_mtime_ns}" if frame else "",
         })
         start += seconds
@@ -122,6 +143,9 @@ def view(job_id: str, status: str, state: dict, manifest: dict) -> dict[str, Any
         "target_sec": int((state.get("spec") or {}).get("target_sec") or 0), "spent": round(spent, 2),
         "to_spend": round(to_spend, 2), "budget": float((state.get("spec") or {}).get("budget_cny") or 0),
         "max_budget": web_jobs.HARD_BUDGET_CAP_CNY,
+        "voice_cny_per_char": CostLedger.tts_cost(1000) / 1000,
+        # A finished film being put together again with nothing to film (new lines, another take).
+        "remixing": "result" in manifest and not buying,
         "requoted": bool(manifest.get("requoted")),
         # Every answer is in, but the run ended before it could read the last one.
         "can_continue": status == "waiting" and guided.ready(manifest, decisions),
@@ -224,6 +248,32 @@ def decide(job_id: str, index: int, action: str, *, take: int | None = None, bud
         if total > limit + 1e-9:
             raise EcomJobError(f"重拍后预计共 ¥{total:.2f}，超过上限 ¥{limit:.2f}")
     guided.save_decisions(_folder(job_id), shots={index: {"action": action, **({"take": take} if take else {})}})
+
+
+def rewrite(job_id: str, lines: list[dict], budget: float | None = None) -> None:
+    """Change spoken lines of a finished film: new voice and a new mix, no filming."""
+    detail, manifest = _load(job_id)
+    if detail["status"] != "done":
+        raise EcomJobError("片子做好后才能在这里改台词")
+    if web_jobs.is_card_busy(job_id):
+        raise EcomJobError("价格卡正在渲染，完成后再改")
+    changes: dict[int, dict] = {}
+    for item in lines:
+        shot, text = _shot(manifest, item["index"]), str(item["narration"]).strip()
+        if not text:
+            raise EcomJobError(f"镜头 {shot.index + 1} 的台词不能为空")
+        if len(text) > guided.NARRATION_MAX:
+            raise EcomJobError(f"镜头 {shot.index + 1} 的台词最多 {guided.NARRATION_MAX} 个字")
+        if text != shot.narration:
+            changes[shot.index] = {"action": "line", "narration": text}
+    if not changes:
+        raise EcomJobError("台词没有变化")
+    _raise_budget(job_id, budget)
+    limit = budget if budget is not None else detail["guided"]["budget"]
+    total = detail["guided"]["spent"] + sum(CostLedger.tts_cost(len(c["narration"])) for c in changes.values())
+    if total > limit + 1e-9:
+        raise EcomJobError(f"重新配音后预计共 ¥{total:.2f}，超过上限 ¥{limit:.2f}")
+    guided.save_decisions(_folder(job_id), shots=changes)
 
 
 async def add_footage(job_id: str, index: int, upload: Path) -> None:

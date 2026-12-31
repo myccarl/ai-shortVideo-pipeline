@@ -13,6 +13,7 @@ import type {
   EcomJobSummary,
   EcomOptions,
   OfferCard,
+  RewriteLinesPayload,
   ShotDecisionPayload,
 } from "@/types/ecom";
 
@@ -100,6 +101,11 @@ export async function decideEcomShot(jobId: string, index: number, payload: Shot
   return (
     await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/shots/${index}/decision`, payload, { headers: authHeaders(), timeout: 60_000 })
   ).data;
+}
+
+/** 收片后改台词：重新配音和合成，不重拍 */
+export async function rewriteEcomLines(jobId: string, payload: RewriteLinesPayload): Promise<EcomJobDetail> {
+  return (await client.post<EcomJobDetail>(`${BASE}/jobs/${enc(jobId)}/lines`, payload, { headers: authHeaders(), timeout: 60_000 })).data;
 }
 
 export async function uploadEcomFootage(jobId: string, index: number, file: File): Promise<EcomJobDetail> {

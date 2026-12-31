@@ -130,9 +130,12 @@ def _use_footage(shot: Shot, name: str, work_dir: Path) -> None:
     shot.clip_receipt = {"method": "footage", "clip_sha256": digest(out)}
 
 
-def edit_narration(shot: Shot, text: str) -> list[str]:
-    """开拍前可以改台词，这一句随后重新配音；拍过的镜头不改，避免声音和画面长度对不上。"""
-    if shot.voice_pending or shot.video_tasks or shot.clip_path:
+def edit_narration(shot: Shot, text: str, *, filmed: bool = False) -> list[str]:
+    """改台词，这一句随后重新配音。拍过的镜头只有收片时（filmed）才改：
+
+    买来的片子和实拍原样留着，本机慢推的画面按新配音的长度免费重做。
+    """
+    if shot.voice_pending or not filmed and (shot.video_tasks or shot.clip_path):
         return []
     clean, hits = sanitize(text.strip()[:NARRATION_MAX])
     if not clean or clean == shot.narration:
@@ -144,6 +147,8 @@ def edit_narration(shot: Shot, text: str) -> list[str]:
         shot.audio_path, shot.audio_duration_ms = "", 0
         shot.word_timestamps, shot.voice_receipt = [], {}
     shot.narration = clean
+    if shot.clip_receipt.get("method") == "ken_burns":
+        shot.clip_path = ""  # 记录留着，重做时仍在本机做，不会去买
     return hits
 
 
@@ -157,7 +162,7 @@ def apply_decisions(script: ProductScript, manifest: dict, work_dir: Path) -> bo
         if not decision:
             continue
         if decision.get("narration"):
-            hits = edit_narration(shot, decision["narration"])
+            hits = edit_narration(shot, decision["narration"], filmed=decision.get("action") == "line")
             script.compliance_flags = sorted({*script.compliance_flags, *hits})
         action = decision.get("action")
         if action == "local":

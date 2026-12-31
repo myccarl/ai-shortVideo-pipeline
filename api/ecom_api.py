@@ -101,6 +101,16 @@ class ShotDecisionRequest(BaseModel):
     budget_cny: float | None = None
 
 
+class LineChange(BaseModel):
+    index: int = Field(..., ge=0, le=99)
+    narration: str = Field(..., max_length=200)
+
+
+class RewriteLinesRequest(BaseModel):
+    lines: list[LineChange] = Field(..., min_length=1, max_length=20)
+    budget_cny: float | None = None
+
+
 class ProductBody(BaseModel):
     title: str = Field(default="", max_length=200)
     details: str = Field(default="", max_length=4000)
@@ -296,6 +306,17 @@ async def decide_ecom_shot(job_id: str, index: int, body: ShotDecisionRequest) -
     _job_or_404(job_id)
     try:
         guided_jobs.decide(job_id, index, body.action, take=body.take, budget=body.budget_cny)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await _proceed(job_id)
+
+
+@router.post("/jobs/{job_id}/lines", dependencies=[Depends(require_web_auth)])
+async def rewrite_ecom_lines(job_id: str, body: RewriteLinesRequest) -> dict[str, Any]:
+    """收片后改台词：只重新配音和合成，不重拍。"""
+    _job_or_404(job_id)
+    try:
+        guided_jobs.rewrite(job_id, [x.model_dump() for x in body.lines], body.budget_cny)
     except EcomJobError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await _proceed(job_id)

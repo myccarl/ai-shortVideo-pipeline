@@ -169,6 +169,7 @@ async def test_a_finished_video_can_retake_one_shot_and_go_back_for_free(client,
     clips = {s["index"]: s["clip_url"] for s in done["guided"]["shots"]}
     resp = await client.post(f"{JOBS}/{job_id}/shots/{first}/decision", json={"action": "retake"})
     assert resp.status_code == 200 and resp.json()["status"] in ("queued", "running")
+    assert not resp.json()["guided"]["remixing"]
     revised = await _settle(client, job_id)
     assert revised["status"] == "done", revised["error"]
     shot = revised["guided"]["shots"][first]
@@ -406,3 +407,38 @@ def test_a_closeup_keeps_the_product_above_the_subtitles(tmp_path, monkeypatch, 
     column = [frame.getpixel((540, y))[0] < 110 for y in range(frame.height)]
     assert abs(max(y for y, dark in enumerate(column) if dark) - SUBTITLE_TOP) < 40
     assert sum(column) > 1300
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_lines_of_a_finished_video_change_without_filming(client, studio, monkeypatch):
+    job_id, job = await _quoted(client)
+    await client.post(f"{JOBS}/{job_id}/plan", json=OK)
+    done = await _settle(client, job_id)
+    assert done["status"] == "done", done["error"]
+    shots, filmed, spent = done["guided"]["shots"], len(studio.calls), done["guided"]["spent"]
+    bought, local = _ai(done)[0], next(s["index"] for s in shots if s["source"] == "local")
+    assert shots[bought]["clip_seconds"] and shots[local]["clip_seconds"] is None
+    url, new = f"{JOBS}/{job_id}/lines", {bought: "这条裤子真暖和。", local: "手机钥匙放进去，跑起来也不会掉出来。"}
+    for bad in ({"index": bought, "narration": " "}, {"index": bought, "narration": "字" * 61},
+                {"index": bought, "narration": shots[bought]["narration"]}):
+        assert (await client.post(url, json={"lines": [bad]})).status_code == 409
+    resp = await client.post(url, json={"lines": [{"index": i, "narration": t} for i, t in new.items()]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["guided"]["remixing"] and not done["guided"]["shots"][bought]["needs"]
+    after = await _settle(client, job_id)
+    assert after["status"] == "done", after["error"]
+    now = after["guided"]["shots"]
+    assert len(studio.calls) == filmed and {i: now[i]["narration"] for i in new} == new
+    assert now[bought]["clip_url"] == shots[bought]["clip_url"] and now[bought]["source"] == "ai"
+    assert now[local]["source"] == "local" and now[local]["seconds"] != shots[local]["seconds"]
+    assert [s["narration"] for s in now if s["index"] not in new] == [s["narration"] for s in shots if s["index"] not in new]
+    voice = sum(len(t) for t in new.values()) * done["guided"]["voice_cny_per_char"]
+    assert after["cost"]["total"] - done["cost"]["total"] == pytest.approx(voice, abs=0.006)
+    assert spent <= after["guided"]["spent"] < spent + 0.05
+    assert not (web_jobs.job_dir(job_id) / guided.DECISIONS).exists()
+    # 全部台词都改、改很多次，也不会退回报价页
+    monkeypatch.setattr(guided, "costs_more_than_agreed", lambda *a: True)
+    await client.post(url, json={"lines": [{"index": s["index"], "narration": f"第{s['index']}句新台词。"} for s in now]})
+    again = await _settle(client, job_id)
+    assert (again["status"], len(studio.calls)) == ("done", filmed), again["error"]

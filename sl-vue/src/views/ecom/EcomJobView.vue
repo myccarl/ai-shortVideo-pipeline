@@ -9,7 +9,7 @@ import {
   approveEcomPlan,
   continueEcomJob,
   decideEcomShot,
-  ecomReviewFileUrl,
+  rewriteEcomLines, ecomReviewFileUrl,
   fetchEcomJob,
   fetchEcomOptions,
   listBrandKits,
@@ -307,7 +307,8 @@ onBeforeUnmount(() => {
       <GuidedReview v-else-if="plan?.stage === 'done'" :key="job.updated_at" :plan="plan" :busy="busy !== '' || rendering"
         :video="buildAuthorizedAssetUrl(withVersion(job.video_url))" :poster="buildAuthorizedAssetUrl(withVersion(job.cover_url))"
         :download="buildAuthorizedAssetUrl(withVersion(job.download_url))" :review="buildAuthorizedAssetUrl(ecomReviewFileUrl(job.job_id))"
-        @decide="(index, payload) => act((i) => decideEcomShot(i, index, payload), tx('提交决定失败'))" @footage="footage" />
+        @decide="(index, payload) => act((i) => decideEcomShot(i, index, payload), tx('提交决定失败'))" @footage="footage"
+        @lines="(payload) => act((i) => rewriteEcomLines(i, payload), tx('改台词失败'))" />
 
       <EcomCanvas v-if="auth?.commercialCanvas && auth.me?.user_id && job.job_id === id && job.source === 'web' && job.status === 'done' && !rendering && !busy"
         :key="JSON.stringify([auth.me.workspace.id, auth.me.user_id, id, job.updated_at, job.branded?.applied_at, job.offer_card?.updated_at])"
