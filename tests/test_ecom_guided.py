@@ -13,7 +13,7 @@ from fastapi import FastAPI
 import api.ecom_api as ecom_api
 from pipeline.ecommerce_video import guided
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, ProductScript, Shot
-from pipeline.ecommerce_video.script import limits, normalize_script
+from pipeline.ecommerce_video.script import length_issues, limits, normalize_script
 from pipeline.ecommerce_video.playbooks import HARD_GOODS
 from services.ecom import web_jobs
 from tests.test_ecom_web import HAS_FFMPEG, _b64, _png, env  # noqa: F401
@@ -329,9 +329,80 @@ def test_ready_needs_the_quote_and_every_shot(tmp_path):
 
 def test_length_sets_the_number_of_words_and_shots():
     product = ProductInput("杯子", "杯子", ["a"], target_sec=15)
-    assert limits(product, HARD_GOODS)[3] == 75
+    assert limits(product, HARD_GOODS)[3] == 65
     assert limits(ProductInput("杯子", "杯子", ["a"]), HARD_GOODS) == (5, 7, 70, 150)
     profile = ProductProfile(name="杯子", category="", appearance="", selling_points=[])
     raw = {"shots": [{"narration": f"第{i}句", "type": "hero"} for i in range(7)]}
     script = normalize_script(json.loads(json.dumps(raw)), product, profile)
     assert len(script.shots) == 4 and script.shots[-1].type == "cta"
+
+
+def test_a_chosen_length_flags_long_and_repeated_lines():
+    product = ProductInput("山间茶", "净含量50g", ["a"], target_sec=15)
+    said = "山间茶净含量50g，到手价39.9，日常泡茶很合适，喜欢就看看。"
+    issues = length_issues([said, said[1:], said[2:], said], product)
+    assert "念不完" in issues[0] and len(issues) == 4
+    assert length_issues(["茶叶在水里慢慢舒展。", "白盒绿底，放桌上清清爽爽。", "到手三十九块九。"], product) == []
+    assert length_issues([said, said], ProductInput("茶", "", ["a"])) == []
+
+
+@pytest.mark.asyncio
+async def test_the_claims_check_sees_the_photos_and_never_pads(monkeypatch):
+    from pipeline.ecommerce_video import claims
+
+    prompts = []
+
+    async def llm(system, prompt, **kw):
+        prompts.append(prompt)
+        text = "山间茶净含量50g，日常泡茶很合适，喜欢就看看。" if len(prompts) == 1 else ["小小一盒。", "热水一冲就好。"]
+        return json.dumps({"shots": [{"index": i, "unsupported": ["回甘"], "onscreen_text": "",
+                                      "narration": text if isinstance(text, str) else text[i]} for i in (0, 1)]})
+
+    monkeypatch.setattr(claims, "call_deepseek", llm)
+    monkeypatch.setattr(claims, "MAX_ROUNDS", 1)
+    script = ProductScript("茶", [_shot(narration="入口回甘"), _shot(index=1, narration="回甘持久")])
+    product = ProductInput("山间茶", "净含量50g", ["a"], target_sec=15)
+    await claims.review_claims(script, product, visible=["白盒，绿色叶子图案"])
+    assert "绿色叶子图案" in prompts[0] and "80%" not in prompts[0] and "几乎一样" in prompts[1]
+    assert [s.narration for s in script.shots] == ["小小一盒。", "热水一冲就好。"]
+
+
+@pytest.mark.parametrize("line,kept", [("看着就清爽。", False), ("到手价¥39.9，点击下方小黄车带走。", True), ("三十九块九。", True)])
+def test_the_last_line_always_says_the_price(line, kept):
+    from pipeline.ecommerce_video.claims import ensure_price
+
+    script = ProductScript("茶", [_shot(narration=line)])
+    ensure_price(script, ProductInput("山间茶", "", ["a"], price="¥39.9", price_note="到手价", cta_text="点击下方小黄车", target_sec=15))
+    assert script.shots[0].narration == (line if kept else "到手价¥39.9，点击下方小黄车。")
+
+
+def test_only_the_price_and_buying_prompt_are_drawn_over_the_film(tmp_path):
+    from PIL import Image
+
+    from pipeline.ecommerce_video.assemble import render_overlay
+
+    product = ProductInput("茶", "", ["a"], price="¥39.9", cta_text="点击下方小黄车")
+    script = ProductScript("喝茶别将就", [_shot(onscreen_text="茶叶图案"), _shot(index=1, onscreen_text="茶叶图案")])
+    for i, shot in enumerate(script.shots):
+        assert Image.open(render_overlay(shot, script, product, tmp_path / f"{i}.png", is_first=i == 0)).getbbox() is None
+    tail = _shot(index=2, type="cta")
+    assert Image.open(render_overlay(tail, script, product, tmp_path / "t.png", is_first=False)).getbbox()
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_a_closeup_keeps_the_product_above_the_subtitles(tmp_path, monkeypatch, seen):
+    from PIL import Image
+
+    from pipeline.ecommerce_video.frames import SUBTITLE_TOP, make_detail_frame
+
+    photo = Image.new("RGB", (720, 1280), (200, 200, 200))
+    photo.paste((20, 90, 40), (160, 300, 560, 960))
+    photo.save(tmp_path / "p.png")
+    box = None
+    if seen:  # 程序自己认不出，用识图给的范围
+        monkeypatch.setattr("pipeline.ecommerce_video.frames._product_box", lambda im: None)
+        box = [160 / 720, 300 / 1280, 560 / 720, 960 / 1280]
+    frame = Image.open(make_detail_frame(tmp_path / "p.png", tmp_path / "f.jpg", product_box=box)).convert("RGB")
+    column = [frame.getpixel((540, y))[0] < 110 for y in range(frame.height)]
+    assert abs(max(y for y, dark in enumerate(column) if dark) - SUBTITLE_TOP) < 40
+    assert sum(column) > 1300

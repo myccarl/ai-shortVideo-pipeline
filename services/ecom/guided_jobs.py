@@ -118,7 +118,8 @@ def view(job_id: str, status: str, state: dict, manifest: dict) -> dict[str, Any
     else:
         stage = "done" if status == "done" else "shoot"
     return {
-        "stage": stage, "shots": rows, "seconds": round(start, 1), "spent": round(spent, 2),
+        "stage": stage, "shots": rows, "seconds": round(start, 1),
+        "target_sec": int((state.get("spec") or {}).get("target_sec") or 0), "spent": round(spent, 2),
         "to_spend": round(to_spend, 2), "budget": float((state.get("spec") or {}).get("budget_cny") or 0),
         "max_budget": web_jobs.HARD_BUDGET_CAP_CNY,
         "requoted": bool(manifest.get("requoted")),

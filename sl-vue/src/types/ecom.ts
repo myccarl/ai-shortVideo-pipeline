@@ -146,6 +146,7 @@ export interface GuidedPlan {
   max_budget: number;
   can_continue: boolean;
   requoted?: boolean;
+  target_sec?: number;
 }
 
 export interface ApprovePlanPayload {

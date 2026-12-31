@@ -159,7 +159,9 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
 
     # 2.5 卖点校验（电商新管线）：无依据的卖点删改、结尾方位词统一
     if "claims" not in m.data.get("steps", []):
-        m.data["claims_removed"] = await review_claims(script, product, charge=lambda: charge_llm("卖点校验"))
+        m.data["claims_removed"] = await review_claims(
+            script, product, charge=lambda: charge_llm("卖点校验"),
+            visible=[n for n in profile.image_notes if n] if product.target_sec else None)
         save_script("claims")
 
     def take_decisions() -> None:

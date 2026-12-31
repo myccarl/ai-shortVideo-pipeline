@@ -19,6 +19,9 @@ FPS = 30
 _FLOOD_MARK = (255, 0, 255)
 
 
+SUBTITLE_TOP = 1560     # 字幕从这里往下；特写的商品底边不越过它
+
+
 def _open_rgb(path: str | Path) -> Image.Image:
     im = Image.open(path)
     im = ImageOps.exif_transpose(im)
@@ -118,9 +121,25 @@ def make_cta_frame(src: str | Path, out: str | Path) -> str:
     return _vertical(src, out, width=0.72, height=0.42, center_y=0.34, photo_height=0.48)
 
 
-def make_detail_frame(src: str | Path, out: str | Path, crop_ratio: float = 0.6) -> str:
-    """取商品图中心区域放大，铺满竖版画面，用于材质/做工特写。"""
+def make_detail_frame(src: str | Path, out: str | Path, crop_ratio: float = 0.6,
+                      product_box: list[float] | None = None) -> str:
+    """放大商品，用于材质/做工特写。认得出商品时底边停在字幕上方，字幕不压包装上的字；认不出就取中心区域。
+
+    product_box 是识图给出的商品范围，背景有渐变、程序自己认不出时用它。
+    """
     im = _open_rgb(src)
+    box = _product_box(im)
+    if not box and product_box and 0.05 < (product_box[2] - product_box[0]) * (product_box[3] - product_box[1]) < 0.9:
+        box = tuple(product_box)
+    if box:
+        x1, y1, x2, y2 = box
+        scale = W * 0.88 / ((x2 - x1) * im.width)
+        height = (y2 - y1) * im.height * scale
+        top = min(SUBTITLE_TOP - height, (SUBTITLE_TOP - height) / 2)   # 矮的商品居中，高的只裁顶部
+        ox, oy = W / 2 - (x1 + x2) / 2 * im.width * scale, top - y1 * im.height * scale
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        _place(im, scale, round(ox), round(oy)).save(out, quality=95)
+        return str(out)
     cw, ch = int(im.width * crop_ratio), int(im.height * crop_ratio)
     left, top = (im.width - cw) // 2, (im.height - ch) // 2
     crop = im.crop((left, top, left + cw, top + ch))

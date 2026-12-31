@@ -3034,5 +3034,6 @@ const messages: Record<string, string> = {
   "剩 ¥{0}": "¥{0} left",
   "看每一镜和报价": "See every shot and the price",
   "还不会开拍，只花写分镜和配音的几分钱": "Nothing is shot yet. The storyboard and voiceover cost a few fen",
+  "这一版约 {0} 秒，比你选的 {1} 秒长。把台词改短，片子和花费都会跟着降。": "This version runs about {0} s, longer than the {1} s you chose. Shorter lines make it shorter and cheaper.",
 };
 export default messages;
