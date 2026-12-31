@@ -17,6 +17,7 @@ from pathlib import Path
 from config.settings import get_settings
 from core.files import replace_file
 from pipeline.ecommerce_video import assets as A
+from pipeline.ecommerce_video import guided as G
 from pipeline.ecommerce_video.assemble import assemble
 from pipeline.ecommerce_video.claims import review_claims
 from pipeline.ecommerce_video.audio import synthesize_shots
@@ -81,7 +82,7 @@ def prepare_assets(product: ProductInput, profile: ProductProfile, work_dir: Pat
 
 async def run_ecom_video(product: ProductInput, job_id: str | None = None,
                          bgm: str | None = None, budget: float | None = None,
-                         provider: str | None = None) -> dict:
+                         provider: str | None = None, guided: bool = False) -> dict:
     cfg = get_settings()
     job_id = job_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     work_dir = Path(cfg.output_dir) / "ecommerce" / job_id
@@ -91,11 +92,11 @@ async def run_ecom_video(product: ProductInput, job_id: str | None = None,
     with writer_lock(work_dir):
         if (work_dir / "web_job.json").exists() and web_writer_job.get() != job_id:
             raise ValueError("这是工作台带货作业，请从原工作台续跑")
-        return await _run_locked(product, job_id, work_dir, bgm, budget, provider)
+        return await _run_locked(product, job_id, work_dir, bgm, budget, provider, guided)
 
 
 async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: str | None,
-                      budget: float | None, provider: str | None) -> dict:
+                      budget: float | None, provider: str | None, guided: bool = False) -> dict:
     m = Manifest(work_dir / "manifest.json")
 
     if "input" in m.data:
@@ -147,6 +148,8 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
                                compliance_flags=sd.get("compliance_flags", []))
     else:
         script = await write_script(product, profile, charge=lambda: charge_llm("带货脚本"))
+        if guided:
+            G.plan_defaults(script)
         m.data["script"] = asdict(script)
         checkpoint("script")
 
@@ -159,33 +162,56 @@ async def _run_locked(product: ProductInput, job_id: str, work_dir: Path, bgm: s
         m.data["claims_removed"] = await review_claims(script, product, charge=lambda: charge_llm("卖点校验"))
         save_script("claims")
 
-    # 3. 逐镜头口播（先拿时长，再定画面长度）
+    def take_decisions() -> None:
+        if guided and G.apply_decisions(script, m.data, work_dir):
+            save_script()
+            G.clear_decisions(work_dir)
+
+    take_decisions()
+
+    # 3. 逐镜头口播（先拿时长，再定画面长度；引导模式的报价也按实测时长算）
     await synthesize_shots(script.shots, work_dir, ledger, checkpoint=save_script)
     save_script("voiceover")
 
-    # 4~5. 首帧 + 镜头视频
-    producer = VisualProducer(product, profile, work_dir, ledger, provider=provider, checkpoint=save_script)
-    for s in script.shots:
-        if not (s.frame_path and Path(s.frame_path).is_file()):
-            if not s.clip_path and producer.has_video_task(s):
-                # A pending video has already been purchased. Use a free local
-                # placeholder for composition, never buy its opening image again.
-                s.frame_regenerated = True
-                s.frame_path = producer.backup_frame(s)
-            else:
-                s.frame_regenerated = bool(s.clip_path and Path(s.clip_path).is_file())
-                s.frame_path = await producer.make_frame(s)
-            save_script(f"frame{s.index}")
+    if guided:
+        take_decisions()  # 上次停在确认之后、应用之前时，决定还在文件里
+        if m.data.get("approved") and G.costs_more_than_agreed(script.shots, m.data, ledger.total, provider):
+            m.data.update(approved=False, requoted=True)
+            save_script()
+        if not m.data.get("approved"):
+            raise G.NeedsDecision("quote")
 
+    # 4~5. 首帧 + 镜头视频
+    producer = VisualProducer(product, profile, work_dir, ledger, provider=provider, checkpoint=save_script,
+                              guided=guided)
     shots = script.shots
-    for i, s in enumerate(shots):
-        if s.clip_path and Path(s.clip_path).is_file():
-            continue
-        later_ai = sum(1 for t in shots[i + 1:] if producer.wants_ai_motion(t) and not t.clip_path)
-        reserve = later_ai * CostLedger.video_cost(5, producer.provider)
-        dur = s.audio_duration_ms / 1000 + 0.2
-        s.clip_path = await producer.make_clip(s, dur, reserve=reserve)
-        save_script(f"clip{s.index}")
+    while True:
+        for s in script.shots:
+            if not (s.frame_path and Path(s.frame_path).is_file()):
+                if not s.clip_path and s.choice != "local" and producer.has_video_task(s):
+                    # A pending video has already been purchased. Use a free local
+                    # placeholder for composition, never buy its opening image again.
+                    s.frame_regenerated = True
+                    s.frame_path = producer.backup_frame(s)
+                else:
+                    s.frame_regenerated = bool(s.clip_path and Path(s.clip_path).is_file())
+                    s.frame_path = await producer.make_frame(s)
+                save_script(f"frame{s.index}")
+
+        for i, s in enumerate(shots):
+            if s.needs or s.clip_path and Path(s.clip_path).is_file():
+                continue
+            later = [t for t in shots[i + 1:] if producer.wants_ai_motion(t) and not t.clip_path and not t.needs]
+            reserve = (sum(G.ai_price(t, producer.provider) for t in later) if guided
+                       else len(later) * CostLedger.video_cost(5, producer.provider))
+            dur = s.audio_duration_ms / 1000 + 0.2
+            s.clip_path = await producer.make_clip(s, dur, reserve=reserve)
+            save_script(f"clip{s.index}" if s.clip_path else None)
+        if not any(s.needs for s in shots):
+            break
+        take_decisions()  # 其他镜头还在拍的时候，人可能已经定好了
+        if any(s.needs for s in shots):
+            raise G.NeedsDecision("shots")
 
     # 6. 后期合成
     result = await assemble(script, product, work_dir, bgm=bgm)

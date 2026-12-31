@@ -5,8 +5,10 @@ import base64
 import binascii
 import logging
 import os
+import tempfile
 from contextlib import ExitStack
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -23,7 +25,7 @@ from config.settings import get_settings
 from layers.L3_visual.providers import registry as video_registry
 from services.accounts import usage
 from pipeline.ecommerce_video.cost import CostLedger
-from services.ecom import library, offer_card, web_jobs
+from services.ecom import guided_jobs, library, offer_card, web_jobs
 from services.ecom.library import LibraryNotFound
 from services.ecom.web_jobs import EcomJobError
 
@@ -74,6 +76,27 @@ class CreateEcomJobRequest(BaseModel):
     brand_kit_id: str | None = Field(default=None, max_length=20)
     # 卖点价格卡：成片结尾接 5 秒动效
     offer_card: OfferCardBody | None = None
+    # 引导模式：先写分镜和报价，确认后才开拍；镜头有问题停下来问
+    guided: bool = False
+    target_sec: int = 0
+
+
+class PlanShot(BaseModel):
+    index: int = Field(..., ge=0, le=99)
+    source: Literal["ai", "local", "footage"] | None = None
+    narration: str | None = Field(default=None, max_length=200)
+
+
+class ApprovePlanRequest(BaseModel):
+    shots: list[PlanShot] = Field(default_factory=list, max_length=20)
+    total_cny: float = Field(..., ge=0, le=1000)  # 确认时页面上显示的总价
+    budget_cny: float | None = None
+
+
+class ShotDecisionRequest(BaseModel):
+    action: Literal["retake", "local", "use"]
+    take: int | None = Field(default=None, ge=1, le=99)
+    budget_cny: float | None = None
 
 
 class ProductBody(BaseModel):
@@ -147,8 +170,12 @@ def _job_or_404(job_id: str) -> dict[str, Any]:
 @router.get("/options", dependencies=[Depends(require_web_auth)])
 async def ecom_options() -> dict[str, Any]:
     include_fake = bool(os.getenv("WEB_FAKE_PIPELINE"))
+    configured = [c.name for c in video_registry.list_providers(include_fake=include_fake)]
     return {
-        "video_providers": [_provider_dict(c.name) for c in video_registry.list_providers(include_fake=include_fake)],
+        "guided": {"budget_cny": web_jobs.GUIDED_BUDGET_CNY, "estimates": {
+            name: {str(sec): guided_jobs.estimate(name, sec) for sec in web_jobs.TARGET_SECONDS if sec}
+            for name in configured}},
+        "video_providers": [_provider_dict(name) for name in configured],
         "default_video_provider": video_registry.default_provider_name(),
         "categories": [
             {"value": "", "label": "自动判断"},
@@ -185,6 +212,8 @@ async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
             category=body.category,
             provider=body.provider,
             budget_cny=body.budget_cny,
+            guided=body.guided,
+            target_sec=body.target_sec,
         )
     except EcomJobError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -236,6 +265,77 @@ async def resume_ecom_job(job_id: str) -> dict[str, Any]:
                 # A previous interrupted run can still own part of this hold.
                 await usage.settle("ecom", job_id, web_jobs.spent_cny(job_id))
             raise HTTPException(status_code=409, detail=str(exc))
+
+
+# ── 引导模式：报价、逐镜决定、实拍 ─────────────────────────────────────────────
+
+
+async def _proceed(job_id: str) -> dict[str, Any]:
+    try:
+        await guided_jobs.proceed(job_id)
+    except usage.QuotaExceeded as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+    return _job_or_404(job_id)
+
+
+@router.post("/jobs/{job_id}/plan", dependencies=[Depends(require_web_auth)])
+async def approve_ecom_plan(job_id: str, body: ApprovePlanRequest) -> dict[str, Any]:
+    """Confirm the quote. This is the only call that starts filming."""
+    _job_or_404(job_id)
+    try:
+        guided_jobs.approve(job_id, [s.model_dump() for s in body.shots], body.total_cny, body.budget_cny)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await _proceed(job_id)
+
+
+@router.post("/jobs/{job_id}/shots/{index}/decision", dependencies=[Depends(require_web_auth)])
+async def decide_ecom_shot(job_id: str, index: int, body: ShotDecisionRequest) -> dict[str, Any]:
+    _job_or_404(job_id)
+    try:
+        guided_jobs.decide(job_id, index, body.action, take=body.take, budget=body.budget_cny)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await _proceed(job_id)
+
+
+@router.post("/jobs/{job_id}/shots/{index}/footage", dependencies=[Depends(require_web_auth)])
+async def upload_ecom_footage(job_id: str, index: int, request: Request) -> dict[str, Any]:
+    """The request body is the MP4 / MOV file itself."""
+    _job_or_404(job_id)
+    with tempfile.TemporaryDirectory(prefix="ecom_footage_") as folder:
+        path, size = Path(folder) / "upload.mp4", 0
+        with path.open("wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > guided_jobs.FOOTAGE_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="实拍文件不能超过 200MB")
+                out.write(chunk)
+        try:
+            await guided_jobs.add_footage(job_id, index, path)
+        except EcomJobError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _proceed(job_id)
+
+
+@router.post("/jobs/{job_id}/continue", dependencies=[Depends(require_web_auth)])
+async def continue_ecom_job(job_id: str) -> dict[str, Any]:
+    _job_or_404(job_id)
+    try:
+        return await _proceed(job_id)
+    except EcomJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/shots/{index}/{kind}", dependencies=[Depends(require_web_auth_with_query)])
+async def get_ecom_shot_media(
+    job_id: str, index: int, kind: Literal["clip", "frame"], request: Request, take: int | None = Query(None)
+) -> StreamingResponse:
+    _job_or_404(job_id)
+    path = guided_jobs.media(job_id, index, kind, take)
+    if path is None:
+        raise HTTPException(status_code=404, detail="这个镜头还没有画面")
+    return stream_file_response(path, request, media_type="video/mp4" if kind == "clip" else "image/jpeg")
 
 
 @router.get("/jobs/{job_id}/video", dependencies=[Depends(require_web_auth_with_query)])

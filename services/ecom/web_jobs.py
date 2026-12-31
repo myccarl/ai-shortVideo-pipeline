@@ -43,10 +43,13 @@ MAX_IMAGES = 6
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 HARD_BUDGET_CAP_CNY = 50.0
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+TARGET_SECONDS = (0, 15, 30)
+GUIDED_BUDGET_CNY = 20.0
 CATEGORIES = ("", "apparel", "hard_goods")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 
 # Statuses: queued -> running -> done | failed | pending (video task submitted, not back yet)
+# waiting: a guided job stopped for the person (confirm the quote, or decide about a shot)
 # "interrupted" is derived: queued/running on disk but no live task in this process.
 RESUMABLE = {"failed", "pending", "interrupted"}
 ACTIVE = {"queued", "running"}
@@ -84,6 +87,8 @@ class EcomJobSpec:
     image_names: list[str] = field(default_factory=list)
     product_id: str | None = None    # saved product the photos came from (商品库)
     brand_kit_id: str | None = None  # brand kit applied to the finished video (品牌包)
+    guided: bool = False             # quote first, stop and ask instead of retrying (引导模式)
+    target_sec: int = 0              # wanted length, 0 = the playbook's own range
 
 
 # ── paths & files ────────────────────────────────────────────────────────────
@@ -231,6 +236,17 @@ def _clean(text: Any, max_len: int) -> str:
     return str(text or "").strip()[:max_len]
 
 
+def check_budget(value: float) -> float:
+    budget = float(value)
+    if not math.isfinite(budget) or budget <= 0:
+        raise EcomJobError("预算必须大于 0")
+    if round(budget, 4) != budget:
+        raise EcomJobError("预算最多保留四位小数")
+    if budget > HARD_BUDGET_CAP_CNY:
+        raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
+    return budget
+
+
 def validate_request(
     *,
     title: str,
@@ -242,6 +258,8 @@ def validate_request(
     category: str = "",
     provider: str | None = None,
     budget_cny: float | None = None,
+    guided: bool = False,
+    target_sec: int = 0,
 ) -> EcomJobSpec:
     title = _clean(title, 80)
     if not title:
@@ -261,6 +279,8 @@ def validate_request(
             raise EcomJobError(f"{name}：不是有效的图片文件")
     if category not in CATEGORIES:
         raise EcomJobError("品类只能是服装（apparel）、硬货（hard_goods）或自动判断")
+    if target_sec not in TARGET_SECONDS:
+        raise EcomJobError("片长只能选 15 秒或 30 秒")
     if provider:
         from layers.L3_visual.providers import registry
 
@@ -271,13 +291,8 @@ def validate_request(
         if not registry.is_available(provider):
             raise EcomJobError(f"视频模型 {provider} 未配置密钥，不可用")
     cfg = get_settings()
-    budget = float(budget_cny if budget_cny is not None else cfg.product_budget_cny)
-    if not math.isfinite(budget) or budget <= 0:
-        raise EcomJobError("预算必须大于 0")
-    if round(budget, 4) != budget:
-        raise EcomJobError("预算最多保留四位小数")
-    if budget > HARD_BUDGET_CAP_CNY:
-        raise EcomJobError(f"单条预算不能超过 ¥{HARD_BUDGET_CAP_CNY:g}")
+    default_budget = GUIDED_BUDGET_CNY if guided else cfg.product_budget_cny
+    budget = check_budget(budget_cny if budget_cny is not None else default_budget)
     return EcomJobSpec(
         title=title,
         details=details,
@@ -288,6 +303,8 @@ def validate_request(
         provider=provider or None,
         budget_cny=budget,
         image_names=[_clean(Path(n).name, 120) for n, _ in images],
+        guided=guided,
+        target_sec=target_sec,
     )
 
 
@@ -375,6 +392,7 @@ def is_running(job_id: str) -> bool:
 
 async def _run(job_id: str) -> None:
     from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError
+    from pipeline.ecommerce_video.guided import NeedsDecision
     from pipeline.ecommerce_video.models import ProductInput
     from pipeline.ecommerce_video.runner import run_ecom_video, web_writer_job
     from services.generation.gate import get_generation_queue
@@ -389,6 +407,7 @@ async def _run(job_id: str) -> None:
         price_note=spec.price_note,
         cta_text=spec.cta,
         category_hint=spec.category,
+        target_sec=spec.target_sec,
     )
     try:
         # waits its turn in the shared generation queue (status stays "queued" meanwhile)
@@ -397,15 +416,20 @@ async def _run(job_id: str) -> None:
             _ensure_fakes()
             token = web_writer_job.set(job_id)
             try:
-                report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider)
+                report = await run_ecom_video(product, job_id=job_id, budget=spec.budget_cny, provider=spec.provider,
+                                              **({"guided": True} if spec.guided else {}))
             finally:
                 web_writer_job.reset(token)
         problems = _check_video(report.get("video"))
         if state.get("offer_card"):
             problems += await _add_offer_card(job_id)
-        if spec.brand_kit_id:
-            problems += await _apply_brand(job_id, spec.brand_kit_id)
+        # A revised video keeps the brand chosen after it was first finished.
+        kit = (state.get("branded") or {}).get("kit_id") if state.get("finished_at") else spec.brand_kit_id
+        if kit:
+            problems += await _apply_brand(job_id, kit)
         _update_state(job_id, status="done", video_problems=problems, finished_at=_now())
+    except NeedsDecision as exc:
+        _update_state(job_id, status="waiting", waiting_for=exc.stage, error="", resumable=False)
     except ProviderPendingError as exc:
         _update_state(job_id, status="pending", error=f"视频任务已提交，结果还没取回：{exc}", resumable=True)
     except ProviderSpecError as exc:
@@ -684,6 +708,7 @@ STATUS_LABELS = {
     "failed": "失败",
     "pending": "等待模型结果",
     "interrupted": "已中断",
+    "waiting": "等你决定",
 }
 
 
@@ -753,6 +778,8 @@ def get_job(job_id: str) -> dict | None:
     if not owned(state):  # command-line jobs (no web_job.json) belong to the default workspace
         return None
 
+    from services.ecom import guided_jobs
+
     source = state.get("source") or "cli"
     status = state.get("status") or ("done" if report else "interrupted")
     if status in ACTIVE and not is_running(job_id):
@@ -773,7 +800,8 @@ def get_job(job_id: str) -> dict | None:
     if card and card.get("status") == "rendering" and not is_card_busy(job_id) and status not in ACTIVE:
         card.update(status="failed", error="渲染被中断，请重试")  # the server restarted meanwhile
     has_card = bool(card and resolve_job_file(job_id, card.get("video")))
-    cost = report.get("cost") or manifest.get("cost") or {}
+    # A revised job has spent more than its previous report says.
+    cost = (manifest if spec.get("guided") else report).get("cost") or manifest.get("cost") or {}
     created = state.get("created_at") or datetime.fromtimestamp(base.stat().st_mtime, timezone.utc).isoformat(
         timespec="seconds"
     )
@@ -799,6 +827,7 @@ def get_job(job_id: str) -> dict | None:
         "asset_warnings": report.get("asset_warnings", (manifest.get("profile") or {}).get("asset_warnings", [])),
         "video_problems": state.get("video_problems", []),
         "shots": report.get("shots", []),
+        "guided": guided_jobs.view(job_id, status, state, manifest) if spec.get("guided") else None,
         "branded": (
             {"kit_id": branded.get("kit_id"), "kit_name": branded.get("kit_name", ""),
              "applied_at": branded.get("applied_at")} if branded else None
