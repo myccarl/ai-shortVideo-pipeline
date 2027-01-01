@@ -1,0 +1,74 @@
+name: Windows desktop beta build
+on:
+  push:
+    branches: [build/windows-desktop-beta-1]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53106834165
+          name: ShortVideoStudio-macos-arm64
+          path: inputs
+      - name: Build standalone Windows media tools and source kit
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix nasm pkg-config
+          echo 'c878b5d10f8d3a447ad092fd3ec86362f89bb73ae4561059d720620c09e25122  inputs/Media-Sources.zip' | sha256sum -c
+          unzip -q inputs/Media-Sources.zip -d inputs/src
+          bash scripts/windows_media.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-media
+          path: winmedia/
+          retention-days: 7
+          if-no-files-found: error
+  package:
+    needs: media
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 100da13562dafc4f82f0bee3dc2f6a44ba8e620a
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-media
+          path: winmedia
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --prefix sl-vue --no-audit --no-fund
+      - name: Build from the exact release commit
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          Get-Content desktop/requirements-macos.txt | Where-Object { $_ -notmatch '^pyobjc-' } | python -m pip install --only-binary=:all: packaging -r -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.build_desktop --ffmpeg winmedia/bin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Move-Item -LiteralPath 'output/desktop/短视频工作台-安装.exe' -Destination 'ShortVideoStudio-Windows-x64.exe'
+          Get-FileHash ShortVideoStudio-Windows-x64.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-setup
+          path: ShortVideoStudio-Windows-x64.exe
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
