@@ -7,6 +7,8 @@ import pytest
 
 from config.settings import get_settings
 from layers.L3_visual import image_to_video as i2v
+from layers.L3_visual.image_to_video import generate_first_frame_options
+from layers.L3_visual.providers.base import ProviderSpecError
 from services.accounts import usage
 import api.account_api as account_api
 from tests.test_workspaces import _customer
@@ -95,6 +97,32 @@ async def test_partial_all_failed_and_cached_tie(web_env, pipeline_spy):
     assert [o["evaluation"]["source"] for o in data["frame_options"]] == ["simulated", "cache", "cache"]
     await c.post(frames, json={"n": 1, "note": "微距"})
     assert (await shot(c, url))["frame_options"][-1]["evaluation"]["source"] == "simulated"
+
+
+async def test_frame_spec_error_reaches_project_and_batch_without_charge(web_env, pipeline_spy):
+    c, _, url, frames = await setup(web_env)
+    reason = "当前后端只支持文生图，不能使用参考图"
+    generate = AsyncMock(side_effect=ProviderSpecError(reason))
+    release = AsyncMock(wraps=usage.release)
+    settle = AsyncMock(wraps=usage.settle)
+    # Run the real candidate loop, not the web fixture's prebuilt batch.
+    pipeline_spy.setattr(i2v, "generate_first_frame_options", generate_first_frame_options)
+    pipeline_spy.setattr(i2v, "generate_image", generate)
+    pipeline_spy.setattr(usage, "release", release)
+    pipeline_spy.setattr(usage, "settle", settle)
+
+    response = await c.post(frames, json={"n": 4, "request_id": "unsupported"})
+    assert response.status_code == 202
+    batch_id = response.json()["batch_id"]
+    project = (await c.get(url)).json()
+    assert project["error"] == reason
+    batch = project["shots"][0]["frame_batch"]
+    assert batch["status"] == "failed" and batch["spec_error"] == reason
+    assert batch["failed"] == [1, 2, 3, 4]
+    assert not project["shots"][0]["frame_options"]
+    generate.assert_awaited_once()
+    release.assert_awaited_once_with("frame_options", batch_id)
+    settle.assert_not_awaited()
 
 
 async def test_price_content_edit_and_late_result(web_env, pipeline_spy):
@@ -209,3 +237,46 @@ async def test_image_generator_defers_scoring_and_preserves_gaps(tmp_path, monke
     )
     assert [r["n"] for r in records] == [1, 3, 4]
     detector.assert_not_called()
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_spec_error_stops_candidates_without_losing_successes(tmp_path, monkeypatch, automatic, partial):
+    style = Mock(aspect_ratio="9:16")
+    style.enrich_image_prompt.side_effect = lambda text: text
+    error = ProviderSpecError("Unsupported reference image")
+    target = tmp_path / "first.png"
+
+    async def make(**kwargs):
+        if partial and generate.await_count == 1:
+            Path(kwargs["output_path"]).write_bytes(_png())
+            return
+        raise error
+
+    generate = AsyncMock(side_effect=make)
+    monkeypatch.setattr(i2v, "generate_image", generate)
+    monkeypatch.setattr(i2v, "inspect_text_artifacts", Mock(return_value=Mock(has_artifacts=False)))
+    monkeypatch.setattr(fr.validators, "composite_score", Mock(return_value=Mock(composite_score=0.9)))
+    if automatic:
+        work = i2v._first_frame_from_candidates(
+            4, prompt="cup", target_path=str(target), style=style, character_ref_path="ref.png",
+            storyboard_id=None, clip_no=1, blocking=True,
+        )
+    else:
+        work = i2v.generate_first_frame_options(
+            "cup", n=4, style=style, output_dir=str(tmp_path), clip_no=1, character_ref_path="ref.png",
+        )
+    if not partial:
+        with pytest.raises(ProviderSpecError) as caught:
+            await work
+        assert caught.value is error
+        generate.assert_awaited_once()
+        assert not target.exists()
+    else:
+        records = await work
+        assert generate.await_count == 2
+        assert len(records) == 1 and Path(records[0]["path"]).is_file()
+        if automatic:
+            assert records[0]["picked"] and target.is_file()
+        else:
+            assert records[0]["n"] == 1

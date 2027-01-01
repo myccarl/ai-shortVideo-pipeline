@@ -52,7 +52,7 @@ from services.generation import (
     take_budget,
 )
 from layers.L3_visual.providers import registry as video_registry
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError
+from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, ProviderTaskFailedError
 from layers.L3_visual.providers.task_receipt import RESUMABLE_PROVIDERS, read_task
 import layers.L4_audio.audio_analyzer as audio_analyzer_mod
 import layers.L4_audio.bgm as bgm_mod
@@ -2282,20 +2282,29 @@ class GenerationOrchestrator:
         options = list(clip.get("frame_options") or [])
         start_n = max([int(o.get("n") or 0) for o in options] or [0]) + 1
         await _refresh_custom_characters()
-        records = await i2v_mod.generate_first_frame_options(
-            prompt,
-            n=n,
-            style=get_template(review.get("style_name", DEFAULT_STYLE)),
-            output_dir=review["output_dir"],
-            clip_no=int(clip.get("clip_no") or index + 1),
-            start_n=batch.start_n if batch else start_n,
-            review_externally=bool(batch),
-            product_ref_only=bool(products and not review.get("character_ref_path")),
-            character_ref_path=subjects.frame_ref(
-                products, review, settings_mod.get_settings().product_ref_in_first_frame
-            ),
-            storyboard_id=review.get("storyboard_id"),
-        )
+        try:
+            records = await i2v_mod.generate_first_frame_options(
+                prompt,
+                n=n,
+                style=get_template(review.get("style_name", DEFAULT_STYLE)),
+                output_dir=review["output_dir"],
+                clip_no=int(clip.get("clip_no") or index + 1),
+                start_n=batch.start_n if batch else start_n,
+                review_externally=bool(batch),
+                product_ref_only=bool(products and not review.get("character_ref_path")),
+                character_ref_path=subjects.frame_ref(
+                    products, review, settings_mod.get_settings().product_ref_in_first_frame
+                ),
+                storyboard_id=review.get("storyboard_id"),
+            )
+        except ProviderSpecError as exc:
+            if batch:
+                await frame_batches.transition(
+                    batch, "failed", spec_error=str(exc)[:500], successful=0,
+                    failed=list(range(batch.start_n, batch.start_n + batch.requested)),
+                    image_estimate_cny=0, review_estimate_cny=0,
+                )
+            raise
         unit = batch.details["image_unit_cny"] if batch else self.frame_options_cost(1)
         review_cost = 0.0
         if batch:

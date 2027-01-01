@@ -431,6 +431,17 @@ describe("pick the first frame before shooting the video", () => {
     expect(w.get("[data-testid=cv-frame-option-1]").attributes("aria-pressed")).toBe("true");
   });
 
+  it("shows the provider's specific reason instead of suggesting a retry", () => {
+    const reason = "当前后端只支持文生图，不能使用参考图";
+    const [s] = toStudioShots(project([shot(0, {
+      frame_batch: { batch_id: "b", status: "failed", failed: [1, 2], spec_error: reason },
+    })]));
+    const w = mount(FramePanel, { props: { shot: s, submitting: false, afterFirst: false } });
+    expect(w.text()).toContain(reason);
+    expect(w.text()).not.toContain("稍后重试");
+    expect(w.text()).toContain("未生成图片 · #1、#2");
+  });
+
   it("never promotes a legacy score over an inconclusive batch", () => {
     const [s] = toStudioShots(project([shot(0, {
       frame_options: [opt(1, .95), { ...opt(2, null), candidate_id: "c2" }],
