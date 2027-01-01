@@ -238,7 +238,7 @@ npm run dev
 | `FLIQ_API_KEY` | 可选 [Fliq](https://letsfliq.com/docs) Seedance 2.5 图生视频后端；当 `VISUAL_VIDEO_PROVIDER` 设为 `fliq` 时使用 |
 | `PIXELROUTER_API_KEY` | 设置 VISUAL_IMAGE_PROVIDER=pixelrouter 启用付费生图。默认模型 auto，PIXELROUTER_MAX_USD 每张上限 0.10 美元。只有允许通过临时链接共享角色图时才启用 PIXELROUTER_UPLOAD_REFERENCES（两小时过期）。 重试时请使用相同的请求和输出路径。请妥善保管旁边的 .pixelrouter.json 回执（可能包含临时参考图链接），下载完成后会自动删除。丢弃失败的回执或更改输入前，请先核对平台记录。 |
 | `ATLARA_API_KEY` | 可选 [Atlara](https://atlara.ai) 文生图后端（兼容 OpenAI 的图片接口，FLUX.2 模型）；当 `VISUAL_IMAGE_PROVIDER` 设为 `atlara` 时使用 |
-| `AI_API_KEY` | 可选 [AI API (aiapi.network)](https://aiapi.network) 文生图后端（兼容 OpenAI 的图片接口）；当 `VISUAL_IMAGE_PROVIDER` 设为 `aiapi_network` 时使用 |
+| `AI_API_KEY` | 可选 [AI API (aiapi.network)](https://aiapi.network) 文生图后端（兼容 OpenAI 的图片接口）；当 `VISUAL_IMAGE_PROVIDER` 设为 `aiapi_network` 时使用。仅文生图：不发送负面提示词；带角色或商品参考图的请求会在提交前报错，不扣费。默认的 `z-image-turbo` 只读取提示词的前 800 个字符，可用 `AIAPI_NETWORK_IMAGE_MODEL` 换其他模型 |
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 链路观测（可选）|
 | `GATEWAY_AUTH_JWT_SECRET` | Java 网关 JWT 签名（≥ 32 字节）|

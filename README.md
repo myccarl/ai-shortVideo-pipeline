@@ -240,7 +240,7 @@ Core environment variables (full list in `.env.example`):
 | `FLIQ_API_KEY` | Optional [Fliq](https://letsfliq.com/docs) Seedance 2.5 image-to-video backend when `VISUAL_VIDEO_PROVIDER` is `fliq` |
 | `PIXELROUTER_API_KEY` | Select VISUAL_IMAGE_PROVIDER=pixelrouter for live images. PIXELROUTER_IMAGE_MODEL=auto, PIXELROUTER_MAX_USD=0.10 per image. Only enable PIXELROUTER_UPLOAD_REFERENCES for images you may share by temporary link (2 hours). Retry the same request at the same output path to recover a paid job. Keep the adjacent .pixelrouter.json receipt private (it may include a temporary reference URL). It is removed after download. Check provider activity before discarding a failed receipt or changing inputs. |
 | `ATLARA_API_KEY` | Optional [Atlara](https://atlara.ai) text-to-image backend (OpenAI-compatible images API, FLUX.2 models) when `VISUAL_IMAGE_PROVIDER` is `atlara` |
-| `AI_API_KEY` | Optional [AI API (aiapi.network)](https://aiapi.network) text-to-image backend (OpenAI-compatible images API) when `VISUAL_IMAGE_PROVIDER` is `aiapi_network` |
+| `AI_API_KEY` | Optional [AI API (aiapi.network)](https://aiapi.network) text-to-image backend (OpenAI-compatible images API) when `VISUAL_IMAGE_PROVIDER` is `aiapi_network`. Text only: negative prompts are not sent, and a request with a character or product reference image stops with an error before anything is charged. The default `z-image-turbo` reads the first 800 characters of a prompt; `AIAPI_NETWORK_IMAGE_MODEL` selects another model. |
 | `VOLCENGINE_TTS_*` or `MINIMAX_TTS_*` | Speech synthesis |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Tracing (optional) |
 | `GATEWAY_AUTH_JWT_SECRET` | JWT signing key for Java gateway (≥ 32 bytes) |

@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import logging
 import os
 
 import httpx
+from PIL import Image
 
 from config.settings import get_settings
-from layers.L3_visual.providers.base import ImageResult
+from layers.L3_visual.providers.base import ImageResult, ProviderSpecError
 from layers.L3_visual.providers.image_backends import ImageBackend
+from layers.L3_visual.providers.safe_download import DEFAULT_MAX_BYTES
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +21,7 @@ DEFAULT_BASE_URL = "https://api.aiapi.network/v1"
 DEFAULT_IMAGE_MODEL = "z-image-turbo"
 # Long side of the frame in pixels; the short side follows the requested aspect ratio.
 LONG_SIDE = 1280
+MAX_IMAGE_BYTES = DEFAULT_MAX_BYTES["image"]
 
 
 def _api_key() -> str:
@@ -49,14 +53,30 @@ def _size_for(aspect_ratio: str) -> tuple[int, int]:
     return max(16, round(LONG_SIDE * ratio / 16) * 16), LONG_SIDE
 
 
+def _check_image(content: bytes) -> bytes:
+    """Return the bytes only if they are a complete, readable PNG, JPEG or WebP picture."""
+    try:
+        with Image.open(io.BytesIO(content), formats=("PNG", "JPEG", "WEBP")) as image:
+            image.verify()
+        # verify() checks the structure only; load() decodes every pixel and finds cut-off data.
+        with Image.open(io.BytesIO(content), formats=("PNG", "JPEG", "WEBP")) as image:
+            image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise RuntimeError("AI API image generation returned data that is not a readable image") from exc
+    return content
+
+
 def _inline_image(item: dict) -> bytes:
     """Decode the inline image of one result item; download URLs are rejected, not fetched."""
     b64 = item.get("b64_json")
     if isinstance(b64, str) and b64:
+        if len(b64) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+            raise RuntimeError(f"AI API image generation returned more than {MAX_IMAGE_BYTES} bytes")
         try:
-            return base64.b64decode(b64, validate=True)
+            content = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise RuntimeError("AI API image generation returned invalid base64 image data") from exc
+        return _check_image(content)
     if item.get("url"):
         raise RuntimeError(
             "AI API image generation returned a download URL instead of inline b64_json data; "
@@ -80,7 +100,11 @@ async def text_to_image(
     model_id = model or getattr(cfg, "aiapi_network_image_model", "") or DEFAULT_IMAGE_MODEL
     full_prompt = f"{prompt}, {positive_suffix.strip()}" if positive_suffix else prompt
     if character_ref_path:
-        log.info("[AI API] character_ref_path is not sent, ignored")
+        # A text-only picture would be charged and would not show the referenced person or product.
+        raise ProviderSpecError(
+            "AI API (aiapi.network) 后端只支持文生图，不能使用参考图；未提交、未扣费。"
+            "请将 VISUAL_IMAGE_PROVIDER 换成支持参考图的后端"
+        )
     if negative_prompt:
         log.info("[AI API] negative_prompt is not part of the images API, ignored")
     width, height = _size_for(aspect_ratio)
@@ -105,8 +129,10 @@ async def text_to_image(
     content = _inline_image(data[0] if data and isinstance(data[0], dict) else {})
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "wb") as f:
+    part_path = f"{output_path}.part"
+    with open(part_path, "wb") as f:
         f.write(content)
+    os.replace(part_path, output_path)
     return ImageResult(url=output_path, local_path=output_path, model=model_id)
 
 

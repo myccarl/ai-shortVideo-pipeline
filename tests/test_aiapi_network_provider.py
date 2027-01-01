@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import base64
+import io
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
-from layers.L3_visual.providers.base import ImageResult
+from layers.L3_visual.providers.base import ImageResult, ProviderSpecError
 
 BASE = "https://aiapi.example/v1"
+
+
+def _picture(kind: str = "JPEG") -> bytes:
+    out = io.BytesIO()
+    Image.effect_noise((90, 160), 60).convert("RGB").save(out, kind)
+    return out.getvalue()
 
 
 class FakeResponse:
@@ -60,9 +68,10 @@ def _settings(**overrides):
 async def test_aiapi_network_text_to_image_sends_pixel_size_and_saves_b64(monkeypatch, tmp_path):
     import layers.L3_visual.providers.aiapi_network as module
 
+    picture = _picture()
     fake_client = FakeAsyncClient(routes={
         ("POST", f"{BASE}/images/generations"): [
-            FakeResponse({"data": [{"b64_json": base64.b64encode(b"jpeg-bytes").decode()}]})
+            FakeResponse({"data": [{"b64_json": base64.b64encode(picture).decode()}]})
         ],
     })
     monkeypatch.setattr(module, "get_settings", lambda: _settings())
@@ -78,7 +87,8 @@ async def test_aiapi_network_text_to_image_sends_pixel_size_and_saves_b64(monkey
     )
 
     assert result == ImageResult(url=str(out), local_path=str(out), model="z-image-turbo")
-    assert out.read_bytes() == b"jpeg-bytes"
+    assert out.read_bytes() == picture
+    assert [p.name for p in tmp_path.iterdir()] == ["frame.png"]
     url, kwargs = fake_client.posts[0]
     assert url == f"{BASE}/images/generations"
     assert kwargs["json"] == {
@@ -136,6 +146,101 @@ async def test_aiapi_network_text_to_image_rejects_invalid_base64(monkeypatch, t
     with pytest.raises(RuntimeError, match="invalid base64"):
         await module.text_to_image("frame", str(out))
     assert not out.exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["PNG", "JPEG", "WEBP"])
+async def test_aiapi_network_accepts_readable_images(monkeypatch, tmp_path, kind):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    picture = _picture(kind)
+    fake_client = FakeAsyncClient(routes={
+        ("POST", f"{BASE}/images/generations"): [
+            FakeResponse({"data": [{"b64_json": base64.b64encode(picture).decode()}]})
+        ],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    out = tmp_path / "frame.png"
+    await module.text_to_image("frame", str(out))
+    assert out.read_bytes() == picture
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"service temporarily unavailable",
+        b"\x89PNG\r\n\x1a\n",
+        _picture("PNG")[:-2000],
+        _picture("JPEG")[:-2000],
+        _picture("WEBP")[:-2000],
+    ],
+    ids=["text", "header-only", "cut-png", "cut-jpeg", "cut-webp"],
+)
+async def test_aiapi_network_rejects_unreadable_images(monkeypatch, tmp_path, body):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    fake_client = FakeAsyncClient(routes={
+        ("POST", f"{BASE}/images/generations"): [
+            FakeResponse({"data": [{"b64_json": base64.b64encode(body).decode()}]})
+        ],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    with pytest.raises(RuntimeError, match="not a readable image"):
+        await module.text_to_image("frame", str(tmp_path / "frame.png"))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.anyio
+async def test_aiapi_network_bounds_the_decoded_image(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    picture = _picture()
+    fake_client = FakeAsyncClient(routes={
+        ("POST", f"{BASE}/images/generations"): [
+            FakeResponse({"data": [{"b64_json": base64.b64encode(picture).decode()}]})
+        ],
+    })
+    monkeypatch.setattr(module, "MAX_IMAGE_BYTES", len(picture) - 3)
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    with pytest.raises(RuntimeError, match="more than"):
+        await module.text_to_image("frame", str(tmp_path / "frame.png"))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.anyio
+async def test_aiapi_network_refuses_a_reference_before_any_request(monkeypatch, tmp_path):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    fake_client = FakeAsyncClient(routes={})
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    ref = tmp_path / "lead.png"
+    ref.write_bytes(_picture("PNG"))
+    out = tmp_path / "frame.png"
+    with pytest.raises(ProviderSpecError, match="参考图"):
+        await module.text_to_image("frame", str(out), character_ref_path=str(ref))
+    assert fake_client.posts == []
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("name", ["aiapi_network", "aiapi-network"])
+def test_frame_review_follows_the_model_for_both_names(monkeypatch, name):
+    from services.generation import frame_review
+
+    seen = []
+    for model in ("z-image-turbo", "qwen-image-3"):
+        cfg = _settings(visual_image_provider=name, aiapi_network_image_model=model)
+        monkeypatch.setattr(frame_review, "get_settings", lambda cfg=cfg: cfg)
+        seen.append(frame_review.image_model())
+    assert seen == ["aiapi_network/z-image-turbo", "aiapi_network/qwen-image-3"]
 
 
 @pytest.mark.anyio
