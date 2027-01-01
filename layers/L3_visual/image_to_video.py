@@ -16,7 +16,7 @@ from layers.L3_visual.prompt_safety import (
     fit_visual_prompt,
     sanitize_visual_prompt,
 )
-from layers.L3_visual.providers.base import VideoAttempt, VideoResult
+from layers.L3_visual.providers.base import ProviderSpecError, VideoAttempt, VideoResult
 from layers.L3_visual.providers import registry as video_registry
 from layers.L3_visual.text_artifact_guard import inspect_text_artifacts
 from layers.L3_visual.text_to_image import generate_image
@@ -216,6 +216,12 @@ async def _first_frame_from_candidates(
                 storyboard_id=storyboard_id,
                 clip_no=clip_no,
             )
+        except ProviderSpecError as exc:
+            # Every candidate uses the same specs. Keep any frames already bought.
+            if not records:
+                raise
+            log.warning("[candidates] 停止生成其余首帧候选：%s", exc)
+            break
         except Exception as exc:  # noqa: BLE001 - one failed candidate is not fatal
             log.warning("[candidates] 候选 %d 生成失败：%s", k + 1, exc)
             continue
@@ -281,6 +287,11 @@ async def generate_first_frame_options(
                 storyboard_id=storyboard_id,
                 clip_no=clip_no,
             )
+        except ProviderSpecError as exc:
+            if not records:
+                raise
+            log.warning("[frames] 第 %s 段停止生成其余首帧：%s", clip_no, exc)
+            break
         except Exception as exc:  # noqa: BLE001 - one failed image is not fatal
             log.warning("[frames] 第 %s 段首帧第 %d 张生成失败：%s", clip_no, num, exc)
             continue

@@ -440,6 +440,7 @@ export interface WebShot {
     batch_id: string;
     status: "generating" | "scoring" | "failed" | "partial" | "done" | "stale";
     failed?: number[];
+    spec_error?: string;
     review_estimate_cny?: number;
     review_actual_cny?: number | null;
     review_elapsed_ms?: number;
