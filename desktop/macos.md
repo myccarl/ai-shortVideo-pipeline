@@ -9,6 +9,8 @@
    退出时会等待已启动的生成任务完成。关闭浏览器标签页不等于退出。
 4. 在设置中配置自己的服务密钥。密钥存入登录钥匙串；真实生成需要联网并可能计费。
    成片、记录和启动日志在 ~/短视频工作台/ 下。替换应用不会删除它们。
+   若钥匙串暂时不可用，仍可查看已有作品；解锁后进入「设置」重试读取。无法打开浏览器时，
+   可从菜单栏重新打开，或从 app.log 查看本机地址并手动打开。
 
 这是内部验证包，仅有本地临时签名，未经过 Apple Developer ID 签名和公证。
 macOS 可能阻止打开。请先核对来源与 SHA-256，不要全局关闭系统安全保护。
@@ -25,7 +27,13 @@ Apple 芯片 Mac 上需 Xcode 命令行工具、Homebrew、Python 3.11 和 Node.
     python3.11 -m scripts.build_macos
     python3.11 -m scripts.smoke_macos
 
-FFmpeg 是独立命令行程序，使用 GPL 构建。应用内 Contents/Resources/bin/
-提供 FFmpeg-GPLv3.txt 和 FFmpeg-build.txt（源码地址、校验值和编译选项）。
+## 媒体工具源码及许可
+
+FFmpeg 和 FFprobe 是独立命令行程序，此构建启用了 GPL、version3 和 libx264。
+同一下载 ZIP 随附 Media-Sources.zip，无需额外下载权限或付费。请保留此源码包与 DMG。
+内含 FFmpeg 及本次实际打包的动态库对应的源码归档、Homebrew 配方和补丁、构建脚本、
+许可文本和 media.json（文件名、版本、源码地址及 SHA-256）。重建说明见其中 README.txt。
+应用内 Contents/Resources/bin/ 也提供 media.json、licenses/、FFmpeg-GPLv3.txt 和
+FFmpeg-build.txt（编译选项）。字体渲染使用 FreeType Project (www.freetype.org)。
 内置 Noto Sans CJK SC 字体，许可见 Contents/Resources/app/assets/NotoSansCJK-LICENSE.txt。
 构建脚本见 scripts/build_macos_media.py。本测试流程不发布正式版本。

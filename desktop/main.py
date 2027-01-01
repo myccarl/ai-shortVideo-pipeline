@@ -1,7 +1,6 @@
 """Start the desktop app: one local server, one window, no console.
 
-Films, jobs, spending and the encrypted keys live in the data folder, never next to the
-program, so replacing the program keeps them.
+Films, jobs and spending live in the data folder. Keys use DPAPI or macOS Keychain.
 """
 from __future__ import annotations
 
@@ -81,7 +80,7 @@ class Windows:
 
     def open(self) -> None:
         if sys.platform == "darwin":
-            subprocess.run(["/usr/bin/open", self.url], check=True)
+            subprocess.run(["/usr/bin/open", self.url], check=True, timeout=10)
         elif exe := _browser():
             self.procs.append(subprocess.Popen([
                 exe, f"--app={self.url}", f"--user-data-dir={self.profile}", "--window-size=1360,900",
@@ -110,6 +109,15 @@ def _lock(lock) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _open_window(window: Windows) -> bool:
+    try:
+        window.open()
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("Browser launch failed (%s); open %s manually", type(exc).__name__, window.url)
+        return False
+
+
 def _mac_commands(window: Windows, quitting: threading.Event) -> None:
     """The launcher owns stdin. EOF (including a crashed launcher) also requests exit."""
     try:
@@ -117,7 +125,7 @@ def _mac_commands(window: Windows, quitting: threading.Event) -> None:
             if command.strip() == "quit":
                 break
             if command.strip() == "open":
-                window.open()
+                _open_window(window)
     finally:
         quitting.set()
 
@@ -141,13 +149,14 @@ def run(data: Path) -> None:
     from services.generation.fakes import install_fake_pipeline
 
     get_settings().ensure_dirs()
-    KeyStore(data / "keys.dat").apply()
+    store = KeyStore(data / "keys.dat")
+    store.apply()
     install_fake_pipeline()  # only with WEB_FAKE_PIPELINE, for tests
     engine = use_sqlite(data / "studio.db")
     sock = listen()
     port = sock.getsockname()[1]
     window = Windows(f"http://127.0.0.1:{port}/", data / "window")
-    app = create_app(ROOT / "web", data, port, window.open)
+    app = create_app(ROOT / "web", data, port, lambda: _open_window(window), store=store)
     server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False,
                                            timeout_graceful_shutdown=3))
 
@@ -161,7 +170,7 @@ def run(data: Path) -> None:
         if managed:
             threading.Thread(target=_mac_commands, args=(window, quitting), daemon=True).start()
         if "--no-window" not in sys.argv:
-            window.open()
+            _open_window(window)
         print("ready", flush=True)  # the launcher takes its "opening" note away
         while not server.should_exit:
             time.sleep(1)

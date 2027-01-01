@@ -1,8 +1,9 @@
 """Platform seams of the Mac package, without accessing the developer's Keychain."""
 import io
+import subprocess
 import sys
 import threading
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -28,7 +29,7 @@ def test_mac_keychain_updates_only_selected_keys(tmp_path, monkeypatch):
     keychain.get_password.side_effect = lambda name, account: records.get((name, account))
     keychain.set_password.side_effect = lambda name, account, value: records.update({(name, account): value})
     monkeypatch.setattr(keys, "_mac_keychain", lambda: keychain)
-    monkeypatch.setattr(keys.KeyStore, "apply", lambda self: None)
+    monkeypatch.setattr(keys.KeyStore, "_activate", lambda self, values: None)
     store = keys.KeyStore(tmp_path / "keys.dat")
     store.save({"glm": "first", "kling": "second"})
     store.save({"glm": ""})
@@ -46,6 +47,38 @@ def test_mac_denied_read_never_overwrites_other_keys(tmp_path, monkeypatch):
         store.save({"glm": "replacement"})
     keychain.set_password.assert_not_called()
     assert not store.path.exists()
+
+
+def test_keychain_update_never_deletes_or_replaces_on_error(monkeypatch):
+    api = Mock(errSecItemNotFound=-25300)
+    monkeypatch.setitem(sys.modules, "Security", api)
+    chain = keys.MacKeychain()
+    api.SecItemUpdate.return_value = -128  # denied
+    with pytest.raises(OSError):
+        chain.set_password("service", "account", "value")
+    api.SecItemDelete.assert_not_called()
+    api.SecItemAdd.assert_not_called()
+    api.SecItemUpdate.return_value = 0
+    chain.set_password("service", "account", "value")
+    api.SecItemAdd.assert_not_called()
+    api.SecItemUpdate.return_value = api.errSecItemNotFound
+    api.SecItemAdd.return_value = (0, None)
+    chain.set_password("service", "account", "value")
+    api.SecItemAdd.assert_called_once()
+    assert api.SecItemAdd.call_args.args[0][api.kSecValueData] == b"value"
+    api.SecItemDelete.assert_not_called()
+
+
+@pytest.mark.parametrize("raw", ["", "[]", "null", '{"glm":false}'])
+def test_invalid_item_is_not_an_empty_keychain(tmp_path, monkeypatch, raw):
+    keychain = Mock()
+    keychain.get_password.return_value = raw
+    monkeypatch.setattr(keys, "_mac_keychain", lambda: keychain)
+    store = keys.KeyStore(tmp_path / "keys.dat")
+    with pytest.raises(OSError):
+        store.save({"glm": "new"})
+    assert store.unavailable
+    keychain.set_password.assert_not_called()
 
 
 def test_single_instance_lock_released_on_exit(tmp_path):
@@ -66,3 +99,24 @@ def test_launcher_quit_or_eof_requests_graceful_exit(monkeypatch, commands):
     main._mac_commands(window, event)
     window.open.assert_called_once_with()
     assert event.is_set()
+
+
+@pytest.mark.parametrize("error", [OSError("unavailable"), subprocess.CalledProcessError(1, "open"),
+                                   subprocess.TimeoutExpired("open", 10)])
+def test_browser_error_does_not_end_watcher_or_consume_quit(monkeypatch, error):
+    quitting = threading.Event()
+    window = Mock(url="http://127.0.0.1:47615/")
+    window.open.side_effect = [error, error, None]
+    assert not main._open_window(window)  # first launch
+
+    def commands():
+        yield "open\n"  # failed reopen
+        assert not quitting.is_set()
+        yield "open\n"
+        assert not quitting.is_set()
+        yield "quit\n"
+
+    monkeypatch.setattr(sys, "stdin", commands())
+    main._mac_commands(window, quitting)
+    assert window.open.call_args_list == [call(), call(), call()]
+    assert quitting.is_set()

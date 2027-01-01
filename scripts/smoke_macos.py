@@ -14,6 +14,32 @@ from pathlib import Path
 from scripts.build_macos import DMG, EXECUTABLE, NAME
 
 
+def check_keychain(resources: Path, work: Path, env: dict[str, str]) -> None:
+    # CI only: never create test entries in a user's login keychain.
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    code = """
+import sys, uuid, Security
+sys.path.insert(0, sys.argv[1])
+from desktop.keys import KEYCHAIN_SERVICE, MacKeychain
+store = MacKeychain()
+account = 'ci-only-' + uuid.uuid4().hex
+args = KEYCHAIN_SERVICE, account
+assert store.get_password(*args) is None
+try:
+    store.set_password(*args, 'one')
+    assert store.get_password(*args) == 'one'
+    store.set_password(*args, 'two')
+    assert store.get_password(*args) == 'two'
+finally:
+    result = Security.SecItemDelete(store._query(Security, *args))
+    assert result in (0, Security.errSecItemNotFound)
+print('Keychain: isolated add, read, update, reread and cleanup passed')
+"""
+    subprocess.run([resources / "runtime/bin/python3.11", "-I", "-B", "-c", code, resources / "app"],
+                   cwd=work, env=env, check=True, timeout=30)
+
+
 def check_media(resources: Path, work: Path, env: dict[str, str]) -> None:
     tools = resources / "bin"
     # Render the real portrait ASS style rather than relying on the SRT default font.
@@ -83,6 +109,7 @@ def check_app(app: Path, work: Path) -> None:
                WEB_FAKE_PIPELINE="1", LANG="en_US.UTF-8")
     contents = app / "Contents"
     check_media(contents / "Resources", work, env)
+    check_keychain(contents / "Resources", work, env)
     child = subprocess.Popen([contents / "MacOS" / EXECUTABLE, "--no-window"], cwd=work, env=env,
                              stdin=subprocess.PIPE)
     try:
@@ -101,7 +128,8 @@ def check_app(app: Path, work: Path) -> None:
         assert b"/assets/" in read("/ecom")
         assert json.loads(read("/api/v1/desktop/ping"))["app"] == "short-video-studio"
         settings = json.loads(read("/api/v1/desktop/settings"))
-        assert settings["fake_mode"] and Path(settings["data_dir"]).samefile(data)
+        assert settings["fake_mode"] and not settings["keychain_unavailable"]
+        assert Path(settings["data_dir"]).samefile(data)
         assert not any(settings["keys"].values())
         if json.loads(read("/api/v1/web/ecom/options"))["fake_mode"] is not True:
             raise RuntimeError("Refusing to submit a test job without fake providers")

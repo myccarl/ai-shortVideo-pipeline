@@ -8,12 +8,17 @@ export interface DesktopSettings {
   keys: Record<KeyName, boolean>;
   data_dir: string;
   fake_mode: boolean;
+  keychain_unavailable?: boolean;
 }
 
 const D = "/api/v1/desktop";
 
 export async function fetchDesktopSettings(): Promise<DesktopSettings> {
   return (await client.get(`${D}/settings`)).data;
+}
+
+export async function retryDesktopKeys(): Promise<DesktopSettings> {
+  return (await client.post(D + "/keys/retry")).data;
 }
 
 export interface SavedKeys {
@@ -31,5 +36,5 @@ export async function saveDesktopKeys(keys: Partial<Record<KeyName, string>>): P
 
 /** Whether a video can be made: every service has a key, or nothing real is called. */
 export function isReady(s: DesktopSettings): boolean {
-  return s.fake_mode || Object.values(s.keys).every(Boolean);
+  return !s.keychain_unavailable && (s.fake_mode || Object.values(s.keys).every(Boolean));
 }

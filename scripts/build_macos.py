@@ -13,6 +13,7 @@ from pathlib import Path
 
 from scripts.build_desktop import NAME, ROOT, build_pages, copy_code, make_icon
 from scripts.build_macos_media import verify
+from scripts.macos_media_sources import verify_sources
 
 PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/"
               "20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only.tar.gz")
@@ -93,12 +94,15 @@ def main() -> None:
     if sys.platform != "darwin" or platform.machine() != "arm64":
         sys.exit("Build the DMG on an Apple silicon Mac.")
     DMG.parent.mkdir(parents=True, exist_ok=True)
+    sources = verify_sources(ROOT / "output" / "media-arm64")
+    shutil.make_archive(str(DMG.parent / "Media-Sources"), "zip", sources)
     with tempfile.TemporaryDirectory(dir=DMG.parent) as work:
         temp = Path(work)
         stage = temp / "disk"
         build_app(stage / f"{NAME}.app", temp)
         (stage / "Applications").symlink_to("/Applications")
         shutil.copyfile(ROOT / "desktop" / "macos.md", stage / "使用说明.txt")
+        shutil.copyfile(ROOT / "desktop" / "macos.md", DMG.parent / "README.txt")
         image = temp / DMG.name
         print("Creating compressed disk image", flush=True)
         subprocess.run(["hdiutil", "create", "-srcfolder", stage, "-volname", NAME,

@@ -22,8 +22,10 @@ jobs:
       - uses: actions/cache@v4
         id: media
         with:
-          path: output/media-arm64
-          key: macos-15-arm64-media-${{ hashFiles('scripts/build_macos_media.py') }}
+          path: |
+            output/media-arm64
+            output/media-arm64-sources
+          key: macos-15-arm64-media-${{ hashFiles('scripts/build_macos_media.py', 'scripts/macos_media_sources.py', 'scripts/build_desktop.py') }}
       - name: Build relocatable FFmpeg and FFprobe
         if: steps.media.outputs.cache-hit != 'true'
         env:
@@ -46,6 +48,8 @@ jobs:
           path: |
             output/macos/*.dmg
             output/macos/*.sha256
+            output/macos/Media-Sources.zip
+            output/macos/README.txt
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

@@ -16,4 +16,4 @@ numpy==2.4.4
 scipy==1.17.1
 websockets==16.0
 filelock==3.29.0
-keyring==25.6.0
+pyobjc-framework-Security==11.1

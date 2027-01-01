@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from scripts.build_desktop import FFMPEG_NEEDS
+from scripts.macos_media_sources import collect, verify_sources
 
 SOURCE = "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz"
 SHA256 = "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
@@ -28,7 +29,7 @@ def dependencies(file: Path) -> list[str]:
             if not line.strip().startswith(("/usr/lib/", "/System/Library/"))]
 
 
-def bundle(source: Path, dest: Path) -> None:
+def bundle(source: Path, dest: Path) -> dict[str, Path]:
     """Keep Homebrew libraries beside the tools, not tied to the build machine."""
     pending = [source / "ffmpeg", source / "ffprobe"]
     copied: dict[str, Path] = {}
@@ -57,6 +58,7 @@ def bundle(source: Path, dest: Path) -> None:
         for dep in dependencies(dst):
             if not dep.startswith("@loader_path/"):
                 raise RuntimeError(f"External dependency of {dst}: {dep}")
+    return copied
 
 
 def verify(dest: Path) -> None:
@@ -93,12 +95,14 @@ def build(dest: Path) -> None:
         subprocess.run(["make", "-s", "-j", str(os.cpu_count() or 2), "ffmpeg", "ffprobe"],
                        cwd=src, check=True)
         dest.mkdir(parents=True)
-        bundle(src, dest)
+        copied = bundle(src, dest)
         verify(dest)
         shutil.copyfile(src / "COPYING.GPLv3", dest / "FFmpeg-GPLv3.txt")
         (dest / "FFmpeg-build.txt").write_text(
             f"{SOURCE}\nSHA256: {SHA256}\n{output(dest / 'ffmpeg', '-version')}\n"
             + output("brew", "list", "--versions", *LIBS) + "\n", encoding="utf-8")
+        collect(dest, Path(output("brew", "--cellar")).resolve(), copied, archive, SOURCE)
+        verify_sources(dest)
 
 
 if __name__ == "__main__":
