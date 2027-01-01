@@ -1,10 +1,10 @@
 ﻿from __future__ import annotations
 
-from pathlib import Path
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic_settings import BaseSettings
 from pydantic import Field
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     # 198.18.0.0/15）时仍允许下载；不用这类代理可设为 false。各后端自己的同名开关优先
     download_allow_fake_ip_dns: bool = True
     # 默认 Kling Image 3.0（旧版 kling-v1-5 已下线）；"kling" 仍走旧版接口
-    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "aiapi_network" | "openrouter" | "wanyou" | "imagineart"
+    visual_image_provider: str = "kling_image3"  # "kling_image3" | "kling" | "atlascloud" | "uberllm" | "atlara" | "aiapi_network" | "hopbase" | "openrouter" | "wanyou" | "imagineart"
     # 默认可灵 4.0 Flash（3～20 秒、720p、¥0.6/秒，自带的原生声默认不混入成片）；需要 KLING_API_KEY
     visual_video_provider: str = "kling4_flash"  # "kling4_flash" | "kling3" | "kling" | "fliq" | "atlascloud" | "muapi" | "uberllm" | "openrouter" | "wanyou" | "imagineart"
     atlascloud_api_key: str = ""
@@ -160,6 +160,10 @@ class Settings(BaseSettings):
     ai_api_key: str = ""
     aiapi_network_base_url: str = "https://api.aiapi.network/v1"
     aiapi_network_image_model: str = "z-image-turbo"
+    # HopBase GPT Image text-to-image backend (optional)
+    hopbase_api_key: str = ""
+    hopbase_base_url: str = "https://api.hop-base.com/v1"
+    hopbase_image_model: str = "gpt-image-2"
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_image_model: str = "black-forest-labs/flux.2-klein-4b"

@@ -16,6 +16,7 @@ class ImageResult:
     clip_score: float | None = None
     clip_passed: bool = True
     clip_warning: str = ""
+    cost_cny: float | None = None  # Provider-reported image charge, never the configured quote.
 
 
 @dataclass(frozen=True)

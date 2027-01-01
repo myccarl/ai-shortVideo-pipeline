@@ -2314,12 +2314,26 @@ class GenerationOrchestrator:
                 )
             raise
         unit = batch.details["image_unit_cny"] if batch else self.frame_options_cost(1)
+        # Keep the user quote separate from the provider receipt, including a reported zero.
+        model = batch.details["model"] if batch else frame_review.image_model()
+        provider, _, model_id = model.partition("/")
+        for r in records:
+            actual = r.get("actual_cny")
+            r.update(estimated_cny=unit, cost_cny=unit if actual is None else actual)
+            if not r.get("simulated"):
+                await cost_ledger.record(
+                    conversation_id, kind="frame", provider=provider, model=model_id,
+                    quoted_cny=unit, actual_cny=actual,
+                )
+        image_cost = round(sum(r["cost_cny"] for r in records), 4)
         review_cost = 0.0
         if batch:
             numbers = {r["n"] for r in records}
             missing = sorted(set(range(batch.start_n, batch.start_n + n)) - numbers)
+            measured = bool(records) and all(r.get("actual_cny") is not None for r in records)
             await frame_batches.transition(batch, "scoring", successful=len(records), failed=missing,
-                                           image_estimate_cny=round(unit * len(records), 2))
+                                           image_estimate_cny=round(unit * len(records), 2),
+                                           image_actual_cny=image_cost if measured else None)
             if records:
                 await self.notifier.emit_progress(conversation_id, "generating", 50, "首帧评分中")
             for r in records:
@@ -2332,11 +2346,11 @@ class GenerationOrchestrator:
             options = list(clip.get("frame_options") or [])
         stamp = datetime.now().isoformat(timespec="seconds")
         for r in records:
-            r.update(note=note, cost_cny=unit, created_at=stamp)
+            r.update(note=note, created_at=stamp)
         if batch and records:
             clip["frame_blind"] = batch.details["blind"]
         clip["frame_options"] = options + records
-        review["spent_cny"] = round(spent + unit * len(records) + review_cost, 4)
+        review["spent_cny"] = round(spent + image_cost + review_cost, 4)
         if batch:
             late = (frame_review.fingerprint(batch.project_id, index, review, clip) != batch.details["base_hash"]
                     or frame_review.outdated(review, clip, subjects.latest_versions(products)))
@@ -2993,7 +3007,6 @@ class GenerationOrchestrator:
         captions = review.get("captions", [])
         timed_captions = review.get("timed_captions", [])
         plan_duration_sec = float(review.get("plan_duration_sec", 0) or 0)
-        clips_spec = plan.get("clips", []) if isinstance(plan, dict) else []
         image_prompt = review.get("image_prompt", "")
         vi_tags = review.get("vi_tags", [])
         output_dir = work_dir or review.get("output_dir", "")

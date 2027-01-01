@@ -1,22 +1,26 @@
 """Frame picker contract with isolated workspaces, fixtures and no vendor calls."""
 import asyncio
+from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy import select
 
 from config.settings import get_settings
+from db.models import CostRecord
 from layers.L3_visual import image_to_video as i2v
 from layers.L3_visual.image_to_video import generate_first_frame_options
-from layers.L3_visual.providers.base import ProviderSpecError
+from layers.L3_visual.providers.base import ImageResult, ProviderSpecError
 from services.accounts import usage
 import api.account_api as account_api
 from tests.test_workspaces import _customer
 from services.ecom import library
 from services.generation import frame_review as fr
 from tests.test_ecom_web import _png
-from tests.test_product_subjects import create, pipeline_spy, product  # noqa: F401
-from tests.test_web_api import web_env  # noqa: F401
+from tests.test_product_subjects import create, pipeline_spy as pipeline_spy, product
+from tests.test_web_api import web_env as web_env
 
 pytestmark = pytest.mark.asyncio
 
@@ -97,6 +101,39 @@ async def test_partial_all_failed_and_cached_tie(web_env, pipeline_spy):
     assert [o["evaluation"]["source"] for o in data["frame_options"]] == ["simulated", "cache", "cache"]
     await c.post(frames, json={"n": 1, "note": "微距"})
     assert (await shot(c, url))["frame_options"][-1]["evaluation"]["source"] == "simulated"
+
+
+@pytest.mark.parametrize(("charges", "total"), [
+    ([0.3264, 0], 0.3264), ([0], 0), ([None], None), ([0.3264, None], None),
+])
+async def test_frame_provider_charges(web_env, pipeline_spy, charges, total):
+    c, _, url, frames = await setup(web_env)
+    pipeline_spy.setattr(get_settings(), "image_cost_cny", 0.37)
+    pipeline_spy.setattr(get_settings(), "visual_image_provider", "hopbase")
+    costs = iter(charges)
+
+    async def generate(**kwargs):
+        path = kwargs["output_path"]
+        Path(path).write_bytes(_png())
+        return ImageResult(url=path, cost_cny=next(costs))
+
+    pipeline_spy.setattr(i2v, "generate_first_frame_options", generate_first_frame_options)
+    pipeline_spy.setattr(i2v, "generate_image", generate)
+    pipeline_spy.setattr(fr, "inspect", AsyncMock(return_value=(False, 80, 80, [80], None, [], 0)))
+    assert (await c.post(frames, json={"n": len(charges)})).is_success
+    data = await shot(c, url)
+    options = data["frame_options"]
+    assert [o["actual_cny"] for o in options] == charges
+    assert [o["estimated_cny"] for o in options] == [0.37] * len(charges)
+    assert [o["cost_cny"] for o in options] == [0.37 if charge is None else charge for charge in charges]
+    assert data["frame_batch"]["image_estimate_cny"] == 0.37 * len(charges)
+    assert data["frame_batch"]["image_actual_cny"] == total
+    async with web_env["session_factory"]() as db:
+        rows = (await db.execute(select(CostRecord).filter_by(kind="frame", provider="hopbase"))).scalars().all()
+        assert all(row.quoted_cny == Decimal("0.37") for row in rows)
+        assert Counter((row.actual_cny, row.verified) for row in rows) == Counter(
+            (Decimal(str(charge)) if charge is not None else None, charge is not None) for charge in charges
+        )
 
 
 async def test_frame_spec_error_reaches_project_and_batch_without_charge(web_env, pipeline_spy):

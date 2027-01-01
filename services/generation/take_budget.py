@@ -502,8 +502,8 @@ class Run:
         result.extra_attempts = self.retry
         return result
 
-    async def image_ready(self):
-        await self.returned()
+    async def image_ready(self, *, actual_cny: float | None = None):
+        await self.returned(actual_cny=actual_cny)
         await self.begin("image_check")
 
     async def checked(self, *, verified=True):
