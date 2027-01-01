@@ -20,7 +20,7 @@
 
 [English](README.md) · **简体中文** · [Русский](README.ru.md) · [国内镜像（AtomGit）](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
-[桌面测试版（Mac / Windows）](#桌面测试版) · [部署完整工作台](#快速开始)
+**桌面测试版下载：** [Windows x64 (.exe)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-Windows-x64.exe) · [Mac 苹果芯片 (.dmg)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-arm64.dmg) · [安装说明](#桌面测试版) · [部署完整工作台](#快速开始)
 
 </div>
 
@@ -155,15 +155,14 @@
 
 只想用商品图和卖点做带配音、字幕的竖屏视频？桌面版内置 Python、网页和 FFmpeg，安装后无需 Docker。需要专业画布、特效模板、多人协作或片尾价格卡，请[部署完整工作台](#快速开始)。
 
-**Mac（Apple 芯片，macOS 15 及以上）**
+| 系统 | 直接下载 | 安装与使用 |
+| --- | --- | --- |
+| Windows x64 | [Windows 安装包 (.exe)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-Windows-x64.exe) | 双击运行安装程序。密钥由 Windows DPAPI 加密保存在本机。 |
+| Apple 芯片 Mac，macOS 15 及以上 | [Mac 磁盘映像 (.dmg)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-arm64.dmg) | 打开 DMG，把「短视频工作台」拖到「应用程序」。用菜单栏的「短视频」重新打开或退出。密钥保存在登录钥匙串。 |
 
-1. 登录 GitHub，打开 [Mac 构建记录](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/macos-desktop.yml)，选择最近一次成功的构建，在 **Artifacts** 下下载 `ShortVideoStudio-macos-arm64`。测试包只保留 7 天，过期后可[从源码构建](desktop/macos.md)。
-2. 解压 ZIP，核对随附的 SHA-256，打开 `ShortVideoStudio-arm64.dmg`，将「短视频工作台」拖到「应用程序」。测试版尚未使用 Apple Developer ID 签名和公证，macOS 可能阻止打开。
-3. 启动应用后，工作台会在默认浏览器打开。用菜单栏的「短视频」重新打开或退出。密钥保存在登录钥匙串，作品和日志在 `~/短视频工作台/`。
+安装前请核对 [SHA-256 校验值](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/SHA256SUMS.txt)。Windows 安装包未做代码签名，Mac 应用只有临时签名，未使用 Apple Developer ID 签名，也未公证，系统可能阻止运行。可查看[版本说明与 FFmpeg 源码](https://github.com/myccarl/ai-shortVideo-pipeline/releases/tag/desktop-v0.1.0-beta.1)，或从源码构建 [Mac 版](desktop/macos.md)和 [Windows 版](scripts/build_desktop.py)。
 
-**Windows x64**：目前需[从源码构建安装包](scripts/build_desktop.py)。生成后双击 `output/desktop/短视频工作台-安装.exe`。密钥由 Windows DPAPI 加密保存在本机。
-
-两种桌面版都需要在「设置」中填入自己的 DeepSeek、智谱 GLM、可灵和火山引擎语音密钥。实际生成需要联网，服务商可能收费。
+作品和日志默认保存在用户主目录下的「短视频工作台」文件夹。两种桌面版都需要在「设置」中填入自己的 DeepSeek、智谱 GLM、可灵和火山引擎语音密钥。实际生成需要联网，服务商可能收费。
 
 ## 快速开始
 
