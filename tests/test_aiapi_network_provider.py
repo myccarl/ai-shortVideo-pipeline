@@ -154,6 +154,7 @@ async def test_aiapi_network_accepts_readable_images(monkeypatch, tmp_path, kind
     import layers.L3_visual.providers.aiapi_network as module
 
     picture = _picture(kind)
+    monkeypatch.setattr(module, "MAX_IMAGE_BYTES", len(picture))  # exactly at the limit
     fake_client = FakeAsyncClient(routes={
         ("POST", f"{BASE}/images/generations"): [
             FakeResponse({"data": [{"b64_json": base64.b64encode(picture).decode()}]})
@@ -212,6 +213,60 @@ async def test_aiapi_network_bounds_the_decoded_image(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="more than"):
         await module.text_to_image("frame", str(tmp_path / "frame.png"))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_aiapi_network_checks_size_after_base64_rounding(monkeypatch):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    # Two and three bytes both encode to four characters, just like 32 MiB and 32 MiB + 1.
+    monkeypatch.setattr(module, "MAX_IMAGE_BYTES", 2)
+    with pytest.raises(RuntimeError, match="more than 2 bytes"):
+        module._inline_image({"b64_json": base64.b64encode(b"abc").decode()})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["write", "replace"])
+async def test_aiapi_network_failed_save_cleans_only_its_own_file(monkeypatch, tmp_path, failure):
+    import layers.L3_visual.providers.aiapi_network as module
+
+    out = tmp_path / "frame.png"
+    out.write_bytes(b"previous frame")
+    other = tmp_path / "frame.png.part"
+    other.write_bytes(b"another request")
+    fake_client = FakeAsyncClient(routes={
+        ("POST", f"{BASE}/images/generations"): [
+            FakeResponse({"data": [{"b64_json": base64.b64encode(_picture("PNG")).decode()}]})
+        ],
+    })
+    monkeypatch.setattr(module, "get_settings", lambda: _settings())
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    create_part = module.tempfile.NamedTemporaryFile
+
+    def partial_file(**kwargs):
+        part = create_part(**kwargs)
+        write = part.write
+
+        def fail_write(content):
+            write(content[:8])
+            raise OSError("disk full")
+
+        part.write = fail_write
+        return part
+
+    def locked(source, target):
+        raise PermissionError("destination busy")
+
+    with monkeypatch.context() as patch:
+        if failure == "write":
+            patch.setattr(module.tempfile, "NamedTemporaryFile", partial_file)
+        else:
+            patch.setattr(module.os, "replace", locked)
+        with pytest.raises(OSError, match="disk full" if failure == "write" else "destination busy"):
+            await module.text_to_image("frame", str(out))
+    assert out.read_bytes() == b"previous frame"
+    assert other.read_bytes() == b"another request"
+    assert set(tmp_path.iterdir()) == {out, other}
 
 
 @pytest.mark.anyio

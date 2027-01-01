@@ -6,6 +6,7 @@ import binascii
 import io
 import logging
 import os
+import tempfile
 
 import httpx
 from PIL import Image
@@ -76,6 +77,9 @@ def _inline_image(item: dict) -> bytes:
             content = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise RuntimeError("AI API image generation returned invalid base64 image data") from exc
+        # The encoded length is rounded up to a full four-character group.
+        if len(content) > MAX_IMAGE_BYTES:
+            raise RuntimeError(f"AI API image generation returned more than {MAX_IMAGE_BYTES} bytes")
         return _check_image(content)
     if item.get("url"):
         raise RuntimeError(
@@ -128,11 +132,20 @@ async def text_to_image(
         data = resp.json().get("data") or []
     content = _inline_image(data[0] if data and isinstance(data[0], dict) else {})
 
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    part_path = f"{output_path}.part"
-    with open(part_path, "wb") as f:
-        f.write(content)
-    os.replace(part_path, output_path)
+    directory = os.path.dirname(output_path) or "."
+    os.makedirs(directory, exist_ok=True)
+    # Keep the rename atomic and never reuse another request's staging file.
+    part = tempfile.NamedTemporaryFile(dir=directory, suffix=".part", delete=False)
+    try:
+        with part:
+            part.write(content)
+        os.replace(part.name, output_path)
+    except OSError:
+        try:
+            os.unlink(part.name)
+        except OSError as exc:
+            log.warning("[AI API] could not remove temporary image %s: %s", part.name, exc)
+        raise
     return ImageResult(url=output_path, local_path=output_path, model=model_id)
 
 
