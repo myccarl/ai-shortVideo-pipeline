@@ -32,7 +32,7 @@ nav .wrap { height: 64px; gap: 28px }
 .github { padding: 8px 16px; font-weight: 500 }
 .hero .wrap { display: grid; grid-template-columns: 46% 52%; gap: 2%; align-items: center; padding-block: clamp(36px,4vw,66px) }
 .eyebrow { font-size: 14px; font-weight: 550; margin-bottom: 16px }
-h1 { font-size: clamp(38px,5.9vw,85px); line-height: 1.08; letter-spacing: -.07em; margin-left: -.04em }
+h1 { font-size: clamp(38px,5.7vw,84px); line-height: 1.08; letter-spacing: -.07em; margin-left: -.04em }
 :lang(en) h1 { font-size: clamp(32px,4.9vw,72px); line-height: 1; letter-spacing: -.05em }
 :lang(ru) h1 { font-size: clamp(32px,4.65vw,68px); letter-spacing: -.05em }
 .lead { width: min(95%, 32em); margin-block: 22px 26px; font-size: clamp(16px, 1.24vw, 18px); color: #444 }
