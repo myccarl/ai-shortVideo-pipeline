@@ -636,6 +636,38 @@ async def shoot(orch, cid, batch, review, key, note, hints):
 HOLD_SHORT = "前面的镜头用掉的比预估多（没拍成的视频也可能已扣费），项目预占不够拍第 {} 段，还差 ¥{:.2f}。确认追加后再继续"
 
 
+def open_project(review, estimate):
+    """A new hold for this run. An earlier one is kept in it while a job it paid for has no bill yet."""
+    last = review.get("project_hold") or {}
+    unbilled = [job.get("hold") for clip in review["enriched_clips"] for job in clip.get("open_videos") or []]
+    review["project_hold"] = {
+        "id": uuid.uuid4().hex, "limit": estimate.total, "postprod": estimate.postprod,
+        "earlier": [hold for hold in [*last.pop("earlier", []), last]
+                    if hold and (hold["id"] in unbilled or hold.get("unsettled"))]}
+
+
+async def give_back(review, job, cost):
+    """The bill of ``job`` is known: an earlier run that was charged for it owes no more than that.
+
+    Returns the difference. What a dearer bill adds stays with the run that reads it.
+    """
+    earlier = (review.get("project_hold") or {}).get("earlier", [])
+    hold = next((hold for hold in earlier if hold["id"] == job.get("hold")), None)
+    back = max(0, round(job["cost_cny"] - cost, 4)) if hold else 0
+    if back:
+        hold.update(failed_cny=max(0, round(hold["failed_cny"] - back, 4)), unsettled=True)
+        await settle_earlier(review["project_hold"])
+    return back
+
+
+async def settle_earlier(hold):
+    """The charges of earlier runs follow the film's books. Setting one to its total twice changes nothing."""
+    for earlier in hold.get("earlier", []):
+        if earlier.get("unsettled") and await usage.settle(
+                "project", earlier["id"], min(earlier["limit"], price(earlier["failed_cny"]))):
+            del earlier["unsettled"]
+
+
 def first_takes(review):
     """What the project's hold owes so far: v1 of each shot, and the videos of first takes that never came."""
     made = sum((c["versions"][0].get("total_cny") or 0) for c in review["enriched_clips"] if c.get("versions"))
@@ -662,6 +694,7 @@ async def close_project(review, *, completed):
     hold = review.get("project_hold")
     if not hold:
         return
+    await settle_earlier(hold)  # what the ledger did not confirm when the bill came
     total = min(hold["limit"], price(first_takes(review) + (hold["postprod"] if completed else 0)))
     if total:
         await usage.settle("project", hold["id"], total)

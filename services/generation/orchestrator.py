@@ -1599,16 +1599,21 @@ class GenerationOrchestrator:
         return estimate
 
     @staticmethod
-    def _book(review: dict, clip: dict, cost: float) -> None:
+    def _book(review: dict, clip: dict, cost: float) -> str | None:
+        """Returns the hold that pays for it, if one does."""
         review["spent_cny"] = round(float(review.get("spent_cny") or 0) + cost, 4)
         hold = review.get("project_hold")
         if hold and not clip.get("versions"):  # like take_budget.close_project: the hold owns first takes only
             hold["failed_cny"] = round(hold.get("failed_cny", 0) + cost, 4)
+            return hold["id"]
 
     @classmethod
-    def _settle_open(cls, review: dict, clip: dict, running: dict) -> None:
+    async def _settle_open(cls, review: dict, clip: dict, running: dict, cost: float) -> None:
         """It is over. What it really cost is booked in place of the price it was held at."""
-        cls._book(review, clip, -running["cost_cny"])
+        back = await take_budget.give_back(review, running, cost)
+        # What went back to an earlier run is no credit for this one.
+        cls._book(review, clip, back - running["cost_cny"])
+        review["spent_cny"] = round(review["spent_cny"] - back, 4)
         clip["open_videos"].remove(running)
 
     def _book_bought(self, conversation_id: str, review: dict, index: int, exc: Exception) -> None:
@@ -1619,10 +1624,10 @@ class GenerationOrchestrator:
         clip, job = review["enriched_clips"][index], getattr(exc, "job", None)
         if job:
             price = video_registry.attempts_cost([job])
-            self._book(review, clip, price)
+            hold = self._book(review, clip, price)
             clip.setdefault("open_videos", []).append({
                 "frame_paid": bool(getattr(exc, "generated_frame_count", 0)),
-                "provider": job.provider, "task_id": exc.task_id, "cost_cny": price,
+                "provider": job.provider, "task_id": exc.task_id, "cost_cny": price, "hold": hold,
                 "request": self._request(conversation_id, index, review, clip),
                 "first_frame": exc.first_frame, "chained_from": clip.get("chained_from")})
         self._book(review, clip, video_registry.attempts_cost(getattr(exc, "video_attempts", []))
@@ -1653,7 +1658,8 @@ class GenerationOrchestrator:
                 # Starting a film pops its prepared storyboard, even on a second poll failure.
                 await self._save_books(conversation_id, review, index)
                 return
-            self._settle_open(review, clip, running)  # it failed, and one that failed for free has no attempts (Fliq)
+            # It failed, and one that failed for free has no attempts (Fliq).
+            await self._settle_open(review, clip, running, video_registry.attempts_cost(attempts))
         self._book_bought(conversation_id, review, index, exc)
         if attempts:
             await cost_ledger.record_video(conversation_id, exc, attempts[-1].provider, int(clip["duration_sec"]))
@@ -1833,8 +1839,6 @@ class GenerationOrchestrator:
                 if not take_run and (running or getattr(exc, "video_attempts", None) or getattr(exc, "job", None)):
                     await self._book_failed_jobs(conversation_id, review, idx, exc, running)
                 raise
-            if running:
-                self._settle_open(review, clip, running)
             # A retry may replace a chained or hand-picked frame with a generated one.
             # The provider calls every supplied image "chain", including hand-picked frames.
             if getattr(video_result, "first_frame_source", "") == "fresh" and ff_source != "fresh":
@@ -1905,12 +1909,13 @@ class GenerationOrchestrator:
                 budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
                                + narration_chars * cfg.tts_cost_cny_per_char)
             else:
-                budget_cost = gen_cost.estimate_clip_cost(
+                quote = gen_cost.estimate_clip_cost(
                     used_provider, clip["duration_sec"], narration_chars=narration_chars,
                     fresh_first_frame=ff_source == "fresh", single_video=single_video, quality=clip["quality"],
-                ).total * (1 + extra_attempts)
+                )
+                video_cost, budget_cost = quote.video, quote.total * (1 + extra_attempts)
                 if not extra_attempts and not getattr(video_result, "cost_is_estimate", True):
-                    measured = float(video_result.cost_cny or 0)
+                    video_cost = measured = float(video_result.cost_cny or 0)
                     quoted = video_registry.estimate_cost(
                         used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
                     budget_cost = max(0, budget_cost - quoted) + measured
@@ -1923,6 +1928,9 @@ class GenerationOrchestrator:
                     quality=clip.get("quality", "standard"),
                     narration_char_count=narration_chars,
                 ) * (1 + extra_attempts)
+            if running:
+                # With what a retry bought after it: the hold of this run has no room for that.
+                await self._settle_open(review, clip, running, video_cost)
             review["spent_cny"] = round(spent_so_far + budget_cost, 4)
             await cost_ledger.record_video(conversation_id, video_result, used_provider, int(clip["duration_sec"]))
             first_frame = ff_source
