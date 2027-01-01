@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import httpx
 from sqlalchemy import func, select, update
 
 from config.settings import get_settings
@@ -586,8 +587,10 @@ async def shoot(orch, cid, batch, review, key, note, hints):
         except Exception as exc:
             logging.getLogger(__name__).warning("Take %s failed (%s)", slot, type(exc).__name__)
             # A job the provider took and then failed may be charged too: keep its price until it is checked.
-            uncertain = next((e for e in (exc, exc.__cause__) if isinstance(
-                e, (ProviderPendingError, ProviderTaskFailedError, TimeoutError))), None)
+            # A read/write timeout can happen after submission. Connection and pool timeouts cannot.
+            uncertain_types = (ProviderPendingError, ProviderTaskFailedError, TimeoutError,
+                               httpx.ReadTimeout, httpx.WriteTimeout)
+            uncertain = next((e for e in (exc, exc.__cause__) if isinstance(e, uncertain_types)), None)
             if run.pending:
                 actual = getattr(uncertain, "actual_cny", None) if run.pending == "video" else None
                 unknown = uncertain and (actual is None or run.simulated)

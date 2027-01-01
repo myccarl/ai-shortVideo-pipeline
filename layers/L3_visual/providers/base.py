@@ -70,6 +70,7 @@ class VideoResult:
     # "draft" = cheap low-resolution sample, "final" = the full-resolution video made from one
     tier: str = ""
     draft_expires_at: float = 0.0      # epoch seconds; 0 = no final can be made from this video
+    frame_charges_cny: list[float | None] = field(default_factory=list)  # One per generated image, including retries.
 
 
 class ProviderSpecError(ValueError):

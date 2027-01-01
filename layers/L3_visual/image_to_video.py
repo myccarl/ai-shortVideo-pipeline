@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from typing import Any
 
+import httpx
+
 from config.settings import get_settings
 from layers.L2_creative.style_engine import StyleTemplate
 from core.langfuse_client import observe
@@ -208,7 +210,7 @@ async def _first_frame_from_candidates(
     for k in range(n):
         cand_path = f"{base}_cand{k + 1}.png"
         try:
-            await generate_image(
+            image = await generate_image(
                 prompt=prompt,
                 output_path=cand_path,
                 negative_prompt=style.get_negative_prompt(TEXTLESS_NEGATIVE_PROMPT),
@@ -217,8 +219,8 @@ async def _first_frame_from_candidates(
                 storyboard_id=storyboard_id,
                 clip_no=clip_no,
             )
-        except ProviderSpecError as exc:
-            # Every candidate uses the same specs. Keep any frames already bought.
+        except (ProviderSpecError, TimeoutError, httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+            # Stop on invalid specs or uncertain submission. Keep any frames already bought.
             if not records:
                 raise
             log.warning("[candidates] 停止生成其余首帧候选：%s", exc)
@@ -227,7 +229,8 @@ async def _first_frame_from_candidates(
             log.warning("[candidates] 候选 %d 生成失败：%s", k + 1, exc)
             continue
         report = await asyncio.to_thread(inspect_text_artifacts, cand_path)
-        records.append({"path": cand_path, "artifact": bool(report.has_artifacts), "score": None, "picked": False})
+        records.append({"path": cand_path, "artifact": bool(report.has_artifacts), "score": None, "picked": False,
+                        "actual_cny": getattr(image, "cost_cny", None)})
     if not records:
         raise RuntimeError("首帧候选全部生成失败")
 
@@ -288,7 +291,7 @@ async def generate_first_frame_options(
                 storyboard_id=storyboard_id,
                 clip_no=clip_no,
             )
-        except ProviderSpecError as exc:
+        except (ProviderSpecError, TimeoutError, httpx.ReadTimeout, httpx.WriteTimeout) as exc:
             if not records:
                 raise
             log.warning("[frames] 第 %s 段停止生成其余首帧：%s", clip_no, exc)
@@ -480,12 +483,19 @@ async def generate_clip(
             safe_kling_prompt = _stronger_textless_prompt(safe_kling_prompt)
 
     attempts: list[VideoAttempt] = []
-    generated_frames = 0
+    frame_charges: list[float | None] = []
+
+    def bought_frame(charge: float | None) -> None:
+        nonlocal retry_budget_cny
+        frame_charges.append(charge)
+        if charge is not None and retry_budget_cny is not None:
+            retry_budget_cny = max(0.0, retry_budget_cny - max(0.0, charge - cfg.image_cost_cny))
 
     def add_bought(exc: Exception) -> None:
         """What was bought before the error still has to reach the books."""
         exc.video_attempts = attempts + getattr(exc, "video_attempts", [])
-        exc.generated_frame_count = generated_frames
+        exc.generated_frame_count = len(frame_charges)
+        exc.frame_charges_cny = frame_charges.copy()
 
     async def note_fallback(cut_off: Exception) -> None:
         add_bought(cut_off)
@@ -534,7 +544,8 @@ async def generate_clip(
                     blocking=blocking,
                     product_ref_only=product_ref_only,
                 )
-                generated_frames += len(candidate_records)
+                for candidate in candidate_records:
+                    bought_frame(candidate["actual_cny"])
                 extra_attempts += n_candidates - 1
                 max_frame_attempts = 0  # candidates replace the single-shot retry loop
             consistency_retries_used = 0
@@ -553,9 +564,10 @@ async def generate_clip(
                     storyboard_id=storyboard_id,
                     clip_no=clip_no,
                 )
+                charge = getattr(image_result, "cost_cny", None)
+                bought_frame(charge)
                 if take_run:
-                    await take_run.image_ready(actual_cny=getattr(image_result, "cost_cny", None))
-                generated_frames += 1
+                    await take_run.image_ready(actual_cny=charge)
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed
                 first_frame_clip_warning = image_result.clip_warning
@@ -683,7 +695,8 @@ async def generate_clip(
             )
         attempts.extend(result.video_attempts or [VideoAttempt.from_result(result)])
         result.video_attempts = attempts.copy()
-        result.generated_frame_count = generated_frames
+        result.generated_frame_count = len(frame_charges)
+        result.frame_charges_cny = frame_charges.copy()
         result.clip_score = first_frame_clip_score
         result.clip_passed = first_frame_clip_passed
         result.clip_warning = first_frame_clip_warning

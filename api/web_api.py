@@ -2560,7 +2560,7 @@ async def _execute_refresh(
             # Keep the quote when no receipt is available. An explicit zero only releases
             # the video portion: newly generated first frames still count.
             if any(a.actual_cny is not None for a in attempts):
-                frames = getattr(exc, "generated_frame_count", 0) * _get_settings().image_cost_cny
+                frames = gen_cost.generated_frame_cost(exc)
                 charged += min(item["cost_cny"], video_registry.attempts_cost(attempts) + frames)
             else:
                 charged += item["cost_cny"]

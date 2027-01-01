@@ -1616,6 +1616,17 @@ class GenerationOrchestrator:
         review["spent_cny"] = round(review["spent_cny"] - back, 4)
         clip["open_videos"].remove(running)
 
+    @staticmethod
+    async def _record_frames(conversation_id: str, result) -> None:
+        charges = getattr(result, "frame_charges_cny", None)
+        if not charges:
+            return
+        provider, _, model = frame_review.image_model().partition("/")
+        unit = settings_mod.get_settings().image_cost_cny
+        for amount in charges:
+            await cost_ledger.record(conversation_id, kind="frame", provider=provider, model=model,
+                                     quoted_cny=unit, actual_cny=amount)
+
     def _book_bought(self, conversation_id: str, review: dict, index: int, exc: Exception) -> None:
         """What was bought for the shot before ``exc``. It may be charged all the same, so it counts as spent.
 
@@ -1631,7 +1642,7 @@ class GenerationOrchestrator:
                 "request": self._request(conversation_id, index, review, clip),
                 "first_frame": exc.first_frame, "chained_from": clip.get("chained_from")})
         self._book(review, clip, video_registry.attempts_cost(getattr(exc, "video_attempts", []))
-                   + getattr(exc, "generated_frame_count", 0) * settings_mod.get_settings().image_cost_cny)
+                   + gen_cost.generated_frame_cost(exc))
 
     async def _note_fallback(
         self, conversation_id: str, review: dict, index: int, cut_off: ProviderPendingError,
@@ -1661,6 +1672,7 @@ class GenerationOrchestrator:
             # It failed, and one that failed for free has no attempts (Fliq).
             await self._settle_open(review, clip, running, video_registry.attempts_cost(attempts))
         self._book_bought(conversation_id, review, index, exc)
+        await self._record_frames(conversation_id, exc)
         if attempts:
             await cost_ledger.record_video(conversation_id, exc, attempts[-1].provider, int(clip["duration_sec"]))
         await self._save_books(conversation_id, review, index)
@@ -1836,7 +1848,8 @@ class GenerationOrchestrator:
                     **extra_clip_kwargs,
                 )
             except Exception as exc:
-                if not take_run and (running or getattr(exc, "video_attempts", None) or getattr(exc, "job", None)):
+                if not take_run and (running or getattr(exc, "video_attempts", None) or getattr(exc, "job", None)
+                                     or getattr(exc, "frame_charges_cny", None)):
                     await self._book_failed_jobs(conversation_id, review, idx, exc, running)
                 raise
             # A retry may replace a chained or hand-picked frame with a generated one.
@@ -1906,7 +1919,7 @@ class GenerationOrchestrator:
                     video_registry.estimate_cost(a.provider or used_provider, a.duration_sec or clip["duration_sec"], a.tier)
                     for a in attempts if a.actual_cny is None
                 )
-                budget_cost = (video_cost + video_result.generated_frame_count * cfg.image_cost_cny
+                budget_cost = (video_cost + gen_cost.generated_frame_cost(video_result)
                                + narration_chars * cfg.tts_cost_cny_per_char)
             else:
                 quote = gen_cost.estimate_clip_cost(
@@ -1919,6 +1932,9 @@ class GenerationOrchestrator:
                     quoted = video_registry.estimate_cost(
                         used_provider, clip["duration_sec"], getattr(video_result, "tier", ""))
                     budget_cost = max(0, budget_cost - quoted) + measured
+            if not take_run:  # Confirmed takes have their own per-step receipts.
+                await self._record_frames(conversation_id, video_result)
+                measured += sum(a for a in getattr(video_result, "frame_charges_cny", []) if a is not None)
             clip_cost = round(budget_cost, 4)
             if used_provider == gen_cost.LEGACY_PROVIDER and getattr(video_result, "cost_is_estimate", True):
                 # Preserve the historical rate in legacy notifications.

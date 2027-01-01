@@ -61,6 +61,15 @@ def _candidates(attr: str) -> int:
         return 1
 
 
+def generated_frame_cost(result) -> float:
+    """A missing receipt uses the quote. An explicit zero is a free frame."""
+    unit = get_settings().image_cost_cny
+    charges = getattr(result, "frame_charges_cny", None)
+    if not charges:
+        return getattr(result, "generated_frame_count", 0) * unit
+    return sum(unit if amount is None else amount for amount in charges)
+
+
 def estimate_clip_cost(
     provider: str | None,
     duration_sec: float | int,
