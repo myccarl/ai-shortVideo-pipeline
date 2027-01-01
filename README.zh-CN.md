@@ -254,6 +254,7 @@ npm run dev
 | `PIXELROUTER_API_KEY` | 设置 VISUAL_IMAGE_PROVIDER=pixelrouter 启用付费生图。默认模型 auto，PIXELROUTER_MAX_USD 每张上限 0.10 美元。只有允许通过临时链接共享角色图时才启用 PIXELROUTER_UPLOAD_REFERENCES（两小时过期）。 重试时请使用相同的请求和输出路径。请妥善保管旁边的 .pixelrouter.json 回执（可能包含临时参考图链接），下载完成后会自动删除。丢弃失败的回执或更改输入前，请先核对平台记录。 |
 | `ATLARA_API_KEY` | 可选 [Atlara](https://atlara.ai) 文生图后端（兼容 OpenAI 的图片接口，FLUX.2 模型）；当 `VISUAL_IMAGE_PROVIDER` 设为 `atlara` 时使用 |
 | `AI_API_KEY` | 可选 [AI API (aiapi.network)](https://aiapi.network) 文生图后端（兼容 OpenAI 的图片接口）；当 `VISUAL_IMAGE_PROVIDER` 设为 `aiapi_network` 时使用。仅文生图：不发送负面提示词；带角色或商品参考图的请求会在提交前报错，不扣费。默认的 `z-image-turbo` 只读取提示词的前 800 个字符，可用 `AIAPI_NETWORK_IMAGE_MODEL` 换其他模型 |
+| `HOPBASE_API_KEY` | 可选 [HopBase](https://hop-base.com/en/docs/media/gpt-image) 文生图后端。设置 `VISUAL_IMAGE_PROVIDER=hopbase`，使用 GPT Image (all models) 分组的密钥。`HOPBASE_IMAGE_MODEL` 默认为 `gpt-image-2`。忽略负面提示词，带参考图的请求会在提交前报错。可用 `IMAGE_COST_CNY` 设置工作台的单张估算费用。 |
 | `VOLCENGINE_TTS_*` 或 `MINIMAX_TTS_*` | 语音合成 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 链路观测（可选）|
 | `GATEWAY_AUTH_JWT_SECRET` | Java 网关 JWT 签名（≥ 32 字节）|
@@ -269,7 +270,7 @@ npm run dev
   - 音画同步自动救援：4 档策略（音频变速 / 视频补齐 / 旁白重写）
 - **全链路可观测**：trace_id 跨 Java/Python 双语言透传，Langfuse 调用树观测
 - **计量与限流**：AOP 切面无侵入统计 token / 成本，按租户聚合
-- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），常规成片可按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、AI API (aiapi.network)、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
+- **可插拔视觉后端**：文生图、图生视频模型按配置切换（`VISUAL_IMAGE_PROVIDER` / `VISUAL_VIDEO_PROVIDER`），常规成片可按顺序回退（`VIDEO_PROVIDER_FALLBACK`）。视频：可灵 4.0 Flash（默认）/ 3.0 / 2.5、Atlas Cloud、MuAPI、MartLLM、Fliq、OpenRouter、万有引力、ImagineArt；文生图：可灵 Image 4.0（默认）/ 3.0、Atlas Cloud、MartLLM、Atlara、AI API (aiapi.network)、HopBase、OpenRouter、万有引力、ImagineArt。不支持的参数直接报错、不偷偷改，每段记成本
 - **安全下载**：所有第三方后端的结果都经同一个模块（`safe_download`）下载：只认 https、只连公网地址、每次跳转重新校验、API key 只发给服务商自己的域名、限制大小、校验 MP4 / 图片文件头
 - **画布**：主角、场景、道具可复用，多图合成首帧，定格改图，片段重拍，先样片后正片，镜头分组、搜索和小地图（见 [画布](#-画布)）
 - **中断后续跑**：成片途中服务重启，点「续跑」会回到第一个还没通过的镜头。已经拍好的镜头直接回到待审核，不重拍、不重复扣费；视频接口那边还没取回的任务会先取回
