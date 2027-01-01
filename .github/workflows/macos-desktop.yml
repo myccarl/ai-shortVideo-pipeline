@@ -1,0 +1,31 @@
+name: macOS desktop beta
+
+on:
+  push:
+    branches: [feat/macos-desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: output/media-arm64
+          key: macos-15-arm64-media-${{ hashFiles('scripts/build_macos_media.py') }}
+      - name: Build relocatable FFmpeg and FFprobe
+        if: steps.media.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: python -m scripts.build_macos_media output/media-arm64
