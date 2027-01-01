@@ -24,7 +24,9 @@ DMG = ROOT / "output" / "macos" / f"{EXECUTABLE}-arm64.dmg"
 
 def runtime(resources: Path, temp: Path) -> None:
     archive = temp / "python.tar.gz"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", PYTHON_URL, "-o", archive], check=True)
+    print("Fetching pinned standalone CPython for arm64", flush=True)
+    subprocess.run(["curl", "-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", "90",
+                    PYTHON_URL, "-o", archive], check=True, timeout=300)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != PYTHON_SHA256:
         raise RuntimeError("Python checksum mismatch")
     subprocess.run(["tar", "xzf", archive, "-C", temp], check=True)
@@ -59,14 +61,17 @@ def build_app(app: Path, temp: Path) -> None:
         "LSUIElement": True, "NSHighResolutionCapable": True,
     }))
     make_icon(resources / "Studio.icns")
+    print("Compiling menu bar launcher", flush=True)
     subprocess.run(["xcrun", "swiftc", "-O", "-target", f"arm64-apple-macosx{MIN_OS}",
                     ROOT / "desktop" / "launcher_macos.swift", "-o", macos / EXECUTABLE], check=True)
     runtime(resources, temp)
+    print("Building desktop web assets", flush=True)
     copy_code(resources / "app")
     build_pages(resources / "app" / "web")
     shutil.copytree(ROOT / "output" / "media-arm64", resources / "bin")
     verify(resources / "bin")
     # Ad-hoc test signature only. No Developer ID or notarization in this workflow.
+    print("Signing and verifying test app", flush=True)
     subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
     subprocess.run(["codesign", "--verify", "--strict", app], check=True)
 
@@ -82,8 +87,9 @@ def main() -> None:
         (stage / "Applications").symlink_to("/Applications")
         shutil.copyfile(ROOT / "desktop" / "macos.md", stage / "使用说明.txt")
         image = temp / DMG.name
+        print("Creating compressed disk image", flush=True)
         subprocess.run(["hdiutil", "create", "-srcfolder", stage, "-volname", NAME,
-                        "-format", "UDZO", "-fs", "HFS+", image], check=True)
+                        "-format", "UDZO", "-fs", "HFS+", image], check=True, timeout=300)
         image.replace(DMG)
     with DMG.open("rb") as file:
         checksum = hashlib.file_digest(file, "sha256").hexdigest()

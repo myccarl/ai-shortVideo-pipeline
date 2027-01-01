@@ -1,6 +1,8 @@
 """Mount the built DMG, copy the app like Finder, then exercise it without paid APIs."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import subprocess
@@ -27,6 +29,36 @@ def check_media(resources: Path, work: Path, env: dict[str, str]) -> None:
                                      "-pix_fmt", "gray", "-f", "rawvideo", "-"], cwd=work, env=env)
     assert max(frame) > 160, "Missing subtitles"
     print("Bundled FFmpeg: H.264 + AAC, subtitles and probe passed")
+
+
+def check_render(base: str, opener: urllib.request.OpenerDirector) -> None:
+    from PIL import Image, ImageDraw
+
+    endpoint = base + "/api/v1/web/ecom/jobs"
+    product = Image.new("RGB", (480, 480), (120, 130, 140))
+    ImageDraw.Draw(product).rectangle([160, 80, 320, 460], fill=(15, 15, 18))
+    buf = io.BytesIO()
+    product.save(buf, format="PNG")
+    payload = {"title": "冲锋裤男秋冬加绒直筒休闲裤", "details": "加绒加厚，软壳面料，直筒版型",
+               "price": "¥89", "budget_cny": 8, "images": [{
+                   "filename": "test.png",
+                   "data_base64": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+               }]}
+    request = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with opener.open(request, timeout=30) as response:
+        job = json.load(response)
+    until = time.monotonic() + 240
+    while job["status"] in ("queued", "running") and time.monotonic() < until:
+        time.sleep(2)
+        with opener.open(endpoint + "/" + job["job_id"], timeout=30) as response:
+            job = json.load(response)
+    assert job["status"] == "done", (job["status"], job.get("error"), job.get("progress"))
+    with opener.open(base + job["download_url"], timeout=30) as response:
+        assert b"ftyp" in response.read(32)
+    with opener.open(base + job["cover_url"], timeout=30) as response:
+        Image.open(io.BytesIO(response.read())).verify()
+    print("Test product: simulated providers, local render, MP4 download and cover passed")
 
 
 def check_app(app: Path, work: Path) -> None:
@@ -56,11 +88,13 @@ def check_app(app: Path, work: Path) -> None:
         settings = json.loads(read("/api/v1/desktop/settings"))
         assert settings["fake_mode"] and Path(settings["data_dir"]).samefile(data)
         assert not any(settings["keys"].values())
-        assert json.loads(read("/api/v1/web/ecom/options"))["fake_mode"]
+        if json.loads(read("/api/v1/web/ecom/options"))["fake_mode"] is not True:
+            raise RuntimeError("Refusing to submit a test job without fake providers")
         read("/api/v1/web/ecom/jobs")
         read("/api/v1/web/auth/me")
         assert (data / "studio.db").is_file()
         print("Studio: app launcher, UI, local API, Keychain lookup and SQLite passed")
+        check_render(base, opener)
     finally:
         child.stdin.close()
         status = child.wait(timeout=30)

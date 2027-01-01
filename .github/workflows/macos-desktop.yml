@@ -35,8 +35,10 @@ jobs:
       - run: npm ci --prefix sl-vue
       - run: python -m pip install pillow
       - name: Build Apple silicon app and DMG
+        timeout-minutes: 15
         run: python -m scripts.build_macos
       - name: Install from the DMG and test offline
+        timeout-minutes: 10
         run: python -m scripts.smoke_macos
       - uses: actions/upload-artifact@v4
         with:
