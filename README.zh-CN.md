@@ -20,6 +20,8 @@
 
 [English](README.md) · **简体中文** · [Русский](README.ru.md) · [国内镜像（AtomGit）](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
+[桌面测试版（Mac / Windows）](#桌面测试版) · [部署完整工作台](#快速开始)
+
 </div>
 
 ## ✨ 特效短片
@@ -148,6 +150,20 @@
 | 费用 | 只付模型调用费 | 只付模型调用费 | 按月订阅 |
 
 > 不想先部署？[在线体验](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) 用示例数据把每个页面都点一遍，不花钱。想不花钱跑通完整流程，本地设 `WEB_FAKE_PIPELINE=1` 即可（见下文）。
+
+## 桌面测试版
+
+只想用商品图和卖点做带配音、字幕的竖屏视频？桌面版内置 Python、网页和 FFmpeg，安装后无需 Docker。需要专业画布、特效模板、多人协作或片尾价格卡，请[部署完整工作台](#快速开始)。
+
+**Mac（Apple 芯片，macOS 15 及以上）**
+
+1. 登录 GitHub，打开 [Mac 构建记录](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/macos-desktop.yml)，选择最近一次成功的构建，在 **Artifacts** 下下载 `ShortVideoStudio-macos-arm64`。测试包只保留 7 天，过期后可[从源码构建](desktop/macos.md)。
+2. 解压 ZIP，核对随附的 SHA-256，打开 `ShortVideoStudio-arm64.dmg`，将「短视频工作台」拖到「应用程序」。测试版尚未使用 Apple Developer ID 签名和公证，macOS 可能阻止打开。
+3. 启动应用后，工作台会在默认浏览器打开。用菜单栏的「短视频」重新打开或退出。密钥保存在登录钥匙串，作品和日志在 `~/短视频工作台/`。
+
+**Windows x64**：目前需[从源码构建安装包](scripts/build_desktop.py)。生成后双击 `output/desktop/短视频工作台-安装.exe`。密钥由 Windows DPAPI 加密保存在本机。
+
+两种桌面版都需要在「设置」中填入自己的 DeepSeek、智谱 GLM、可灵和火山引擎语音密钥。实际生成需要联网，服务商可能收费。
 
 ## 快速开始
 

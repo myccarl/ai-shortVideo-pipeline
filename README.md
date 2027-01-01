@@ -20,6 +20,8 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Русский](README.ru.md) · [China mirror (AtomGit)](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
+[Desktop beta (Mac / Windows)](#desktop-beta) · [Deploy the full workbench](#quick-start)
+
 </div>
 
 ## ✨ Effect clips
@@ -148,6 +150,20 @@ Add your logo, colours and selling points to a vertical video. The closing card 
 | Pricing | Model API costs only | Model API costs only | Monthly subscription |
 
 > Not ready to deploy? The [live demo](https://myccarl.github.io/ai-shortVideo-pipeline/demo/) lets you click through every page on sample data, free. To run the whole flow locally at zero cost, set `WEB_FAKE_PIPELINE=1` (see below).
+
+## Desktop beta
+
+Turn product photos and selling points into a vertical video with voiceover and captions. The desktop app bundles Python, the web UI and FFmpeg, so you don't need Docker to run it. For the canvas, effect templates, team workspaces or closing price cards, [deploy the full workbench](#quick-start).
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+1. Sign in to GitHub, open the [Mac builds](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/macos-desktop.yml) and select the latest successful run. Download `ShortVideoStudio-macos-arm64` under **Artifacts**. Builds expire after 7 days. You can also [build from source](desktop/macos.md) (instructions in Chinese).
+2. Unzip the archive, verify the included SHA-256 checksum and open `ShortVideoStudio-arm64.dmg`. Drag **短视频工作台** to Applications. This beta has no Apple Developer ID signature or notarization, so macOS may block it.
+3. Launch the app to open the workbench in your default browser. Use **短视频** in the menu bar to reopen it or quit. Keys stay in your login Keychain. Videos and logs are in `~/短视频工作台/`.
+
+**Windows x64**: [Build the installer from source](scripts/build_desktop.py), then run `output/desktop/短视频工作台-安装.exe`. Windows DPAPI encrypts your keys locally.
+
+On either platform, enter your own DeepSeek, Zhipu GLM, Kling and Volcengine Speech keys in **Settings**. Generating videos requires an internet connection and may incur provider charges.
 
 ## Quick Start
 
