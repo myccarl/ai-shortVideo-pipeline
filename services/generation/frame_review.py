@@ -11,6 +11,7 @@ from config.settings import get_settings
 from core.parsers import parse_json_object
 from integrations import llm_client
 from layers.L3_visual import text_artifact_guard, validators
+from layers.L3_visual.providers.image_backends import get_image_backend
 from pipeline.ecommerce_video import visual
 from services.accounts.context import current_workspace
 from services.generation import materials, subjects
@@ -34,8 +35,10 @@ def content(path) -> str:
 
 def image_model() -> str:
     cfg = get_settings()
-    provider = cfg.visual_image_provider
-    key = {"kling_image3": "kling_image_version", "imagineart": "imagine_image_model"}.get(
+    # An alias must give the same value as the backend's own name, model included.
+    backend = get_image_backend(cfg.visual_image_provider)
+    provider = backend.name if backend else cfg.visual_image_provider
+    key = (backend.model_setting if backend else "") or {"kling_image3": "kling_image_version"}.get(
         provider, f"{provider}_image_model")
     return f"{provider}/{getattr(cfg, key, '')}"
 
