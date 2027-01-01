@@ -19,7 +19,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **Русский** · [Зеркало в Китае (AtomGit)](https://atomgit.com/myccarl/ai-shortVideo-pipeline)
 
-[Настольная бета-версия (Mac / Windows)](#настольная-бета-версия) · [Запуск полной студии](#быстрый-старт)
+**Бета-версия:** [Windows x64 (.exe)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-Windows-x64.exe) · [Mac Apple silicon (.dmg)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-arm64.dmg) · [Установка](#настольная-бета-версия) · [Запуск полной студии](#быстрый-старт)
 
 </div>
 
@@ -143,15 +143,14 @@
 
 Из фотографий товара и описания его преимуществ можно сделать вертикальный ролик с озвучкой и субтитрами. В приложение уже входят Python, веб-интерфейс и FFmpeg. Для работы не нужен Docker. Если вам нужны холст, шаблоны эффектов, совместная работа или финальная карточка с ценой, [запустите полную студию](#быстрый-старт).
 
-**Mac (процессор Apple, macOS 15 или новее)**
+| Платформа | Прямая ссылка | Установка |
+| --- | --- | --- |
+| Windows x64 | [Установщик Windows (.exe)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-Windows-x64.exe) | Запустите установщик. Ключи хранятся на компьютере в зашифрованном виде с помощью Windows DPAPI. |
+| Mac с процессором Apple, macOS 15 или новее | [Образ диска Mac (.dmg)](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/ShortVideoStudio-arm64.dmg) | Откройте DMG и перетащите **短视频工作台** в папку «Программы». Пункт **短视频** в строке меню позволяет снова открыть студию или выйти из неё. Ключи хранятся в связке ключей пользователя. |
 
-1. Войдите в GitHub, откройте [сборки для Mac](https://github.com/myccarl/ai-shortVideo-pipeline/actions/workflows/macos-desktop.yml) и выберите последнюю успешную сборку. В разделе **Artifacts** скачайте `ShortVideoStudio-macos-arm64`. Архив хранится 7 дней. Можно также [собрать приложение из исходников](desktop/macos.md) (инструкция на китайском).
-2. Распакуйте ZIP, сверьте контрольную сумму SHA-256 с приложенным файлом и откройте `ShortVideoStudio-arm64.dmg`. Перетащите **短视频工作台** в папку «Программы». У бета-версии нет подписи Apple Developer ID и нотариального заверения Apple, поэтому macOS может заблокировать запуск.
-3. При запуске студия откроется в браузере по умолчанию. Пункт **短视频** в строке меню позволяет снова открыть студию или выйти из неё. Ключи хранятся в связке ключей пользователя, ролики и журналы в `~/短视频工作台/`.
+Перед установкой проверьте [контрольные суммы SHA-256](https://github.com/myccarl/ai-shortVideo-pipeline/releases/download/desktop-v0.1.0-beta.1/SHA256SUMS.txt). Установщик Windows не подписан. У приложения для Mac только локальная подпись, без Developer ID и нотариального заверения Apple. Система может заблокировать запуск. См. [описание версии и исходники FFmpeg](https://github.com/myccarl/ai-shortVideo-pipeline/releases/tag/desktop-v0.1.0-beta.1) или соберите приложение из исходников для [Mac](desktop/macos.md) или [Windows](scripts/build_desktop.py).
 
-**Windows x64**: [соберите установщик из исходников](scripts/build_desktop.py) и запустите `output/desktop/短视频工作台-安装.exe`. Ключи хранятся на компьютере в зашифрованном виде с помощью Windows DPAPI.
-
-На обеих платформах укажите в настройках свои ключи DeepSeek, Zhipu GLM, Kling и Volcengine Speech. Для генерации нужен интернет. Сервисы могут взимать плату.
+Ролики и журналы сохраняются в папке `短视频工作台` в домашнем каталоге пользователя. На обеих платформах укажите в настройках свои ключи DeepSeek, Zhipu GLM, Kling и Volcengine Speech. Для генерации нужен интернет. Сервисы могут взимать плату.
 
 ## Быстрый старт
 
