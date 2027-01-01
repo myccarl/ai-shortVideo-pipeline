@@ -1145,7 +1145,7 @@ async def test_pick_first_frame_before_shooting_the_video(web_env):
 
 
 @pytest.mark.asyncio
-async def test_shot_params_are_saved_and_used_when_shooting(web_env, monkeypatch):
+async def test_shot_params_are_saved_and_used_when_shooting(web_env):
     client: httpx.AsyncClient = web_env["client"]
     opts = (await client.get("/api/v1/web/options")).json()
     assert {o["value"] for o in opts["shot_params"]["size"]} >= {"close", "detail"}
@@ -1171,8 +1171,10 @@ async def test_shot_params_are_saved_and_used_when_shooting(web_env, monkeypatch
         seen.append(kwargs)
         return await orig(**kwargs)
 
-    monkeypatch.setattr(i2v_mod, "generate_clip", spy)
-    assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
+    # Restore the spy before web_env uninstalls the fake generator.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(i2v_mod, "generate_clip", spy)
+        assert (await client.post(f"/api/v1/web/projects/{proj_id}/generate")).status_code == 202
     assert "macro" in seen[0]["image_prompt"] and "push-in" in seen[0]["kling_prompt"]
     assert seen[0]["camera_control"]["type"] == "push_in"
 
