@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 
 import api.ecom_api as ecom_api
 from pipeline.ecommerce_video import guided
+from pipeline.ecommerce_video.cost import CostLedger
 from pipeline.ecommerce_video.models import ProductInput, ProductProfile, ProductScript, Shot
 from pipeline.ecommerce_video.script import length_issues, limits, normalize_script
 from pipeline.ecommerce_video.playbooks import HARD_GOODS
@@ -254,6 +256,21 @@ async def test_options_give_an_estimate_for_every_model(client):
     guided_options = (await client.get("/api/v1/web/ecom/options")).json()["guided"]
     for row in guided_options["estimates"].values():
         assert 0 < row["15"]["total"] < row["30"]["total"]
+        for estimate in row.values():
+            assert Decimal(str(estimate["total"])) == Decimal(str(estimate["ai"])) + Decimal(str(estimate["other"]))
+
+
+@pytest.mark.asyncio
+async def test_estimate_rounds_each_displayed_subtotal_to_cents(client, monkeypatch):
+    monkeypatch.setattr(CostLedger, "video_cost", lambda seconds, provider: 3.0)
+    monkeypatch.setattr(CostLedger, "image_cost", lambda: 0.20)
+    monkeypatch.setattr(CostLedger, "llm_cost", lambda calls: 0.10)
+    monkeypatch.setattr(CostLedger, "tts_cost", lambda chars: chars * 0.0005)
+    options = (await client.get("/api/v1/web/ecom/options")).json()
+    prices = options["guided"]["estimates"]["kling4_flash"]
+    for seconds, expected in [("15", (9.40, 0.14, 9.54)), ("30", (15.80, 0.18, 15.98))]:
+        row = prices[seconds]
+        assert (row["ai"], row["other"], row["total"]) == expected
 
 
 # ── plain rules ──────────────────────────────────────────────────────────────
