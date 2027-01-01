@@ -1,5 +1,6 @@
 name: Windows desktop beta build
 on:
+  workflow_dispatch:
   push:
     branches: [build/windows-desktop-beta-1]
 permissions:
@@ -7,6 +8,7 @@ permissions:
   actions: read
 jobs:
   media:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -34,6 +36,7 @@ jobs:
           if-no-files-found: error
   package:
     needs: media
+    if: always() && (needs.media.result == 'success' || needs.media.result == 'skipped')
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -43,6 +46,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.media.result == 'success' && github.run_id || '53112036870' }}
           name: Windows-media
           path: winmedia
       - uses: actions/setup-python@v5
@@ -57,7 +62,9 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: |
-          Get-Content desktop/requirements-macos.txt | Where-Object { $_ -notmatch '^pyobjc-' } | python -m pip install --only-binary=:all: packaging -r -
+          $requirements = Join-Path $env:RUNNER_TEMP 'windows-desktop-deps.txt'
+          Get-Content desktop/requirements-macos.txt | Where-Object { $_ -notmatch '^pyobjc-' } | Set-Content -Encoding utf8NoBOM -LiteralPath $requirements
+          python -m pip install --only-binary=:all: packaging -r $requirements
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
