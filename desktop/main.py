@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import logging
-import msvcrt
 import os
 import shutil
 import socket
@@ -81,7 +80,9 @@ class Windows:
         self.tracked = False
 
     def open(self) -> None:
-        if exe := _browser():
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/open", self.url], check=True)
+        elif exe := _browser():
             self.procs.append(subprocess.Popen([
                 exe, f"--app={self.url}", f"--user-data-dir={self.profile}", "--window-size=1360,900",
                 "--no-first-run", "--no-default-browser-check", "--disable-background-mode"]))
@@ -98,6 +99,27 @@ def working() -> bool:
     from services.ecom import web_jobs
 
     return any(not task.done() for task in [*web_jobs._TASKS.values(), *web_jobs._CARD_TASKS.values()])
+
+
+def _lock(lock) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _mac_commands(window: Windows, quitting: threading.Event) -> None:
+    """The launcher owns stdin. EOF (including a crashed launcher) also requests exit."""
+    try:
+        for command in sys.stdin:
+            if command.strip() == "quit":
+                break
+            if command.strip() == "open":
+                window.open()
+    finally:
+        quitting.set()
 
 
 def prepare(data: Path) -> None:
@@ -134,14 +156,18 @@ def run(data: Path) -> None:
             time.sleep(0.05)
         (data / "port").write_text(str(port))
         log.info("listening on %d", port)
+        managed = "--mac-launcher" in sys.argv
+        quitting = threading.Event()
+        if managed:
+            threading.Thread(target=_mac_commands, args=(window, quitting), daemon=True).start()
         if "--no-window" not in sys.argv:
             window.open()
         print("ready", flush=True)  # the launcher takes its "opening" note away
         while not server.should_exit:
             time.sleep(1)
-            idle = not window.tracked and time.monotonic() - app.state.last_seen > IDLE_EXIT_SEC
+            idle = not managed and not window.tracked and time.monotonic() - app.state.last_seen > IDLE_EXIT_SEC
             # a film being made is already paid for: finish it even without a window
-            if (window.closed() or idle) and not working():
+            if (window.closed() or idle or quitting.is_set()) and not working():
                 log.info("window closed")
                 server.should_exit = True
 
@@ -159,7 +185,7 @@ def main() -> int:
     with open(data / "app.lock", "a+b") as lock:
         lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            _lock(lock)
         except OSError:
             return 0 if show_running(data) else 1
         (data / "port").unlink(missing_ok=True)

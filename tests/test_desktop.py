@@ -20,6 +20,7 @@ HOST = "127.0.0.1:47615"
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(K, "_mac_keychain", lambda: None)
     if sys.platform != "win32":  # the encryption itself is part of Windows
         monkeypatch.setattr(K, "_dpapi", lambda _name, raw: raw[::-1])
     for field in K.NAMES.values():
@@ -153,6 +154,7 @@ async def test_what_each_answer_means(monkeypatch, name, status, body, verdict):
 
 
 def test_a_key_file_from_another_computer_counts_as_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(K, "_mac_keychain", lambda: None)
     def refuse(*_a):
         raise OSError("not this user")
     monkeypatch.setattr(K, "_dpapi", refuse)

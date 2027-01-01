@@ -29,3 +29,21 @@ jobs:
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: python -m scripts.build_macos_media output/media-arm64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --prefix sl-vue
+      - run: python -m pip install pillow
+      - name: Build Apple silicon app and DMG
+        run: python -m scripts.build_macos
+      - name: Install from the DMG and test offline
+        run: python -m scripts.smoke_macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShortVideoStudio-macos-arm64
+          path: |
+            output/macos/*.dmg
+            output/macos/*.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

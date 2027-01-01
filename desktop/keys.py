@@ -1,14 +1,11 @@
-"""The service keys of the desktop app, encrypted for the signed-in Windows user (DPAPI).
-
-The file is useless on another computer or under another Windows account. Keys never go back
-to the page: it only learns which ones are filled in.
-"""
+"""Keys stay with the signed-in user (Windows DPAPI or macOS Keychain)."""
 from __future__ import annotations
 
 import base64
 import ctypes
 import json
 import os
+import sys
 from ctypes import wintypes
 from pathlib import Path
 
@@ -18,6 +15,15 @@ NAMES = {
     "kling": "KLING_API_KEY",
     "voice": "VOLCENGINE_TTS_ACCESS_TOKEN",
 }
+KEYCHAIN_SERVICE = "io.github.myccarl.ShortVideoStudio"
+
+
+def _mac_keychain():
+    if sys.platform == "darwin":
+        # Explicit backend: never let a fallback store write a plaintext file.
+        from keyring.backends.macOS import Keyring
+        return Keyring()
+    return None
 
 
 class _Blob(ctypes.Structure):
@@ -39,14 +45,23 @@ def _dpapi(name: str, raw: bytes) -> bytes:
 class KeyStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.keychain = _mac_keychain()
 
     def load(self) -> dict[str, str]:
         """Saved keys; an unreadable file (copied from another computer) counts as empty."""
-        try:
-            raw = _dpapi("CryptUnprotectData", base64.b64decode(self.path.read_bytes()))
-            saved = json.loads(raw)
-        except (OSError, ValueError):
-            return {}
+        if self.keychain is not None:
+            try:
+                raw = self.keychain.get_password(KEYCHAIN_SERVICE, str(self.path.resolve()))
+                saved = json.loads(raw or "{}")
+            except Exception as exc:
+                # A denied read must not overwrite existing keys with a partial update.
+                raise OSError("无法读取本机钥匙串") from exc
+        else:
+            try:
+                raw = _dpapi("CryptUnprotectData", base64.b64decode(self.path.read_bytes()))
+                saved = json.loads(raw)
+            except (OSError, ValueError):
+                return {}
         return {k: str(v) for k, v in saved.items() if k in NAMES and v}
 
     def save(self, changes: dict[str, str]) -> None:
@@ -56,10 +71,17 @@ class KeyStore:
             if name not in NAMES:
                 raise ValueError(name)
             keys[name] = value.strip()
-        raw = _dpapi("CryptProtectData", json.dumps({k: v for k, v in keys.items() if v}).encode())
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_bytes(base64.b64encode(raw))
-        os.replace(tmp, self.path)
+        value = json.dumps({k: v for k, v in keys.items() if v})
+        if self.keychain is not None:
+            try:
+                self.keychain.set_password(KEYCHAIN_SERVICE, str(self.path.resolve()), value)
+            except Exception as exc:
+                raise OSError("无法保存到本机钥匙串") from exc
+        else:
+            raw = _dpapi("CryptProtectData", value.encode())
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_bytes(base64.b64encode(raw))
+            os.replace(tmp, self.path)
         self.apply()
 
     def apply(self) -> None:

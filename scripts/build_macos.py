@@ -1,0 +1,95 @@
+"""Build a standalone Apple silicon test DMG. See desktop/macos.md."""
+from __future__ import annotations
+
+import hashlib
+import os
+import platform
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from scripts.build_desktop import NAME, ROOT, build_pages, copy_code, make_icon
+from scripts.build_macos_media import verify
+
+PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/"
+              "20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only.tar.gz")
+PYTHON_SHA256 = "d9fcb9ccd4e3bc66bc775bdf595789bc5bd1a12716d2742a0f071e7f8502446f"
+EXECUTABLE = "ShortVideoStudio"
+MIN_OS = "15.0"
+DMG = ROOT / "output" / "macos" / f"{EXECUTABLE}-arm64.dmg"
+
+
+def runtime(resources: Path, temp: Path) -> None:
+    archive = temp / "python.tar.gz"
+    subprocess.run(["curl", "-fsSL", "--retry", "3", PYTHON_URL, "-o", archive], check=True)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != PYTHON_SHA256:
+        raise RuntimeError("Python checksum mismatch")
+    subprocess.run(["tar", "xzf", archive, "-C", temp], check=True)
+    folder = resources / "runtime"
+    (temp / "python").rename(folder)
+    python = folder / "bin" / "python3.11"
+    subprocess.run([python, "-I", "-m", "pip", "install", "--disable-pip-version-check",
+                    "--only-binary=:all:", "--no-compile", "--no-cache-dir",
+                    "-r", ROOT / "desktop" / "requirements-macos.txt"], check=True)
+    subprocess.run([python, "-I", "-m", "pip", "check"], check=True)
+    # The studio starts through its own launcher, never through a pip entry point.
+    for file in (folder / "bin").iterdir():
+        if file.name != python.name and (file.is_file() or file.is_symlink()):
+            file.unlink()
+    for cache in list(folder.rglob("__pycache__")):
+        shutil.rmtree(cache)
+
+
+def build_app(app: Path, temp: Path) -> None:
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    macos = contents / "MacOS"
+    macos.mkdir(parents=True)
+    resources.mkdir()
+    version = os.environ.get("GITHUB_RUN_NUMBER", "1")
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleName": NAME, "CFBundleDisplayName": NAME, "CFBundleExecutable": EXECUTABLE,
+        "CFBundleIdentifier": "io.github.myccarl.ShortVideoStudio",
+        "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
+        "CFBundleIconFile": "Studio.icns", "CFBundleVersion": version,
+        "CFBundleShortVersionString": f"0.1.{version}", "LSMinimumSystemVersion": MIN_OS,
+        "LSUIElement": True, "NSHighResolutionCapable": True,
+    }))
+    make_icon(resources / "Studio.icns")
+    subprocess.run(["xcrun", "swiftc", "-O", "-target", f"arm64-apple-macosx{MIN_OS}",
+                    ROOT / "desktop" / "launcher_macos.swift", "-o", macos / EXECUTABLE], check=True)
+    runtime(resources, temp)
+    copy_code(resources / "app")
+    build_pages(resources / "app" / "web")
+    shutil.copytree(ROOT / "output" / "media-arm64", resources / "bin")
+    verify(resources / "bin")
+    # Ad-hoc test signature only. No Developer ID or notarization in this workflow.
+    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+
+
+def main() -> None:
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        sys.exit("Build the DMG on an Apple silicon Mac.")
+    DMG.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DMG.parent) as work:
+        temp = Path(work)
+        stage = temp / "disk"
+        build_app(stage / f"{NAME}.app", temp)
+        (stage / "Applications").symlink_to("/Applications")
+        shutil.copyfile(ROOT / "desktop" / "macos.md", stage / "使用说明.txt")
+        image = temp / DMG.name
+        subprocess.run(["hdiutil", "create", "-srcfolder", stage, "-volname", NAME,
+                        "-format", "UDZO", "-fs", "HFS+", image], check=True)
+        image.replace(DMG)
+    with DMG.open("rb") as file:
+        checksum = hashlib.file_digest(file, "sha256").hexdigest()
+    print(f"{checksum}  {DMG.name}")
+    DMG.with_suffix(".sha256").write_text(f"{checksum}  {DMG.name}\n", encoding="ascii")
+
+
+if __name__ == "__main__":
+    main()
