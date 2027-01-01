@@ -10,6 +10,7 @@ import asyncio
 import subprocess
 import uuid
 from contextlib import ExitStack
+from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -38,10 +39,14 @@ def estimate(provider: str, seconds: int) -> dict[str, Any]:
     name = resolve_provider(provider)
     shots = 3 if seconds <= 15 else 5
     each = clip_seconds(name, 4.5)
-    ai = shots * (CostLedger.video_cost(each, name)) + (shots - 1) * CostLedger.image_cost()
-    other = CostLedger.llm_cost(LLM_CALLS) + CostLedger.tts_cost(seconds * 5)
-    return {"ai_seconds": min(shots * each, seconds), "ai": round(ai, 2), "other": round(other, 2),
-            "total": round(ai + other, 2)}
+    ai = shots * Decimal(str(CostLedger.video_cost(each, name))) + (shots - 1) * Decimal(str(CostLedger.image_cost()))
+    other = Decimal(str(CostLedger.llm_cost(LLM_CALLS))) + Decimal(str(CostLedger.tts_cost(seconds * 5)))
+    # Round the two visible subtotals once, then sum exactly what the customer sees.
+    cent = Decimal("0.01")
+    ai = ai.quantize(cent, rounding=ROUND_HALF_UP)
+    other = other.quantize(cent, rounding=ROUND_HALF_UP)
+    return {"ai_seconds": min(shots * each, seconds), "ai": float(ai), "other": float(other),
+            "total": float(ai + other)}
 
 
 def _folder(job_id: str) -> Path:
