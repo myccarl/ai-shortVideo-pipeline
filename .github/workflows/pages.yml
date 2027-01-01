@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["site/**", "sl-vue/**", "motion/offer-card/assets/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "sl-vue/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -39,12 +39,12 @@ jobs:
       - name: Add the landing page
         run: |
           cp -R site/. _site/
-          # Share the workbench's looping previews and stills under stable, relative URLs.
-          cp -R sl-vue/src/assets/effects _site/media/effects
-          # the serif type is shared with the price card; font-display: block would hide text while loading
-          mkdir -p _site/type
-          cp -R motion/offer-card/assets/fonts _site/type/fonts
-          sed 's/font-display: block/font-display: swap/' motion/offer-card/assets/noto-serif-sc.css > _site/type/noto-serif-sc.css
+          # Use the same prints, hover clips and typefaces as the workbench.
+          cp -R sl-vue/src/assets/{effects,halftone,strips} _site/media/
+          for font in hanken-grotesk noto-sans-sc; do
+            mkdir -p "_site/type/$font"
+            cp -R sl-vue/node_modules/@fontsource-variable/"$font"/{wght.css,files,LICENSE} "_site/type/$font/"
+          done
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

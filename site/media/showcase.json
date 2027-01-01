@@ -1,5 +1,5 @@
 [
-  {"src": "media/dali-linzhiqiu.mp4", "poster": "media/dali-linzhiqiu.jpg", "tag": "情感故事", "title": "35 岁辞职去大理开咖啡馆", "tag_en": "Story", "title_en": "Quitting at 35 to open a café in Dali"},
-  {"src": "media/coffee.mp4", "poster": "media/coffee.jpg", "tag": "知识科普", "title": "一杯手冲咖啡是怎么做出来的", "tag_en": "Explainer", "title_en": "How a cup of pour-over is made"},
-  {"src": "media/dali-linwan.mp4", "poster": "media/dali-linwan.jpg", "tag": "情感故事", "title": "同一个选题，换了一位主角", "tag_en": "Story", "title_en": "The same idea with a different lead"}
+  {"src": "media/dali-linzhiqiu.mp4", "poster": "media/dali-linzhiqiu.jpg", "tag": "情感故事", "title": "35 岁辞职去大理开咖啡馆", "tag_en": "Story", "title_en": "Quitting at 35 to open a café in Dali", "tag_ru": "История", "title_ru": "Уйти с работы в 35 лет и открыть кофейню в Дали"},
+  {"src": "media/coffee.mp4", "poster": "media/coffee.jpg", "tag": "知识科普", "title": "一杯手冲咖啡是怎么做出来的", "tag_en": "Explainer", "title_en": "How a cup of pour-over is made", "tag_ru": "Урок", "title_ru": "Как заварить кофе в воронке"},
+  {"src": "media/dali-linwan.mp4", "poster": "media/dali-linwan.jpg", "tag": "情感故事", "title": "同一个选题，换了一位主角", "tag_en": "Story", "title_en": "The same idea with a different lead", "tag_ru": "История", "title_ru": "Та же история с другой героиней"}
 ]

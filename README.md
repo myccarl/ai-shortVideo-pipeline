@@ -469,7 +469,7 @@ python scripts/demo/record_snapshot.py
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-The landing page supports `?lang=en` and `?lang=zh`. The Pages build copies the workbench previews from `sl-vue/src/assets/effects/` into `media/effects/` for the hero and gallery. Edit `site/media/showcase.json` to change the film samples (`src`, `poster`, `tag`, `title`, `tag_en`, `title_en`).
+The homepage plays the 30-second trailer in the selected language (`?lang=en`, `?lang=zh`, or `?lang=ru`). The three cuts are in `site/media/promo-{en,zh,ru}.mp4`. The Pages build copies gallery previews from `sl-vue/src/assets/effects/` to `media/effects/`. Edit `site/media/showcase.json` to change the film samples and their localized titles and tags.
 
 ## Contributing
 

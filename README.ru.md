@@ -10,7 +10,7 @@
 
 [![Посмотреть 24 эффекта](https://img.shields.io/badge/Каталог-24_эффекта-ffd021?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)
 [![Попробовать демоверсию](https://img.shields.io/badge/Демо-Рабочая_область-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/)
-[![Сайт проекта](https://img.shields.io/badge/Сайт-Примеры_работ-1e1e1e?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en)
+[![Сайт проекта](https://img.shields.io/badge/Сайт-Примеры_работ-1e1e1e?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=ru)
 
 [![Посмотреть на YouTube, как создавался ролик «Путешествие по щелчку»](https://img.shields.io/badge/Путешествие_по_щелчку-01%3A53-8fcbff?style=for-the-badge&labelColor=1e1e1e&logo=youtube)](https://youtu.be/3pTYo5gn92c)
 [![Открыть демоверсию «Путешествие по щелчку»](https://img.shields.io/badge/Путешествие_по_щелчку-Демо-ff5c93?style=for-the-badge&labelColor=1e1e1e)](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects?use=snap-trip)
@@ -44,7 +44,7 @@
 
 Нажмите на анимацию, чтобы открыть шаблон в демоверсии. Она доступна **только для просмотра**. После запуска студии на своём компьютере выберите длительность ролика (от 4 до 10 секунд), укажите соотношение сторон (9:16, 1:1 или 16:9) и проверьте, сколько будет стоить генерация. Результат зависит от модели. Для эффектов с двумя фото выберите модель, в которой можно задать последний кадр.
 
-**[Все 24 эффекта →](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)** · [Примеры фильмов](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=en#showcase) · [Быстрый старт](#быстрый-старт)
+**[Все 24 эффекта →](https://myccarl.github.io/ai-shortVideo-pipeline/demo/#/effects)** · [Примеры фильмов](https://myccarl.github.io/ai-shortVideo-pipeline/?lang=ru#showcase) · [Быстрый старт](#быстрый-старт)
 
 ## 🎬 Фильмы, созданные в myAiVideos
 
@@ -457,7 +457,7 @@ python scripts/demo/record_snapshot.py
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-Язык главной страницы задаётся параметром `?lang=en` или `?lang=zh`. При сборке сайта для GitHub Pages скрипт копирует примеры эффектов из `sl-vue/src/assets/effects/` в `media/effects/`. Эти примеры видны в рабочей области, в верхней части сайта и в галерее. Чтобы заменить примеры фильмов, отредактируйте `site/media/showcase.json` (поля `src`, `poster`, `tag`, `title`, `tag_en`, `title_en`).
+Язык главной страницы и 30-секундного трейлера задаётся параметром `?lang=ru`, `?lang=en` или `?lang=zh`. Ролики находятся в `site/media/promo-{ru,en,zh}.mp4`. При сборке сайта скрипт копирует примеры эффектов из `sl-vue/src/assets/effects/` в `media/effects/` для галереи. Примеры фильмов, названия и категории на трёх языках хранятся в `site/media/showcase.json`.
 
 ## Как внести вклад
 

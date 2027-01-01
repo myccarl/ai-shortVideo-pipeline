@@ -4,25 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>myAiVideos · 开源 AI 视频创作工作台</title>
-<meta name="description" content="一张图片生成特效短片，一句选题制作完整视频。体验 24 款特效、专业画布、角色复用、局部重拍和电商带货。支持中英文和私有部署。">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230c1730'/><path d='M12 9l12 7-12 7z' fill='%23d6bd88'/></svg>">
-<link rel="stylesheet" href="type/noto-serif-sc.css">
-<link rel="stylesheet" href="studio.css">
-<script src="studio.js" defer></script>
+<meta name="description" content="一张图片生成特效短片，一句选题制作完整视频。体验 24 款特效、专业画布、角色复用、局部重拍和电商带货。支持中英俄三种语言和私有部署。">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%231e1e1e'/><path d='M12 9l12 7-12 7z' fill='%23ff5c93'/></svg>">
+<link rel="stylesheet" href="type/hanken-grotesk/wght.css">
+<link rel="stylesheet" href="type/noto-sans-sc/wght.css">
+<link rel="stylesheet" href="studio.css?v=3">
+<script src="studio.js?v=3" defer></script>
 </head>
 <body>
 <nav>
   <div class="wrap">
     <a class="brand" href="#top">myAiVideos</a>
     <div class="links">
-      <a href="#walkthrough" data-en="Walkthrough">上手实录</a>
-      <a href="#effects" data-en="Effects">特效短片</a>
-      <a href="#showcase" data-en="Films">成片样例</a>
-      <a href="#workbench" data-en="Studio">工作台</a>
-      <a href="#canvas" data-en="Canvas">画布</a>
-      <a href="#product" data-en="Products">带货视频</a>
+      <a href="#walkthrough" data-en="Walkthrough" data-ru="Обзор">上手实录</a>
+      <a href="#effects" data-en="Effects" data-ru="Эффекты">特效短片</a>
+      <a href="#showcase" data-en="Films" data-ru="Фильмы">成片样例</a>
+      <a href="#workbench" data-en="Studio" data-ru="Студия">工作台</a>
+      <a href="#canvas" data-en="Canvas" data-ru="Холст">画布</a>
+      <a href="#product" data-en="Products" data-ru="Товары">带货视频</a>
     </div>
-    <div class="lang"><button data-lang="zh">中文</button><button data-lang="en">EN</button></div>
+    <div class="lang"><button data-lang="zh">中文</button> / <button data-lang="en">EN</button> / <button data-lang="ru">RU</button></div>
     <a class="github" href="https://github.com/myccarl/ai-shortVideo-pipeline">GitHub ↗</a>
   </div>
 </nav>
@@ -30,124 +31,135 @@
 <header class="hero" id="top">
   <div class="wrap">
     <div class="intro">
-      <p class="eyebrow" data-en="Open-source AI video studio">开源 AI 视频创作工作台</p>
-      <h1 data-en="Make a photo move.<br><em>Tell a whole story.</em>">一张图，动起来。<br><em>一句话，拍成片。</em></h1>
-      <p class="lead" data-en="Pick an effect for a single shot, or start with an idea and direct a film on the canvas. Keep the same cast, reshoot a few seconds and see what each shot costs.">选一款特效，让照片有了镜头感。想讲个完整的故事？从选题开始，在画布上安排角色，逐镜审核，按秒重拍，每一笔花费都看得见。</p>
+      <p class="eyebrow" data-en="Open-source AI video studio" data-ru="Открытая ИИ-видеостудия">开源 AI 视频创作工作台</p>
+      <h1 data-en="Make a photo move.<br>Tell a whole story." data-ru="Оживите фото.<br>Снимите фильм.">一张图，动起来。<br>一句话，拍成片。</h1>
+      <p class="lead" data-en="Pick an effect for a single shot, or start with an idea and direct a film on the canvas. Keep the same cast, reshoot a few seconds and see what each shot costs." data-ru="Выберите эффект для фото или соберите целый фильм на холсте. Сохраняйте облик героев, переснимайте отдельные секунды и следите за стоимостью каждого кадра.">选一款特效，让照片有了镜头感。想讲个完整的故事？从选题开始，在画布上安排角色，逐镜审核，按秒重拍，每一笔花费都看得见。</p>
       <div class="cta">
-        <a class="btn" href="#effects" data-en="Explore effects ↓">看特效短片 ↓</a>
-        <a class="more" href="demo/" data-en="Try the demo ↗">体验工作台 ↗</a>
-        <a class="tour-link" href="#walkthrough" data-en="Walkthrough · 3:22">上手实录 · 3:21</a>
+        <a class="btn" href="#effects" data-en="Explore effects ↓" data-ru="Эффекты ↓">看特效短片 ↓</a>
+        <a class="more" href="demo/" data-en="Try the demo ↗" data-ru="Демо студии ↗">体验工作台 ↗</a>
+        <a class="tour-link" href="#walkthrough" data-en="Walkthrough · 3:22" data-ru="Обзор · 3:22">上手实录 · 3:21</a>
       </div>
-      <p class="facts" data-en="MIT license · Self-hosted · Read-only demo">MIT 开源 · 可私有部署 · 在线演示只读免费</p>
+      <p class="facts" data-en="MIT license · Self-hosted · Read-only demo" data-ru="MIT · Свой сервер · Бесплатное демо для просмотра">MIT 开源 · 可私有部署 · 在线演示只读免费</p>
       <a class="star-link" href="https://github.com/myccarl/ai-shortVideo-pipeline">
         <span aria-hidden="true">★</span>
-        <span data-en="Saved you time?">帮你省了时间？</span>
-        <strong data-en="Star the project on GitHub ↗">给 GitHub 主仓库点个 Star ↗</strong>
+        <span data-en="Saved you time?" data-ru="Студия сэкономила вам время?">帮你省了时间？</span>
+        <strong data-en="Star the project on GitHub ↗" data-ru="Поставьте звезду на GitHub ↗">给 GitHub 主仓库点个 Star ↗</strong>
       </a>
     </div>
-    <figure>
-      <div id="reel" aria-hidden="true"></div>
+    <figure class="promo">
+      <a class="tour-cover" href="media/promo-zh.mp4" data-en-href="media/promo-en.mp4" data-ru-href="media/promo-ru.mp4">
+        <img src="media/promo.jpg" width="1920" height="1080" fetchpriority="high" alt="播放 myAiVideos 宣传片" data-en-alt="Play the myAiVideos trailer" data-ru-alt="Смотреть трейлер myAiVideos">
+      </a>
       <figcaption>
-        <span data-en="Template previews">特效模板示意</span>
-        <button class="motion" type="button" data-en="Pause previews">暂停预览</button>
+        <span data-en="myAiVideos trailer" data-ru="Трейлер myAiVideos">myAiVideos 宣传片</span>
+        <time datetime="PT30S">00:30</time>
       </figcaption>
     </figure>
+  </div>
+  <div class="curtain" aria-hidden="true">
+    <span><img src="media/halftone/ramen.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/ramen.mp4"></video></span>
+    <span><img src="media/halftone/market.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/market.mp4"></video></span>
+    <span><img src="media/halftone/lighthouse.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/lighthouse.mp4"></video></span>
+    <span><img src="media/halftone/cat.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/cat.mp4"></video></span>
+    <span><img src="media/halftone/perfume.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/perfume.mp4"></video></span>
+    <span><img src="media/halftone/tea.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/tea.mp4"></video></span>
+    <span><img src="media/halftone/train.webp" alt=""><video preload="none" muted loop playsinline src="media/strips/train.mp4"></video></span>
   </div>
 </header>
 
 <main>
 <section id="walkthrough">
   <div class="wrap">
-    <p class="eyebrow" data-en="Walkthrough · Huamei Bistro">上手实录 · 华美小酒馆</p>
-    <h2 data-en="From four photos to a 30‑second restaurant ad">从 4 张照片到 30 秒餐馆短片</h2>
-    <p class="sub" data-en="The restaurant sent photos of the owner, the storefront, the ribs and the finished dish. See how we planned 14 shots and tried a second opening without losing the first.">老板发来了自己的照片，还有门头、鲜排骨和火锅成品照。看看我们怎么安排 14 个镜头，再试着换个开场，让老板早点出镜。</p>
+    <p class="eyebrow" data-en="Walkthrough · Huamei Bistro" data-ru="Обзор студии · Бистро «Хуамэй»">上手实录 · 华美小酒馆</p>
+    <h2 data-en="From four photos to a 30‑second restaurant ad" data-ru="Из четырёх фото в 30-секундный ролик для ресторана">从 4 张照片到 30 秒餐馆短片</h2>
+    <p class="sub" data-en="The restaurant sent photos of the owner, the storefront, the ribs and the finished dish. See how we planned 14 shots and tried a second opening without losing the first." data-ru="Владелец прислал фото фасада, свой портрет и два снимка рёбрышек до и после приготовления. Посмотрите, как мы спланировали 14 кадров и сняли новое начало, сохранив первый вариант.">老板发来了自己的照片，还有门头、鲜排骨和火锅成品照。看看我们怎么安排 14 个镜头，再试着换个开场，让老板早点出镜。</p>
     <div class="tour">
       <figure>
         <a class="tour-cover" href="media/huamei-walkthrough-zh.mp4" data-en-href="https://youtu.be/P93NH0ErwW4">
-          <img src="media/huamei-walkthrough.jpg" data-en-src="media/huamei-walkthrough.en.jpg" width="1920" height="1080" loading="lazy" alt="播放华美小酒馆工作台实录，3 分 21 秒" data-en-alt="Watch the Huamei Bistro walkthrough on YouTube, 3 minutes 22 seconds">
+          <img src="media/huamei-walkthrough.jpg" data-en-src="media/huamei-walkthrough.en.jpg" width="1920" height="1080" loading="lazy" alt="播放华美小酒馆工作台实录，3 分 21 秒" data-ru-alt="Обзор студии на примере бистро «Хуамэй» на YouTube, 3 минуты 22 секунды" data-en-alt="Watch the Huamei Bistro walkthrough on YouTube, 3 minutes 22 seconds">
         </a>
         <figcaption>
-          <span data-en="English narration · Chinese interface">中文讲解 · 720p</span>
-          <a href="media/huamei-walkthrough-zh.mp4" data-en-href="https://youtu.be/P93NH0ErwW4" data-en="Watch on YouTube · 3:22 ↗">单独播放 · 3:21 ↗</a>
+          <span data-en="English narration · Chinese interface" data-ru="Английская озвучка · Китайский интерфейс">中文讲解 · 720p</span>
+          <a href="media/huamei-walkthrough-zh.mp4" data-en-href="https://youtu.be/P93NH0ErwW4" data-en="Watch on YouTube · 3:22 ↗" data-ru="Смотреть на YouTube · 3:22 ↗">单独播放 · 3:21 ↗</a>
         </figcaption>
       </figure>
       <div class="chapters">
-        <h3 data-en="Jump to a chapter">按章节观看</h3>
+        <h3 data-en="Jump to a chapter" data-ru="Перейти к главе">按章节观看</h3>
         <ol>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=14.433" data-en-href="https://youtu.be/P93NH0ErwW4?t=15"><span data-en="00:15">00:14</span><b data-en="Write the brief">把拍摄需求告诉助手</b></a></li>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=45" data-en-href="https://youtu.be/P93NH0ErwW4?t=43"><span data-en="00:43">00:45</span><b data-en="Test the chopstick shot">试拍筷子夹排骨</b></a></li>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=73.767" data-en-href="https://youtu.be/P93NH0ErwW4?t=73"><span data-en="01:13">01:14</span><b data-en="Find shot 8 on the canvas">在画布上找到第 8 镜</b></a></li>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=97.533" data-en-href="https://youtu.be/P93NH0ErwW4?t=96"><span data-en="01:36">01:38</span><b data-en="Try a different opening">调整开场，保留原版</b></a></li>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=113.633" data-en-href="https://youtu.be/P93NH0ErwW4?t=112"><span data-en="01:52">01:54</span><b data-en="Shot reuse and credits">看镜头复用和点数消耗</b></a></li>
-          <li><a href="media/huamei-walkthrough-zh.mp4#t=170.667" data-en-href="https://youtu.be/P93NH0ErwW4?t=172"><span data-en="02:52">02:51</span><b data-en="Watch the finished ad">看完整的 30 秒成片</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=14.433" data-en-href="https://youtu.be/P93NH0ErwW4?t=15"><span data-en="00:15" data-ru="00:15">00:14</span><b data-en="Write the brief" data-ru="Заполняем бриф">把拍摄需求告诉助手</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=45" data-en-href="https://youtu.be/P93NH0ErwW4?t=43"><span data-en="00:43" data-ru="00:43">00:45</span><b data-en="Test the chopstick shot" data-ru="Снимаем пробный кадр с палочками">试拍筷子夹排骨</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=73.767" data-en-href="https://youtu.be/P93NH0ErwW4?t=73"><span data-en="01:13" data-ru="01:13">01:14</span><b data-en="Find shot 8 on the canvas" data-ru="Находим кадр № 8 на холсте">在画布上找到第 8 镜</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=97.533" data-en-href="https://youtu.be/P93NH0ErwW4?t=96"><span data-en="01:36" data-ru="01:36">01:38</span><b data-en="Try a different opening" data-ru="Пробуем другое начало">调整开场，保留原版</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=113.633" data-en-href="https://youtu.be/P93NH0ErwW4?t=112"><span data-en="01:52" data-ru="01:52">01:54</span><b data-en="Shot reuse and credits" data-ru="Проверяем повторы и титры">看镜头复用和点数消耗</b></a></li>
+          <li><a href="media/huamei-walkthrough-zh.mp4#t=170.667" data-en-href="https://youtu.be/P93NH0ErwW4?t=172"><span data-en="02:52" data-ru="02:52">02:51</span><b data-en="Watch the finished ad" data-ru="Смотрим готовый ролик">看完整的 30 秒成片</b></a></li>
         </ol>
       </div>
     </div>
-    <p class="tour-note"><strong data-en="Merchant workspace · Development preview">商家空间 · 开发预览</strong><span data-en="Off by default. Teams can manage merchant profiles, production orders and asset permissions. Client review is not available yet. We edited the footage and added narration and captions locally, then imported the cut for review. Branching requires creative mode.">默认关闭。启用后可管理商家档案、制作工单与素材授权，暂不支持客户在线审片。新建分支需开启创作模式。本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。</span></p>
+    <p class="tour-note"><strong data-en="Merchant workspace · Development preview" data-ru="Кабинет клиента · Предварительная версия">商家空间 · 开发预览</strong><span data-en="Off by default. Teams can manage merchant profiles, production orders and asset permissions. Client review is not available yet. We edited the footage and added narration and captions locally, then imported the cut for review. Branching requires creative mode." data-ru="По умолчанию кабинет отключён. В нём можно управлять профилями клиентов, заказами и доступом к материалам. Онлайн-согласование пока недоступно. Для этого примера мы сделали монтаж, озвучку и субтитры локально, а затем загрузили ролик для покадровой проверки. Создавать ответвления можно в творческом режиме.">默认关闭。启用后可管理商家档案、制作工单与素材授权，暂不支持客户在线审片。新建分支需开启创作模式。本例在本地完成剪辑、配音和字幕，再导入工作台逐镜查看。</span></p>
   </div>
 </section>
 
 <section id="effects">
   <div class="wrap">
-    <p class="eyebrow" data-en="01 / Effect clips">01 / 特效短片</p>
+    <p class="eyebrow" data-en="01 / Effect clips" data-ru="01 / Эффекты">01 / 特效短片</p>
     <div class="heading">
-      <h2 data-en="24 ways to move a frame">24 款特效，让照片动起来</h2>
-      <button class="motion" type="button" data-en="Pause previews">暂停预览</button>
+      <h2 data-en="24 ways to move a frame" data-ru="24 способа оживить кадр">24 款特效，让照片动起来</h2>
+      <button class="motion" type="button" data-en="Pause previews" data-ru="Приостановить">暂停预览</button>
     </div>
-    <p class="sub" data-en="Try a camera move, shift the light or showcase a product. Start with one photo for 18 effects. The five transitions and Whip pan use two photos, one for each end.">从运镜、光效氛围到商品展示，18 款特效用一张图就能开始。5 款转场和「甩镜切换」需要两张图，分别指定首帧和尾帧。</p>
+    <p class="sub" data-en="Try a camera move, shift the light or showcase a product. Start with one photo for 18 effects. The five transitions and Whip pan use two photos, one for each end." data-ru="Меняйте ракурс и освещение или покажите товар в движении. Для 18 эффектов достаточно одного фото. Для пяти переходов и резкой панорамы нужны два снимка, начальный и конечный.">从运镜、光效氛围到商品展示，18 款特效用一张图就能开始。5 款转场和「甩镜切换」需要两张图，分别指定首帧和尾帧。</p>
     <div id="gallery"></div>
     <div class="below">
-      <p data-en="These loops illustrate each effect. Open a template in the read-only demo. Generated clips vary by model.">点击动图，在只读演示中查看模板。动图为效果示意，实际结果取决于生成模型。</p>
-      <a class="more" href="demo/#/effects" data-en="View all 24 effects ↗">浏览全部 24 款特效 ↗</a>
+      <p data-en="These loops illustrate each effect. Open a template in the read-only demo. Generated clips vary by model." data-ru="Выберите эффект, чтобы открыть шаблон в демо. Результат генерации зависит от модели.">点击动图，在只读演示中查看模板。动图为效果示意，实际结果取决于生成模型。</p>
+      <a class="more" href="demo/#/effects" data-en="View all 24 effects ↗" data-ru="Все 24 эффекта ↗">浏览全部 24 款特效 ↗</a>
     </div>
   </div>
 </section>
 
 <section id="showcase">
   <div class="wrap">
-    <p class="eyebrow" data-en="02 / Finished films">02 / 实际成片</p>
-    <h2 data-en="Two leads, one café in Dali">同一个大理故事，两位主角</h2>
-    <p class="sub" data-en="Compare two takes on the same story, or watch a pour-over tutorial. Each sample has three shots, Chinese narration and captions. Press play to hear the voiceover.">对比林知秋和林晚的两版故事，也可以看看手冲咖啡教程。每条样片均由工作台生成，包含三个镜头、配音、配乐和字幕，点击播放即可收听。</p>
+    <p class="eyebrow" data-en="02 / Finished films" data-ru="02 / Готовые фильмы">02 / 实际成片</p>
+    <h2 data-en="Two leads, one café in Dali" data-ru="Одна кофейня в Дали, две героини">同一个大理故事，两位主角</h2>
+    <p class="sub" data-en="Compare two takes on the same story, or watch a pour-over tutorial. Each sample has three shots, Chinese narration and captions. Press play to hear the voiceover." data-ru="Сравните две версии истории с Линь Чжицю и Линь Вань или посмотрите, как заварить кофе. В каждом ролике три кадра, озвучка и субтитры на китайском. Нажмите для просмотра со звуком.">对比林知秋和林晚的两版故事，也可以看看手冲咖啡教程。每条样片均由工作台生成，包含三个镜头、配音、配乐和字幕，点击播放即可收听。</p>
     <div class="wall" id="wall"></div>
   </div>
 </section>
 
 <section id="workbench">
   <div class="wrap">
-    <p class="eyebrow" data-en="03 / The workbench">03 / 创作工作台</p>
+    <p class="eyebrow" data-en="03 / The workbench" data-ru="03 / Студия">03 / 创作工作台</p>
     <div class="heading">
-      <h2 data-en="From an idea to a finished film">从一句话到成片</h2>
-      <a class="more" href="demo/" data-en="Open studio demo ↗">体验工作台 ↗</a>
+      <h2 data-en="From an idea to a finished film" data-ru="От идеи до готового фильма">从一句话到成片</h2>
+      <a class="more" href="demo/" data-en="Open studio demo ↗" data-ru="Открыть демо ↗">体验工作台 ↗</a>
     </div>
-    <a class="shot" href="demo/"><img src="media/workbench.jpg" data-en-src="media/workbench.en.jpg" width="1600" height="1000" alt="工作台首页，选题输入框、特效短片和最近项目" data-en-alt="Studio home with a topic prompt, effect clips and recent projects" loading="lazy"></a>
+    <a class="shot" href="demo/"><img src="media/workbench.jpg" data-en-src="media/workbench.en.jpg" data-ru-src="media/workbench.ru.jpg" data-ru-alt="Главная страница студии с темой ролика, эффектами и последними проектами" width="1600" height="1000" alt="工作台首页，选题输入框、特效短片和最近项目" data-en-alt="Studio home with a topic prompt, effect clips and recent projects" loading="lazy"></a>
     <ol class="flow">
-      <li><b data-en="Idea">选题</b><span data-en="Type a topic, or start from a reference video.">写一句主题，也可以给一条参考视频。</span></li>
-      <li><b data-en="Plan">方案</b><span data-en="Facts are gathered first, then you choose from scored scripts.">先查资料再写稿，几套方案打好分让你挑。</span></li>
-      <li><b data-en="Shoot">拍摄</b><span data-en="See the price, confirm, and shots are made one by one.">先看报价，确认后逐个镜头生成。</span></li>
-      <li><b data-en="Review">审核</b><span data-en="Keep a shot, or say what to change and only that one is redone.">满意就留下，不满意写一句意见，只重做这一个。</span></li>
-      <li><b data-en="Finish">成片</b><span data-en="Voiceover, captions, transitions, music and cover are added.">配音、字幕、转场、配乐和封面自动做好。</span></li>
+      <li><b data-en="Idea" data-ru="Идея">选题</b><span data-en="Type a topic, or start from a reference video." data-ru="Опишите тему или добавьте видео для примера.">写一句主题，也可以给一条参考视频。</span></li>
+      <li><b data-en="Plan" data-ru="Сценарий">方案</b><span data-en="Facts are gathered first, then you choose from scored scripts." data-ru="Студия соберёт факты и предложит несколько сценариев с оценками.">先查资料再写稿，几套方案打好分让你挑。</span></li>
+      <li><b data-en="Shoot" data-ru="Съёмка">拍摄</b><span data-en="See the price, confirm, and shots are made one by one." data-ru="Проверьте смету и подтвердите создание фильма по кадрам.">先看报价，确认后逐个镜头生成。</span></li>
+      <li><b data-en="Review" data-ru="Просмотр">审核</b><span data-en="Keep a shot, or say what to change and only that one is redone." data-ru="Сохраните удачные кадры и укажите, что переснять.">满意就留下，不满意写一句意见，只重做这一个。</span></li>
+      <li><b data-en="Finish" data-ru="Монтаж">成片</b><span data-en="Voiceover, captions, transitions, music and cover are added." data-ru="Студия добавит озвучку, субтитры, переходы, музыку и обложку.">配音、字幕、转场、配乐和封面自动做好。</span></li>
     </ol>
     <div class="moves">
-      <div><h3 data-en="Costs in plain sight">花费看得见</h3><p data-en="Quotes before filming, a bill for every shot, and limits per film and per month.">开拍前报价，每个镜头都记账，单片和每月都能设上限。</p></div>
-      <div><h3 data-en="Made for several clients">可以服务多个客户</h3><p data-en="Each client signs in to their own workspace with their own monthly limit.">每个客户登录自己的工作区，额度分开算。</p></div>
-      <div><h3 data-en="Choose a model">选择模型</h3><p data-en="Set fallback providers for regular films. Effect clips stay on your selected model.">常规成片可配置后备模型，特效短片只用你确认的模型。</p></div>
+      <div><h3 data-en="Costs in plain sight" data-ru="Контроль расходов">花费看得见</h3><p data-en="Quotes before filming, a bill for every shot, and limits per film and per month." data-ru="Смета до съёмки, расходы по кадрам и лимиты на фильм и на месяц.">开拍前报价，每个镜头都记账，单片和每月都能设上限。</p></div>
+      <div><h3 data-en="Made for several clients" data-ru="Работа с клиентами">可以服务多个客户</h3><p data-en="Each client signs in to their own workspace with their own monthly limit." data-ru="У каждого клиента своё рабочее пространство с отдельным месячным лимитом.">每个客户登录自己的工作区，额度分开算。</p></div>
+      <div><h3 data-en="Choose a model" data-ru="Выбор модели">选择模型</h3><p data-en="Set fallback providers for regular films. Effect clips stay on your selected model." data-ru="Для фильмов можно настроить резервные модели. Для эффектов используется только выбранная вами модель.">常规成片可配置后备模型，特效短片只用你确认的模型。</p></div>
     </div>
   </div>
 </section>
 
 <section id="canvas">
   <div class="wrap">
-    <p class="eyebrow" data-en="04 / The canvas">04 / 专业画布</p>
-    <h2 data-en="The whole film on one canvas">整部片子，摊开在一张画布上</h2>
-    <p class="sub" data-en="Who is in it, where it happens and which props appear are all linked to the shots that use them. Change one, and only those shots are marked for a reshoot.">谁出镜、在哪里拍、用了什么道具，都和对应的镜头连着线。换掉其中一个，只有用到它的镜头会提示重拍。</p>
-    <div class="shot"><img src="media/canvas.jpg" data-en-src="media/canvas.en.jpg" width="1600" height="1000" alt="画布：主角、场景和道具连到每个镜头" data-en-alt="The canvas: lead, places and props linked to every shot" loading="lazy"></div>
+    <p class="eyebrow" data-en="04 / The canvas" data-ru="04 / Холст">04 / 专业画布</p>
+    <h2 data-en="The whole film on one canvas" data-ru="Весь фильм на одном холсте">整部片子，摊开在一张画布上</h2>
+    <p class="sub" data-en="Who is in it, where it happens and which props appear are all linked to the shots that use them. Change one, and only those shots are marked for a reshoot." data-ru="Линии связывают героев, локации и реквизит с кадрами. При изменении объекта студия отметит для пересъёмки только связанные с ним кадры.">谁出镜、在哪里拍、用了什么道具，都和对应的镜头连着线。换掉其中一个，只有用到它的镜头会提示重拍。</p>
+    <div class="shot"><img src="media/canvas.jpg" data-en-src="media/canvas.en.jpg" data-ru-src="media/canvas.ru.jpg" data-ru-alt="Холст со связями героев, локаций и реквизита с кадрами" width="1600" height="1000" alt="画布：主角、场景和道具连到每个镜头" data-en-alt="The canvas: lead, places and props linked to every shot" loading="lazy"></div>
     <div class="moves">
-      <div><h3 data-en="Lead, places and props">主角、场景、道具</h3><p data-en="Save them once and reuse them across projects. Keep faces and locations consistent across shots.">存一次，每个项目都能用。用同一份参考图，让不同镜头里的人物和场景保持一致。</p></div>
-      <div><h3 data-en="Combine pictures into a first frame">多图合成首帧</h3><p data-en="Pick up to ten pictures and say how they should sit together to get a shot's opening image.">最多选十张图，写一句怎么摆，合成这个镜头的第一帧。</p></div>
-      <div><h3 data-en="Edit a still, then reshoot">定格改图</h3><p data-en="Grab any frame from a take, change it with one sentence, and film again from there.">从任意一版里截一帧，一句话改好，再从这一帧重新开拍。</p></div>
-      <div><h3 data-en="Reshoot a few seconds">只重拍几秒</h3><p data-en="Mark the part that went wrong. The rest of the shot and its sound stay as they were.">圈出出错的那一段重拍，其余画面和声音原样保留。</p></div>
-      <div><h3 data-en="Drafts first, finals later">先样片，后正片</h3><p data-en="Shoot cheap 480p drafts, then turn only the ones you like into 1080p. Available with Seedance 2.5.">先用便宜的 480p 试拍，满意的再出 1080p。需选用 Seedance 2.5 模型。</p></div>
-      <div><h3 data-en="Groups, search and a minimap">分组、搜索、小地图</h3><p data-en="Fold shots into groups, jump to any line or picture, and never get lost in a long film.">镜头按段收起，搜一句台词就能跳过去，片子再长也不会迷路。</p></div>
+      <div><h3 data-en="Lead, places and props" data-ru="Герои, локации и реквизит">主角、场景、道具</h3><p data-en="Save them once and reuse them across projects. Keep faces and locations consistent across shots." data-ru="Сохраняйте материалы для других проектов. Общие образцы помогают сохранить облик героев и локаций от кадра к кадру.">存一次，每个项目都能用。用同一份参考图，让不同镜头里的人物和场景保持一致。</p></div>
+      <div><h3 data-en="Combine pictures into a first frame" data-ru="Первый кадр из нескольких фото">多图合成首帧</h3><p data-en="Pick up to ten pictures and say how they should sit together to get a shot's opening image." data-ru="Выберите до десяти изображений и опишите, как расположить объекты в кадре.">最多选十张图，写一句怎么摆，合成这个镜头的第一帧。</p></div>
+      <div><h3 data-en="Edit a still, then reshoot" data-ru="Правка стоп-кадра">定格改图</h3><p data-en="Grab any frame from a take, change it with one sentence, and film again from there." data-ru="Выберите стоп-кадр из любого дубля, опишите правку и возобновите съёмку с этого места.">从任意一版里截一帧，一句话改好，再从这一帧重新开拍。</p></div>
+      <div><h3 data-en="Reshoot a few seconds" data-ru="Пересъёмка фрагмента">只重拍几秒</h3><p data-en="Mark the part that went wrong. The rest of the shot and its sound stay as they were." data-ru="Выделите нужные секунды. Остальное видео и звук останутся без изменений.">圈出出错的那一段重拍，其余画面和声音原样保留。</p></div>
+      <div><h3 data-en="Drafts first, finals later" data-ru="От пробы до финала">先样片，后正片</h3><p data-en="Shoot cheap 480p drafts, then turn only the ones you like into 1080p. Available with Seedance 2.5." data-ru="Снимите недорогие пробы в 480p, а лучшие дубли выпустите в 1080p. Доступно с Seedance 2.5.">先用便宜的 480p 试拍，满意的再出 1080p。需选用 Seedance 2.5 模型。</p></div>
+      <div><h3 data-en="Groups, search and a minimap" data-ru="Группы, поиск и мини-карта">分组、搜索、小地图</h3><p data-en="Fold shots into groups, jump to any line or picture, and never get lost in a long film." data-ru="Сворачивайте сцены в группы и находите нужную реплику или картинку даже в длинном фильме.">镜头按段收起，搜一句台词就能跳过去，片子再长也不会迷路。</p></div>
     </div>
   </div>
 </section>
@@ -156,41 +168,41 @@
   <div class="wrap">
     <video preload="none" src="media/price-card.mp4" poster="media/price-card.jpg" muted loop playsinline controls width="540" height="960" aria-label="卖点价格卡"></video>
     <div>
-      <p class="eyebrow" data-en="05 / Product videos">05 / 电商带货</p>
-      <h2 data-en="Show your product in action">几张商品图，一条带货视频</h2>
-      <p class="sub" data-en="Upload photos and selling points, set a budget, and get a vertical video with voiceover, captions and your brand on it.">上传商品图、写上卖点、定好预算，就能拿到带配音、字幕和品牌标识的竖屏视频。</p>
+      <p class="eyebrow" data-en="05 / Product videos" data-ru="05 / Реклама товаров">05 / 电商带货</p>
+      <h2 data-en="Show your product in action" data-ru="Покажите товар в действии">几张商品图，一条带货视频</h2>
+      <p class="sub" data-en="Upload photos and selling points, set a budget, and get a vertical video with voiceover, captions and your brand on it." data-ru="Добавьте фотографии и преимущества товара, укажите бюджет и получите вертикальный ролик с озвучкой, субтитрами и оформлением бренда.">上传商品图、写上卖点、定好预算，就能拿到带配音、字幕和品牌标识的竖屏视频。</p>
       <ul>
-        <li><b data-en="A closing price card">结尾价格卡</b><span data-en="The card shows your selling points and a rolling price for about 5 seconds. It renders locally at no extra model cost.">动效持续约 5 秒，卖点依次出现，价格滚动定格。在自己的机器上渲染，不另花模型费。</span></li>
-        <li><b data-en="Your brand, every time">自动套品牌</b><span data-en="Logo, colours, slogan and end card are saved in a brand kit.">logo、配色、标语和片尾存成品牌包，每条片子自动带上。</span></li>
-        <li><b data-en="Claims are checked">卖点先核对</b><span data-en="Lines that you never gave evidence for are cut before recording.">你没提供依据的宣传语，会在配音前删掉。</span></li>
+        <li><b data-en="A closing price card" data-ru="Финальная карточка с ценой">结尾价格卡</b><span data-en="The card shows your selling points and a rolling price for about 5 seconds. It renders locally at no extra model cost." data-ru="За пять секунд на экране появляются преимущества товара и цена. Анимация создаётся локально без дополнительных расходов на модель.">动效持续约 5 秒，卖点依次出现，价格滚动定格。在自己的机器上渲染，不另花模型费。</span></li>
+        <li><b data-en="Your brand, every time" data-ru="Фирменный стиль">自动套品牌</b><span data-en="Logo, colours, slogan and end card are saved in a brand kit." data-ru="Сохраните логотип, цвета, слоган и заставку, чтобы использовать их в каждом ролике.">logo、配色、标语和片尾存成品牌包，每条片子自动带上。</span></li>
+        <li><b data-en="Claims are checked" data-ru="Проверка фактов">卖点先核对</b><span data-en="Lines that you never gave evidence for are cut before recording." data-ru="Перед записью студия уберёт неподтверждённые заявления о товаре.">你没提供依据的宣传语，会在配音前删掉。</span></li>
       </ul>
-      <a class="more" href="media/price-card.mp4" data-en="Play price card (about 5 seconds) ↗">播放价格卡（约 5 秒）↗</a>
+      <a class="more" href="media/price-card.mp4" data-en="Play price card (about 5 seconds) ↗" data-ru="Посмотреть карточку (5 с) ↗">播放价格卡（约 5 秒）↗</a>
     </div>
   </div>
 </section>
 
 <section id="compare">
   <div class="wrap">
-    <h2 data-en="Compared with the usual options">和常见方案比</h2>
+    <h2 data-en="Compared with the usual options" data-ru="Сравнение с другими решениями">和常见方案比</h2>
     <div class="scroll"><table>
-      <tr><th></th><th>myAiVideos</th><th data-en="One-click generators">通用一键成片工具</th><th data-en="Commercial SaaS">商业 SaaS</th></tr>
-      <tr><td data-en="Runs on your own server">部署在自己的服务器</td><td data-en="Yes">支持</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td></tr>
-      <tr><td data-en="Your own characters in every shot">自建角色，跨镜头长相一致</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
-      <tr><td data-en="Review and reshoot shot by shot">逐镜头审核和重拍</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
-      <tr><td data-en="Product videos with brand kits">带货视频和品牌包</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Yes">支持</td></tr>
-      <tr><td data-en="Every model charge on the bill">每笔模型花费可查</td><td data-en="Yes">支持</td><td class="no" data-en="No">不支持</td><td data-en="Partly">部分支持</td></tr>
-      <tr><td data-en="What you pay">费用</td><td data-en="Model usage only">只付模型调用费</td><td data-en="Model usage only">只付模型调用费</td><td data-en="Monthly subscription">按月订阅</td></tr>
+      <tr><th></th><th>myAiVideos</th><th data-en="One-click generators" data-ru="Генераторы в один клик">通用一键成片工具</th><th data-en="Commercial SaaS" data-ru="Облачные сервисы">商业 SaaS</th></tr>
+      <tr><td data-en="Runs on your own server" data-ru="Размещение на своём сервере">部署在自己的服务器</td><td data-en="Yes" data-ru="Да">支持</td><td data-en="Yes" data-ru="Да">支持</td><td class="no" data-en="No" data-ru="Нет">不支持</td></tr>
+      <tr><td data-en="Your own characters in every shot" data-ru="Свои герои с постоянной внешностью">自建角色，跨镜头长相一致</td><td data-en="Yes" data-ru="Да">支持</td><td class="no" data-en="No" data-ru="Нет">不支持</td><td data-en="Partly" data-ru="Частично">部分支持</td></tr>
+      <tr><td data-en="Review and reshoot shot by shot" data-ru="Проверка и пересъёмка по кадрам">逐镜头审核和重拍</td><td data-en="Yes" data-ru="Да">支持</td><td class="no" data-en="No" data-ru="Нет">不支持</td><td data-en="Partly" data-ru="Частично">部分支持</td></tr>
+      <tr><td data-en="Product videos with brand kits" data-ru="Реклама товаров и фирменный стиль">带货视频和品牌包</td><td data-en="Yes" data-ru="Да">支持</td><td class="no" data-en="No" data-ru="Нет">不支持</td><td data-en="Yes" data-ru="Да">支持</td></tr>
+      <tr><td data-en="Every model charge on the bill" data-ru="Учёт всех расходов на модели">每笔模型花费可查</td><td data-en="Yes" data-ru="Да">支持</td><td class="no" data-en="No" data-ru="Нет">不支持</td><td data-en="Partly" data-ru="Частично">部分支持</td></tr>
+      <tr><td data-en="What you pay" data-ru="Оплата">费用</td><td data-en="Model usage only" data-ru="Только за вызовы моделей">只付模型调用费</td><td data-en="Model usage only" data-ru="Только за вызовы моделей">只付模型调用费</td><td data-en="Monthly subscription" data-ru="Ежемесячная подписка">按月订阅</td></tr>
     </table></div>
   </div>
 </section>
 
 <section class="final">
   <div class="wrap">
-    <h2 data-en="Look around before you install">先逛一圈，再决定要不要部署</h2>
-    <p class="sub" data-en="The live demo runs on sample data. Nothing is generated and nothing is charged.">在线体验用的是示例数据，只能浏览，不会真的生成，也不花钱。</p>
+    <h2 data-en="Look around before you install" data-ru="Попробуйте до установки">先逛一圈，再决定要不要部署</h2>
+    <p class="sub" data-en="The live demo runs on sample data. Nothing is generated and nothing is charged." data-ru="В демо можно изучить готовые примеры. Генерация отключена, деньги не списываются.">在线体验用的是示例数据，只能浏览，不会真的生成，也不花钱。</p>
     <div class="cta">
-      <a class="btn" href="demo/" data-en="Open the live demo">打开在线体验</a>
-      <a class="more" href="https://github.com/myccarl/ai-shortVideo-pipeline/blob/main/README.zh-CN.md#快速开始" data-en="Read the setup guide" data-en-href="https://github.com/myccarl/ai-shortVideo-pipeline#quick-start">查看部署指南</a>
+      <a class="btn" href="demo/" data-en="Open the live demo" data-ru="Открыть демо">打开在线体验</a>
+      <a class="more" href="https://github.com/myccarl/ai-shortVideo-pipeline/blob/main/README.zh-CN.md#快速开始" data-ru-href="https://github.com/myccarl/ai-shortVideo-pipeline/blob/main/README.ru.md#быстрый-старт" data-en="Read the setup guide" data-ru="Инструкция по установке" data-en-href="https://github.com/myccarl/ai-shortVideo-pipeline#quick-start">查看部署指南</a>
     </div>
   </div>
 </section>
@@ -201,8 +213,8 @@
   <div class="wrap">
     <span>myAiVideos · MIT License</span>
     <a href="https://github.com/myccarl/ai-shortVideo-pipeline">GitHub ↗</a>
-    <a href="https://atomgit.com/myccarl/ai-shortVideo-pipeline" data-en="AtomGit mirror ↗">AtomGit 国内镜像 ↗</a>
-    <span data-en="Follow platform rules and local law when you publish AI-generated content.">发布 AI 生成内容，请遵守平台规则与当地法规</span>
+    <a href="https://atomgit.com/myccarl/ai-shortVideo-pipeline" data-en="AtomGit mirror ↗" data-ru="Зеркало на AtomGit ↗">AtomGit 国内镜像 ↗</a>
+    <span data-en="Follow platform rules and local law when you publish AI-generated content." data-ru="При публикации ИИ-контента соблюдайте правила площадки и местное законодательство.">发布 AI 生成内容，请遵守平台规则与当地法规</span>
   </div>
 </footer>
 

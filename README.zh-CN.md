@@ -472,7 +472,7 @@ python scripts/demo/record_snapshot.py
 cd sl-vue && VITE_DEMO=1 npx vite
 ```
 
-用 `?lang=zh` 或 `?lang=en` 切换官网语言。Pages 构建时把工作台预览素材从 `sl-vue/src/assets/effects/` 复制到 `media/effects/`，供首屏和特效区使用。成片样例由 `site/media/showcase.json` 管理（`src`、`poster`、`tag`、`title`，英文页用 `tag_en`、`title_en`）。
+官网可用 `?lang=zh`、`?lang=en` 或 `?lang=ru` 切换语言。首屏按当前语言播放 30 秒宣传片，对应 `site/media/promo-{zh,en,ru}.mp4`。Pages 构建时把工作台预览素材从 `sl-vue/src/assets/effects/` 复制到 `media/effects/`，供特效区使用。成片样例及三语标题和标签由 `site/media/showcase.json` 管理。
 
 ## 贡献
 
