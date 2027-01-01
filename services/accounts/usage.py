@@ -285,10 +285,10 @@ async def reserve_ecom_resume(ref_id: str, budget: float, spent: float, *, title
             raise QuotaExceeded("暂时无法核对续跑费用，请稍后再试") from exc
 
 
-async def settle(kind: str, ref_id: str, actual_total: float, *, reserved_only: bool = False) -> None:
+async def settle(kind: str, ref_id: str, actual_total: float, *, reserved_only: bool = False) -> bool:
     """Record the real cumulative cost of a run; open charges absorb the difference.
 
-    Never raises (runs in background jobs after the money is already spent).
+    Never raises (runs in background jobs after the money is already spent). False: the ledger could not be written.
     """
     actual = max(Decimal(0), _money(actual_total))
 
@@ -316,8 +316,10 @@ async def settle(kind: str, ref_id: str, actual_total: float, *, reserved_only: 
 
     try:
         await _with_db(fn)
+        return True
     except Exception as exc:  # noqa: BLE001
         log.warning("[额度] 结算 %s/%s 失败：%s", kind, ref_id, exc)
+        return False
 
 
 async def release(kind: str, ref_id: str) -> None:

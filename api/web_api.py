@@ -1572,10 +1572,11 @@ async def start_project_generation(
         except gen_cost.BudgetExceeded as exc:
             raise HTTPException(status_code=400, detail=f"{exc}，请减少镜头、缩短时长或换更便宜的模型")
         if take_budget.enabled():
-            prepared["project_hold"] = {"id": uuid.uuid4().hex, "limit": estimate.total,
-                                        "postprod": estimate.postprod}
+            take_budget.open_project(prepared, estimate)
         await _reserve_or_402("project", prepared.get("project_hold", {}).get("id", project_id),
                               estimate.total, title=proj.title or proj.theme)
+        # Should the service restart while the film waits for its turn, a resume goes on with this hold.
+        await _get_state_store().save(proj.conversation_id, prepared_storyboard=prepared)
 
         await update_project_fields(project_id, status="generating", error="")
         orch = _build_orchestrator(project_id)
@@ -1813,6 +1814,7 @@ async def _start_resume(proj: WebProject, bg: BackgroundTasks, ticket: Ticket) -
             try:
                 await orch.start_generation(proj.conversation_id, review=prepared)
             except Exception as exc:
+                await take_budget.close_project(prepared, completed=False)
                 log.error("[web_api] resume start failed project=%s: %s", project_id, exc, exc_info=True)
                 await orch.record_failure(proj.conversation_id, stage="clip", exc=exc)
                 await update_project_fields(project_id, status="failed", error=str(exc)[:500])

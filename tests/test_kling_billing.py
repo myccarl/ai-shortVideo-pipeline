@@ -2,19 +2,28 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
+import pytest_asyncio
+from sqlalchemy import select
 
+from api import web_api
 from config.settings import get_settings
+from db.models import UsageCharge, Workspace
 from layers.L3_visual import image_to_video as i2v
 from layers.L3_visual.image_to_video import generate_clip as real_loop
 from layers.L3_visual.providers import registry
 from layers.L3_visual.providers.base import ProviderPendingError, ProviderTaskFailedError, VideoAttempt, VideoResult
 from layers.L3_visual.providers.task_receipt import find_task
-from services.generation import cost_ledger, fakes
+from services.accounts import usage
+from services.generation import cost_ledger, fakes, take_budget
+from services.generation.web_notifier import mark_interrupted_projects
 from tests.test_confirm_charges import owed  # noqa: F401
 from tests.test_failed_job_resubmit import backup  # noqa: F401
+from tests.test_frame_review import setup
 from tests.test_paid_task import Shop
 from tests.test_product_subjects import pipeline_spy  # noqa: F401
 from tests.test_take_budget import confirm, receipt
@@ -143,6 +152,156 @@ async def test_failure_overrun_consumes_the_fallback_budget(tmp_path, monkeypatc
     with pytest.raises(ProviderTaskFailedError):
         await shop.order(fallback_budget_cny=.5)
     assert not backup.await_count
+
+
+CHARGES = select(UsageCharge).filter_by(kind="project").order_by(UsageCharge.id)
+
+
+@pytest_asyncio.fixture
+async def slow(web_env, pipeline_spy):
+    """A film whose first run was charged ¥3.00 for a video that is still on its way, in the second run too."""
+    c, _, url, _ = await setup(web_env)
+    entry = registry._entry((await c.get(url)).json()["video"]["name"])
+    original, fn, whole = entry.fn, AsyncMock(), (await c.get(url)).json()["cost"]["estimated_total_cny"]
+    pipeline_spy.setattr(entry, "fn", fn)
+
+    async def start(how="/generate"):
+        return (await c.post(url + how)).status_code
+
+    async def failed(bill, how="/generate"):
+        fn.side_effect = ProviderTaskFailedError("job-1 failed: content check", "job-1", actual_cny=bill)
+        return await start(how)
+
+    async def made(bill, listed=0):
+        async def video(**order):
+            result = await original(**order)
+            if bill is not None:
+                result.cost_cny, result.cost_is_estimate = bill, False
+            if listed:  # the production loop lists what it bought, here up to one retry
+                result.generated_frame_count = 1
+                result.video_attempts = [
+                    VideoAttempt(entry.caps.name, entry.caps.model, 5, cost, "") for cost in (bill, 3)[:listed]]
+            return result
+
+        fn.side_effect = video
+        assert await start() == 202 and (await c.get(url)).json()["status"] == "reviewing"
+        first = float((await charges())[0].amount_cny)
+        assert (await c.post(url + "/clips/0/review", json={"action": "cancel"})).is_success
+        return first
+
+    async def charges():
+        async with web_env["session_factory"]() as db:
+            return (await db.execute(CHARGES)).scalars().all()
+
+    async def books():
+        """What the film says it cost, and what the customer was charged for it."""
+        spent = (await c.get(url)).json()["cost"]["spent_cny"]
+        return spent, pytest.approx(float(sum(charge.amount_cny for charge in await charges())), abs=.001)
+
+    fn.side_effect = ProviderPendingError("job-1 is still running", "job-1")
+    for _ in range(2):
+        assert await start() == 202
+        assert await books() == (3, 3)
+    return SimpleNamespace(start=start, failed=failed, made=made, charges=charges, books=books, whole=whole, fn=fn,
+                           conversation="web:" + url.rsplit("/", 1)[1])
+
+
+@pytest.mark.parametrize("replacement,price", [(None, 3.21), (.7, .91)])
+@pytest.mark.parametrize("bill,owed", [(None, 3), (0, 0), (.7, .7)])
+async def test_a_slow_job_that_failed_costs_its_bill(slow, bill, owed, replacement, price):
+    await slow.failed(bill)
+    assert await slow.books() == (owed, owed)  # without another purchase
+    await slow.made(replacement)
+    assert "existing_task" not in slow.fn.await_args.kwargs
+    total = pytest.approx(owed + price)
+    assert await slow.books() == (total, total)
+
+
+@pytest.mark.parametrize("bill,listed,total,first", [
+    (None, 0, 3.21, 3), (.7, 0, .91, .7), (.7, 1, .91, .7), (.7, 2, 3.91, 3), (4, 0, 4.21, 3)])
+async def test_a_slow_job_that_came_costs_its_bill(slow, bill, listed, total, first):
+    assert await slow.made(bill, listed) == first  # the first charge, while the film waits for its review
+    assert slow.fn.await_args.kwargs["existing_task"] == "job-1"
+    assert await slow.books() == (total, total)
+
+
+@pytest.mark.parametrize("bill,answer", [(0, 202), (.7, 402)])
+async def test_a_bill_counts_although_another_run_does_not_fit_the_month(slow, web_env, bill, answer):
+    async with web_env["session_factory"]() as db:
+        db.add(Workspace(id=(await slow.charges())[0].workspace_id, name="customer", monthly_budget_cny=slow.whole))
+        await db.commit()
+    await slow.failed(bill)
+    assert await slow.books() == (bill, bill)
+    slow.fn.side_effect = ProviderPendingError("job-2 is still running", "job-2")
+    assert await slow.start() == answer
+    owed = bill + 3 * (answer == 202)
+    assert await slow.books() == (owed, owed)
+
+
+async def test_the_same_bill_twice_gives_back_once(slow, web_env):
+    store = web_env["store"]
+    saved = (await store.get(slow.conversation)).payload["prepared_storyboard"]
+    for _ in range(2):  # the process stopped before the books of the film were saved
+        await store.save(slow.conversation, prepared_storyboard=saved)
+        await slow.failed(.7)
+        assert await slow.books() == (.7, .7)
+
+
+async def test_a_bill_changes_the_charge_it_belongs_to(slow, web_env):
+    async with web_env["session_factory"]() as db:
+        charge = (await db.execute(CHARGES)).scalars().first()
+        charge.created_at = before = charge.created_at - timedelta(days=40)
+        workspace = charge.workspace_id
+        await db.commit()
+    await slow.failed(.7)
+    first, *others = await slow.charges()
+    assert (first.workspace_id, first.created_at, float(first.amount_cny)) == (workspace, before, .7)
+    assert not any(other.amount_cny for other in others) and (await usage.summary(workspace))["spent_cny"] == 0
+
+
+@pytest.mark.parametrize("written,charged", [(False, 3), (True, 0)])
+async def test_a_bill_the_ledger_did_not_confirm_is_written_again(slow, pipeline_spy, written, charged):
+    """``written``: the charge was corrected and only the answer of the database got lost."""
+    with_db = usage._with_db
+
+    async def unsure(fn):
+        settles = "settle" in fn.__qualname__
+        if written or not settles:
+            await with_db(fn)
+        if settles:
+            raise TimeoutError
+
+    with pipeline_spy.context() as ledger:
+        ledger.setattr(usage, "_with_db", unsure)
+        await slow.failed(0)
+    assert await slow.books() == (0, charged)
+    await slow.made(.7)
+    total = pytest.approx(.91)
+    assert await slow.books() == (total, total)
+
+
+@pytest.mark.parametrize("bill", [0, .7])
+async def test_a_bill_counts_in_a_start_that_was_resumed(slow, web_env, pipeline_spy, bill):
+    with pipeline_spy.context() as queued:  # the service restarts while the film waits for its turn
+        queued.setattr(web_api.BackgroundTasks, "add_task", lambda *_: None)
+        assert await slow.start() == 202
+    web_api.get_generation_queue().__init__()
+    await mark_interrupted_projects(session_factory=web_env["session_factory"])
+    assert await slow.failed(bill, "/resume") == 202
+    assert await slow.books() == (bill, bill)
+    assert "reserved" not in [charge.status for charge in await slow.charges()]
+
+
+async def test_the_bills_of_one_charge_add_up(monkeypatch):
+    monkeypatch.setattr(usage, "settle", settle := AsyncMock(return_value=True))
+    jobs = [*({"cost_cny": cost, "hold": "first"} for cost in (3, 3, 3, 6)), {"cost_cny": 3}]  # the last: no such hold
+    review = {"enriched_clips": [{"open_videos": jobs}], "project_hold": {"id": "first", "limit": 8, "failed_cny": 9}}
+    take_budget.open_project(review, SimpleNamespace(total=8, postprod=0))
+    for job, bill, back, charge in zip(jobs, [2.5, 4, 0, 0, 0], [.5, 0, 3, 6, 0], [8, None, 5.5, 0, None]):
+        settle.reset_mock()
+        assert await take_budget.give_back(review, job, bill) == back
+        await take_budget.settle_earlier(review["project_hold"])  # nothing is left to write
+        assert settle.await_args_list == ([] if charge is None else [call("project", "first", charge)])
 
 
 @pytest.fixture
