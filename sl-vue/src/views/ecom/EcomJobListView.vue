@@ -5,11 +5,14 @@ import { useRouter } from "vue-router";
 import { buildAuthorizedAssetUrl, extractApiError } from "@/api/webApi";
 import { queueLabel } from "@/types/web";
 import { listEcomJobs } from "@/api/ecomApi";
+import { DESKTOP_MODE } from "@/desktop/mode";
+import { useAuthStore } from "@/stores/auth";
 import { ecomStatusClass, isEcomJobActive, type EcomJobSummary } from "@/types/ecom";
 import { formatTime } from "@/utils/time";
 import EcomTabs from "@/components/ecom/EcomTabs.vue";
 
 const router = useRouter();
+const desktopAuth = DESKTOP_MODE ? useAuthStore() : null;
 const jobs = ref<EcomJobSummary[]>([]);
 const loading = ref(false);
 const error = ref("");
@@ -18,7 +21,11 @@ let timer: ReturnType<typeof setInterval> | null = null;
 async function load(): Promise<void> {
   loading.value = true;
   try {
+    const previous = jobs.value;
     jobs.value = await listEcomJobs();
+    if (desktopAuth && (!previous.length || jobs.value.some((job) =>
+      !isEcomJobActive(job.status) && previous.find((p) => p.job_id === job.job_id)?.status !== job.status
+    ))) void desktopAuth.load();
     error.value = "";
   } catch (err) {
     error.value = extractApiError(err, tx("加载带货视频列表失败"));

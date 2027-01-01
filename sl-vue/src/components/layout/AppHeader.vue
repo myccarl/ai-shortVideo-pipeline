@@ -4,6 +4,7 @@ import { computed, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import LocaleSwitch from "./LocaleSwitch.vue";
 import { useAuthStore } from "@/stores/auth";
+import { DESKTOP_MODE } from "@/desktop/mode";
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -32,20 +33,27 @@ async function signOut(): Promise<void> {
 
     <!-- 窄屏时导航单独一行，左右滑动 -->
     <nav v-if="auth.me" class="nav order-last -mx-5 flex w-screen items-center gap-x-1 overflow-x-auto px-5 text-sm font-medium whitespace-nowrap md:-mx-8 md:px-8 lg:order-none lg:mx-0 lg:w-auto lg:min-w-0 lg:flex-1 lg:px-0">
-      <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
-      <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
-      <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
-      <RouterLink to="/characters" class="nav-link">{{ tx("角色库") }}</RouterLink>
-      <RouterLink v-if="auth.merchantAccess" to="/merchant" class="nav-link">{{ tx("商家空间") }}</RouterLink>
-      <RouterLink to="/ecom" class="nav-link">{{ tx("带货视频") }}</RouterLink>
-      <RouterLink to="/tools" class="nav-link">{{ tx("画布入口") }}</RouterLink>
-      <RouterLink to="/sessions" class="nav-link">{{ tx("会话历史") }}</RouterLink>
-      <RouterLink v-if="auth.me.is_admin" to="/admin" class="nav-link">{{ tx("客户管理") }}</RouterLink>
+      <template v-if="DESKTOP_MODE">
+        <RouterLink to="/ecom" class="nav-link">{{ tx("带货视频") }}</RouterLink>
+        <RouterLink to="/settings" class="nav-link" data-testid="nav-settings">{{ tx("设置") }}</RouterLink>
+      </template>
+      <template v-else>
+        <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
+        <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
+        <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
+        <RouterLink to="/characters" class="nav-link">{{ tx("角色库") }}</RouterLink>
+        <RouterLink v-if="auth.merchantAccess" to="/merchant" class="nav-link">{{ tx("商家空间") }}</RouterLink>
+        <RouterLink to="/ecom" class="nav-link">{{ tx("带货视频") }}</RouterLink>
+        <RouterLink to="/tools" class="nav-link">{{ tx("画布入口") }}</RouterLink>
+        <RouterLink to="/sessions" class="nav-link">{{ tx("会话历史") }}</RouterLink>
+        <RouterLink v-if="auth.me.is_admin" to="/admin" class="nav-link">{{ tx("客户管理") }}</RouterLink>
+      </template>
     </nav>
 
     <div class="ml-auto flex items-center gap-x-4 sm:gap-x-5">
+      <span v-if="DESKTOP_MODE" class="text-xs" data-testid="usage-badge">{{ usageText }}</span>
       <button
-        v-if="auth.me"
+        v-else-if="auth.me"
         type="button"
         data-testid="user-menu"
         class="account flex items-center gap-2 whitespace-nowrap py-1 text-xs hover:underline"
@@ -56,7 +64,7 @@ async function signOut(): Promise<void> {
         <span v-if="usageText" data-testid="usage-badge" :class="['hidden sm:inline', nearLimit ? 'font-semibold text-rose-800' : 'text-ink']">{{ usageText }}</span>
       </button>
       <LocaleSwitch />
-      <RouterLink v-if="auth.me" to="/projects/new" class="hidden whitespace-nowrap bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-black sm:block">{{ tx("新建项目") }}</RouterLink>
+      <RouterLink v-if="auth.me && !DESKTOP_MODE" to="/projects/new" class="hidden whitespace-nowrap bg-ink px-4 py-2 text-sm font-medium text-white hover:bg-black sm:block">{{ tx("新建项目") }}</RouterLink>
     </div>
 
     <div

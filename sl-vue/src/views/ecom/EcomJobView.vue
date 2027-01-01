@@ -20,6 +20,7 @@ import {
 } from "@/api/ecomApi";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "@/stores/auth";
+import { DESKTOP_MODE } from "@/desktop/mode";
 import EcomCanvas from "@/components/commercial/EcomCanvas.vue";
 import GuidedQuote from "@/components/ecom/GuidedQuote.vue";
 import GuidedReview from "@/components/ecom/GuidedReview.vue";
@@ -52,7 +53,7 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 
 const active = computed(() => (job.value ? isEcomJobActive(job.value.status) : false));
 const canResume = computed(() => job.value?.job_id === props.id && job.value.resumable && !job.value.voice_pending);
-const rendering = computed(() => job.value?.status === "done" && job.value.offer_card?.status === "rendering");
+const rendering = computed(() => !DESKTOP_MODE && job.value?.status === "done" && job.value.offer_card?.status === "rendering");
 const cardOpen = ref(false);
 const card = ref(editableCard());
 const cardBlocked = ref("");
@@ -223,6 +224,9 @@ onMounted(async () => {
   await loadKits();
 });
 // the job may finish (and get branded) while this page is open
+watch(() => job.value?.status, (status) => {
+  if (DESKTOP_MODE && status && !isEcomJobActive(status)) void auth?.load();
+});
 watch(
   () => job.value?.branded?.kit_id ?? "",
   (kitId) => {
@@ -377,7 +381,7 @@ onBeforeUnmount(() => {
             </button>
           </section>
 
-          <section v-if="job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="offer-panel">
+          <section v-if="!DESKTOP_MODE && job.status === 'done' && job.source === 'web'" class="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3" data-testid="offer-panel">
             <div class="flex items-center justify-between gap-2 text-sm">
               <span>
                 <span class="text-neutral-500">{{ tx("结尾价格卡：") }}</span>
