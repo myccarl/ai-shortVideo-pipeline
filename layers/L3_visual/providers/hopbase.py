@@ -5,6 +5,7 @@ import base64
 import binascii
 import io
 import logging
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -35,7 +36,7 @@ def _size_for(aspect_ratio: str) -> str:
     return f"{long_side}x{short_side}" if w >= h else f"{short_side}x{long_side}"
 
 
-def _decode_png(body: dict) -> bytes:
+def _decode_png(body: dict, requested_size: str) -> tuple[bytes, int, int]:
     # A long-running generation can fail after the server has already sent HTTP 200.
     if not isinstance(body, dict) or body.get("error"):
         raise RuntimeError("HopBase image generation failed, check the request in the console")
@@ -55,12 +56,25 @@ def _decode_png(body: dict) -> bytes:
         raise RuntimeError("HopBase image exceeds the size limit")
     try:
         with Image.open(io.BytesIO(content), formats=("PNG",)) as image:
+            width, height = image.size
+            if f"{width}x{height}" != requested_size:
+                raise RuntimeError(f"HopBase returned {width}x{height}, expected {requested_size}")
             image.verify()
         with Image.open(io.BytesIO(content), formats=("PNG",)) as image:
             image.load()
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
         raise RuntimeError("HopBase returned an unreadable PNG") from exc
-    return content
+    return content, width, height
+
+
+def _charge(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        amount = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
 
 
 async def text_to_image(
@@ -103,7 +117,11 @@ async def text_to_image(
             json=payload,
         )
         response.raise_for_status()
-        content = _decode_png(response.json())
+        body = response.json()
+        content, width, height = _decode_png(body, payload["size"])
+        usage = body.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
 
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +130,10 @@ async def text_to_image(
         part = Path(directory) / "frame.png"
         part.write_bytes(content)
         os.replace(part, target)
-    return ImageResult(url=output_path, local_path=output_path, model=model_id)
+    return ImageResult(
+        url=output_path, local_path=output_path, width=width, height=height, model=model_id,
+        cost_usd=_charge(usage.get("cost_usd")), cost_cny=_charge(usage.get("cost")),
+    )
 
 
 IMAGE_BACKEND = ImageBackend(name="hopbase", module=__name__, model_setting="hopbase_image_model")

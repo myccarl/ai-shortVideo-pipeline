@@ -17,8 +17,8 @@ from services.accounts import usage
 from services.generation import take_budget as tb, take_review
 from services.generation.gate import GenerationQueue
 from tests.test_frame_review import setup
-from tests.test_product_subjects import pipeline_spy  # noqa: F401
-from tests.test_web_api import web_env  # noqa: F401
+from tests.test_product_subjects import pipeline_spy as pipeline_spy
+from tests.test_web_api import web_env as web_env
 
 pytestmark = pytest.mark.asyncio
 BODY = dict(action="regenerate", note="暖色", candidates=2)
@@ -219,7 +219,7 @@ async def test_real_loop_never_multiplies_or_falls_back(web_env, pipeline_spy):
     async def generate(**kw):
         images.append(kw["output_path"])
         Path(kw["output_path"]).write_bytes(_png())
-        return ImageResult(url="", clip_passed=False, clip_score=.1)
+        return ImageResult(url="", clip_passed=False, clip_score=.1, cost_cny=0.01)
 
     def critic(paths, prompt):
         assert len(paths) == 3
@@ -235,6 +235,7 @@ async def test_real_loop_never_multiplies_or_falls_back(web_env, pipeline_spy):
     q, body = await confirm(c, clip)
     batch = await receipt(c, url, await c.post(clip+"/review", json=body))
     assert batch["status"] == "done" and len(images) == len(calls) == spy.await_count == 2
+    assert [r["actual_cny"] for r in batch["receipts"] if r["kind"] == "image"] == [0.01, 0.01]
     assert all(not call.kwargs["allow_fallback"] for call in spy.await_args_list)
     assert batch["billing_status"] == "unverified"
     assert all(not Path(p).exists() for paths in calls for p in paths)

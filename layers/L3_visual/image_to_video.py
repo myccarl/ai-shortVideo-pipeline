@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import tempfile
+from typing import Any
 
 from config.settings import get_settings
 from layers.L2_creative.style_engine import StyleTemplate
@@ -278,7 +279,7 @@ async def generate_first_frame_options(
         num = int(start_n) + k
         path = os.path.join(output_dir, f"clip_{int(clip_no):02d}_frame_v{num}.png")
         try:
-            await generate_image(
+            image = await generate_image(
                 prompt=prompt,
                 output_path=path,
                 negative_prompt=style.get_negative_prompt(TEXTLESS_NEGATIVE_PROMPT),
@@ -297,8 +298,9 @@ async def generate_first_frame_options(
             continue
         if not os.path.isfile(path):
             continue
+        record = {"n": num, "path": path, "actual_cny": getattr(image, "cost_cny", None)}
         if review_externally:
-            records.append({"n": num, "path": path})
+            records.append(record)
             continue
         artifact = False
         try:
@@ -312,7 +314,7 @@ async def generate_first_frame_options(
             score = round(float(vs.composite_score), 3)
         except Exception as exc:  # noqa: BLE001 - scoring is advisory
             log.warning("[frames] 打分失败 %s：%s", path, exc)
-        records.append({"n": num, "path": path, "score": score, "artifact": artifact})
+        records.append(dict(record, score=score, artifact=artifact))
     return records
 
 
@@ -552,7 +554,7 @@ async def generate_clip(
                     clip_no=clip_no,
                 )
                 if take_run:
-                    await take_run.image_ready()
+                    await take_run.image_ready(actual_cny=getattr(image_result, "cost_cny", None))
                 generated_frames += 1
                 first_frame_clip_score = image_result.clip_score
                 first_frame_clip_passed = image_result.clip_passed

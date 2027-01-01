@@ -19,20 +19,20 @@ from layers.L3_visual.providers.image_backends import get_image_backend
 from services.generation import cost, frame_review
 
 
-def _png() -> bytes:
+def _png(size=(720, 1280)) -> bytes:
     out = io.BytesIO()
-    Image.new("RGB", (9, 16)).save(out, "PNG")
+    Image.new("RGB", size).save(out, "PNG")
     return out.getvalue()
 
 
 @pytest.fixture
 def cfg(monkeypatch):
-    monkeypatch.delenv("HOPBASE_BASE_URL", raising=False)
-    monkeypatch.delenv("HOPBASE_IMAGE_MODEL", raising=False)
-    monkeypatch.setenv("HOPBASE_API_KEY", "test-key")
-    monkeypatch.setenv("VISUAL_IMAGE_PROVIDER", "hopbase")
-    settings = Settings(_env_file=None, clip_consistency_enabled=False)
-    for module in (hopbase, text_to_image, frame_review):
+    settings = Settings(
+        _env_file=None, clip_consistency_enabled=False,
+        visual_image_provider="hopbase", hopbase_api_key="test-key",
+        hopbase_base_url="https://api.hop-base.com/v1", hopbase_image_model="gpt-image-2",
+    )
+    for module in (hopbase, text_to_image, frame_review, cost):
         monkeypatch.setattr(module, "get_settings", lambda: settings)
     return settings
 
@@ -58,8 +58,7 @@ def test_opt_in_only(cfg):
     assert frame_review.image_model() == "hopbase/gpt-image-2.5-flare"
 
 
-def test_frame_estimate_uses_configured_cost(cfg, monkeypatch):
-    monkeypatch.setattr(cost, "get_settings", lambda: cfg)
+def test_frame_estimate_uses_configured_cost(cfg):
     cfg.first_frame_candidates = 2
     cfg.image_cost_cny = 0.37
     assert cost.estimate_clip_cost("kling", 5).first_frames == 0.74
@@ -72,7 +71,7 @@ async def test_generate_image(cfg, endpoint, tmp_path, caplog):
         result = await text_to_image.generate_image(
             "harbour", str(out), positive_suffix="  sunset ", negative_prompt="fog",
         )
-    assert result == ImageResult(url=str(out), local_path=str(out), model="gpt-image-2")
+    assert result == ImageResult(url=str(out), local_path=str(out), width=720, height=1280, model="gpt-image-2")
     assert out.read_bytes() == _png()
     assert list(out.parent.iterdir()) == [out]
     assert "negative_prompt" in caplog.text
@@ -90,8 +89,29 @@ async def test_generate_image(cfg, endpoint, tmp_path, caplog):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("usage", "cny", "usd"), [
+    ({"cost": 0.3264, "cost_usd": 0.048}, 0.3264, 0.048),
+    ({"cost": 0, "cost_usd": 0}, 0, 0),
+    ({"cost_usd": "0.048"}, None, 0.048),
+    ({"cost": "NaN", "cost_usd": False}, None, None),
+    (None, None, None),
+])
+async def test_reported_cost(cfg, endpoint, tmp_path, usage, cny, usd):
+    body = endpoint.return_value.json()
+    if usage is not None:
+        body["usage"] = usage
+    endpoint.return_value = httpx.Response(200, json=body)
+    result = await text_to_image.generate_image("sea", str(tmp_path / "shot.png"))
+    assert result.cost_cny == cny
+    assert result.cost_usd == usd
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["", "gpt-image-2"])
 async def test_overrides(cfg, endpoint, tmp_path, model):
+    endpoint.return_value = httpx.Response(200, json={
+        "data": [{"b64_json": base64.b64encode(_png((1280, 720))).decode()}],
+    })
     cfg.hopbase_base_url = "https://images.example/v1/"
     cfg.hopbase_image_model = "gpt-image-2.5-flare"
     result = await text_to_image.generate_image("sea", str(tmp_path / "shot.png"), model=model, aspect_ratio="16:9")
@@ -100,6 +120,7 @@ async def test_overrides(cfg, endpoint, tmp_path, model):
     assert str(request.url) == "https://images.example/v1/images/generations"
     assert json.loads(request.content)["model"] == result.model == (model or cfg.hopbase_image_model)
     assert json.loads(request.content)["size"] == "1280x720"
+    assert (result.width, result.height) == (1280, 720)
 
 
 @pytest.mark.asyncio
@@ -120,6 +141,8 @@ async def test_no_paid_retry(cfg, endpoint, tmp_path, status):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body", [
     {"error": {"message": "failed"}, "data": [{"b64_json": base64.b64encode(_png()).decode()}]},
+    {"data": [{"b64_json": base64.b64encode(_png((9, 16))).decode()}]},
+    {"data": [{"b64_json": base64.b64encode(_png((480, 480))).decode()}]},
     {"data": []}, {"data": "broken"}, {"data": [{"url": "https://files.example/image.png"}]},
     {"data": [{"b64_json": "!"}]}, {"data": [{"b64_json": base64.b64encode(_png()[:40]).decode()}]},
 ])
@@ -164,7 +187,7 @@ def test_size_limit_includes_base64_rounding(monkeypatch):
     monkeypatch.setattr(hopbase, "MAX_IMAGE_BYTES", 2)
     for content in (b"abc", b"abcd"):
         with pytest.raises(RuntimeError, match="size limit"):
-            hopbase._decode_png({"data": [{"b64_json": base64.b64encode(content).decode()}]})
+            hopbase._decode_png({"data": [{"b64_json": base64.b64encode(content).decode()}]}, "720x1280")
 
 
 @pytest.mark.asyncio

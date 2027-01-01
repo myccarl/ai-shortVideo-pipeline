@@ -49,7 +49,7 @@ from layers.L2_creative.character_manager import list_characters
 from layers.L2_creative.creative_skills import list_creative_skills
 from layers.L2_creative.schemas import get_narration_char_limit, get_shot_narration_char_limit
 from layers.L2_creative.style_engine import get_template, list_template_names, load_all_templates
-from layers.L4_audio.cost_estimator import estimate_clip_cost, estimate_clips_total_cost
+from layers.L4_audio.cost_estimator import estimate_clips_total_cost
 import services.generation.cost as gen_cost
 from config.settings import get_settings as _get_settings
 from layers.L3_visual.providers import registry as video_registry
@@ -541,6 +541,8 @@ async def _build_project_detail(proj: WebProject) -> dict[str, Any]:
                         "artifact": not blind and bool(opt.get("artifact")),
                         "note": str(opt.get("note") or ""),
                         "cost_cny": float(opt.get("cost_cny") or 0),
+                        "estimated_cny": opt.get("estimated_cny"),
+                        "actual_cny": opt.get("actual_cny"),
                         "origin": opt.get("origin"),
                     }
                 )

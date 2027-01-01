@@ -103,8 +103,9 @@ def _options(project, index, review, stage):
 
 def _money(options, stage):
     if stage == "frame":
-        return round(sum(o.get("cost_cny", 0) + (o.get("evaluation") or {}).get("estimated_cny", 0)
-                         for o in options), 4), 0
+        cost = sum(o.get("cost_cny", 0) + (o.get("evaluation") or {}).get("estimated_cny", 0) for o in options)
+        measured = sum(o.get("actual_cny") or 0 for o in options)
+        return round(cost, 4), round(measured, 4)
     return (round(sum(o.get("total_cny", o.get("cost_cny", 0)) for o in options), 4),
             round(sum(o.get("measured_cny", 0) for o in options), 4))
 

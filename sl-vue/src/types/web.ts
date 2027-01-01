@@ -327,6 +327,8 @@ export interface WebFrameOption {
   artifact: boolean;
   note: string;
   cost_cny: number;
+  estimated_cny?: number | null;
+  actual_cny?: number | null;
   /** 从视频里截的，或由另一张改成的；自动生成的没有 */
   origin?: { type: "grab"; shot: number; version: number; time: number } | { type: "edit"; from: number } | { type: "compose"; refs: PictureRef[] } | null;
 }
@@ -441,6 +443,8 @@ export interface WebShot {
     status: "generating" | "scoring" | "failed" | "partial" | "done" | "stale";
     failed?: number[];
     spec_error?: string;
+    image_estimate_cny?: number;
+    image_actual_cny?: number | null;
     review_estimate_cny?: number;
     review_actual_cny?: number | null;
     review_elapsed_ms?: number;
