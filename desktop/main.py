@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 PORT = 47615  # fixed when free: the page's own settings are kept per address
 IDLE_EXIT_SEC = 30 * 60
+MAC_OPEN_TIMEOUT = 10
 log = logging.getLogger("desktop")
 
 
@@ -34,7 +35,8 @@ def _call(port: int, path: str, method: str = "GET") -> dict:
     # never through the system proxy
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/desktop/{path}", method=method)
-    with opener.open(req, timeout=3) as res:
+    # Wait for the running Mac instance to report the outcome of /usr/bin/open.
+    with opener.open(req, timeout=MAC_OPEN_TIMEOUT + 2 if sys.platform == "darwin" else 3) as res:
         return json.load(res)
 
 
@@ -42,8 +44,11 @@ def show_running(data: Path) -> bool:
     """Another copy holds the lock: ask it to bring up a window."""
     for _ in range(60):
         try:
-            _call(int((data / "port").read_text()), "open", "POST")
-            return True
+            result = _call(int((data / "port").read_text()), "open", "POST")
+            return result.get("ok") is True
+        except TimeoutError:
+            # The first process may already be opening the browser. Don't repeat the POST.
+            return False
         except (OSError, ValueError):
             time.sleep(0.5)
     return False
@@ -80,7 +85,7 @@ class Windows:
 
     def open(self) -> None:
         if sys.platform == "darwin":
-            subprocess.run(["/usr/bin/open", self.url], check=True, timeout=10)
+            subprocess.run(["/usr/bin/open", self.url], check=True, timeout=MAC_OPEN_TIMEOUT)
         elif exe := _browser():
             self.procs.append(subprocess.Popen([
                 exe, f"--app={self.url}", f"--user-data-dir={self.profile}", "--window-size=1360,900",

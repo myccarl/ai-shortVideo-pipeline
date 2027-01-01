@@ -120,3 +120,21 @@ def test_browser_error_does_not_end_watcher_or_consume_quit(monkeypatch, error):
     main._mac_commands(window, quitting)
     assert window.open.call_args_list == [call(), call(), call()]
     assert quitting.is_set()
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_second_launch_reports_actual_browser_result_without_repeating_request(tmp_path, monkeypatch, ok):
+    (tmp_path / "port").write_text("47615")
+    request = Mock(return_value={"ok": ok})
+    monkeypatch.setattr(main, "_call", request)
+    assert main.show_running(tmp_path) is ok
+    request.assert_called_once_with(47615, "open", "POST")
+
+
+def test_second_launch_does_not_spawn_more_windows_on_timeout(tmp_path, monkeypatch):
+    (tmp_path / "port").write_text("47615")
+    request = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr(main, "_call", request)
+    monkeypatch.setattr(main.time, "sleep", Mock())
+    assert not main.show_running(tmp_path)
+    request.assert_called_once_with(47615, "open", "POST")
