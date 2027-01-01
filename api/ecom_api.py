@@ -5,7 +5,6 @@ import asyncio
 import base64
 import binascii
 import logging
-import os
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -163,6 +162,11 @@ def _decode(images: list[EcomImage]) -> list[tuple[str, bytes]]:
     return out
 
 
+def _require_offer_cards(request: Request) -> None:
+    if reason := getattr(request.app.state, "offer_card_disabled_reason", ""):
+        raise HTTPException(status_code=400, detail=reason)
+
+
 def _card_or_400(body: OfferCardBody) -> dict[str, Any]:
     if reason := offer_card.unavailable_reason():
         raise HTTPException(status_code=400, detail=reason)
@@ -180,8 +184,11 @@ def _job_or_404(job_id: str) -> dict[str, Any]:
 
 
 @router.get("/options", dependencies=[Depends(require_web_auth)])
-async def ecom_options() -> dict[str, Any]:
-    include_fake = bool(os.getenv("WEB_FAKE_PIPELINE"))
+async def ecom_options(request: Request) -> dict[str, Any]:
+    from services.generation.fakes import is_fake_pipeline_enabled
+
+    include_fake = is_fake_pipeline_enabled()
+    card_disabled = getattr(request.app.state, "offer_card_disabled_reason", "")
     configured = [c.name for c in video_registry.list_providers(include_fake=include_fake)]
     return {
         "guided": {"budget_cny": web_jobs.GUIDED_BUDGET_CNY, "estimates": {
@@ -197,13 +204,15 @@ async def ecom_options() -> dict[str, Any]:
         "default_budget_cny": float(get_settings().product_budget_cny),
         "max_budget_cny": web_jobs.HARD_BUDGET_CAP_CNY,
         "max_images": web_jobs.MAX_IMAGES,
-        "offer_card": {"unavailable": offer_card.unavailable_reason(), "seconds": offer_card.CARD_SEC},
+        "offer_card": {"unavailable": card_disabled or offer_card.unavailable_reason(), "seconds": offer_card.CARD_SEC},
         "fake_mode": include_fake,
     }
 
 
 @router.post("/jobs", status_code=201, dependencies=[Depends(require_web_auth)])
-async def create_ecom_job(body: CreateEcomJobRequest) -> dict[str, Any]:
+async def create_ecom_job(body: CreateEcomJobRequest, request: Request) -> dict[str, Any]:
+    if body.offer_card is not None:
+        _require_offer_cards(request)
     images = _decode(body.images)
     if body.product_id and not images:
         try:
@@ -448,8 +457,9 @@ async def apply_job_brand(job_id: str, body: ApplyBrandRequest) -> dict[str, Any
 
 
 @router.post("/offer-points", dependencies=[Depends(require_web_auth)])
-async def draft_offer_points(body: DraftPointsRequest) -> dict[str, Any]:
+async def draft_offer_points(body: DraftPointsRequest, request: Request) -> dict[str, Any]:
     """Draft the price card's selling points from the seller's own text (one small model call)."""
+    _require_offer_cards(request)
     ref = "points-" + web_jobs.new_job_id()
     cost = CostLedger.llm_cost()
     await _reserve_or_402("ecom", ref, cost, title="起草价格卡卖点")
@@ -467,8 +477,9 @@ async def draft_offer_points(body: DraftPointsRequest) -> dict[str, Any]:
 
 
 @router.post("/jobs/{job_id}/offer-card", dependencies=[Depends(require_web_auth)])
-async def set_job_offer_card(job_id: str, body: SetOfferCardRequest) -> dict[str, Any]:
+async def set_job_offer_card(job_id: str, body: SetOfferCardRequest, request: Request) -> dict[str, Any]:
     """Add, change or remove the price card of a finished video (local, free)."""
+    _require_offer_cards(request)
     detail = _job_or_404(job_id)
     if detail["source"] != "web" or detail["status"] != "done":
         raise HTTPException(status_code=409, detail="成片完成后才能改价格卡")

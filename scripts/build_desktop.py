@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from importlib import metadata
 from pathlib import Path
@@ -96,8 +97,10 @@ def copy_code(target: Path) -> None:
 
 
 def build_pages(target: Path) -> None:
+    env = dict(os.environ, VITE_DESKTOP="1", VITE_BASE="/", VITE_BACKEND_BASE="",
+               VITE_DEMO="0", VITE_USE_MOCK="false")
     subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(target), "--emptyOutDir",
-                    "--logLevel", "warn"], cwd=ROOT / "sl-vue", env={**os.environ, "VITE_DESKTOP": "1"}, check=True)
+                    "--logLevel", "warn"], cwd=ROOT / "sl-vue", env=env, check=True)
     shutil.rmtree(target / "demo-data", ignore_errors=True)  # only the online demo reads it
 
 
@@ -159,9 +162,21 @@ def main() -> None:
     final = opt.out.resolve() / NAME
     if final.exists() and not (final / "app" / "desktop" / "main.py").is_file():
         sys.exit(f"{final} 不是之前打的包，不敢覆盖")
-    folder = final.with_name(NAME + ".building")  # a build that fails leaves the last good one alone
-    if folder.exists():
-        shutil.rmtree(folder)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=final.parent, prefix="sv-build-") as stage:
+        folder = Path(stage) / NAME
+        build_folder(folder, ffmpeg)
+        if final.exists():
+            shutil.rmtree(final)
+        folder.rename(final)
+    size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
+    print(f"{final}  {size / 1e6:.0f} MB")
+    setup = final.with_name(f"{NAME}-安装.exe")
+    pack_setup(final / "app" / "uninstall.exe", final, setup)
+    print(f"{setup}  {setup.stat().st_size / 1e6:.0f} MB")
+
+
+def build_folder(folder: Path, ffmpeg: Path) -> None:
     copy_code(folder / "app")
     copy_python(folder / "runtime")
     copy_packages(folder / "runtime" / "Lib" / "site-packages")
@@ -176,19 +191,11 @@ def main() -> None:
     subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-B", "-X", "utf8", "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]); import desktop.main, desktop.server",
                     str(folder / "app")], check=True, cwd=folder)  # nothing it starts with is missing
-    if final.exists():
-        shutil.rmtree(final)
-    folder.rename(final)
     # Compiled ahead for a faster start. By hash: the setup file does not keep exact file times,
     # and Python would otherwise compile everything again.
-    subprocess.run([str(final / "runtime" / "python.exe"), "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
+    subprocess.run([str(folder / "runtime" / "python.exe"), "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
                     "--invalidation-mode", "unchecked-hash",
-                    str(final / "runtime" / "Lib"), str(final / "app")], check=True)
-    size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
-    print(f"{final}  {size / 1e6:.0f} MB")
-    setup = final.with_name(f"{NAME}-安装.exe")
-    pack_setup(final / "app" / "uninstall.exe", final, setup)
-    print(f"{setup}  {setup.stat().st_size / 1e6:.0f} MB")
+                    str(folder / "runtime" / "Lib"), str(folder / "app")], check=True)
 
 
 if __name__ == "__main__":

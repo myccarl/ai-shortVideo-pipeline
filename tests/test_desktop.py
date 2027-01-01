@@ -45,6 +45,45 @@ def client(app, host=HOST):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flag, expected", [
+    ("false", False), ("0", False), ("", False), ("unknown", False),
+    ("1", True), (" True ", True), ("YES", True), ("on", True),
+])
+async def test_desktop_and_product_page_report_the_actual_pipeline(app, monkeypatch, flag, expected):
+    from services.generation.fakes import is_fake_pipeline_enabled
+
+    monkeypatch.setenv("WEB_FAKE_PIPELINE", flag)
+    async with client(app) as c:
+        settings = (await c.get("/api/v1/desktop/settings")).json()
+        options = (await c.get("/api/v1/web/ecom/options")).json()
+    assert settings["fake_mode"] is options["fake_mode"] is is_fake_pipeline_enabled() is expected
+
+
+@pytest.mark.asyncio
+async def test_desktop_disables_offer_cards_before_billing(app, monkeypatch):
+    import api.ecom_api as ecom
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("desktop must not reserve or draft a price card")
+
+    monkeypatch.setattr(ecom, "_reserve_or_402", unexpected)
+    monkeypatch.setattr(ecom.offer_card, "draft_points", unexpected)
+    monkeypatch.setattr(ecom.offer_card, "unavailable_reason", lambda: "")
+    async with client(app) as c:
+        base = "/api/v1/web/ecom"
+        options = (await c.get(base + "/options")).json()
+        assert "桌面" in options["offer_card"]["unavailable"]
+        for endpoint, body in [
+            ("/jobs", {"title": "test", "offer_card": {}}),
+            ("/offer-points", {"title": "test"}),
+            ("/jobs/web-1/offer-card", {"offer_card": {}}),
+        ]:
+            resp = await c.post(base + endpoint, json=body)
+            assert resp.status_code == 400
+            assert resp.json()["detail"] == options["offer_card"]["unavailable"]
+
+
+@pytest.mark.asyncio
 async def test_only_the_apps_own_window_may_use_it(app):
     ping = "/api/v1/desktop/ping"
     async with client(app) as c:

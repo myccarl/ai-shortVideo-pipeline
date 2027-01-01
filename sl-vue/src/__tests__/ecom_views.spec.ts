@@ -1,8 +1,12 @@
 import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia } from "pinia";
+import { useAuthStore } from "@/stores/auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const push = vi.fn();
 const query: Record<string, string> = {};
+const mode = vi.hoisted(() => ({ DESKTOP_MODE: false }));
+vi.mock("@/desktop/mode", () => mode);
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push }),
   useRoute: () => ({ query }),
@@ -83,6 +87,7 @@ beforeEach(() => {
   globalThis.URL.revokeObjectURL = vi.fn();
 });
 afterEach(() => {
+  mode.DESKTOP_MODE = false;
   vi.clearAllMocks();
   return setupLocale("zh");
 });
@@ -448,6 +453,40 @@ describe("offer card", () => {
     expect(wrapper.get('[data-testid="offer-toggle"]').attributes("disabled")).toBeDefined();
     expect(wrapper.text()).toContain("价格卡需要服务器装有 Chrome");
     wrapper.unmount();
+  });
+
+  it("hides price card controls on both desktop pages, including completed jobs", async () => {
+    mode.DESKTOP_MODE = true;
+    vi.mocked(ecomApi.fetchEcomJob).mockResolvedValue(detail());
+    const form = mount(EcomNewJobView);
+    const job = mount(EcomJobView, { props: { id: "web-1" } });
+    await flushPromises();
+    expect(form.find('[data-testid="offer-toggle"]').exists()).toBe(false);
+    expect(job.text()).toContain("冲锋裤");
+    expect(job.find('[data-testid="offer-panel"]').exists()).toBe(false);
+    expect(job.find('[data-testid="offer-open"]').exists()).toBe(false);
+    form.unmount();
+    job.unmount();
+  });
+
+  it("refreshes desktop spending once when a running job finishes", async () => {
+    mode.DESKTOP_MODE = true;
+    const pinia = createPinia();
+    const load = vi.spyOn(useAuthStore(pinia), "load").mockResolvedValue(true);
+    vi.mocked(ecomApi.fetchEcomJob)
+      .mockResolvedValueOnce(detail({ status: "running" }))
+      .mockResolvedValueOnce(detail());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const job = mount(EcomJobView, { props: { id: "web-1" }, global: { plugins: [pinia] } });
+    try {
+      await flushPromises();
+      expect(load).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      job.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("changes the card of a finished video and shows a failed render", async () => {

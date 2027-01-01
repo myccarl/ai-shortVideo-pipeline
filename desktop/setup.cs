@@ -1,7 +1,7 @@
 // The one file people get. The program's files follow this one as a zip, then a 32-byte
 // SHA-256 of that zip, its length (8 bytes) and MAGIC (see scripts/build_desktop.py).
-// Unpacking 11,000 files by hand is easily cut short, and then nothing starts; here a new copy
-// takes the old one's place only when all of it is there. Films and keys are kept elsewhere.
+// Stage the complete package first. Only the program's own entries switch versions;
+// personal files and sibling folders never move.
 //
 //   /dir=<folder>  install there    /quiet  no window, no shortcuts, do not open the program
 //
@@ -64,6 +64,71 @@ static class Setup
 
     static void Install(string target, Action<int, string> progress)
     {
+        using (var gate = new Mutex(false, @"Local\ShortVideoStudio-Install"))
+        {
+            try { if (!gate.WaitOne(0)) throw new Problem("已有安装程序在运行。"); }
+            catch (AbandonedMutexException) { } // the previous installer stopped mid-update
+            try { InstallLocked(target, progress); }
+            finally { gate.ReleaseMutex(); }
+        }
+    }
+
+    const string UpdatePrefix = ".sv-update-";
+
+    static bool Exists(string path) { return File.Exists(path) || Directory.Exists(path); }
+
+    static void Move(string source, string dest)
+    {
+        for (int i = 0; ; i++)
+        {
+            try
+            {
+                if (File.Exists(source)) File.Move(source, dest);
+                else Directory.Move(source, dest);
+                return;
+            }
+            catch (IOException)
+            {
+                // A virus scanner may briefly hold a newly extracted file.
+                if (i >= 20 || Exists(dest) || !Exists(source)) throw;
+                Thread.Sleep(500);
+            }
+        }
+    }
+
+    // Until pending is renamed to committed, put each old entry back. A second
+    // interruption is safe: a restored entry has no copy left under previous.
+    static void RollBack(string target, string work)
+    {
+        foreach (string name in Ours.Reverse())
+        {
+            string current = Path.Combine(target, name);
+            string previous = Path.Combine(work, "previous", name);
+            string next = Path.Combine(work, "next", name);
+            bool added = File.Exists(Path.Combine(work, "added-" + name));
+            if (!Exists(previous) && !added) continue;
+            if (Exists(current) && !Exists(next)) Move(current, next);
+            if (Exists(previous)) Move(previous, current);
+        }
+    }
+
+    static void Recover(string target)
+    {
+        foreach (var dir in new DirectoryInfo(target).GetDirectories(UpdatePrefix + "*"))
+        {
+            Guid id;
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                !Guid.TryParseExact(dir.Name.Substring(UpdatePrefix.Length), "N", out id)) continue;
+            string pending = Path.Combine(dir.FullName, "pending");
+            string marker = File.Exists(pending) ? pending : Path.Combine(dir.FullName, "committed");
+            if (!File.Exists(marker) || File.ReadAllText(marker) != Magic + ":" + dir.Name) continue;
+            if (marker == pending) RollBack(target, dir.FullName);
+            Remove(dir.FullName);
+        }
+    }
+
+    static void InstallLocked(string target, Action<int, string> progress)
+    {
         using (var file = File.OpenRead(Application.ExecutablePath))
         {
             progress(0, "正在检查安装文件…");
@@ -79,51 +144,55 @@ static class Setup
                 if (!sha.ComputeHash(new BufferedStream(new Part(file, start, size), 1 << 20)).SequenceEqual(tail.Take(32)))
                     throw new Problem(broken);
 
-            string fresh = target + ".new", old = target + ".old";
-            if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any()
-                && !File.Exists(Path.Combine(target, "app", "desktop", "main.py")))
-                throw new Problem("这个文件夹里有别的东西，不能装在这里：\n" + target);
+            Directory.CreateDirectory(target);
             RefuseWhileOpen(target);
-            Remove(fresh);
-            using (var zip = new ZipArchive(new Part(file, start, size), ZipArchiveMode.Read))
-            {
-                long needed = zip.Entries.Sum(e => e.Length), done = 0;
-                var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(target)));
-                if (drive.AvailableFreeSpace < needed + 200000000)
-                    throw new Problem("磁盘空间不够，需要约 " + (needed / 1000000 + 200) + " MB。");
-                foreach (var entry in zip.Entries)
-                {
-                    string path = Path.GetFullPath(Path.Combine(fresh, entry.FullName));
-                    if (!path.StartsWith(Path.GetFullPath(fresh) + Path.DirectorySeparatorChar)) throw new Problem(broken);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    entry.ExtractToFile(path, true);
-                    if (new FileInfo(path).Length != entry.Length) throw new Problem("有文件没写完整，请再装一次。");
-                    done += entry.Length;
-                    progress((int)(done * 100 / Math.Max(1, needed)), "正在安装…");
-                }
-            }
+            Recover(target);
+            if (Directory.EnumerateFileSystemEntries(target).Any() && !IsInstalled(target))
+                throw new Problem("这个文件夹里有别的东西，不能装在这里：\n" + target);
+            string work = Path.Combine(target, UpdatePrefix + Guid.NewGuid().ToString("N"));
+            string pending = Path.Combine(work, "pending");
+            string fresh = Path.Combine(work, "next"), old = Path.Combine(work, "previous");
+            Directory.CreateDirectory(work);
+            File.WriteAllText(pending, Magic + ":" + Path.GetFileName(work));
             try
             {
-                Remove(old);
-                if (Directory.Exists(target)) Directory.Move(target, old);
-            }
-            catch (IOException) { throw new Problem(CloseFirst); }
-            catch (UnauthorizedAccessException) { throw new Problem(CloseFirst); }
-            // a virus scanner may still be reading the new files
-            for (int i = 0; ; i++)
-            {
-                try { Directory.Move(fresh, target); break; }
-                catch (IOException)
+                Directory.CreateDirectory(old);
+                using (var zip = new ZipArchive(new Part(file, start, size), ZipArchiveMode.Read))
                 {
-                    if (i < 20) { Thread.Sleep(500); continue; }
-                    if (Directory.Exists(old)) Directory.Move(old, target);
-                    throw;
+                    long needed = zip.Entries.Sum(e => e.Length), done = 0;
+                    var drive = new DriveInfo(Path.GetPathRoot(target));
+                    if (drive.AvailableFreeSpace < needed + 200000000)
+                        throw new Problem("磁盘空间不够，需要约 " + (needed / 1000000 + 200) + " MB。");
+                    foreach (var entry in zip.Entries)
+                    {
+                        string path = Path.GetFullPath(Path.Combine(fresh, entry.FullName));
+                        if (!path.StartsWith(fresh + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new Problem(broken);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        entry.ExtractToFile(path, true);
+                        if (new FileInfo(path).Length != entry.Length) throw new Problem("有文件没写完整，请再装一次。");
+                        done += entry.Length;
+                        progress((int)(done * 100 / Math.Max(1, needed)), "正在安装…");
+                    }
                 }
+                if (!IsInstalled(fresh) || !Ours.All(n => Exists(Path.Combine(fresh, n)))) throw new Problem(broken);
+                RefuseWhileOpen(target);
+                foreach (string name in Ours)
+                {
+                    string current = Path.Combine(target, name);
+                    if (Exists(current)) Move(current, Path.Combine(old, name));
+                    else File.WriteAllText(Path.Combine(work, "added-" + name), "");
+                    Move(Path.Combine(fresh, name), current);
+                }
+                File.Move(pending, Path.Combine(work, "committed"));
             }
-            if (Directory.Exists(old))
-                foreach (string item in Directory.GetFileSystemEntries(old).Where(i => !Ours.Contains(Path.GetFileName(i))))
-                    Directory.Move(item, Path.Combine(target, Path.GetFileName(item)));  // works for files too
-            try { Remove(old); } catch (Exception) { }  // only wasted space; the next install clears it
+            catch
+            {
+                // Keep the transaction if rollback itself fails, for the next run.
+                RollBack(target, work);
+                Remove(work);
+                throw;
+            }
+            try { Remove(work); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 

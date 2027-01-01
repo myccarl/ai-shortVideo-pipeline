@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-import os
 import time
 from pathlib import Path
 from typing import Callable
@@ -32,9 +31,11 @@ def create_app(web: Path, data: Path, port: int, open_window: Callable[[], None]
     import api.ecom_api as ecom
     from services.accounts import usage
     from services.accounts.context import SYSTEM
+    from services.generation.fakes import is_fake_pipeline_enabled
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.last_seen = time.monotonic()
+    app.state.offer_card_disabled_reason = "桌面版不支持价格卡"
     store = KeyStore(data / "keys.dat")
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
@@ -75,7 +76,7 @@ def create_app(web: Path, data: Path, port: int, open_window: Callable[[], None]
     @app.get("/api/v1/desktop/settings")
     async def settings():
         return {"keys": store.status(), "data_dir": str(data),
-                "fake_mode": bool(os.getenv("WEB_FAKE_PIPELINE"))}
+                "fake_mode": is_fake_pipeline_enabled()}
 
     @app.put("/api/v1/desktop/keys")
     async def save_keys(body: KeysBody):
