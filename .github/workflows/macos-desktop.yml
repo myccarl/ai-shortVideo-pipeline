@@ -1,0 +1,55 @@
+name: macOS desktop beta
+
+on:
+  push:
+    branches: [feat/macos-desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: |
+            output/media-arm64
+            output/media-arm64-sources
+          key: macos-15-arm64-media-${{ hashFiles('scripts/build_macos_media.py', 'scripts/macos_media_sources.py', 'scripts/build_desktop.py') }}
+      - name: Build relocatable FFmpeg and FFprobe
+        if: steps.media.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: python -m scripts.build_macos_media output/media-arm64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --prefix sl-vue
+      - run: python -m pip install pillow
+      - name: Build Apple silicon app and DMG
+        timeout-minutes: 15
+        run: python -m scripts.build_macos
+      - name: Install from the DMG and test offline
+        timeout-minutes: 10
+        run: python -m scripts.smoke_macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShortVideoStudio-macos-arm64
+          path: |
+            output/macos/*.dmg
+            output/macos/*.sha256
+            output/macos/Media-Sources.zip
+            output/macos/README.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

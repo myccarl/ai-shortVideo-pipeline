@@ -22,6 +22,18 @@ from typing import Literal
 
 logger = logging.getLogger(__name__)
 
+# The Apple silicon bundle supplies a readable font even when system fonts are protected.
+BUNDLED_CJK = Path(__file__).resolve().parents[2] / "assets/fonts/NotoSansCJKsc-Bold.otf"
+
+
+def ass_filter(filename: str) -> str:
+    spec = f"ass={filename}"
+    if BUNDLED_CJK.is_file():
+        # Escape the option value, then the filtergraph (the app can be moved).
+        path = re.sub(r"([\\':])", r"\\\1", str(BUNDLED_CJK.parent))
+        spec += ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
+    return spec
+
 
 @lru_cache(maxsize=8)
 def _ffmpeg_has_filter(filter_name: str) -> bool:
@@ -42,6 +54,7 @@ def _ffmpeg_has_filter(filter_name: str) -> bool:
 def _detect_pillow_font_path() -> str | None:
     """Find an available Chinese-capable TrueType/TTC font on macOS/Linux/Windows."""
     candidates = [
+        str(BUNDLED_CJK),
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -592,6 +605,8 @@ def _find_balanced_split(text: str, chars_per_line: int) -> int:
 
 
 def _detect_ass_font() -> str:
+    if BUNDLED_CJK.is_file():
+        return "Noto Sans CJK SC"
     try:
         import subprocess as sp
         result = sp.run(
@@ -892,7 +907,7 @@ async def burn_captions_from_word_timestamps(
         cmd = [
             "ffmpeg", "-y",
             "-i", str(video_path),
-            "-vf", f"ass='{ass_path_ffmpeg}'",
+            "-vf", ass_filter(f"'{ass_path_ffmpeg}'"),
             *INTERMEDIATE_VIDEO_ARGS,
             "-c:a", "copy",
             str(output_path),

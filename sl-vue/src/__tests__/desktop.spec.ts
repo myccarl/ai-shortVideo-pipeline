@@ -18,6 +18,7 @@ async function app(path: string) {
 
 describe("desktop app", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     settings.keys = { deepseek: false, glm: false, kling: false, voice: false };
     client.get.mockImplementation(async (url: string) => ({
       data: url.endsWith("/settings") ? settings : { me: { workspace: {} }, usage: null },
@@ -39,6 +40,28 @@ describe("desktop app", () => {
     expect(router.currentRoute.value.name).toBe("ecom");
     await router.push("/characters");  // not part of the desktop app
     expect(router.currentRoute.value.name).toBe("ecom");
+  });
+
+  it("allows browsing when locked and restores editing after an explicit retry", async () => {
+    client.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith("/settings") ? { ...settings, keychain_unavailable: true } : { me: { workspace: {} } },
+    }));
+    const router = await app("/");
+    expect(router.currentRoute.value.name).toBe("ecom");
+    await router.push("/ecom/new");
+    expect(router.currentRoute.value.name).toBe("desktop-settings");
+    const View = (await import("@/views/DesktopSettingsView.vue")).default;
+    const w = mount(View, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(w.find("form").exists()).toBe(false);
+    expect(w.text()).toContain("查看已有作品");
+    client.post.mockResolvedValueOnce({ data: settings });
+    await w.get("[data-testid=retry-keys]").trigger("click");
+    await flushPromises();
+    expect(client.post).toHaveBeenCalledWith("/api/v1/desktop/keys/retry");
+    expect(w.find("form").exists()).toBe(true);
+    expect(client.put).not.toHaveBeenCalled();
+    w.unmount();
   });
 
   it("sends only the keys typed and clears them from the page", async () => {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ HOST = "127.0.0.1:47615"
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(K, "_mac_keychain", lambda: None)
     if sys.platform != "win32":  # the encryption itself is part of Windows
         monkeypatch.setattr(K, "_dpapi", lambda _name, raw: raw[::-1])
     for field in K.NAMES.values():
@@ -136,6 +138,53 @@ async def test_a_refused_key_is_not_saved_and_no_network_does_not_block(app):
 
 
 @pytest.mark.asyncio
+async def test_locked_keychain_allows_browsing_and_explicit_recovery(app, tmp_path, monkeypatch):
+    keychain = Mock()
+    keychain.get_password.side_effect = RuntimeError("denied")
+    monkeypatch.setattr(K, "_mac_keychain", lambda: keychain)
+    get_settings().glm_api_key = "do-not-use-env"
+    store = K.KeyStore(tmp_path / "keys.dat")
+    store.apply()
+    assert not get_settings().glm_api_key
+    studio = create_app(tmp_path / "web", tmp_path, 47615, store=store)
+    async with client(studio) as c:
+        assert (await c.get("/api/v1/web/ecom/jobs")).status_code == 200
+        state = (await c.get("/api/v1/desktop/settings")).json()
+        assert state["keychain_unavailable"] and not any(state["keys"].values())
+        assert (await c.post("/api/v1/web/ecom/jobs", json={})).status_code == 503
+        assert (await c.put("/api/v1/desktop/keys", json={"keys": {"glm": "new"}})).status_code == 503
+        assert keychain.get_password.call_count == 1
+        keychain.get_password.side_effect = None
+        keychain.get_password.return_value = '{"glm":"recovered"}'
+        state = (await c.post("/api/v1/desktop/keys/retry")).json()
+        assert not state["keychain_unavailable"] and state["keys"]["glm"]
+        assert get_settings().glm_api_key == "recovered"
+        assert "recovered" not in str(state)
+        keychain.set_password.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rejected_unchanged_or_failed_key_updates_preserve_every_key(app, tmp_path, monkeypatch):
+    keychain = Mock()
+    keychain.get_password.return_value = '{"glm":"first","voice":"second"}'
+    keychain.set_password.side_effect = OSError("write refused")
+    monkeypatch.setattr(K, "_mac_keychain", lambda: keychain)
+    studio = create_app(tmp_path / "web", tmp_path, 47615)
+    async with client(studio) as c:
+        for value in ("bad", "first"):
+            response = await c.put("/api/v1/desktop/keys", json={"keys": {"glm": value}})
+            assert response.status_code == 200
+        keychain.set_password.assert_not_called()
+        response = await c.put("/api/v1/desktop/keys", json={"keys": {"glm": "replacement"}})
+        assert response.status_code == 500
+        keychain.set_password.assert_called_once()
+        assert get_settings().glm_api_key == "first"
+        assert get_settings().volcengine_tts_access_token == "second"
+        flags = (await c.get("/api/v1/desktop/settings")).json()["keys"]
+        assert flags["glm"] and flags["voice"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name, status, body, verdict", [
     ("deepseek", 200, {"data": []}, "ok"), ("glm", 401, {}, "wrong"), ("glm", 500, {}, "unknown"),
     ("kling", 401, {"code": 1002}, "wrong"), ("kling", 400, {"code": 1201}, "ok"),
@@ -153,6 +202,7 @@ async def test_what_each_answer_means(monkeypatch, name, status, body, verdict):
 
 
 def test_a_key_file_from_another_computer_counts_as_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(K, "_mac_keychain", lambda: None)
     def refuse(*_a):
         raise OSError("not this user")
     monkeypatch.setattr(K, "_dpapi", refuse)

@@ -159,6 +159,7 @@ router.beforeEach(async (to) => {
     if (first) await auth.load();
     if (to.name !== "ecom-new" && !(first && to.name === "ecom")) return true;
     const settings = await fetchDesktopSettings().catch(() => null);
+    if (settings?.keychain_unavailable && to.name === "ecom") return true;
     return !settings || isReady(settings) || { name: "desktop-settings" };
   }
   if (!auth.checked || (!auth.me && !to.meta.public)) await auth.load();

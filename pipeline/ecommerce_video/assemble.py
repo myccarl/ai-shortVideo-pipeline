@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from layers.L4_audio.voiceover import WordTimestamp
-from layers.L5_postprod.captions import _ms_to_ass_time, build_ass_content
+from layers.L5_postprod.captions import BUNDLED_CJK, _ms_to_ass_time, ass_filter, build_ass_content
 from pipeline.ecommerce_video.guidance import Mode
 from pipeline.ecommerce_video.frames import FPS, H, W
 from pipeline.ecommerce_video.models import ProductInput, ProductScript, Shot
@@ -30,6 +30,7 @@ TAIL_HOLD_SEC = 1.0     # 结尾下单卡多停留
 BGM_VOLUME = 0.22
 
 _FONT_CANDIDATES = [
+    str(BUNDLED_CJK),
     # macOS（电商新管线补上，原管线只有 Windows/Linux 路径）
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -194,7 +195,7 @@ def burn_subtitles(video: str, lines: list[Line], out: Path) -> str:
     # ass 滤镜对 Windows 盘符路径转义很脆弱：字幕文件写到视频同目录，用相对文件名 + cwd 调用
     ass = Path(video).resolve().parent / "subtitles.ass"
     ass.write_text(content, encoding="utf-8")
-    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(Path(video).resolve()), "-vf", f"ass={ass.name}",
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(Path(video).resolve()), "-vf", ass_filter(ass.name),
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy", str(Path(out).resolve())],
          cwd=ass.parent)
     return str(out)

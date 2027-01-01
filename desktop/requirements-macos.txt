@@ -1,0 +1,19 @@
+# Desktop-only dependency set, installed into the bundled CPython 3.11.
+fastapi==0.136.1
+uvicorn==0.46.0
+httpx==0.28.1
+openai==2.33.0
+zhipuai==2.1.5.20250825
+python-dotenv==1.2.2
+pydantic==2.13.3
+pydantic-settings==2.14.0
+PyYAML==6.0.3
+PyJWT==2.8.0
+SQLAlchemy==2.0.49
+greenlet==3.5.0
+pillow==12.2.0
+numpy==2.4.4
+scipy==1.17.1
+websockets==16.0
+filelock==3.29.0
+pyobjc-framework-Security==11.1
