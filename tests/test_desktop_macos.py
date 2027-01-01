@@ -9,11 +9,17 @@ import pytest
 from desktop import keys, main
 
 
-def test_mac_subtitle_font_does_not_require_windows_fonts(monkeypatch):
+def test_mac_subtitle_font_does_not_require_system_fonts(tmp_path, monkeypatch):
     from layers.L5_postprod import captions
 
-    monkeypatch.setattr(captions.sys, "platform", "darwin")
-    assert captions._detect_ass_font() == "PingFang SC"
+    font = tmp_path / "测试 App" / "CJK.otf"
+    monkeypatch.setattr(captions, "BUNDLED_CJK", font)
+    assert captions.ass_filter("a.ass") == "ass=a.ass"
+    font.parent.mkdir()
+    font.touch()
+    assert captions._detect_ass_font() == "Noto Sans CJK SC"
+    assert captions._detect_pillow_font_path() == str(font)
+    assert captions.ass_filter("a.ass").startswith("ass=a.ass:fontsdir=")
 
 
 def test_mac_keychain_updates_only_selected_keys(tmp_path, monkeypatch):

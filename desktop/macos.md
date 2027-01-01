@@ -27,4 +27,5 @@ Apple 芯片 Mac 上需 Xcode 命令行工具、Homebrew、Python 3.11 和 Node.
 
 FFmpeg 是独立命令行程序，使用 GPL 构建。应用内 Contents/Resources/bin/
 提供 FFmpeg-GPLv3.txt 和 FFmpeg-build.txt（源码地址、校验值和编译选项）。
+内置 Noto Sans CJK SC 字体，许可见 Contents/Resources/app/assets/NotoSansCJK-LICENSE.txt。
 构建脚本见 scripts/build_macos_media.py。本测试流程不发布正式版本。

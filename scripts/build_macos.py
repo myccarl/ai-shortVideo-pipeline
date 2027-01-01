@@ -17,18 +17,24 @@ from scripts.build_macos_media import verify
 PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/"
               "20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only.tar.gz")
 PYTHON_SHA256 = "d9fcb9ccd4e3bc66bc775bdf595789bc5bd1a12716d2742a0f071e7f8502446f"
+NOTO_URL = ("https://raw.githubusercontent.com/notofonts/noto-cjk/"
+            "f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/")
 EXECUTABLE = "ShortVideoStudio"
 MIN_OS = "15.0"
 DMG = ROOT / "output" / "macos" / f"{EXECUTABLE}-arm64.dmg"
 
 
+def fetch(url: str, target: Path, digest: str) -> None:
+    print("Fetching", target.name, flush=True)
+    subprocess.run(["curl", "-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", "90",
+                    url, "-o", target], check=True, timeout=300)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+        raise RuntimeError(f"Checksum mismatch: {target.name}")
+
+
 def runtime(resources: Path, temp: Path) -> None:
     archive = temp / "python.tar.gz"
-    print("Fetching pinned standalone CPython for arm64", flush=True)
-    subprocess.run(["curl", "-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", "90",
-                    PYTHON_URL, "-o", archive], check=True, timeout=300)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != PYTHON_SHA256:
-        raise RuntimeError("Python checksum mismatch")
+    fetch(PYTHON_URL, archive, PYTHON_SHA256)
     subprocess.run(["tar", "xzf", archive, "-C", temp], check=True)
     folder = resources / "runtime"
     (temp / "python").rename(folder)
@@ -67,6 +73,13 @@ def build_app(app: Path, temp: Path) -> None:
     runtime(resources, temp)
     print("Building desktop web assets", flush=True)
     copy_code(resources / "app")
+    assets = resources / "app/assets"
+    fonts = assets / "fonts"
+    fonts.mkdir()
+    fetch(NOTO_URL + "OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf", fonts / "NotoSansCJKsc-Bold.otf",
+          "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a")
+    fetch(NOTO_URL + "LICENSE", assets / "NotoSansCJK-LICENSE.txt",
+          "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2")
     build_pages(resources / "app" / "web")
     shutil.copytree(ROOT / "output" / "media-arm64", resources / "bin")
     verify(resources / "bin")

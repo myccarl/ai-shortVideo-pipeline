@@ -19,17 +19,23 @@ def check_media(resources: Path, work: Path, env: dict[str, str]) -> None:
     # Render the real portrait ASS style rather than relying on the SRT default font.
     code = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
-        "from pipeline.ecommerce_video.assemble import build_subtitles, Line; "
-        "print(build_subtitles([Line('短视频工作台', 100, 900)]))"
+        "from pipeline.ecommerce_video.assemble import build_subtitles, Line, ass_filter, _font; "
+        "assert _font(40).getname()[0] == 'Noto Sans CJK SC'; "
+        "print(ass_filter('clip.ass')); print(build_subtitles([Line('短视频工作台', 100, 900)]))"
     )
     ass = subprocess.check_output([resources / "runtime/bin/python3.11", "-I", "-B", "-X", "utf8",
                                    "-c", code, resources / "app"], cwd=work, env=env)
-    assert b"PingFang SC" in ass
+    filter_spec, ass = ass.split(b"\n", 1)
+    assert b"Noto Sans CJK SC" in ass
     (work / "clip.ass").write_bytes(ass)
-    subprocess.run([tools / "ffmpeg", "-hide_banner", "-f", "lavfi", "-i", "color=black:s=540x960:d=1",
+    rendered = subprocess.run([tools / "ffmpeg", "-hide_banner", "-f", "lavfi", "-i", "color=black:s=540x960:d=1",
                     "-f", "lavfi", "-i", "anullsrc=sample_rate=44100", "-t", "1",
-                    "-vf", "ass=clip.ass", "-c:v", "libx264", "-c:a", "aac", "clip.mp4"],
-                   check=True, cwd=work, env=env)
+                    "-vf", filter_spec.decode(), "-c:v", "libx264", "-c:a", "aac", "clip.mp4"],
+                   cwd=work, env=env, stderr=subprocess.PIPE, text=True)
+    print(rendered.stderr[:3500])
+    rendered.check_returncode()
+    assert "NotoSansCJKsc-Bold" in rendered.stderr
+    assert "failed to find any fallback" not in rendered.stderr and "Glyph 0x" not in rendered.stderr
     streams = subprocess.check_output([tools / "ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
                                        "-of", "json", "clip.mp4"], cwd=work, env=env)
     assert {s["codec_name"] for s in json.loads(streams)["streams"]} == {"h264", "aac"}
