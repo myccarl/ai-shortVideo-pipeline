@@ -9,6 +9,13 @@ import pytest
 from desktop import keys, main
 
 
+def test_mac_subtitle_font_does_not_require_windows_fonts(monkeypatch):
+    from layers.L5_postprod import captions
+
+    monkeypatch.setattr(captions.sys, "platform", "darwin")
+    assert captions._detect_ass_font() == "PingFang SC"
+
+
 def test_mac_keychain_updates_only_selected_keys(tmp_path, monkeypatch):
     records = {}
     keychain = Mock()

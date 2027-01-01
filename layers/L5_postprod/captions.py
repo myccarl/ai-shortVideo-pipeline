@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -592,6 +593,9 @@ def _find_balanced_split(text: str, chars_per_line: int) -> int:
 
 
 def _detect_ass_font() -> str:
+    if sys.platform == "darwin":
+        # libass on macOS uses Core Text rather than the Linux fc-list catalogue.
+        return "PingFang SC"
     try:
         import subprocess as sp
         result = sp.run(

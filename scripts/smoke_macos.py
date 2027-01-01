@@ -16,18 +16,27 @@ from scripts.build_macos import DMG, EXECUTABLE, NAME
 
 def check_media(resources: Path, work: Path, env: dict[str, str]) -> None:
     tools = resources / "bin"
-    (work / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:00,900\n短视频工作台\n", encoding="utf-8")
-    subprocess.run([tools / "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240:d=1",
+    # Render the real portrait ASS style rather than relying on the SRT default font.
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from pipeline.ecommerce_video.assemble import build_subtitles, Line; "
+        "print(build_subtitles([Line('短视频工作台', 100, 900)]))"
+    )
+    ass = subprocess.check_output([resources / "runtime/bin/python3.11", "-I", "-B", "-X", "utf8",
+                                   "-c", code, resources / "app"], cwd=work, env=env)
+    assert b"PingFang SC" in ass
+    (work / "clip.ass").write_bytes(ass)
+    subprocess.run([tools / "ffmpeg", "-hide_banner", "-f", "lavfi", "-i", "color=black:s=540x960:d=1",
                     "-f", "lavfi", "-i", "anullsrc=sample_rate=44100", "-t", "1",
-                    "-vf", "subtitles=clip.srt", "-c:v", "libx264", "-c:a", "aac", "clip.mp4"],
+                    "-vf", "ass=clip.ass", "-c:v", "libx264", "-c:a", "aac", "clip.mp4"],
                    check=True, cwd=work, env=env)
     streams = subprocess.check_output([tools / "ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
                                        "-of", "json", "clip.mp4"], cwd=work, env=env)
     assert {s["codec_name"] for s in json.loads(streams)["streams"]} == {"h264", "aac"}
     # An all-black result indicates a missing subtitle renderer/font.
-    frame = subprocess.check_output([tools / "ffmpeg", "-v", "error", "-i", "clip.mp4", "-frames:v", "1",
+    frame = subprocess.check_output([tools / "ffmpeg", "-v", "error", "-ss", "0.5", "-i", "clip.mp4", "-frames:v", "1",
                                      "-pix_fmt", "gray", "-f", "rawvideo", "-"], cwd=work, env=env)
-    assert max(frame) > 160, "Missing subtitles"
+    assert sum(pixel > 160 for pixel in frame) > 100, "Missing subtitles"
     print("Bundled FFmpeg: H.264 + AAC, subtitles and probe passed")
 
 
