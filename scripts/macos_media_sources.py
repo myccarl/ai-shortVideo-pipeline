@@ -52,9 +52,11 @@ def notices(archive: Path, target: Path) -> None:
     with tarfile.open(archive) as src:
         for entry in src:
             path = Path(entry.name)
-            if not entry.isfile() or len(path.parts) > 3:
+            if not entry.isfile() or not entry.size or len(path.parts) > 3:
                 continue
-            if not re.match(r"^(copying|licen[cs]e|copyright|ftl|notice)([.-]|$)", path.name, re.I):
+            # GLib uses a COPYING symlink into LICENSES. Copy the actual texts, never links.
+            if path.parent.name != "LICENSES" and not re.match(
+                    r"^(copying|licen[cs]e|copyright|ftl|notice)([.-]|$)", path.name, re.I):
                 continue
             filename = "-".join(path.parts[1:]) or path.name
             (target / filename).write_bytes(src.extractfile(entry).read())
@@ -75,17 +77,24 @@ def collect_keg(keg: Path, target: Path) -> dict:
     # A bottle's recipe may refer to patch files from the matching homebrew-core revision.
     receipt = json.loads((keg / "INSTALL_RECEIPT.json").read_text(encoding="utf-8"))
     commit = receipt["source"].get("tap_git_head")
+    # API-installed bottles can omit the tap head. Pin the matching GLib 2.90.2
+    # bottle revision by source digest rather than using today's homebrew-core.
+    if not commit and name == "glib" and checksum == "edf473b4f5ee70a31d2410622ee605dc4a2c8c46dbc0ec53c9abbaf3960232fd":
+        commit = "950c748785bfc18eb12fef465c5f17d5f38683c5"
+    patches = {}
     for patch in re.findall(r'^\s+file "(Patches/[^"]+)"', formula, re.M):
         if not commit or not re.fullmatch("[a-f0-9]{40}", commit) or ".." in Path(patch).parts:
             raise ValueError(f"Cannot identify patch revision for {name}")
         (target / patch).parent.mkdir(parents=True, exist_ok=True)
         download([f"https://raw.githubusercontent.com/Homebrew/homebrew-core/{commit}/{patch}"],
                  target / patch, None)
+        patches[patch] = digest(target / patch)
     license_info = re.search(r"^  license (.+?)(?=\n  \S|\n\n)", formula, re.M | re.S)
     if not license_info:
         raise ValueError(f"Unknown license: {name}")
     return {"version": keg.name, "license": " ".join(license_info[1].split()),
-            "url": urls[0], "source": f"{name}/{archive.name}", "sha256": checksum, "brew_commit": commit}
+            "url": urls[0], "source": f"{name}/{archive.name}", "sha256": checksum,
+            "brew_commit": commit, "patches": patches}
 
 
 def collect(dest: Path, cellar: Path, copied: dict[str, Path], ffmpeg: Path, url: str) -> None:
@@ -140,6 +149,9 @@ def verify_sources(dest: Path) -> Path:
         if digest(root / pkg["source"]) != pkg["sha256"]:
             raise RuntimeError(f"Source checksum mismatch: {name}")
         if name != "ffmpeg":
+            for patch, checksum in pkg["patches"].items():
+                if digest(root / name / patch) != checksum:
+                    raise RuntimeError(f"Patch checksum mismatch: {patch}")
             notices_dir = root / name / "notices"
             if not (root / name / f"{name}.rb").is_file() or not any(notices_dir.iterdir()):
                 raise RuntimeError(f"Missing build recipe or license for {name}")

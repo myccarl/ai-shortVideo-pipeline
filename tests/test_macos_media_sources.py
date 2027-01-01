@@ -72,6 +72,28 @@ def test_distribution_rejects_stale_source(bundle):
         media.verify_sources(bundle)
 
 
+def test_distribution_rejects_stale_build_patch(bundle):
+    (bundle.parent / "media-sources/abc/Patches/abc/fix.diff").write_text("other")
+    with pytest.raises(RuntimeError, match="Patch checksum"):
+        media.verify_sources(bundle)
+
+
+def test_glib_licenses_include_text_when_copying_is_a_symlink(tmp_path):
+    archive = tmp_path / "glib.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        link = tarfile.TarInfo("glib/COPYING")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "LICENSES/LGPL-2.1-or-later.txt"
+        tar.addfile(link)
+        entry = tarfile.TarInfo("glib/" + link.linkname)
+        entry.size = 4
+        tar.addfile(entry, io.BytesIO(b"LGPL"))
+    dest = tmp_path / "notices"
+    media.notices(archive, dest)
+    assert (dest / "LICENSES-LGPL-2.1-or-later.txt").read_text() == "LGPL"
+    assert not (dest / "COPYING").exists()
+
+
 def test_unreviewed_x264_revision_cannot_reuse_old_archive():
     with pytest.raises(ValueError, match="x264 revision"):
         media.source_spec("x264", '  url "https://example.org/x264.git", revision: "new"')
