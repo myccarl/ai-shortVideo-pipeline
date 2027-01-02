@@ -1,5 +1,15 @@
 /** 后端返回的提示与选项名的英文译文。 */
 const messages: Record<string, string> = {
+  "一键成片编剧": "One-click scriptwriting",
+  "这次编剧请求已提交，请到「我的作品」查看。": "This writing request was already submitted. Check My films.",
+  "当前工作区未启用 AI 编剧。": "AI scriptwriting is off in this workspace.",
+  "编剧费用已变更，请刷新后重新确认。": "The writing fee has changed. Refresh and confirm again.",
+  "请从已保存的 AI 故事选择一个版本。": "Choose a saved version of an AI story.",
+  "内容超过单次编剧预算，请精简后再试。": "This text exceeds the budget for one script. Shorten it and try again.",
+  "编剧服务未接受请求，已释放预留额度。": "The writing service declined the request. The reserved amount has been released.",
+  "未能核实编剧用量，额度暂留待核对。未自动重试。": "Usage could not be verified. The amount is on hold for review. No automatic retry was made.",
+  "编剧费用待核对，请勿重复提交。": "The writing fee is pending verification. Do not submit again.",
+  "模型未返回完整剧本，本次用量已记录。未自动重试。": "The model did not return a complete script. Usage was recorded. No automatic retry was made.",
   "第 {0} 句缺少所选语言的台词或字幕，请检查。": "Check line {0}. Dialogue or subtitles are missing in a selected language.",
   "第 {0} 句口播过长，请缩短。": "Please shorten spoken line {0}.",
   "检测到口播语言或内容可能不符。已暂停后续制作，请先试听原片。已生成的片段仍计费，不自动重拍。": "The speech may be in the wrong language or differ from the script. Production paused for review. Completed clips still incur charges. No automatic retries.",

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     deepseek_model: str = "deepseek-chat"
+    one_click_writer_workspaces: str = ""  # Workspace IDs allowed to confirm paid story writing.
 
     # ── GLM (ZhipuAI) ──
     glm_api_key: str = ""

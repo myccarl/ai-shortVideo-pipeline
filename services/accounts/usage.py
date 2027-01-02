@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 DB_TIMEOUT_SEC = 5.0
 CHINA_TZ = timezone(timedelta(hours=8))
 KIND_LABELS = {
+    "story_write": "一键成片编剧",
     "project": "视频项目",
     "scene_mock": "场景模拟订单",
     "experiment_batch": "实验批量渲染",
@@ -358,7 +359,7 @@ async def recent_charges(workspace_id: str, limit: int = 50) -> list[dict[str, A
                 "kind_label": KIND_LABELS.get(r.kind, r.kind),
                 "ref_id": r.ref_id,
                 "title": r.title,
-                "amount_cny": _yuan(r.amount_cny),
+                "amount_cny": float(r.amount_cny) if r.kind == "story_write" else _yuan(r.amount_cny),
                 "status": r.status,
                 "created_at": (r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)).isoformat(),
             }

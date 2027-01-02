@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import uuid
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
@@ -27,9 +28,10 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import StreamingResponse
+from openai import APIStatusError
 from starlette.background import BackgroundTask
 
-from services.generation import experiment_delivery
+from services.generation import experiment_delivery, one_click_writer
 from services.feedback import experiment_import, experiment_report
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -41,10 +43,12 @@ from db.models import (
     ConversationState,
     GenerationSession,
     Storyboard,
+    UsageCharge,
     VideoRecord,
     WebAsset,
     WebProject,
     WebProjectEvent,
+    Workspace,
 )
 from layers.L2_creative.character_manager import list_characters
 from layers.L2_creative.creative_skills import list_creative_skills
@@ -285,6 +289,24 @@ class CreateOneClickRequest(BaseModel):
 class OneClickVersionRequest(BaseModel):
     base: int
     draft: OneClickDraft
+
+
+class WritingConfirmation(BaseModel, extra="forbid"):
+    request_id: uuid.UUID
+    confirmed_cny: Decimal
+
+
+class WriteStory(WritingConfirmation):
+    topic: str = Field(pattern=r"\S", max_length=2000)
+    locale: Literal["zh", "en", "ru"]
+    ratio: Literal["9:16", "16:9", "1:1"]
+    seconds: Literal[0, 30, 45, 60]
+
+
+class RewriteStory(WritingConfirmation):
+    project_id: str
+    base: int
+    source: int = Field(ge=1)
 
 
 class UpdateShotRequest(BaseModel):
@@ -973,7 +995,10 @@ def _queue_ticket(project_id: str, label: str = "", *, uses_slot: bool = True) -
 def _one_click_version(project: WebProject, state: ConversationState, draft: OneClickDraft) -> None:
     """Keep the exact local edit and expose only its latest script to the standard plan picker."""
     doc = state.payload["one_click"]
-    script = "".join(shot.text for shot in draft.shots)
+    if doc.get("writing") and doc["locale"] != "zh":
+        script = " ".join(s.text.strip() for s in draft.shots if s.text.strip())
+    else:
+        script = "".join(shot.text for shot in draft.shots)
     if draft.locked and (doc["mode"] != "copy" or script != doc["topic"]):
         raise HTTPException(422, "锁定原文时只能使用已有文案，且分镜文字必须与原文一致。")
     if draft.cover >= len(draft.shots):
@@ -1021,19 +1046,135 @@ async def _one_click_rows(db, project_id: str, *, lock: bool = False) -> tuple[W
     return row[0], row[1]
 
 
-@router.post("/one-click", status_code=201, dependencies=[Depends(require_web_auth)])
-async def create_one_click(body: CreateOneClickRequest) -> dict[str, Any]:
+def _new_story(topic: str, locale: str, mode: str = "idea", reference: str = ""):
     project_id = uuid.uuid4().hex[:16].upper()
     project = WebProject(id=project_id, conversation_id=f"web:{project_id}", workspace_id=current_workspace(),
-                         theme=body.topic, mode="oneclick", status="planned")
+                         theme=topic, mode="oneclick", status="planned")
+    brief = dict(mode=mode, topic=topic, locale=locale, reference=reference)
     state = ConversationState(conversation_id=project.conversation_id, style_name="emotional_story",
-                              payload={"one_click": body.model_dump(exclude={"draft"})})
+                              payload={"one_click": brief})
+    return project, state
+
+
+def _check_story_edit(project, state, base):
+    if project.status != "planned" or state.payload.get("prepared_storyboard"):
+        raise HTTPException(409, "项目已进入专业制作，请在工作台继续编辑。")
+    if base != len(state.payload["one_click"]["versions"]):
+        raise HTTPException(409, "当前版本已更新，请刷新后再操作。")
+
+
+@router.post("/one-click", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_one_click(body: CreateOneClickRequest) -> dict[str, Any]:
+    project, state = _new_story(body.topic, body.locale, body.mode, body.reference)
     _one_click_version(project, state, body.draft)
     async with db_connection.get_session_factory()() as db:
         db.add(project)
         db.add(state)
         await db.commit()
     return _one_click_response(project, state)
+
+
+# V4 Pro peak rates in CNY per million tokens, including reasoning in the output.
+# https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+_WRITING_HOLD = Decimal("0.50")
+
+
+@router.get("/one-click/writer", dependencies=[Depends(require_web_auth)])
+async def story_writer_options():
+    return {"enabled": one_click_writer.enabled(), "model": one_click_writer.MODEL,
+            "reserve_cny": float(_WRITING_HOLD)}
+
+
+async def _hold_writing_fee(principal: Principal, ref: str, topic: str):
+    # One confirmation can only place one hold, even across a tab reload or a server restart.
+    ws = principal.workspace_id
+    async with usage.reservation_lock, db_connection.get_session_factory()() as db:
+        await db.execute(select(Workspace.id).where(Workspace.id == ws).with_for_update())
+        existing = select(UsageCharge.id).filter_by(workspace_id=ws, kind="story_write", ref_id=ref)
+        if (await db.execute(existing)).first():
+            raise HTTPException(409, "这次编剧请求已提交，请到「我的作品」查看。")
+        try:
+            await usage.place_hold(db, ws, "story_write", ref, _WRITING_HOLD, topic, principal)
+        except usage.QuotaExceeded as exc:
+            raise HTTPException(402, str(exc)) from exc
+        await db.commit()
+
+
+@router.post("/one-click/write", status_code=201)
+async def write_one_click(
+    body: WriteStory | RewriteStory, principal: Principal = Depends(require_web_auth),
+) -> dict[str, Any]:
+    if not one_click_writer.enabled():
+        raise HTTPException(403, "当前工作区未启用 AI 编剧。")
+    if body.confirmed_cny != _WRITING_HOLD:
+        raise HTTPException(409, "编剧费用已变更，请刷新后重新确认。")
+
+    ref = hashlib.sha256(f"{principal.workspace_id}:{body.request_id}".encode()).hexdigest()
+    rewrite = isinstance(body, RewriteStory)
+    key = body.project_id if rewrite else ref
+    async with get_generation_queue().run(_queue_ticket(key, uses_slot=False)):
+        previous = ""
+        if rewrite:
+            async with db_connection.get_session_factory()() as db:
+                project, state = await _one_click_rows(db, body.project_id)
+                _check_story_edit(project, state, body.base)
+                doc = state.payload["one_click"]
+                if doc["mode"] != "idea" or not doc.get("writing") or body.source > body.base:
+                    raise HTTPException(409, "请从已保存的 AI 故事选择一个版本。")
+                source = doc["versions"][body.source - 1]
+                topic, locale, ratio = doc["topic"], doc["locale"], source["ratio"]
+                seconds = round(sum(s["seconds"] for s in source["shots"]), 2)
+                previous = source["title"] + "\n" + "\n".join(s["text"] or s["visual"] for s in source["shots"])
+        else:
+            topic, locale, ratio, seconds = body.topic, body.locale, body.ratio, body.seconds
+
+        messages = one_click_writer.messages(topic=topic, locale=locale, seconds=seconds, previous=previous)
+        # Bound the input by UTF-8 bytes plus framing, including the selected version on rewrites.
+        input_bound = sum(len(m["content"].encode()) for m in messages) + 512
+        if input_bound * 9 + one_click_writer.MAX_TOKENS * 27 > _WRITING_HOLD * 1_000_000:
+            raise HTTPException(422, "内容超过单次编剧预算，请精简后再试。")
+        await _hold_writing_fee(principal, ref, topic)
+        try:
+            async with asyncio.timeout(155):
+                result, inputs, outputs, hits = await one_click_writer.write_story(
+                    messages=messages, ratio=ratio, seconds=seconds,
+                )
+            amount = ((inputs - hits) * 9 + hits * Decimal("0.30") + outputs * 27) / 1_000_000
+            if amount > _WRITING_HOLD:
+                raise ValueError("Unexpected usage above the confirmed amount")
+        except Exception as exc:
+            if isinstance(exc, APIStatusError) and exc.status_code in {400, 401, 402, 403, 404, 422, 429}:
+                await usage.release("story_write", ref)
+                raise HTTPException(502, "编剧服务未接受请求，已释放预留额度。") from None
+            # The provider may have processed the request. Never retry a paid call here.
+            async with db_connection.get_session_factory()() as db:
+                charge = (await db.execute(select(UsageCharge).filter_by(kind="story_write", ref_id=ref))).scalar_one()
+                charge.status = "unverified"
+                await db.commit()
+            raise HTTPException(502, "未能核实编剧用量，额度暂留待核对。未自动重试。") from None
+
+        cost = float(amount.quantize(Decimal("0.0001")))
+        if not await usage.settle("story_write", ref, cost):
+            raise HTTPException(503, "编剧费用待核对，请勿重复提交。")
+        if result is None:
+            raise HTTPException(502, "模型未返回完整剧本，本次用量已记录。未自动重试。")
+
+        async with db_connection.get_session_factory()() as db:
+            if rewrite:
+                project, state = await _one_click_rows(db, body.project_id, lock=True)
+                _check_story_edit(project, state, body.base)
+            else:
+                project, state = _new_story(topic, locale)
+                db.add(project)
+                db.add(state)
+            doc = state.payload["one_click"]
+            number = str(len(doc.get("versions", [])) + 1)
+            receipt = dict(model=one_click_writer.MODEL, prompt_tokens=inputs, completion_tokens=outputs,
+                           cache_hit_tokens=hits, cost_cny=cost, source=body.source if rewrite else None)
+            doc["writing"] = {**doc.get("writing", {}), number: receipt}
+            _one_click_version(project, state, OneClickDraft.model_validate(result))
+            await db.commit()
+            return _one_click_response(project, state)
 
 
 @router.get("/one-click/{project_id}", dependencies=[Depends(require_web_auth)])
@@ -1049,10 +1190,7 @@ async def append_one_click_version(project_id: str, body: OneClickVersionRequest
         project, state = await _one_click_rows(db, project_id, lock=True)
         # Serialize with professional plan selection without taking a generation slot.
         async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
-            if project.status != "planned" or state.payload.get("prepared_storyboard"):
-                raise HTTPException(409, "项目已进入专业制作，请在工作台继续编辑。")
-            if body.base != len(state.payload["one_click"]["versions"]):
-                raise HTTPException(409, "当前版本已更新，请刷新后再操作。")
+            _check_story_edit(project, state, body.base)
             _one_click_version(project, state, body.draft)
             await db.commit()
             return _one_click_response(project, state)
