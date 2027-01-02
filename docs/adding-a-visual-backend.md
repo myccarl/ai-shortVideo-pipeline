@@ -116,8 +116,9 @@ an id, the job goes by `order-<Idempotency-Key>`.
 
 To settle an unconfirmed order by hand, look for its clip at https://loopling.ai/developers/usage:
 
-* It is there: add its id to the receipt as `"generation_id": "vgen_..."`. The next run collects it.
-* It is not there: take `"order"` out of the receipt. The next run places a new order.
+* If you can positively identify the original order, add its id to the receipt as `"generation_id": "vgen_..."`. The next run collects it.
+* If the order is not visible, keep the receipt and its `"order"` entry intact. A submission with no response can still create a generation later; absence from Usage is not proof that the order was never placed or charged. Restore the original API key if available, or ask Loopling support to reconcile the original order before retrying.
+* Only remove `"order"` to permit a new submission once Loopling has definitively confirmed the original order was not created or is terminal with no charge, and cannot subsequently create a generation or incur a charge. Until then, keep the order pending and its estimated cost reserved.
 
 ## Tests
 
