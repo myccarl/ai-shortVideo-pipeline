@@ -694,7 +694,7 @@ def _ensure_builtin() -> None:
             doc_url="https://loopling.ai/developers/docs/create-video-generation",
             notes=(
                 "首帧图生视频，默认 seedance-2.0-mini，可在 LOOPLING_VIDEO_MODEL 换同 key 的其他模型；不支持的规格直接报错；"
-                "幂等键在提交前落盘、任务 ID 在提交后落盘，中断后重跑续接原任务；"
+                "订单连同幂等键在提交前落盘，回信丢了或中断后重跑续接原单，换 key、改镜头都不会重复下单；"
                 "按 LOOPLING_USD_PER_SEC 预留，公开价高于它时不提交，完成后记录接口返回的实际费用"
             ),
         ),

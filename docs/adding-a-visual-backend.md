@@ -75,6 +75,9 @@ Inline results (`b64_json`) need no download: decode with `base64.b64decode(...,
   Another video is bought only after a passing fault and within the budget that is left.
   Build the message with `failure_text`, which keeps the error code: a refusal of the content
   is never a passing fault, even when the provider adds "please try again later".
+* When there is certainly no order (the provider refused it, or the error came before the submit), raise
+  `ProviderNotOrderedError`. The next model may be asked, and a product video books nothing instead of holding
+  the estimate.
 * When the provider does not report the actual cost, leave `cost_is_estimate=True`;
   the registry then fills in your per-second estimate. Only an explicit zero on a complete bill
   counts as a free task.
@@ -93,6 +96,28 @@ or invoices above the accepted price remain available for administrator review.
 
 If a receipt cannot be read or a write left a temporary file, reconcile the original task ID
 with the provider before retrying. Keep the receipt and the temporary file for diagnosis.
+
+### loopling receipts
+
+`<clip>.loopling.json` is written before the submit. Under `order` it holds the request, its
+`Idempotency-Key` and a short digest of the API key, never the key itself. Until loopling answers with
+an id, the job goes by `order-<Idempotency-Key>`.
+
+| What happened | What the next run does | Budget |
+| --- | --- | --- |
+| loopling refused the order, or nothing was sent yet | Places a new order | Nothing |
+| The submit had no clear answer, or the process stopped during it | Sends the same request under the same key, which returns the clip of the first one. A refusal of this repeat leaves the order open | The estimate is held, then replaced by the reported charge |
+| The same, and the model, resolution or sound setting was changed | Finishes the order as it was placed | The same |
+| The same, and `LOOPLING_API_KEY` was changed or removed | Sends nothing: under another key it would be a second order. Put the key back | The estimate stays held |
+| The same, and the shot was changed | Sends nothing and asks no other model. Undo the change to finish the order | The estimate stays held |
+| loopling has the clip, and waiting, the download or the process was cut off | Collects that clip with any key of the account that ordered it. With another account's key it stays open | The estimate, or the reported charge, is held |
+| loopling has the clip, and the shot was changed | Places a new order. The receipt of the first stays in the new one under `earlier` | Both |
+| loopling reports the clip as failed or cancelled | Places a new order. The receipt is kept as `<receipt>.<task id>.failed` | The reported charge, which is 0 for a failed clip |
+
+To settle an unconfirmed order by hand, look for its clip at https://loopling.ai/developers/usage:
+
+* It is there: add its id to the receipt as `"generation_id": "vgen_..."`. The next run collects it.
+* It is not there: take `"order"` out of the receipt. The next run places a new order.
 
 ## Tests
 

@@ -3,15 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from config.settings import Settings
-from layers.L3_visual.providers import loopling, registry
-from layers.L3_visual.providers.base import ProviderPendingError, ProviderSpecError, ProviderTaskFailedError
+from layers.L3_visual.providers import loopling, registry, task_receipt
+from layers.L3_visual.providers.base import (
+    ProviderNotOrderedError,
+    ProviderPendingError,
+    ProviderSpecError,
+    ProviderTaskFailedError,
+)
 from layers.L3_visual.providers.task_receipt import PaidTask, find_task
 from tests.http_fakes import mp4_bytes, png_bytes
 
@@ -134,8 +139,8 @@ def api(monkeypatch, tmp_path):
     frame = tmp_path / "frame.png"
     frame.write_bytes(png_bytes(b"frame"))
     fake.frame, fake.out = frame, tmp_path / "clip.mp4"
-    fake.receipt = lambda: json.loads((tmp_path / "clip.mp4.loopling.json").read_text())
-    fake.order = tmp_path / "clip.mp4.loopling.json.order"
+    fake.receipt_file = tmp_path / "clip.mp4.loopling.json"
+    fake.receipt = lambda: json.loads(fake.receipt_file.read_text())
 
     async def make(**changes):
         args = dict(image_path=str(frame), prompt="slow pan", output_path=str(fake.out), duration_sec=5)
@@ -184,9 +189,8 @@ async def test_uploads_the_frame_submits_polls_and_downloads(api):
     assert (receipt["status"], receipt["actual_cost_cny"]) == ("completed", 2.1)
     assert receipt["submitted_images"] == [hashlib.sha256(png_bytes(b"frame")).hexdigest()]
     assert receipt["video_sha256"] == hashlib.sha256(CLIP).hexdigest()
-    assert receipt["idempotency_key"] == api.keys[0]
-    assert KEY not in json.dumps(receipt)
-    assert not api.order.exists()
+    assert (receipt["idempotency_key"], receipt["generation_id"]) == (api.keys[0], "vgen_1")
+    assert "order" not in receipt  # the request is kept only until it is confirmed
 
 
 @pytest.mark.anyio
@@ -244,7 +248,9 @@ async def test_unconfirmed_submit_is_finished_by_a_rerun(api):
     api.submit = [httpx.ConnectError("offline")]
     with pytest.raises(ProviderPendingError, match="did not confirm") as caught:
         await api.make()
-    assert caught.value.task_id == "" and json.loads(api.order.read_text())["idempotency_key"] == api.keys[0]
+    receipt = api.receipt()
+    assert caught.value.task_id == receipt["task_id"] == f"order-{api.keys[0]}"
+    assert receipt["order"]["body"] == json.loads(api.submits[0].content) and KEY not in json.dumps(receipt)
     assert not api.out.exists()
     assert (len(api.keys), sum(api.slept)) == (6, 62)
 
@@ -263,37 +269,79 @@ async def test_unconfirmed_submit_is_finished_by_a_rerun(api):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("left", ["{", "[]", "{}", '{"request_fingerprint": "%s"}', "locked"])
-async def test_an_order_that_cannot_be_read_is_not_sent_again(api, monkeypatch, left):
+@pytest.mark.parametrize("missing", ["body", "api_key_sha256"])
+async def test_a_damaged_order_is_not_sent_again(api, missing):
     api.submit = [httpx.ConnectError("offline")]
     with pytest.raises(ProviderPendingError, match="did not confirm"):
         await api.make()
-    before = len(api.requests)
-    if left == "locked":
-        read = Path.read_bytes
-
-        def denied(path):
-            if path == api.order:
-                raise PermissionError("locked")
-            return read(path)
-
-        monkeypatch.setattr(Path, "read_bytes", denied)
-    else:
-        api.order.write_text(left.replace("%s", json.loads(api.order.read_text())["request_fingerprint"]))
-    with pytest.raises(ProviderPendingError, match="cannot read .*order"):
+    receipt, before = api.receipt(), len(api.requests)
+    del receipt["order"][missing]
+    api.receipt_file.write_text(json.dumps(receipt))
+    with pytest.raises(ProviderPendingError, match=missing):
         await api.make()
     assert len(api.requests) == before
 
 
 @pytest.mark.anyio
 async def test_a_refused_repeat_leaves_the_first_submit_open(api):
+    """Whatever is asked for next: no order, no other model, and the open order stays as it is."""
+    api.settings.video_provider_fallback = "kling"
     api.submit = [httpx.ReadTimeout("lost"), _error(402, "insufficient_ink")]
     with pytest.raises(ProviderPendingError, match="insufficient_ink"):
         await api.make()
+    left, before = api.receipt_file.read_bytes(), len(api.requests)
+
+    with pytest.raises(ProviderSpecError, match="has not confirmed order-"):
+        await api.make(prompt="fast pan")
+    assert len(api.requests) == before and api.receipt_file.read_bytes() == left
 
     api.submit = [httpx.Response(202, json=QUEUED)]
-    await api.make(prompt="fast pan")  # another request is an order of its own
-    assert api.keys[0] == api.keys[1] != api.keys[2]
+    assert (await api.make()).task_id == "vgen_1"
+    assert len(set(api.keys)) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("clip", ["vgen_9", ""])
+async def test_an_order_settled_by_hand_is_out_of_the_way(api, clip):
+    api.submit = [httpx.ConnectError("offline")]
+    with pytest.raises(ProviderPendingError, match="did not confirm"):
+        await api.make()
+    receipt = api.receipt()
+    if clip:
+        receipt["generation_id"] = clip
+    else:
+        del receipt["order"]
+    api.receipt_file.write_text(json.dumps(receipt))
+
+    api.submit = [httpx.Response(202, json=QUEUED)]
+    assert (await api.make(prompt="fast pan")).task_id == "vgen_1"
+    assert len(set(api.keys)) == 2 and api.receipt()["earlier"] == receipt
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["running", "done"])
+async def test_a_new_order_keeps_the_receipt_before_it(api, state):
+    good = api.download
+    if state == "running":
+        api.download = [httpx.Response(503)]
+        with pytest.raises(ProviderPendingError, match="vgen_1"):
+            await api.make()
+        api.download = good
+    else:
+        await api.make()
+    earlier = api.receipt_file.read_bytes()
+
+    api.submit = [_error(402)]  # no new order: the receipt is the earlier one again
+    with pytest.raises(RuntimeError, match="nothing was charged"):
+        await api.make(prompt="fast pan")
+    assert json.loads(earlier) == api.receipt()
+
+    api.submit, api.download = [httpx.Response(202, json=QUEUED)], [httpx.Response(503)]
+    with pytest.raises(ProviderPendingError, match="vgen_1"):
+        await api.make(prompt="fast pan")
+    assert api.receipt()["idempotency_key"] == api.keys[-1] != api.keys[0]
+    # Of a job that is over, nothing more is needed.
+    assert api.receipt().get("earlier") == (json.loads(earlier) if state == "running" else None)
 
 
 @pytest.mark.anyio
@@ -307,8 +355,9 @@ async def test_refusal_is_final_and_the_next_run_uses_a_new_key(api, status, err
     with pytest.raises(error, match="nothing was charged.*Top up first") as caught:
         await api.make()
     assert not isinstance(caught.value, ProviderPendingError)
+    assert status == 400 or isinstance(caught.value.__cause__, ProviderNotOrderedError)
     assert len(api.keys) == 1
-    assert not find_task(api.out) and not api.order.exists()
+    assert not find_task(api.out)
 
     await api.make()
     assert len(set(api.keys)) == 2
@@ -342,7 +391,6 @@ async def test_failed_download_is_collected_later_without_a_second_submit(api, d
         (_ended("failed", message="Render cut short.", retryable=True), "Render cut short", True, 0),
         (_ended("cancelled"), "cancelled", False, 0),
         (_ended("succeeded", result_expired=True, charged=0.3), "deleted", False, 2.1),
-        (_error(404, "generation_not_found"), "unknown to this API key", False, None),
     ],
 )
 async def test_ended_generation_is_archived_and_not_resumed(api, answer, needle, transient, charged):
@@ -360,22 +408,44 @@ async def test_ended_generation_is_archived_and_not_resumed(api, answer, needle,
 
 
 @pytest.mark.anyio
-async def test_a_crash_right_after_the_answer_leaves_no_order_to_repeat(api, monkeypatch):
-    accepted = PaidTask.accepted
+@pytest.mark.parametrize("call,saved,submits", [(1, True, 1), (2, False, 2), (2, True, 1)],
+                         ids=["before the submit", "before the id is saved", "after the id is saved"])
+async def test_a_crash_around_the_submit_orders_one_clip(api, monkeypatch, call, saved, submits):
+    accepted, calls = PaidTask.accepted, []
 
     def crash(*args):
-        accepted(*args)
-        raise KeyboardInterrupt
+        calls.append(args)
+        if len(calls) < call or saved:
+            accepted(*args)
+        if len(calls) == call:
+            raise KeyboardInterrupt
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(PaidTask, "accepted", crash)
         await api.make()
-    assert api.order.exists()
 
     assert (await api.make()).task_id == "vgen_1"
-    assert len(api.keys) == 1 and not api.order.exists()
+    assert len(api.keys) == submits and len(set(api.keys)) == 1
+    assert len({r.content for r in api.submits}) == 1
     await api.make()  # the clip is there: this is a new order
     assert len(set(api.keys)) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("step", ["read the frame", "upload it", "save the order"])
+async def test_what_fails_before_the_submit_is_no_order(api, monkeypatch, step):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="nothing was submitted") as caught:
+        if step == "save the order":
+            patch.setattr(task_receipt.os, "replace", full)
+        if step == "upload it":
+            patch.setattr(loopling, "_upload_frame", AsyncMock(side_effect=RuntimeError("upload failed")))
+        await api.make(**{"image_path": "gone.png"} if step == "read the frame" else {})
+    assert isinstance(caught.value.__cause__, ProviderNotOrderedError) and not api.submits
+    await api.make()  # and nothing of the failed try is in the way
+    assert len(api.submits) == 1
 
 
 @pytest.mark.anyio
@@ -391,9 +461,12 @@ async def test_a_known_job_is_only_collected(api):
         await api.make(existing_task="vgen_2")
     assert len(api.requests) == before
 
-    api.settings.loopling_video_model = "dear"
+    # A receipt written by hand may say no more than the id.
+    receipt = {k: v for k, v in api.receipt().items() if k != "generation_id"}
+    api.receipt_file.write_text(json.dumps(receipt))
+    api.settings.loopling_video_model, api.settings.loopling_video_generate_audio = "dear", True
     result = await api.make(existing_task="vgen_1", prompt="other words")
-    assert (result.task_id, result.model) == ("vgen_1", "seedance-2.0-mini")
+    assert (result.task_id, result.model, result.has_audio) == ("vgen_1", "seedance-2.0-mini", False)
     assert api.out.read_bytes() == CLIP
     assert {r.method for r in api.requests[before:]} == {"GET"}
 
@@ -413,9 +486,10 @@ async def test_waits_for_the_deadline_the_api_names_even_when_it_moves(api):
 
 
 @pytest.mark.anyio
-async def test_refused_poll_keeps_the_generation(api):
-    api.poll = [_error(401, "invalid_api_key")]
-    with pytest.raises(ProviderPendingError, match="vgen_1.*invalid_api_key"):
+@pytest.mark.parametrize("status,code", [(401, "invalid_api_key"), (404, "generation_not_found")])
+async def test_refused_poll_keeps_the_generation(api, status, code):
+    api.poll = [_error(status, code)]
+    with pytest.raises(ProviderPendingError, match=f"vgen_1.*{code}.*of the account that ordered it"):
         await api.make()
     api.poll = [httpx.Response(200, json=DONE)]
     await api.make()

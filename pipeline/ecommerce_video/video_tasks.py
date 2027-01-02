@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from layers.L3_visual.providers.base import (
+    ProviderNotOrderedError,
     ProviderPendingError,
     ProviderSpecError,
     ProviderTaskFailedError,
@@ -130,7 +131,9 @@ async def acquire(shot: Shot, cand: Path, *, attempt: int, provider: str, inputs
             shot.attempts -= 1
             save()
             raise
-        actual = exc.actual_cny if failed else None
+        # The registry wraps the model's own error.
+        nothing_ordered = isinstance(exc.__cause__, ProviderNotOrderedError)
+        actual = exc.actual_cny if failed else 0.0 if nothing_ordered else None
         task_id = exc.task_id if failed else ""
         label = "待核实，按预估预留" if actual is None else "实际扣费"
         charge = ledger.record_video(row["provider"], task_id, row["estimate"] if actual is None else actual,
