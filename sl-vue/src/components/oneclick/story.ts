@@ -30,6 +30,13 @@ export interface StoryProject extends Brief {
   editable: boolean;
   professional: boolean;
   versions: Draft[];
+  writing?: Record<string, {
+    model: string;
+    cost_cny: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    source: number | null;
+  }>;
 }
 
 export function secondsLabel(n: number) {

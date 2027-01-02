@@ -7,6 +7,7 @@ import { getStory, saveVersion } from "@/api/oneClick";
 import { duration, footage, makeDraft, sampleFor, secondsLabel, type Draft, type StoryProject } from "@/components/oneclick/story";
 import { onReload } from "@/components/oneclick/reload";
 import ShotEditor from "@/components/oneclick/ShotEditor.vue";
+import StoryWriter from "@/components/oneclick/StoryWriter.vue";
 import { pauseOnLeave, playOnHover } from "@/components/studio/studioTypes";
 import "@/components/ecom/guided.css";
 
@@ -24,7 +25,8 @@ const error = ref("");
 const preview = computed(() => tab.value === "preview");
 const busy = computed(() => saving.value || exporting.value);
 const dirty = computed(() => JSON.stringify(original.value) !== JSON.stringify(draft.value));
-const sample = computed(() => story.value && sampleFor(story.value));
+const sample = computed(() => story.value && !story.value.writing ? sampleFor(story.value) : undefined);
+const receipt = computed(() => story.value?.writing?.[version.value]);
 const language = computed(() => ({ zh: 0, en: 1, ru: 2 }[story.value?.locale ?? "zh"]));
 const variant = computed(() => sample.value?.variants.findIndex(v => v.title[language.value] === draft.value?.title));
 const total = computed(() => duration(draft.value?.shots ?? []));
@@ -114,6 +116,13 @@ function alternative() {
   const next = makeDraft(story.value, draft.value.ratio, false, total.value, variant.value === 0 ? 1 : 0);
   void save(next);
 }
+function openWritten(result: StoryProject) {
+  story.value = result;
+  index.value = 0;
+  openVersion(result.versions.length);
+  tab.value = "script";
+  window.scrollTo(0, 0);
+}
 </script>
 
 <template>
@@ -157,13 +166,14 @@ function alternative() {
       <div v-else class="grid items-start gap-8 pt-8 lg:grid-cols-[minmax(0,1fr)_350px] lg:gap-12">
         <fieldset :disabled="saving" class="min-w-0">
           <div class="flex flex-wrap items-center gap-2 text-sm text-neutral-500">
-            <span>{{ sample ? tx("虚构故事") : tx("原文分镜") }}</span> ·
+            <span>{{ sample || story.writing ? tx("虚构故事") : tx("原文分镜") }}</span> ·
             <span>{{ tx("{0} 个镜头", [draft.shots.length]) }}</span> · {{ secondsLabel(total) }} · {{ draft.ratio }}
             <span v-if="draft.locked">· {{ tx("原文已锁定") }}</span>
           </div>
           <h1 v-if="tab !== 'edit'" class="mt-3 break-words" data-testid="story-title">{{ draft.title }}</h1>
           <input v-else v-model="draft.title" class="mt-3 w-full border p-3 text-2xl font-semibold" :aria-label="tx('标题')" maxlength="120" />
           <p v-if="sample && variant !== undefined && variant >= 0" class="mt-3 text-lg text-neutral-600">{{ sample.variants[variant].summary[language] }}</p>
+          <p v-if="story.writing" class="mt-3 text-sm text-neutral-600">{{ tx("下方素材仅供预览，实际画面请看分镜描述。") }}</p>
           <div class="strip mt-6 flex gap-2 overflow-x-auto py-1">
             <button v-for="(shot,i) in draft.shots" :key="i" type="button" class="relative min-w-[82px] max-w-[160px] flex-1"
               :aria-label="tx('镜头 {0}', [i+1])" @click="showPreview(i)">
@@ -178,7 +188,7 @@ function alternative() {
             <button type="button" class="tab" data-testid="edit-story" :aria-pressed="tab === 'edit'" @click="tab='edit'">{{ tx("修改剧本") }}</button>
           </div>
           <div v-if="tab === 'script'" class="mt-5 space-y-3 whitespace-pre-wrap break-words text-lg leading-8" data-testid="story-script">
-            <p v-if="!sample">{{ draft.shots.map(s => s.text).join("") }}</p>
+            <p v-if="!sample && !story.writing">{{ draft.shots.map(s => s.text).join("") }}</p>
             <template v-else><p v-for="(shot,i) in draft.shots" :key="i" :class="{'italic text-neutral-500': !shot.text}">{{ shot.text || shot.visual }}</p></template>
           </div>
           <div v-else>
@@ -204,6 +214,18 @@ function alternative() {
           </div>
         </fieldset>
         <aside class="space-y-4 lg:sticky lg:top-4 lg:col-start-2 lg:row-start-1">
+          <div v-if="story.writing" class="space-y-3 border border-ink p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2>{{ tx("AI 编剧") }}</h2>
+              <span v-if="receipt" class="text-sm" data-testid="writer-cost">
+                {{ tx("本版估算 ¥{0}", [receipt.cost_cny.toFixed(4)]) }}
+              </span>
+            </div>
+            <p class="max-h-24 overflow-auto whitespace-pre-wrap break-words text-sm">{{ story.topic }}</p>
+            <StoryWriter :topic="story.topic" :locale="story.locale" :ratio="draft.ratio" :seconds="total"
+              :revision="{ project_id: story.id, base: story.versions.length, source: version }"
+              :disabled="dirty || busy" @written="openWritten" />
+          </div>
           <div class="space-y-4 p-5" data-fill="local">
             <div class="flex items-baseline justify-between gap-2"><h2>{{ tx("本机样片") }}</h2><strong class="text-3xl">¥0</strong></div>
             <p>{{ tx("用工作台现有素材和字幕拼接，可下载静音视频。不会调用模型或扣费。") }}</p>

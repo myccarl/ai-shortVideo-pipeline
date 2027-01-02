@@ -48,7 +48,7 @@ const STATUS: Record<string, string> = { reserved: tx("进行中（按预估占�
           </div>
         </td>
         <td class="py-1.5 text-neutral-500">{{ STATUS[c.status] ?? c.status }}</td>
-        <td class="py-1.5 text-right tabular-nums">¥{{ c.amount_cny.toFixed(2) }}</td>
+        <td class="py-1.5 text-right tabular-nums">¥{{ c.amount_cny.toFixed(c.kind === "story_write" ? 4 : 2) }}</td>
       </tr>
       <tr v-if="!charges.length">
         <td colspan="4" class="py-3 text-center text-neutral-400">{{ tx("本月还没有付费生成") }}</td>

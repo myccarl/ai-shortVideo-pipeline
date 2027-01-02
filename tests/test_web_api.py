@@ -4,13 +4,16 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from openai import APIStatusError
 from sqlalchemy import BigInteger, create_engine, event, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -26,7 +29,7 @@ import layers.L3_visual.regenerate as regen_mod
 import services.generation.state as state_mod
 import services.generation.web_notifier as web_notifier_mod
 from config.settings import get_settings
-from db.models import Base, WebAsset, WebProject, WebProjectEvent
+from db.models import Base, UsageCharge, WebAsset, WebProject, WebProjectEvent, Workspace
 from services.generation.fakes import install_fake_pipeline, uninstall_fake_pipeline
 from services.generation.gate import BUSY_MESSAGE, get_generation_queue
 from services.generation.state import ConversationStateStore
@@ -330,6 +333,146 @@ def test_clip_status_enum_matches_frontend():
 
 
 ONE_CLICK = "/api/v1/web/one-click"
+WRITE = f"{ONE_CLICK}/write"
+
+
+@pytest.fixture
+def writer(monkeypatch):
+    draft = dict(title="Последний рейс", ratio="16:9", locked=False, cover=0, shots=[
+        dict(media="window", seconds=14, text="Подождите!", visual="Автобус", zoom=1, hideText=False),
+        dict(media="close-up", seconds=16, text="Я успел.", visual="Билет", zoom=1, hideText=False),
+    ])
+    write = AsyncMock(return_value=(draft, 2000, 1000, 1000))
+    monkeypatch.setattr(web_api.one_click_writer, "enabled", lambda: True)
+    monkeypatch.setattr(web_api.one_click_writer, "write_story", write)
+    return write
+
+
+def writing_request(**fields):
+    if not fields:
+        fields = dict(topic="Последний автобус", locale="ru", ratio="16:9", seconds=30)
+    return dict(request_id=str(uuid.uuid4()), confirmed_cny=0.5, **fields)
+
+
+async def writing_charges(web_env):
+    async with web_env["session_factory"]() as db:
+        rows = (await db.execute(select(UsageCharge).order_by(UsageCharge.id))).scalars().all()
+        assert all(row.kind == "story_write" and row.workspace_id == "default" for row in rows)
+        return [(row.status, row.amount_cny) for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_one_click_writer_charges_once_and_rewrites_selected_version(web_env, writer):
+    client = web_env["client"]
+    options = (await client.get(f"{ONE_CLICK}/writer")).json()
+    assert options == dict(enabled=True, model="deepseek-v4-pro", reserve_cny=0.5)
+    body = writing_request()
+    result = await client.post(WRITE, json=body)
+    assert result.status_code == 201
+    doc = result.json()
+    url = f"{ONE_CLICK}/{doc['id']}"
+    first = writer.return_value[0]
+    assert doc["mode"] == "idea" and doc["locale"] == "ru" and doc["versions"] == [first]
+    state = await web_env["store"].get(f"web:{doc['id']}")
+    assert state.payload["scripts"] == "Подождите! Я успел."
+    receipt = dict(model=options["model"], prompt_tokens=2000, completion_tokens=1000,
+                   cache_hit_tokens=1000, cost_cny=0.0363, source=None)
+    assert doc["writing"] == {"1": receipt}
+    assert (await client.post(WRITE, json=body)).status_code == 409
+    writer.assert_awaited_once()
+    assert await writing_charges(web_env) == [("settled", Decimal("0.0363"))]
+    [charge] = await web_api.usage.recent_charges("default")
+    assert charge["amount_cny"] == receipt["cost_cny"]
+
+    # A free manual V2 must not change which version the user chose as inspiration.
+    second = dict(first, title="Ночная смена", ratio="1:1")
+    assert (await client.post(f"{url}/versions", json=dict(base=1, draft=second))).status_code == 201
+    rewrite = writing_request(project_id=doc["id"], base=2, source=1)
+    assert (await client.post(WRITE, json=dict(rewrite, base=1))).status_code == 409
+    assert (await client.post(WRITE, json=dict(rewrite, source=3))).status_code == 409
+    writer.assert_awaited_once()
+    assert len(await writing_charges(web_env)) == 1
+
+    third = dict(first, title="Два билета")
+    writer.return_value = (third, 2000, 1000, 1000)
+    result = await client.post(WRITE, json=rewrite)
+    assert result.status_code == 201
+    call = writer.await_args.kwargs
+    assert (call["ratio"], call["seconds"]) == ("16:9", 30)
+    assert "Русский" in call["messages"][0]["content"]
+    assert json.loads(call["messages"][-1]["content"]) == {
+        "topic": body["topic"], "previous": "Последний рейс\nПодождите!\nЯ успел.",
+    }
+    saved = (await client.get(url)).json()
+    assert saved == result.json()
+    assert saved["versions"] == [first, second, third]
+    assert saved["writing"] == {"1": receipt, "3": dict(receipt, source=1)}
+    assert await writing_charges(web_env) == [("settled", Decimal("0.0363"))] * 2
+
+
+@pytest.mark.asyncio
+async def test_one_click_writer_requires_access_confirmation_and_quota(web_env, writer, monkeypatch):
+    client = web_env["client"]
+    body = writing_request()
+    with monkeypatch.context() as m:
+        m.setenv("WEB_ACCESS_TOKEN", "test")
+        assert (await client.get(f"{ONE_CLICK}/writer")).status_code == 401
+        assert (await client.post(WRITE, json=body)).status_code == 401
+    with monkeypatch.context() as m:
+        m.setattr(web_api.one_click_writer, "enabled", lambda: False)
+        assert not (await client.get(f"{ONE_CLICK}/writer")).json()["enabled"]
+        assert (await client.post(WRITE, json=body)).status_code == 403
+    missing = body.copy()
+    del missing["confirmed_cny"]
+    assert (await client.post(WRITE, json=missing)).status_code == 422
+    assert (await client.post(WRITE, json=dict(body, confirmed_cny=0.49))).status_code == 409
+    async with web_env["session_factory"]() as db:
+        db.add(Workspace(id="default", name="Test", monthly_budget_cny=Decimal("0.49")))
+        await db.commit()
+    assert (await client.post(WRITE, json=body)).status_code == 402
+    writer.assert_not_awaited()
+    assert not await writing_charges(web_env)
+
+
+@pytest.mark.asyncio
+async def test_one_click_writer_rejects_locked_or_foreign_project(web_env, story, writer, monkeypatch):
+    client = web_env["client"]
+    doc = (await client.post(ONE_CLICK, json=story)).json()
+    rewrite = writing_request(project_id=doc["id"], base=1, source=1)
+    with monkeypatch.context() as m:
+        m.setattr(web_api, "current_workspace", lambda: "other")
+        assert (await client.post(WRITE, json=rewrite)).status_code == 404
+    assert (await client.post(WRITE, json=rewrite)).status_code == 409
+    assert (await client.get(f"{ONE_CLICK}/{doc['id']}")).json() == doc
+    writer.assert_not_awaited()
+    assert not await writing_charges(web_env)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,status,amount", [
+    ("rejected", "released", "0"),
+    ("timeout", "unverified", "0.5"),
+    ("overrun", "unverified", "0.5"),
+    ("incomplete", "settled", "0.0363"),
+])
+async def test_one_click_writer_failure_does_not_create_or_retry(web_env, writer, failure, status, amount):
+    client = web_env["client"]
+    if failure == "rejected":
+        response = httpx.Response(429, request=httpx.Request("POST", "https://example.test/"))
+        writer.side_effect = APIStatusError("private upstream detail", response=response, body=None)
+    elif failure == "timeout":
+        writer.side_effect = TimeoutError("private upstream detail")
+    elif failure == "overrun":
+        writer.return_value = (writer.return_value[0], 2000, 20000, 0)
+    else:
+        writer.return_value = (None, 2000, 1000, 1000)
+    body = writing_request()
+    result = await client.post(WRITE, json=body)
+    assert result.status_code == 502 and "private upstream detail" not in result.text
+    assert (await client.post(WRITE, json=body)).status_code == 409
+    writer.assert_awaited_once()
+    assert await writing_charges(web_env) == [(status, Decimal(amount))]
+    assert not (await client.get("/api/v1/web/projects")).json()["items"]
 
 
 @pytest.fixture
