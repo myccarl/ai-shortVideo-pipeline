@@ -42,7 +42,7 @@ describe("featured demo films", () => {
   it.each(["zh", "en", "ru"] as const)("serves complete projects and published media in %s", async (lang) => {
     const { setupLocale } = await import("@/i18n");
     await setupLocale(lang);
-    const { addFilms, films } = await import("@/demo/films");
+    const { addFilms, filmBoard, films } = await import("@/demo/films");
     const data = JSON.parse(text);
     const key = "GET /api/v1/web/projects";
     const originals = data[key].items.slice();
@@ -55,9 +55,17 @@ describe("featured demo films", () => {
       expect(p.shots).toHaveLength(12);
       expect(p.shots.reduce((sum: number, s: { duration_sec: number }) => sum + s.duration_sec, 0)).toBeCloseTo(30);
       if (film.id === "cut") expect(p.final_video.url).toBe(`media/promo-${lang}.mp4`);
+      if (film.id === "undo") {
+        const name = lang === "zh" ? "undo" : `undo-${lang}`;
+        expect(p.final_video.url).toBe(`media/films/${name}.mp4`);
+        expect(p.final_video.download_url).toBe(p.final_video.url);
+        expect(filmBoard(film.id, 1)).toBe(`media/films/${name}-board1.jpg`);
+        for (const n of [1, 2, 7, 11, 12]) expect(p.shots[n - 1].preview_url).toBe(`media/films/${name}${n}.mp4`);
+        for (const n of [2, 7, 12]) expect(p.shots[n - 1].first_frame_url).toBe(`media/films/${name}${n}.jpg`);
+      }
       media(p.final_video.url);
       media(p.cover_url);
-      for (let n = 1; n <= film.boards; n++) media(`media/films/${film.id}-board${n}.jpg`);
+      for (let n = 1; n <= film.boards; n++) media(filmBoard(film.id, n));
       for (const shot of p.shots) {
         media(shot.first_frame_url);
         media(shot.preview_url);

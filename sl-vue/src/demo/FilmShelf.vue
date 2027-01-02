@@ -29,7 +29,7 @@ const others = computed(() => props.projects.filter(p => !("final_video" in p)))
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path fill="currentColor" d="M5 2v14l11-7z" /></svg>
             </span>
             {{ local('播放成片', 'Play film', 'Смотреть') }}
-            <span class="ml-auto tabular-nums">{{ p.id === 'undo' && locale !== 'zh' ? local('', 'In Chinese', 'На китайском') + ' · ' : '' }}00:30</span>
+            <span class="ml-auto tabular-nums">00:30</span>
           </span>
         </button>
         <div :class="['mt-4 flex flex-wrap gap-3', locale === 'ru' ? 'flex-col items-start 2xl:flex-row 2xl:items-center 2xl:justify-between' : 'flex-col items-start sm:flex-row sm:items-center sm:justify-between']">

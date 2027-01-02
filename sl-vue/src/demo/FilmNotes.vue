@@ -3,12 +3,12 @@ import { computed } from "vue";
 import { buildAuthorizedAssetUrl as asset } from "@/api/webApi";
 import type { WebProjectDetail } from "@/types/web";
 import type { StudioSelection } from "@/components/studio/studioTypes";
-import { films, local } from "./films";
+import { filmBoard, films, local } from "./films";
 
 const props = defineProps<{ project: WebProjectDetail; selected: StudioSelection }>();
 const emit = defineEmits<{ select: [StudioSelection] }>();
 const film = computed(() => films().find(f => f.id === props.project.id)!);
-const board = (n: number) => asset(`media/films/${film.value.id}-board${n}.jpg`);
+const board = (n: number) => asset(filmBoard(film.value.id, n));
 </script>
 
 <template>

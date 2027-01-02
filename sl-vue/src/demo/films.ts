@@ -22,7 +22,7 @@ export function films(): Film[] {
       theme: l("如果现实也能像视频一样剪辑？", "What if you could edit reality like a video?", "А если бы жизнь можно было монтировать как видео?"),
       edit: l("让每个快捷键都改变办公室。用杯子落桌的声音打节拍，到太空时抽掉鼓点，最后把叹气声倒放。", "Every shortcut changes the office. Cups keep the beat until the drums drop out in orbit. The sigh plays backwards.", "Каждая клавиша меняет офис. Чашки отбивают ритм. На орбите барабаны смолкают, а вздох звучит задом наперёд."),
       sections: [
-        [0,l("低机位拍文件砸上桌，等男主抬头，老板才开口。","Shoot from desk level. The files land before the boss speaks.","Стопка папок падает на стол. Герой поднимает глаза, и босс начинает говорить."),l("下班前给我。","By the end of the day.","До конца рабочего дня.")],
+        [0,l("低机位拍文件砸上桌，等男主抬头，老板才开口。","Shoot from desk level. The files land before the boss speaks.","Стопка папок падает на стол. Герой поднимает глаза, и босс начинает говорить."),l("下班前给我。","I need it by six.","Жду к шести.")],
         [2.5,l("推近工作台首页，逐字打出那个念头。","Push in on the studio as the idea is typed.","Приближаемся к экрану студии. На нём появляется идея.")],
         [5,l("越肩看老板，粉色选框贴住西装。","Frame the boss in pink over the editor’s shoulder.","Вид из-за плеча. Розовая рамка выделяет босса.")],
         [6.5,l("倒放粒子镜头，合成空办公室，让老板彻底消失。","Reverse the particle shot and blend in the empty office.","Пускаем частицы в обратную сторону и подставляем пустой офис.")],
@@ -59,20 +59,32 @@ export function films(): Film[] {
   ];
 }
 
+function localizedFilmId(id: string) {
+  return id === "undo" && locale !== "zh" ? `undo-${locale}` : id;
+}
+
+export function filmBoard(id: string, page: number): string {
+  return `media/films/${localizedFilmId(id)}-board${page}.jpg`;
+}
+
 export function filmProject(film: Film): WebProjectDetail {
   const { id, title, theme, sections } = film;
   const date = id === "undo" ? "2027-01-01" : "2026-12-31";
   const cover_url = `media/films/${id}-cover.jpg`;
-  const url = id === "undo" ? "media/films/undo.mp4" : `media/promo-${locale}.mp4`;
-  const prefix = id === "undo" ? id : `cut-${locale}`;
+  const prefix = localizedFilmId(id);
+  const url = id === "undo" ? `media/films/${prefix}.mp4` : `media/promo-${locale}.mp4`;
   const shots: WebShot[] = sections.map(([start, scene, line = ""], index) => {
     const no = index + 1;
     const clip_id = id + no;
+    // Undo shares the silent visuals. Localize dialogue, screen captures and end card.
+    const screen = [2, 7, 12].includes(no);
+    const still = screen ? prefix : id;
+    const clip = id === "cut" ? `cut-${locale}` : (screen || no === 1 || no === 11) ? prefix : id;
     return {
       index, clip_id, clip_no: no, status: "locked", editable: false, dirty_reason: "", regen_count: 0,
       scene_summary: scene, image_prompt: scene, kling_prompt: scene, narration_segment: line, narration_limit: 0,
       duration_sec: +((sections[no]?.[0] ?? 30) - start).toFixed(3), estimated_cost_cny: 0,
-      first_frame_url: `media/films/${clip_id}.jpg`, preview_asset_id: clip_id, preview_url: `media/films/${prefix}${no}.mp4`,
+      first_frame_url: `media/films/${still}${no}.jpg`, preview_asset_id: clip_id, preview_url: `media/films/${clip}${no}.mp4`,
     };
   });
   return {
