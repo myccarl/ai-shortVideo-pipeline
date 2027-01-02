@@ -2,6 +2,9 @@
 import { locale, tx, txServer } from "@/i18n";
 import { onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
+import { DEMO_MODE } from "@/demo/mode";
+import { footage } from "@/components/oneclick/media";
+import type { WebProjectSummary } from "@/types/web";
 import { buildAuthorizedAssetUrl } from "@/api/webApi";
 import CharacterCast from "@/components/home/CharacterCast.vue";
 import EffectReel from "@/components/home/EffectReel.vue";
@@ -29,6 +32,16 @@ function start(character = ""): void {
   const theme = idea.value.trim();
   void router.push({ name: "project-new", query: { ...(theme ? { theme } : {}), ...(character ? { character } : {}) } });
 }
+function openProject(project: WebProjectSummary) {
+  const local = project.mode === "oneclick" && project.status === "planned";
+  void router.push({ name: local ? "one-click-story" : "workbench", params: { id: project.id } });
+}
+
+function cover(project: WebProjectSummary) {
+  return project.cover_url ? buildAuthorizedAssetUrl(project.cover_url)
+    : project.oneclick_cover ? footage(project.oneclick_cover).image : "";
+}
+
 function onEnter(event: KeyboardEvent): void {
   if (event.isComposing) return; // 中文输入法选词时的回车
   event.preventDefault();
@@ -50,6 +63,7 @@ function formatDate(iso: string): string {
 }
 
 const MODE_LABELS: Record<string, string> = {
+  oneclick: tx("一键成片"),
   vertical: tx("垂类快写"),
   creative: tx("通用创意"),
   reference: tx("模仿爆款"),
@@ -72,7 +86,11 @@ const MODE_LABELS: Record<string, string> = {
               @keydown.enter.exact="onEnter"
             />
           </div>
-          <button type="submit" class="mt-4 w-full shrink-0 bg-ink px-10 py-4 text-lg font-medium text-white hover:bg-black md:mt-0 md:w-auto">{{ tx("开始创作") }}</button>
+          <div class="mt-4 flex flex-wrap items-center gap-2 md:mt-0 md:max-w-[48%] md:justify-end">
+            <button v-if="!DEMO_MODE" type="button" data-testid="home-one-click" class="flex-auto border border-ink px-4 py-4 text-base font-medium hover:bg-neutral-100"
+              @click="router.push({ name: 'one-click', state: { idea } })">{{ tx("一键成片") }}</button>
+            <button type="submit" class="flex-auto border border-ink bg-ink px-6 py-4 text-base font-medium text-white hover:bg-black">{{ tx("开始创作") }}</button>
+          </div>
         </div>
         <div class="pointer-events-auto mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-ink">
           <button v-for="s in starters" :key="s" type="button" class="py-1 underline underline-offset-4 hover:no-underline" @click="useIdea(s)">{{ s }}</button>
@@ -110,20 +128,21 @@ const MODE_LABELS: Record<string, string> = {
         <article
           v-for="(proj, i) in store.projects" :key="proj.id"
           class="group flex min-w-0 cursor-pointer flex-col"
-          @click="router.push({ name: 'workbench', params: { id: proj.id } })"
+          @click="openProject(proj)"
         >
           <div class="sheen relative aspect-[3/4] overflow-hidden bg-neutral-900">
             <img
-              v-if="proj.cover_url" :src="buildAuthorizedAssetUrl(proj.cover_url)" :alt="proj.title" loading="lazy"
+              v-if="cover(proj)" :src="cover(proj)" :alt="proj.title" loading="lazy"
               class="h-full w-full object-cover transition-transform duration-700 motion-safe:group-hover:scale-[1.05]"
             />
             <div v-else :style="{ background: `var(--s${i % 5})` }" class="satin-navy flex h-full items-end p-4 md:p-6">
               <span class="line-clamp-5 font-serif text-[22px] font-medium leading-[1.25] text-white md:text-[30px]">{{ proj.theme || proj.title }}</span>
             </div>
-            <ProjectStatusBadge :status="proj.status" :queue="proj.queue" class="film absolute left-3 top-3" />
+            <span v-if="proj.mode === 'oneclick' && proj.status === 'planned'" class="film absolute left-3 top-3 bg-white px-2 py-1 text-xs text-ink">{{ tx("样片草稿") }}</span>
+            <ProjectStatusBadge v-else :status="proj.status" :queue="proj.queue" class="film absolute left-3 top-3" />
           </div>
           <div class="mt-4 flex flex-1 flex-col">
-            <h3 v-if="proj.cover_url" class="line-clamp-2 text-base font-semibold leading-6 text-white">{{ proj.title }}</h3>
+            <h3 v-if="cover(proj)" class="line-clamp-2 text-base font-semibold leading-6 text-white">{{ proj.title }}</h3>
             <p class="mt-1 truncate text-xs text-slate-400">{{ MODE_LABELS[proj.mode] || proj.mode }}</p>
             <p v-if="proj.error" class="mt-1 line-clamp-1 text-xs text-rose-300">{{ txServer(proj.error) }}</p>
             <div class="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 whitespace-nowrap pt-3 text-xs text-slate-400">
@@ -136,7 +155,7 @@ const MODE_LABELS: Record<string, string> = {
                 >{{ tx("画布") }}</button>
                 <button
                   type="button" class="border-b border-gold-300 text-white"
-                  @click="router.push({ name: 'workbench', params: { id: proj.id } })"
+                  @click="openProject(proj)"
                 >{{ tx("打开") }}</button>
               </div>
             </div>

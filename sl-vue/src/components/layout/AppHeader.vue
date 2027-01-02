@@ -4,6 +4,7 @@ import { computed, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import LocaleSwitch from "./LocaleSwitch.vue";
 import { useAuthStore } from "@/stores/auth";
+import { DEMO_MODE } from "@/demo/mode";
 import { DESKTOP_MODE } from "@/desktop/mode";
 
 const auth = useAuthStore();
@@ -39,6 +40,8 @@ async function signOut(): Promise<void> {
       </template>
       <template v-else>
         <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
+        <RouterLink v-if="!DEMO_MODE" to="/one-click" data-testid="nav-one-click"
+          :class="['nav-link', { 'router-link-exact-active': $route.name === 'one-click-story' }]">{{ tx("一键成片") }}</RouterLink>
         <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>
         <RouterLink to="/effects" class="nav-link">{{ tx("特效短片") }}</RouterLink>
         <RouterLink to="/characters" class="nav-link">{{ tx("角色库") }}</RouterLink>
@@ -88,6 +91,11 @@ async function signOut(): Promise<void> {
 @media (min-width: 1024px) and (max-width: 1407px) {
   header:lang(ru) { padding-inline: 1rem; }
   .account:lang(ru) { flex-direction: column; align-items: flex-start; gap: 0; }
+}
+@media (max-width: 639px) {
+  header > div.ml-auto { max-width: 100%; gap: 0.625rem; }
+  .account { min-width: 0; }
+  .account > .font-medium { overflow: hidden; text-overflow: ellipsis; }
 }
 .nav { scrollbar-width: none; }
 .nav-link { position: relative; padding: 5px 10px; color: theme("colors.ink"); }

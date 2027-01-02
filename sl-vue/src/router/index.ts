@@ -136,6 +136,13 @@ const routes: RouteRecordRaw[] = [
   },
 ];
 
+if (!DEMO_MODE && !DESKTOP_MODE) {
+  routes.push(
+    { path: "/one-click", name: "one-click", component: () => import("@/views/OneClickView.vue"), meta: { workbench: true } },
+    { path: "/one-click/:id", name: "one-click-story", component: () => import("@/views/StoryView.vue"), props: true, meta: { workbench: true } },
+  );
+}
+
 if (DESKTOP_MODE) {
   const kept = routes.filter((r) => r.path.startsWith("/ecom"));
   routes.splice(0, routes.length, ...kept,

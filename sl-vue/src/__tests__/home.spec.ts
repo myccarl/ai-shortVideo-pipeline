@@ -35,6 +35,14 @@ describe("首页创作入口", () => {
     expect(push).toHaveBeenCalledWith({ name: "project-new", query: { theme: "一杯手冲咖啡是怎么做出来的" } });
   });
 
+  it("保留原入口，并把首页想法带入一键成片，不放入地址栏", async () => {
+    const page = mount(ProjectListView);
+    await flushPromises();
+    await page.get('[data-testid="home-idea"]').setValue("在雪里跳舞");
+    await page.get('[data-testid="home-one-click"]').trigger("click");
+    expect(push).toHaveBeenCalledWith({ name: "one-click", state: { idea: "在雪里跳舞" } });
+  });
+
   it("主角只列可用的，悬停才加载第二张照片，点击带上角色", async () => {
     const page = mount(ProjectListView);
     await flushPromises();

@@ -122,7 +122,11 @@ function stepSelect(delta: number): void {
       <div v-else-if="status === 'planned'" class="max-w-4xl mx-auto p-6 space-y-4">
         <div>
           <h2 class="font-serif text-lg ">{{ tx("选一个方案开始") }}</h2>
-          <p class="text-sm text-neutral-500">{{ tx("选定后会拆成分镜，生成前还可以逐个镜头修改。") }}</p>
+          <div v-if="project.mode === 'oneclick'" class="space-y-2 text-sm">
+            <p>{{ tx("仅带入最新剧本和分镜描述。选用方案后会按模型调整时长，可能产生费用。") }}</p>
+            <RouterLink class="underline" :to="{ name:'one-click-story', params:{ id: project.id } }">← {{ tx("一键成片") }}</RouterLink>
+          </div>
+          <p v-else class="text-sm text-neutral-500">{{ tx("选定后会拆成分镜，生成前还可以逐个镜头修改。") }}</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div v-for="p in project.plans" :key="p.choice" class="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col gap-3 hover:shadow-md transition-shadow">
