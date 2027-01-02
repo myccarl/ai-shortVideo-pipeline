@@ -1,3 +1,4 @@
+import { addFilms } from "./films";
 import axios, { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import { DEMO_READ_ONLY_MESSAGE, setDemoMedia } from "./mode";
 
@@ -10,6 +11,7 @@ function loadSnapshot(): Promise<Snapshot> {
     if (!r.ok) throw new Error(`演示数据加载失败（${r.status}）`);
     return r.json() as Promise<Snapshot>;
   }).then((data) => {
+    addFilms(data);
     setDemoMedia((data.media ?? {}) as Record<string, string>);
     return data;
   });

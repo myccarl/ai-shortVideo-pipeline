@@ -40,6 +40,7 @@ import {
   usesDraft,
   CHARACTER_ID,
   clearPositions,
+  FINAL_ID,
   frameId,
   isVertical,
   loadPositions,
@@ -147,6 +148,7 @@ const finalUrl = computed(() => {
   return url + (url.includes("?") ? "&" : "?") + "v=" + encodeURIComponent(video.video_id);
 });
 const aspectRatio = computed(() => {
+  if (DEMO_MODE && project.value?.preferences?.style_name === "demo-film") return "16:9";
   const style = store.options?.styles.find((s) => s.value === project.value?.preferences?.style_name);
   return style?.aspect_ratio || "9:16";
 });
@@ -379,6 +381,12 @@ function onNodesInitialized(): void {
   if (fittedFor === props.id) return;
   fittedFor = props.id;
   const p = project.value;
+  if (DEMO_MODE && p?.preferences?.style_name === "demo-film") {
+    // Start close enough to see the final and its inputs. All nodes remain accessible via Fit.
+    const middle = Math.floor(p.shots.length / 2);
+    void fitView({ nodes: compact?.matches ? [FINAL_ID] : [textId(middle - 1), textId(middle), FINAL_ID], padding: 0.12, maxZoom: 1 });
+    return;
+  }
   if (p?.status === "reviewing" && p.current_review_index != null) {
     const shot = shots.value.find((s) => s.index === p.current_review_index);
     if (shot) {

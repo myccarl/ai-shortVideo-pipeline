@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { locale, tx, txServer } from "@/i18n";
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
+import FilmShelf from "@/demo/FilmShelf.vue";
 import { DEMO_MODE } from "@/demo/mode";
 import { footage } from "@/components/oneclick/media";
 import type { WebProjectSummary } from "@/types/web";
@@ -54,8 +55,12 @@ function useIdea(theme: string): void {
 
 const starters = [tx("三十岁重新学游泳"), tx("深夜最后一班地铁"), tx("外婆的手擀面")];
 
-onMounted(() => {
-  void store.loadProjects();
+onMounted(async () => {
+  await store.loadProjects();
+  if (DEMO_MODE && router.currentRoute.value.query.section === "works") {
+    await nextTick();
+    document.getElementById("works")?.scrollIntoView();
+  }
 });
 
 function formatDate(iso: string): string {
@@ -106,11 +111,11 @@ const MODE_LABELS: Record<string, string> = {
       </div>
     </EffectReel>
 
-    <section class="band pt-20 md:pt-28">
+    <section id="works" class="band pt-20 md:pt-28">
       <div class="mb-8 flex flex-wrap items-end justify-between gap-4 md:mb-10">
         <h2 class="title">{{ tx("我的作品") }}</h2>
         <button
-          type="button" :disabled="store.loading"
+          v-if="!DEMO_MODE || store.error" type="button" :disabled="store.loading"
           class="border-b border-white/25 pb-0.5 text-sm text-slate-300 transition-colors hover:border-white hover:text-white"
           @click="store.loadProjects()"
         >{{ store.loading ? tx("刷新中...") : tx("刷新列表") }}</button>
@@ -124,6 +129,7 @@ const MODE_LABELS: Record<string, string> = {
 
       <p v-else-if="store.projects.length === 0" class="border-t border-white/15 pt-6 text-slate-300">{{ tx("第一支作品会出现在这里。在上面写下想法，或者选一支样片拍同款。") }}</p>
 
+      <FilmShelf v-else-if="DEMO_MODE" :projects="store.projects" />
       <div v-else class="grid grid-cols-2 gap-x-3 gap-y-10 md:gap-x-5 lg:grid-cols-4">
         <article
           v-for="(proj, i) in store.projects" :key="proj.id"

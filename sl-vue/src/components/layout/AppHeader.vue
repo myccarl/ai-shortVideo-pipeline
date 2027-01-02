@@ -26,6 +26,9 @@ async function signOut(): Promise<void> {
   await auth.logout();
   await router.push({ name: "login" });
 }
+function showWorks() {
+  document.getElementById("works")?.scrollIntoView();
+}
 </script>
 
 <template>
@@ -40,6 +43,7 @@ async function signOut(): Promise<void> {
       </template>
       <template v-else>
         <RouterLink to="/" class="nav-link">{{ tx("首页") }}</RouterLink>
+        <button v-if="DEMO_MODE && $route.name === 'projects'" type="button" class="nav-link" @click="showWorks">{{ tx("我的作品") }}</button>
         <RouterLink v-if="!DEMO_MODE" to="/one-click" data-testid="nav-one-click"
           :class="['nav-link', { 'router-link-exact-active': $route.name === 'one-click-story' }]">{{ tx("一键成片") }}</RouterLink>
         <RouterLink to="/projects/new" class="nav-link sm:hidden">{{ tx("新建项目") }}</RouterLink>

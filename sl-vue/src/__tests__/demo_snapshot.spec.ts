@@ -37,3 +37,31 @@ describe("online demo data", () => {
     expect(demoAssetUrl("/api/v1/web/materials/unknown/images/0")).toBeNull();
   });
 });
+
+describe("featured demo films", () => {
+  it.each(["zh", "en", "ru"] as const)("serves complete projects and published media in %s", async (lang) => {
+    const { setupLocale } = await import("@/i18n");
+    await setupLocale(lang);
+    const { addFilms, films } = await import("@/demo/films");
+    const data = JSON.parse(text);
+    const key = "GET /api/v1/web/projects";
+    const originals = data[key].items.slice();
+    addFilms(data);
+    expect(data[key].items.slice(2)).toEqual(originals);
+    const media = (file: string) => expect(existsSync(resolve(__dirname, "../../../site", file)), file).toBe(true);
+    for (const film of films()) {
+      const p = data[key + "/" + film.id];
+      expect(p.status).toBe("completed");
+      expect(p.shots).toHaveLength(12);
+      expect(p.shots.reduce((sum: number, s: { duration_sec: number }) => sum + s.duration_sec, 0)).toBeCloseTo(30);
+      if (film.id === "cut") expect(p.final_video.url).toBe(`media/promo-${lang}.mp4`);
+      media(p.final_video.url);
+      media(p.cover_url);
+      for (let n = 1; n <= film.boards; n++) media(`media/films/${film.id}-board${n}.jpg`);
+      for (const shot of p.shots) {
+        media(shot.first_frame_url);
+        media(shot.preview_url);
+      }
+    }
+  });
+});

@@ -5,6 +5,7 @@ import { CLIP_STATUS_LABELS, type ClipStatus } from "@/types/web";
 import { pauseOnLeave, playOnHover, type StudioSelection, type StudioShot } from "./studioTypes";
 
 defineProps<{
+  landscape?: boolean;
   title: string;
   shots: StudioShot[];
   selected: StudioSelection;
@@ -33,7 +34,7 @@ function dotClass(status: string): string {
       </div>
     </div>
 
-    <div class="flex-1 overflow-y-auto px-3 pb-3 pt-1 grid grid-cols-2 gap-2 content-start">
+    <div class="flex-1 overflow-y-auto px-3 pb-3 pt-1 gap-2" :class="landscape ? 'flex flex-col [&>button]:shrink-0' : 'grid grid-cols-2 content-start'">
       <button
         v-if="finalUrl"
         type="button"
@@ -49,7 +50,7 @@ function dotClass(status: string): string {
         :key="s.index"
         type="button"
         :title="tx('镜头 {0} · {1}', [s.no, CLIP_STATUS_LABELS[s.status as ClipStatus] ?? s.status])"
-        :class="['relative rounded-xl overflow-hidden aspect-[9/16] text-left', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-[3px] ring-gold-300 ring-offset-2 ring-offset-white' : '']"
+        :class="['relative rounded-xl overflow-hidden text-left', landscape ? 'col-span-2 aspect-video' : 'aspect-[9/16]', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-[3px] ring-gold-300 ring-offset-2 ring-offset-white' : '']"
         @click="emit('select', s.index)"
       >
         <video v-if="s.thumbUrl" :src="s.thumbUrl" muted loop playsinline preload="metadata" class="w-full h-full object-cover" @mouseenter="playOnHover" @mouseleave="pauseOnLeave" />

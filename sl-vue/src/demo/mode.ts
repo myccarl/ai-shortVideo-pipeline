@@ -17,6 +17,11 @@ export function setDemoMedia(map: Record<string, string>): void {
 export function demoAssetUrl(url: string): string | null {
   if (!DEMO_MODE) return null;
   const asked = url.split("?")[0];
+  if (asked.startsWith("media/")) {
+    return import.meta.env.DEV
+      ? import.meta.env.VITE_LOCAL_MEDIA + asked.slice("media/".length)
+      : import.meta.env.BASE_URL + "../" + asked;
+  }
   const path = builtMedia[asked] ?? asked;
   const at = path.indexOf("demo-assets/");
   if (at < 0) return null;

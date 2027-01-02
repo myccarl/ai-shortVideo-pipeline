@@ -13,6 +13,7 @@ const props = defineProps<{
   selected: StudioSelection;
   previewVersion: Record<number, number>;
   finalUrl: string;
+  showcase?: boolean;
   submitting: boolean;
   progressPercent: number;
   progressMessage: string;
@@ -97,7 +98,8 @@ function stepSelect(delta: number): void {
         <div class="text-[11px] text-neutral-500 truncate">{{ project.theme }}</div>
       </div>
       <div class="ml-auto flex flex-wrap items-center gap-2 whitespace-nowrap text-xs">
-        <span class="flex items-center gap-1 text-neutral-500">
+        <button v-if="showcase && shot" type="button" class="underline" @click="emit('select','final')">{{ tx("成片") }}</button>
+        <span v-if="!showcase" class="flex items-center gap-1 text-neutral-500">
           <span :class="['w-1.5 h-1.5 rounded-full', connectionState === 'open' ? 'bg-emerald-500' : 'bg-amber-400']" />{{ connectionLabel }}
         </span>
         <button v-if="project.status === 'interrupted'" type="button" :disabled="submitting" class="px-3 py-1.5 rounded-sm bg-orange-500 text-white" @click="emit('resume')">{{ tx("从中断处续跑") }}</button>
@@ -222,6 +224,7 @@ function stepSelect(delta: number): void {
           <a
             v-if="selected === 'final' && downloadUrl"
             :href="downloadUrl"
+            :download="showcase ? project.title + '.mp4' : undefined"
             class="absolute right-5 top-5 px-3 py-1.5 rounded-sm bg-white border border-neutral-200 text-xs shadow-sm hover:bg-neutral-50"
           >
             {{ tx("下载成片") }}
@@ -229,7 +232,7 @@ function stepSelect(delta: number): void {
         </div>
 
         <!-- 版本条 -->
-        <div v-if="shot && shot.versions.length" class="px-5 pb-3 flex flex-wrap items-center gap-2 overflow-x-auto" data-testid="version-strip">
+        <div v-if="!showcase && shot && shot.versions.length" class="px-5 pb-3 flex flex-wrap items-center gap-2 overflow-x-auto" data-testid="version-strip">
           <span class="text-[11px] text-neutral-500 shrink-0">{{ tx("镜头 {0}", [shot.no]) }}</span>
           <button
             v-for="v in shot.versions"
@@ -267,8 +270,9 @@ function stepSelect(delta: number): void {
           :class="['h-full relative rounded-lg overflow-hidden', s.thumbUrl ? 'bg-black' : 'bg-neutral-100 border border-dashed border-neutral-300', selected === s.index ? 'ring-2 ring-blue-700' : '']"
           @click="emit('select', s.index)"
         >
-          <video v-if="s.thumbUrl" :src="s.thumbUrl" muted preload="metadata" class="absolute inset-0 w-full h-full object-cover opacity-80" />
-          <span class="absolute left-2 bottom-1 text-[10px] font-mono drop-shadow" :class="s.thumbUrl ? 'film text-white' : 'text-neutral-500'">{{ s.no }} · {{ tx("{0} 秒", [s.duration]) }}</span>
+          <img v-if="showcase && s.raw.first_frame_url" :src="buildAuthorizedAssetUrl(s.raw.first_frame_url)" alt="" class="absolute inset-0 w-full h-full object-cover" />
+          <video v-else-if="s.thumbUrl" :src="s.thumbUrl" muted preload="metadata" class="absolute inset-0 w-full h-full object-cover opacity-80" />
+          <span class="absolute left-2 bottom-1 text-[10px] font-mono drop-shadow" :class="s.thumbUrl ? 'film text-white' : 'text-neutral-500'">{{ s.no }}<span v-if="!showcase"> · {{ tx("{0} 秒", [s.duration]) }}</span></span>
         </button>
       </div>
       <div class="flex justify-between text-[10px] text-neutral-400 mt-1">

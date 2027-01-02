@@ -3,6 +3,8 @@ import { tx, txServer } from "@/i18n";
 // 项目工作台（W2 改版，D 布局 · 浅色）：左镜头栏 / 中大画面 + 版本条 + 时间线 / 右对话·版本历史·报告
 import { computed, reactive, ref, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
+import { DEMO_MODE } from "@/demo/mode";
+import FilmNotes from "@/demo/FilmNotes.vue";
 import StudioCenter from "@/components/studio/StudioCenter.vue";
 import StudioShotRail from "@/components/studio/StudioShotRail.vue";
 import StudioSidePanel from "@/components/studio/StudioSidePanel.vue";
@@ -25,6 +27,10 @@ const { store, connectionState } = useStudioProject(toRef(props, "id"), () => {
 });
 
 const project = computed(() => store.currentProject);
+const showcase = computed(() => DEMO_MODE && project.value?.preferences?.style_name === "demo-film");
+watch(showcase, (visible) => {
+  if (visible) window.scrollTo(0, 0);
+}, { flush: "post" });
 const shots = computed(() => (project.value ? toStudioShots(project.value) : []));
 const finalUrl = computed(() => (project.value?.final_video?.url ? buildAuthorizedAssetUrl(project.value.final_video.url) : ""));
 const totalDuration = computed(() => shots.value.reduce((a, s) => a + s.duration, 0));
@@ -83,7 +89,7 @@ function openLegacy(name: "canvas" | "grid"): void {
 </script>
 
 <template>
-  <div class="lg:h-[calc(100vh-4rem)] -m-5 md:-m-8 flex flex-col">
+  <div class="-m-5 md:-m-8 flex flex-col" :class="showcase ? 'h-dvh lg:h-[calc(100dvh-6.25rem)]' : 'lg:h-[calc(100vh-4rem)]'">
     <div v-if="store.error" class="shrink-0 bg-rose-50 border-b border-rose-200 px-5 py-2 text-sm text-rose-700 flex items-center justify-between">
       <span>{{ txServer(store.error) }}</span>
       <button type="button" class="text-xs underline" @click="store.clearFeedback()">{{ tx("关闭") }}</button>
@@ -105,10 +111,13 @@ function openLegacy(name: "canvas" | "grid"): void {
 
     <div
       v-else-if="project"
-      class="flex-1 min-h-0 grid grid-cols-1 grid-rows-[max(32rem,75vh)_15rem_25rem] sm:grid-cols-[180px_minmax(0,1fr)] sm:grid-rows-[max(32rem,75vh)_25rem] lg:grid-cols-[200px_minmax(0,1fr)_380px] lg:grid-rows-1"
+      class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[200px_minmax(0,1fr)_380px] lg:grid-rows-1"
+      :class="showcase ? 'max-lg:grid-rows-[clamp(22rem,50dvh,36rem)_minmax(0,1fr)]' : 'grid-rows-[max(32rem,75vh)_15rem_25rem] sm:grid-cols-[180px_minmax(0,1fr)] sm:grid-rows-[max(32rem,75vh)_25rem]'"
       data-testid="studio"
     >
       <StudioShotRail
+        :class="{ 'max-lg:hidden': showcase }"
+        :landscape="showcase"
         :title="project.title"
         :shots="shots"
         :selected="selected"
@@ -118,6 +127,7 @@ function openLegacy(name: "canvas" | "grid"): void {
         @select="select"
       />
       <StudioCenter
+        :showcase="showcase"
         class="max-sm:row-start-1"
         :project="project"
         :shots="shots"
@@ -129,7 +139,7 @@ function openLegacy(name: "canvas" | "grid"): void {
         :progress-message="store.progressMessage"
         :connection-state="connectionState"
         :chars-per-sec="store.options?.narration_chars_per_sec || 8.2"
-        @back="router.push({ name: 'projects' })"
+        @back="router.push({ name: 'projects', query: showcase ? { section: 'works' } : {} })"
         @select="select"
         @select-plan="store.selectPlan"
         @save-shot="saveShot"
@@ -140,7 +150,8 @@ function openLegacy(name: "canvas" | "grid"): void {
         @open="openLegacy"
         @open-canvas="router.push({ name: 'project-canvas', params: { id } })"
       />
-      <StudioSidePanel
+      <FilmNotes v-if="showcase" :project="project" :selected="selected" @select="select" />
+      <StudioSidePanel v-else
         class="sm:max-lg:col-span-2"
         :project="project"
         :shots="shots"
