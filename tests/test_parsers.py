@@ -74,39 +74,45 @@ def test_unclosed_string() -> None:
     assert parse_json_object(raw) == {"shot": 1, "title": ""}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Object repair drops the text after the opening quote.",
-)
 def test_unclosed_string_with_text() -> None:
     """Preserve the text received before the response was cut off."""
     raw = '{"shot": 1, "title": "Night'
     assert parse_json_object(raw) == {"shot": 1, "title": "Night"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="A trailing number causes object repair to discard earlier fields.",
-)
-def test_complete_fields_before_truncated_number() -> None:
+def test_unclosed_string_with_escapes() -> None:
+    raw = r'Result: {"title": "夜景, \"Ночь\" }'
+    assert parse_json_object(raw) == {"title": '夜景, "Ночь" }'}
+    assert parse_json_object('{"title": "Night\\') == {"title": "Night"}
+
+
+@pytest.mark.parametrize("number", ["5", "5.", "5e-"])
+def test_complete_fields_before_truncated_number(number: str) -> None:
     """Keep earlier fields even when the final number may be incomplete."""
-    raw = '{"shot": 1, "title": "Night", "duration": 5'
-    result = parse_json_object(raw)
-    assert result.get("shot") == 1
-    assert result.get("title") == "Night"
+    raw = '{"shot": 1, "title": "Night", "duration": ' + number
+    assert parse_json_object(raw) == {"shot": 1, "title": "Night"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Array repair mistakes a nested closing brace for an item boundary.",
-)
 def test_truncated_array_with_nested_object() -> None:
     """Keep complete items when the unfinished item contains a nested object."""
     raw = '[{"shot": 1}, {"meta": {"x": 1}, "title": "cut'
     assert parse_json_array(raw) == [{"shot": 1}]
+
+
+def test_truncated_array_ignores_braces_in_text() -> None:
+    raw = 'Shots: [ {"title": "}, {"},\n {"meta": {"x": 1}, "title": "cut }'
+    assert parse_json_array(raw) == [{"title": "}, {"}]
+    assert parse_json_array('[{"meta": {"x": 1}') == []
+
+
+def test_recovery_does_not_pick_one_of_several_complete_containers() -> None:
+    assert parse_json_object('[{"image_prompt": "raw", "shot": 1}, {"shot": 2}]') == {}
+    assert parse_json_array('{"a": [{"shot": 1}], "b": [{"shot": 2}]}') == []
+
+
+def test_invalid_closed_replies_are_not_truncations() -> None:
+    assert parse_json_object('{"has_artifacts": false, "confidence": 1, "detail": bad}') == {}
+    assert parse_json_array('[{"shot": 1}, {"shot": bad}]') == []
 
 
 @pytest.mark.parametrize(

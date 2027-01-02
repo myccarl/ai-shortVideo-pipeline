@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 
@@ -61,76 +62,70 @@ def _strip_code_fence(raw: str) -> str:
     return stripped.strip()
 
 
+def _json_candidates(raw: str, opening: str, closing: str) -> Iterator[str]:
+    """依次尝试原文、说明文字中的 JSON、截断后仍能保留的完整内容。"""
+    text = _strip_code_fence(raw)
+    yield text
+
+    start = text.find(opening)
+    if start < 0:
+        return
+    end = text.rfind(closing)
+    if end > start and (start > 0 or end < len(text) - 1):
+        yield text[start:end + 1]
+
+    # 只看最外层的逗号，忽略嵌套结构和字符串里的标点。
+    depth = 0
+    last_comma = None
+    quoted = escaped = False
+    for pos in range(start, len(text)):
+        char = text[pos]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth == 0:
+                return
+        elif char == "," and depth == 1:
+            last_comma = pos
+
+    # 对象的字符串可保留已收到的文字，数组只接收完整项。
+    # 数字可能还缺小数或指数，不能把收到的前几位当成最终值。
+    if depth == 1 and quoted and opening == "{":
+        end = len(text) - 1 if escaped else len(text)
+        yield text[start:end] + '"}'
+    elif depth == 1 and not quoted and text.endswith(('"', ']', '}', 'true', 'false', 'null')):
+        yield text[start:] + closing
+    if last_comma is not None:
+        yield text[start:last_comma] + closing
+
+
+def _parse_json(raw: str, container: type):
+    opening, closing = "[]" if container is list else "{}"
+    for candidate in _json_candidates(raw, opening, closing):
+        try:
+            result = json.loads(candidate)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(result, container):
+            return result
+    return container()
+
+
 def parse_json_array(raw: str) -> list[dict]:
     """Extract a JSON array from LLM output, tolerating markdown code fences and truncation."""
-    cleaned = _strip_code_fence(raw)
-    # 尝试直接解析
-    try:
-        result = json.loads(cleaned)
-        if isinstance(result, list):
-            return result
-    except Exception:
-        pass
-    # 正则提取
-    match = re.search(r"\[[\s\S]+\]", cleaned)
-    if match:
-        try:
-            return json.loads(match.group())
-        except Exception:
-            pass
-    # 截断修复：找到最后一个完整的 },] 并闭合
-    last_obj = cleaned.rfind("}")
-    if last_obj > 0:
-        attempt = cleaned[:last_obj + 1]
-        if not attempt.rstrip().endswith("]"):
-            attempt = attempt.rstrip().rstrip(",") + "]"
-        try:
-            result = json.loads(attempt)
-            if isinstance(result, list):
-                return result
-        except Exception:
-            pass
-    return []
+    return _parse_json(raw, list)
 
 
 def parse_json_object(raw: str) -> dict:
     """Extract a JSON object from LLM output, with truncation repair."""
-    cleaned = _strip_code_fence(raw)
-    # 直接解析
-    try:
-        result = json.loads(cleaned)
-        if isinstance(result, dict):
-            return result
-    except Exception:
-        pass
-    # 正则提取完整对象
-    match = re.search(r"\{[\s\S]+\}", cleaned)
-    if match:
-        try:
-            return json.loads(match.group())
-        except Exception:
-            pass
-    # 截断修复：找到 { 开头，尝试补全
-    brace = cleaned.find("{")
-    if brace >= 0:
-        fragment = cleaned[brace:]
-        # 如果最后一个值是被截断的字符串，关闭它
-        # 找最后一个完整的 key-value pair
-        last_quote = fragment.rfind('"')
-        if last_quote > 0:
-            # 检查引号是否未闭合（奇数个引号）
-            before = fragment[:last_quote + 1]
-            quote_count = before.count('"')
-            if quote_count % 2 != 0:
-                fragment = before + '"}'
-            else:
-                fragment = before + "}"
-            # 清理尾部多余逗号
-            fragment = re.sub(r',\s*"?\s*}', "}", fragment)
-            try:
-                result = json.loads(fragment)
-                if isinstance(result, dict):
-                    return result
-            except Exception:
-                pass
-    return {}
+    return _parse_json(raw, dict)
