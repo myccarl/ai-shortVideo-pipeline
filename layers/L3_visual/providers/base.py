@@ -77,6 +77,10 @@ class ProviderSpecError(ValueError):
     """请求的画幅 / 分辨率 / 时长等规格该后端不支持。提交前抛出，不改规格、不换模型。"""
 
 
+class ProviderNotOrderedError(RuntimeError):
+    """确定没有下单，所以没有扣费：服务端明确拒绝了，或者提交之前就停了。注册表照常换下一个模型，账上记 0。"""
+
+
 class ProviderPendingError(RuntimeError):
     """任务已提交（任务 ID 已保存），但查询或下载没完成。重新运行会接着这个任务，不重复提交，
     所以注册表不会对它做模型降级（否则会重复扣费）。"""

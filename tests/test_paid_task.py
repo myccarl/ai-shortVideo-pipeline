@@ -29,7 +29,9 @@ from tests.test_workspaces import env  # noqa: F401
 pytestmark = pytest.mark.asyncio
 LINK = "https://cdn.example.com/clip.mp4"
 MODULES = {"kling": "kling_v3", "kling3": "kling3", "kling4_flash": "kling3",
-           "atlascloud": "atlascloud", "muapi": "muapi", "uberllm": "uberllm"}
+           "atlascloud": "atlascloud", "muapi": "muapi", "uberllm": "uberllm", "loopling": "loopling"}
+OFFER = {"data": [{"id": "seedance-2.0-mini", "type": "video", "available": True, "constraints": {"frames": True},
+                   "availability": {"resolutions": {"720p": True}}, "pricing": {"usd_payg_per_second": {"720p": 0.05}}}]}
 SLOW = 1200  # seconds; the adapters wait 600 or 900
 
 
@@ -44,7 +46,7 @@ class Shop:
         key = "test-key-of-32-characters-or-more"
         self.settings = Settings(
             _env_file=None, video_provider_fallback="", kling_access_key=key, kling_secret_key=key,
-            kling_api_key=key, atlascloud_api_key=key, muapi_api_key=key, uberllm_api_key=key)
+            kling_api_key=key, atlascloud_api_key=key, muapi_api_key=key, uberllm_api_key=key, loopling_api_key=key)
         module, client = importlib.import_module(f"layers.L3_visual.providers.{MODULES[provider]}"), httpx.AsyncClient
 
         async def sleep(seconds):
@@ -68,11 +70,12 @@ class Shop:
         if job := re.search(r"job-(\d+)", str(request.url)):
             return httpx.Response(200, json=self.job(int(job[1])))
         if request.method == "GET":  # what the model accepts
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json=OFFER if self.provider == "loopling" else {})
         if request.url.path.endswith(("/files", "/upload_file")):
             return httpx.Response(200, json={"id": "frame", "url": "https://cdn.example.com/frame.png"})
         if self.closed:
-            return httpx.Response(503, json={"code": 5000, "message": "closed"})
+            return httpx.Response(503, json={
+                "code": 5000, "message": "closed", "error": {"type": "down", "message": "closed"}})
         self.bought.append(self.now)
         name = f"job-{len(self.bought)}"
         return httpx.Response(200, json={"code": 0, "id": name, "data": {"id": name, "task_id": name}})
@@ -88,6 +91,9 @@ class Shop:
         if MODULES[self.provider] == "kling3":
             return {"code": 0, "data": [{
                 "status": state, "message": self.refusal, "outputs": [{"type": "video", "url": LINK}]}]}
+        if self.provider == "loopling":
+            return {"status": state, "error": {"message": self.refusal}, "video": {"url": LINK},
+                    "created_at": "2026-12-23T08:00:00Z", "deadline_at": "2026-12-23T08:10:00Z"}
         return {"status": state, "error": {"message": self.refusal}, "outputs": [LINK], "results": [{"url": LINK}]}
 
     async def order(self, **kw):
@@ -189,8 +195,12 @@ async def test_a_film_cut_off_while_it_waits_draws_its_picture_again_and_finds_t
 
 
 async def test_a_job_whose_receipt_cannot_be_written_stops_with_its_id(shop, backup, monkeypatch):  # noqa: F811
-    def full(*_):
-        raise OSError(28, "No space left on device")
+    replace = task_receipt.os.replace
+
+    def full(*paths):
+        if shop.bought:
+            raise OSError(28, "No space left on device")
+        replace(*paths)
 
     shop.settings.video_provider_fallback = "backup"
     monkeypatch.setattr(task_receipt.os, "replace", full)

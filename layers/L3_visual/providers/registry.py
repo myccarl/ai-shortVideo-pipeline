@@ -472,6 +472,7 @@ def _ensure_builtin() -> None:
         imagineart,
         kling3,
         kling_v3,
+        loopling,
         muapi,
         openrouter,
         uberllm,
@@ -675,4 +676,29 @@ def _ensure_builtin() -> None:
         _imagineart_video,
         _usd("imagine_usd_per_sec"),
         _has("imagine_api_key"),
+    )
+
+    async def _loopling_video(**kw: Any) -> VideoResult:
+        return await loopling.image_to_video(**kw)
+
+    register(
+        ProviderCapabilities(
+            name="loopling",
+            label="loopling（Seedance / Kling 等多模型）",
+            model=loopling.DEFAULT_VIDEO_MODEL,
+            durations=loopling.DURATIONS,
+            native_audio="optional",
+            verified=True,
+            price_verified=False,
+            strict_spec=True,
+            doc_url="https://loopling.ai/developers/docs/create-video-generation",
+            notes=(
+                "首帧图生视频，默认 seedance-2.0-mini，可在 LOOPLING_VIDEO_MODEL 换同 key 的其他模型；不支持的规格直接报错；"
+                "订单连同幂等键在提交前落盘，回信丢了或中断后重跑续接原单，换 key、改镜头都不会重复下单；"
+                "按 LOOPLING_USD_PER_SEC 预留，公开价高于它时不提交，完成后记录接口返回的实际费用"
+            ),
+        ),
+        _loopling_video,
+        _usd("loopling_usd_per_sec"),
+        _has("loopling_api_key"),
     )
