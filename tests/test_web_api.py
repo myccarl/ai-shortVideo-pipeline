@@ -329,6 +329,109 @@ def test_clip_status_enum_matches_frontend():
     assert fe_map == CLIP_STATUS_LABELS
 
 
+ONE_CLICK = "/api/v1/web/one-click"
+
+
+@pytest.fixture
+def story(monkeypatch):
+    # Saving, fetching and revising a draft must never schedule a provider or a charge.
+    def unexpected(*args, **kwargs):
+        pytest.fail("A local draft must not start production or reserve money")
+
+    monkeypatch.setattr(web_api, "_build_orchestrator", unexpected)
+    monkeypatch.setattr(web_api, "_reserve_or_402", unexpected)
+    monkeypatch.delenv("WEB_FAKE_PIPELINE", raising=False)
+    shots = [
+        dict(media="window", seconds=4.25, text="  Дождь.\n", visual="Окно", zoom=1, hideText=False),
+        dict(media="close-up", seconds=5.75, text="Тишина. ", visual="Улица", zoom=1.24, hideText=True),
+    ]
+    return dict(mode="copy", locale="ru", topic="  Дождь.\nТишина. ", reference="",
+                draft=dict(title="Утро", ratio="9:16", locked=True, cover=1, shots=shots))
+
+
+@pytest.mark.asyncio
+async def test_one_click_project_revisions_and_professional_plan(web_env, story, monkeypatch):
+    client = web_env["client"]
+    res = await client.post(ONE_CLICK, json=story)
+    assert res.status_code == 201
+    pid = res.json()["id"]
+    url = f"{ONE_CLICK}/{pid}"
+    draft = story["draft"]
+    assert res.json() == dict(id=pid, mode="copy", locale="ru", topic=story["topic"],
+                              reference="", versions=[draft], editable=True, professional=True)
+    assert (await client.get(url)).json() == res.json()
+    [item] = (await client.get("/api/v1/web/projects")).json()["items"]
+    assert (item["id"], item["mode"], item["status"], item["oneclick_cover"]) == (
+        pid, "oneclick", "planned", "close-up")
+    assert not item["cover_url"] and item["queue"] is None
+
+    changed = dict(draft, title="Ночь", cover=0, locked=False,
+                   shots=[dict(draft["shots"][0], text="Спит город.")])
+    body = {"base": 1, "draft": changed}
+    first, second = await asyncio.gather(*(client.post(f"{url}/versions", json=body) for _ in range(2)))
+    assert sorted([first.status_code, second.status_code]) == [201, 409]
+    saved = (await client.get(url)).json()
+    assert saved["versions"] == [draft, changed]
+    assert saved == (first if first.status_code == 201 else second).json()
+
+    detail = (await client.get(f"/api/v1/web/projects/{pid}")).json()
+    assert detail["oneclick_cover"] == "window"
+    assert detail["preferences"]["style_name"] == "emotional_story"
+    assert detail["shots"] == [] and detail["cost"]["spent_cny"] == 0
+    [plan] = detail["plans"]
+    assert plan["angle"] == detail["title"] == changed["title"]
+    assert plan["clips"][0]["narration_segment"] == "Спит город."
+    assert plan["clips"][0]["scene_summary"] == "Окно"
+    assert plan["total_duration_sec"] == plan["clips"][0]["duration_sec"]
+    monkeypatch.setenv("WEB_FAKE_PIPELINE", "1")
+    assert not (await client.get(url)).json()["professional"]
+
+
+@pytest.mark.asyncio
+async def test_one_click_lock_and_cover_checks(web_env, story):
+    client = web_env["client"]
+    assert (await client.post(ONE_CLICK, json=dict(story, mode="idea"))).status_code == 422
+    assert (await client.post(ONE_CLICK, json=dict(story, topic=story["topic"].strip()))).status_code == 422
+    draft = story["draft"]
+    for invalid in [dict(draft, cover=2), dict(draft, shots=[dict(draft["shots"][0], media="../a")])]:
+        assert (await client.post(ONE_CLICK, json=dict(story, draft=invalid))).status_code == 422
+    assert (await client.get("/api/v1/web/projects")).json()["items"] == []
+
+    pid = (await client.post(ONE_CLICK, json=story)).json()["id"]
+    url = f"{ONE_CLICK}/{pid}"
+    edited = dict(draft, shots=list(reversed(draft["shots"])))
+    assert (await client.post(f"{url}/versions", json=dict(base=1, draft=edited))).status_code == 422
+    assert (await client.get(url)).json()["versions"] == [draft]
+
+
+@pytest.mark.asyncio
+async def test_one_click_workspace_and_professional_handoff(web_env, story, monkeypatch):
+    client = web_env["client"]
+    monkeypatch.setenv("WEB_ACCESS_TOKEN", "test")
+    assert (await client.post(ONE_CLICK, json=story)).status_code == 401
+    client.headers["Authorization"] = "Bearer test"
+    story.update(mode="reference", reference="only for the author")
+    story["draft"]["locked"] = False
+    pid = (await client.post(ONE_CLICK, json=story)).json()["id"]
+    url = f"{ONE_CLICK}/{pid}"
+    body = dict(base=1, draft=story["draft"])
+    state = await web_env["store"].get(f"web:{pid}")
+    assert story["reference"] not in str({k: v for k, v in state.payload.items() if k != "one_click"})
+    with monkeypatch.context() as m:
+        m.setattr(web_api, "current_workspace", lambda: "other")
+        assert (await client.get(url)).status_code == 404
+        assert (await client.post(f"{url}/versions", json=body)).status_code == 404
+        assert (await client.get("/api/v1/web/projects")).json()["items"] == []
+
+    async with get_generation_queue().slot(pid, uses_slot=False):
+        assert (await client.post(f"{url}/versions", json=body)).status_code == 409
+    await update_project_fields(pid, status="storyboard_ready", cover_path="job/private/file.jpg")
+    assert (await client.post(f"{url}/versions", json=body)).status_code == 409
+    doc = (await client.get(url)).json()
+    assert not doc["editable"] and not doc["professional"] and doc["versions"] == [story["draft"]]
+    assert "oneclick_cover" not in (await client.get("/api/v1/web/projects")).json()["items"][0]
+
+
 @pytest.mark.asyncio
 async def test_web_full_e2e_flow(web_env):
     """Cover full workflow: options -> create -> select -> edit shot -> generate -> regenerate -> continue x2 -> assets Range -> score."""

@@ -38,6 +38,7 @@ from api.amounts import exact_json_amount
 import db.connection as db_connection
 from db.models import (
     Clip,
+    ConversationState,
     GenerationSession,
     Storyboard,
     VideoRecord,
@@ -59,6 +60,7 @@ from services.accounts.context import SYSTEM, Principal, current_workspace
 from services.accounts.context import set_current as set_current_principal
 from services.characters import assets as char_assets
 from services.characters import store as char_store
+from services.generation.fakes import is_fake_pipeline_enabled
 from services.generation.gate import BUSY_MESSAGE, QueueBusy, Ticket, get_generation_queue
 from services.generation.orchestrator import GenerationOrchestrator
 from services.generation.project_scope import COMMERCIAL_PREFIX, is_commercial
@@ -252,6 +254,39 @@ class CreateProjectRequest(BaseModel):
     video_provider: str | None = None
 
 
+_ONE_CLICK_MEDIA = r"^[A-Za-z0-9_-]{1,64}$"
+
+
+class OneClickShot(BaseModel):
+    media: str = Field(pattern=_ONE_CLICK_MEDIA)
+    seconds: float = Field(gt=0, le=600)
+    text: str = Field(max_length=2000)
+    visual: str = Field(max_length=2000)
+    zoom: float = Field(ge=1, le=1.5)
+    hideText: bool
+
+
+class OneClickDraft(BaseModel):
+    title: str = Field(pattern=r"\S", max_length=120)
+    ratio: Literal["9:16", "16:9", "1:1"]
+    locked: bool
+    cover: int = Field(ge=0)
+    shots: list[OneClickShot] = Field(min_length=1, max_length=100)
+
+
+class CreateOneClickRequest(BaseModel):
+    mode: Literal["idea", "copy", "reference"]
+    topic: str = Field(pattern=r"\S", max_length=2000)
+    reference: str = Field(max_length=2000)
+    locale: Literal["zh", "en", "ru"]
+    draft: OneClickDraft
+
+
+class OneClickVersionRequest(BaseModel):
+    base: int
+    draft: OneClickDraft
+
+
 class UpdateShotRequest(BaseModel):
     narration: str | None = None
     visual_prompt: str | None = None
@@ -317,6 +352,9 @@ def _project_summary_dict(
         "last_video_id": proj.last_video_id,
         "cover_asset_id": cover_asset_id,
         "cover_url": f"/api/v1/web/assets/{cover_asset_id}" if cover_asset_id else "",
+        # A professional render replaces the local media key with a private asset path.
+        **({"oneclick_cover": proj.cover_path} if proj.mode == "oneclick"
+           and re.fullmatch(_ONE_CLICK_MEDIA, proj.cover_path or "") else {}),
         "error": proj.error or "",
         # {"state": "waiting"|"running", "ahead": n, ...} while in the generation queue, else None
         "queue": get_generation_queue().status(proj.id),
@@ -930,6 +968,94 @@ def _queue_ticket(project_id: str, label: str = "", *, uses_slot: bool = True) -
         return get_generation_queue().claim(project_id, current_workspace(), label[:60], uses_slot=uses_slot)
     except QueueBusy:
         raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
+
+def _one_click_version(project: WebProject, state: ConversationState, draft: OneClickDraft) -> None:
+    """Keep the exact local edit and expose only its latest script to the standard plan picker."""
+    doc = state.payload["one_click"]
+    script = "".join(shot.text for shot in draft.shots)
+    if draft.locked and (doc["mode"] != "copy" or script != doc["topic"]):
+        raise HTTPException(422, "锁定原文时只能使用已有文案，且分镜文字必须与原文一致。")
+    if draft.cover >= len(draft.shots):
+        raise HTTPException(422, "镜头不存在")
+
+    project.title = draft.title
+    project.cover_path = draft.shots[draft.cover].media
+    clips = [
+        {
+            "clip_no": i,
+            "narration_segment": shot.text,
+            "scene_summary": shot.visual,
+            "duration_sec": video_registry.clamp_duration(project.video_provider, shot.seconds),
+        }
+        for i, shot in enumerate(draft.shots, start=1)
+    ]
+    plan = {"angle": draft.title, "clips": clips, "total_duration_sec": sum(c["duration_sec"] for c in clips)}
+    state.payload = {
+        **state.payload,
+        "one_click": {**doc, "versions": [*doc.get("versions", []), draft.model_dump()]},
+        "source": "oneclick",
+        "current_theme": project.theme,
+        "scripts": script,
+        "evaluation": {"plans": [plan]},
+    }
+
+
+def _one_click_response(project: WebProject, state: ConversationState) -> dict[str, Any]:
+    return {
+        "id": project.id,
+        **state.payload["one_click"],
+        "editable": project.status == "planned" and not state.payload.get("prepared_storyboard"),
+        "professional": project.status == "planned" and not is_fake_pipeline_enabled(),
+    }
+
+
+async def _one_click_rows(db, project_id: str, *, lock: bool = False) -> tuple[WebProject, ConversationState]:
+    stmt = (select(WebProject, ConversationState)
+            .join(ConversationState, ConversationState.conversation_id == WebProject.conversation_id)
+            .where(WebProject.id == project_id, WebProject.workspace_id == current_workspace(),
+                   WebProject.mode == "oneclick"))
+    row = (await db.execute(stmt.with_for_update() if lock else stmt)).one_or_none()
+    if not row or "one_click" not in row[1].payload:
+        raise HTTPException(404, "项目不存在")
+    return row[0], row[1]
+
+
+@router.post("/one-click", status_code=201, dependencies=[Depends(require_web_auth)])
+async def create_one_click(body: CreateOneClickRequest) -> dict[str, Any]:
+    project_id = uuid.uuid4().hex[:16].upper()
+    project = WebProject(id=project_id, conversation_id=f"web:{project_id}", workspace_id=current_workspace(),
+                         theme=body.topic, mode="oneclick", status="planned")
+    state = ConversationState(conversation_id=project.conversation_id, style_name="emotional_story",
+                              payload={"one_click": body.model_dump(exclude={"draft"})})
+    _one_click_version(project, state, body.draft)
+    async with db_connection.get_session_factory()() as db:
+        db.add(project)
+        db.add(state)
+        await db.commit()
+    return _one_click_response(project, state)
+
+
+@router.get("/one-click/{project_id}", dependencies=[Depends(require_web_auth)])
+async def get_one_click(project_id: str) -> dict[str, Any]:
+    async with db_connection.get_session_factory()() as db:
+        project, state = await _one_click_rows(db, project_id)
+        return _one_click_response(project, state)
+
+
+@router.post("/one-click/{project_id}/versions", status_code=201, dependencies=[Depends(require_web_auth)])
+async def append_one_click_version(project_id: str, body: OneClickVersionRequest) -> dict[str, Any]:
+    async with db_connection.get_session_factory()() as db:
+        project, state = await _one_click_rows(db, project_id, lock=True)
+        # Serialize with professional plan selection without taking a generation slot.
+        async with get_generation_queue().run(_queue_ticket(project_id, uses_slot=False)):
+            if project.status != "planned" or state.payload.get("prepared_storyboard"):
+                raise HTTPException(409, "项目已进入专业制作，请在工作台继续编辑。")
+            if body.base != len(state.payload["one_click"]["versions"]):
+                raise HTTPException(409, "当前版本已更新，请刷新后再操作。")
+            _one_click_version(project, state, body.draft)
+            await db.commit()
+            return _one_click_response(project, state)
 
 
 @router.post("/projects", status_code=201, dependencies=[Depends(require_web_auth)])

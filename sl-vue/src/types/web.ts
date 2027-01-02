@@ -105,6 +105,7 @@ export interface WebProjectSummary {
   last_video_id: string | null;
   cover_asset_id: string;
   cover_url: string;
+  oneclick_cover?: string;
   error: string;
   /** set while the project waits for, or holds, a slot in the shared generation queue */
   queue?: GenerationQueueStatus | null;
